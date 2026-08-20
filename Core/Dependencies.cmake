@@ -1,0 +1,20 @@
+# Trim GLFW down to just the library: no docs/tests/examples targets, no install rules.
+# CACHE ... FORCE so these override whatever default GLFW's own CMakeLists.txt sets.
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+
+# Each of these is a git submodule under Core/Dependencies/, added as a subproject.
+# glfw: windowing/input. glm: math (vectors/matrices). imgui-docking builds core ImGui plus the
+# GLFW/Vulkan backends via a CMakeLists.txt hand-written by us (upstream ships none). stb and
+# tinyobjloader are both single-header libraries; stb ships no CMakeLists.txt of its own so we
+# hand-write one, while tinyobjloader ships one but it builds a full project (tests, examples,
+# install rules) we don't need, so we hand-write a minimal one instead - either way, both just
+# expose their one header's directory as an include path, nothing to compile. See each file for
+# the details.
+add_subdirectory(Dependencies/glfw)
+add_subdirectory(Dependencies/glm)
+add_subdirectory(Dependencies/imgui-docking)
+add_subdirectory(Dependencies/stb)
+add_subdirectory(Dependencies/tinyobjloader)
