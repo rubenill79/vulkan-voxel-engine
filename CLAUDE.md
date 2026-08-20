@@ -1,0 +1,168 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A CMake-based multi-platform (Windows/Linux) project scaffold for a voxel engine, split into a
+`Core` library and a `Game` executable.
+
+## Working with the user on this project
+
+The classic Vulkan tutorial (docs.vulkan.org/tutorial/latest) is complete and preserved on the
+`tutorial` branch (also pushed to `origin/tutorial`) — don't rewrite that branch's history, and don't
+treat its version of this file as current; it documents a workflow (fetch-and-diff chapter
+attachments, verbatim comment preservation) this project has moved past. `master` was reset back to
+just the root "Initial project scaffold" commit, and `development` (branched from that reset
+`master`) is where active work happens now.
+
+**What's being built:** the "Building a Simple Engine" series
+(docs.vulkan.org/tutorial/latest/Building_a_Simple_Engine/), adapted toward an actual voxel engine
+rather than followed as a generic rendering-engine demo. Start with the "Engine Architecture" chapter
+(architectural patterns, component systems, resource management, rendering pipeline design, event
+systems) to get the fundamental structure in place. Beyond that, chapter order isn't fixed — which of
+Camera Transformations, Lighting & Materials, GUI, Loading Models, Subsystems, Tooling, Mobile
+Development, and Advanced Topics comes next depends on what the voxel engine actually needs at the
+time, not the tutorial's own ordering.
+
+**Not a diff-and-transcribe workflow.** Unlike the classic tutorial, "Building a Simple Engine" has
+no per-chapter "complete code" attachment to fetch and diff — it's architectural prose that
+explicitly invites deviation ("treat the code as a starting point... even challenge some of our
+design decisions"). Read a chapter for the concepts, then design and write code that actually fits a
+voxel engine, rather than transcribing an example. Work from the chapter prose itself — don't fetch
+the tutorial's own `attachments/simple_engine/` example codebase or Bistro test assets unless we get
+stuck on something specific and need to see how they solved it.
+
+**C++20 modules:** new engine code uses C++20 modules (`import`/`export module`), matching the
+tutorial's own code — a deliberate change from the classic-tutorial code on `tutorial`, which used
+plain headers/`.cpp` files throughout. This needs real CMake support (module `FILE_SET`s, and
+compiler/CMake/Ninja version requirements) and a rethink of `.clangd`'s current
+`-fmodules-ts`/`-fmodule-mapper=*`/`-fdeps-format=*` stripping — that was added specifically because
+the project didn't use modules at all, and that reasoning no longer holds once it does. Set this up
+when implementing the first module-based file, not speculatively before then.
+
+**Still true from the classic-tutorial phase:**
+- User says "code it" / "write it" to trigger implementation, "commit it" to trigger a git commit —
+  never write application code or commit unprompted.
+- Verify with an actual `cmake --build build` — often a full `rm -rf build` reconfigure + build,
+  plus running the exe to check for validation-layer errors — before claiming something works. Never
+  assert success without actually testing it.
+- Prefer `git commit --amend` over a new fixup commit when a fix belongs to a piece of work that's
+  still effectively "in progress" from the user's perspective.
+- Pure CMake/build-tooling/`.clangd`/documentation scaffolding not tied to a specific piece of engine
+  work gets folded into the root "Initial project scaffold" commit — never left scattered across
+  unrelated commits. The surgical procedure, used repeatedly and safely throughout the
+  classic-tutorial phase: `git branch backup-before-<description>` → isolate the scaffolding diff
+  (`git stash push --keep-index -u ...`, or a plain stash of everything else if nothing's staged) →
+  detach HEAD to the root commit (the working-tree diff carries forward automatically) →
+  `git commit --amend` → `git rebase --onto <new-root> <old-root> <branch>` to replay every later
+  commit → `git stash pop` to restore other WIP → a full clean rebuild to verify → `git branch -D`
+  the backup branch once verified.
+- End every commit message with the `Co-Authored-By`/`Claude-Session` trailer given in the session's
+  own system reminder.
+- **Never force-push `master`** — a hard rule, not a judgment call, even on direct request. When the
+  remote needs updating after a history rewrite, tell the user the exact command
+  (`git push origin master --force-with-lease`) and let them run it themselves.
+- Don't reach for an interactive clarifying-question tool on open-ended architecture-polish
+  questions — state a plan or just make the reasonable call, and wait for direct correction rather
+  than asking upfront. Foundational, hard-to-reverse direction calls (like the ones that shaped this
+  section) are a different matter — worth actually asking about.
+
+**Architectural principles** (from the classic-tutorial phase, still generally true — apply to
+whatever class/module structure the engine ends up with):
+- A resource or method belongs in whichever unit needs only its own state.
+- Cross-cutting *per-frame* orchestration (drawing a frame, recording command buffers, transitioning
+  resource state) stays in one clearly-designated orchestrator, not scattered across resource-owning
+  units.
+- Cross-cutting *setup-time* logic that needs two units' state stays with whichever one's constructor
+  already receives the other as a dependency, rather than inventing a third "owner."
+- A tiny helper needed identically in two unrelated places gets duplicated rather than extracted into
+  a shared-utility file for just two call sites — revisit only if a third call site appears.
+- C++ destroys members in reverse declaration order — member declaration order matters for correct
+  teardown whenever RAII wrappers depend on each other.
+
+## Build
+
+Toolchain is always MSYS2 with clang + Ninja (single-config generator), on both Windows and Linux —
+there is no MSVC/Visual-Studio-generator support to worry about. Required MSYS2 (`ucrt64`)
+packages: `mingw-w64-ucrt-x86_64-clang`, `-clang-tools-extra` (clangd), `-ninja`, `-gdb` (used by
+VS Code's `cppdbg` launch configs — see below), `-lldb`. CMake itself is installed standalone
+(not an MSYS2 package).
+
+```sh
+# Configure (first time / after adding source files or CMake changes to dependencies)
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+
+# Build
+cmake --build build
+
+# Run (working directory must be the build dir — shaders are loaded via a relative path)
+cd build && ./Game.exe   # ./Game on Linux
+```
+
+Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches
+automatically based on `CMAKE_BUILD_TYPE`, no manual editing needed.
+
+Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for
+`find_package(Vulkan)` and to locate `slangc` for shader compilation.
+
+Submodule dependencies must be checked out: `git submodule update --init --recursive`.
+
+There are no tests or linters configured in this repo yet.
+
+## Folder architecture
+
+- **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are
+  globbed from `Core/Src/*.cpp` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure).
+  Public include dir is `Core/Include`. Links `glfw`, `glm`, `imgui`, `stb`, `tinyobjloader`,
+  `Vulkan::Vulkan` `PUBLIC`, so anything linking `Core` gets these transitively.
+- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from
+  `Game/Src/*.cpp`. Owns `Game/Resources/` (assets, shaders, textures). The Slang shader
+  (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at build time via `slangc`
+  (found via `VULKAN_SDK`), output to `<build-dir>/Shaders/slang.spv`. Textures
+  (`Game/Resources/Textures/`) get a plain copy step (no compilation) to `<build-dir>/textures/`.
+- **`Core/Dependencies/`**: git submodules, wired up in `Core/Dependencies.cmake` — `glfw`
+  (windowing/input), `glm` (math), `imgui-docking/imgui` (Dear ImGui, docking branch), `stb/stb`
+  (`nothings/stb`, only `stb_image.h` is actually used), `tinyobjloader/tinyobjloader`
+  (`tinyobjloader/tinyobjloader`, OBJ model loading). Lives under `Core/` (not the repo root)
+  because `Core` is what links them. `imgui-docking/CMakeLists.txt`, `stb/CMakeLists.txt`, and
+  `tinyobjloader/CMakeLists.txt` are all hand-written by us — imgui-docking's because upstream
+  ships none at all, the latter two because upstream's own build (stb: none exists; tinyobjloader:
+  a full project with tests/examples/install rules) isn't what we want. imgui-docking's builds core
+  ImGui + the GLFW/Vulkan backends; stb's and tinyobjloader's are each just an `INTERFACE` include
+  path (nothing to compile — the one `.cpp` that needs the actual `stb_image`/`tinyobj` function
+  bodies defines `STB_IMAGE_IMPLEMENTATION`/`TINYOBJLOADER_IMPLEMENTATION` itself, see below).
+
+## CMake wiring notes
+
+- `find_package(Vulkan REQUIRED)` is called once, in the root `CMakeLists.txt`, before
+  `add_subdirectory(Core)`. The resulting `Vulkan::Vulkan` target is therefore visible in every
+  subdirectory added afterwards (`Core`, `Core/Dependencies/imgui-docking`, ...) without repeating
+  the call — don't re-add it there.
+- `Core/CMakeLists.txt` does `include(Dependencies.cmake)` before defining the `Core` target, so
+  the `glfw`/`glm`/`imgui`/`stb`/`tinyobjloader` targets exist by the time `Core` links against
+  them. Build order is root → `Core` (→ its own dependencies) → `Game`.
+- Single-config generator (Ninja) is assumed throughout; there's no `$<CONFIG>`-subdirectory
+  handling for multi-config generators (Visual Studio / Ninja Multi-Config) since they aren't used.
+- `#define STB_IMAGE_IMPLEMENTATION` and `#define TINYOBJLOADER_IMPLEMENTATION` (which pull in
+  `stb_image.h`'s/`tiny_obj_loader.h`'s actual function bodies, not just declarations) both live at
+  the top of `Core/Src/Device.cpp` — the one `.cpp` that calls into either library
+  (`Device::createTextureImage()`, `Device::loadModel()`). Only one TU in the whole program may
+  define each of these, so don't add them anywhere else.
+
+## VS Code
+
+`.vscode/launch.json` needs the **CMake Tools** and **C/C++** extensions (uses
+`${command:cmake.launchTargetPath}`/`${command:cmake.launchTargetDirectory}`, resolved to whatever
+target/kit is currently selected in CMake Tools). It has two `cppdbg` entries, "Debug Game" and
+"Run Game", which are structurally identical — `cppdbg` has no per-configuration way to skip
+attaching `gdb`. To actually run without a debugger: select "Run Game" and press **Ctrl+F5** ("Run
+Without Debugging"), not F5 (F5 always attaches `gdb`, regardless of which entry is selected).
+There's deliberately no `tasks.json` — kept minimal on purpose.
+
+A `.clangd` config at the repo root forces C++ parsing (`-xc++`) and the right standard
+(`-std=gnu++26`) for any file clangd can't match to a `compile_commands.json` entry on its own.
+Headers never get their own entry (only `.cpp` files do), and clangd's default heuristic for
+guessing a header's flags — find a same-named `.cpp` — fails here since sources live in a separate
+`Src/` tree from `Include/`. Without this, headers get misparsed as C (`class` reads as an unknown
+identifier).

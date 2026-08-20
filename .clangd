@@ -1,0 +1,49 @@
+# Headers under Core/Include (and Game/Include) never get their own entry in
+# compile_commands.json - only .cpp files do - and clangd's default heuristic for guessing a
+# header's compile flags (find a same-named .cpp next to it) fails here because sources live
+# in a separate Src/ tree from Include/. Without a match it falls back to generic flags that
+# don't force C++, so a bare .h gets parsed as C (hence "Unknown type name 'class'").
+# -xc++ forces C++ parsing for any file clangd can't otherwise match; -std=gnu++26 matches
+# CMAKE_CXX_STANDARD (gnu++26, not c++26, since GNU extensions aren't disabled).
+#
+# clangd's other heuristic - reusing a nearby .cpp's compile command as a stand-in for a header
+# with no entry of its own - can pick something unrelated (verified with `clangd --check`: it
+# picked Core/Dependencies/imgui-docking/imgui/imgui.cpp for Core/Include/Vertex.hpp, whose
+# command has no -I for glm, so <glm/glm.hpp> failed to resolve even though Vertex.hpp compiles
+# fine as part of Device.cpp/Pipeline.cpp/Application.cpp). Adding our own include dirs directly
+# below makes every header resolve correctly regardless of which proxy command clangd guesses.
+# Not portable to add the Vulkan SDK's include dir the same way (it's an env-var install path,
+# not a fixed repo-relative one) - that one still depends on clangd picking a proxy that has it.
+#
+# The -D defines mirror Core/CMakeLists.txt's target_compile_definitions(Core ...): a wrong-proxy
+# command (like imgui.cpp above) won't have these either, since they're specific to the Core
+# target, and without NO_STRUCT_CONSTRUCTORS our designated-initializer struct literals
+# (VULKAN_HPP_NO_STRUCT_CONSTRUCTORS makes Vulkan-Hpp's structs plain aggregates again) fail to
+# parse as "initialization of non-aggregate type with a designated initializer list".
+# The engine (development branch) uses real C++20 named modules (import/export module), so the
+# -fmodules-ts/-fmodule-mapper=<per-file path>/-fdeps-format=p1689r5 flags CMake/Ninja generate for
+# module-scanned sources are load-bearing, not noise to strip - clangd needs the per-file
+# -fmodule-mapper= path to resolve `import` statements against the right BMI. (Classic-tutorial-era
+# .clangd, preserved on the `tutorial` branch, stripped these outright since nothing used modules
+# then; don't reintroduce that here now that something does.) clangd 22.1.8 here matches clang
+# 22.1.8 exactly, which current clangd module support requires - a version mismatch is the most
+# common way this silently breaks. Known rough edge: clangd doesn't incrementally update a module's
+# BMI when you edit its interface, so cross-file resolution can go stale until the next build -
+# rebuild (or re-run `clangd --check=<file>`) if imports stop resolving after an edit.
+CompileFlags:
+  CompilationDatabase: build
+  Add:
+    [
+      -xc++,
+      -std=gnu++26,
+      -DVULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1,
+      -DVULKAN_HPP_NO_STRUCT_CONSTRUCTORS=1,
+      -DVULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS,
+      -DGLM_FORCE_RADIANS,
+      -DGLM_FORCE_DEPTH_ZERO_TO_ONE,
+      -DGLM_ENABLE_EXPERIMENTAL,
+      -I../Core/Include,
+      -I../Core/Dependencies/glfw/include,
+      -I../Core/Dependencies/glm,
+      -I../Core/Dependencies/imgui-docking/imgui,
+    ]
