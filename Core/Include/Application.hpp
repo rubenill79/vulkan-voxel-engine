@@ -11,6 +11,10 @@ public:
 private:
   Window window;
 
+  vk::raii::Context context;
+  vk::raii::Instance instance = nullptr;
+
   void initVulkan();
+  void createInstance();
   void mainLoop();
 };
