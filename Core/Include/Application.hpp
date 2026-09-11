@@ -15,11 +15,16 @@ private:
   vk::raii::Instance instance = nullptr;
   vk::raii::DebugUtilsMessengerEXT debugMessenger = nullptr;
 
+  vk::raii::PhysicalDevice physicalDevice = nullptr;
+
   void initVulkan();
   void createInstance();
   void setupDebugMessenger();
-  std::vector<const char *> getRequiredInstanceExtensions();
+  void pickPhysicalDevice();
   void mainLoop();
+
+  std::vector<const char *> getRequiredInstanceExtensions();
+  bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice);
 
   static VKAPI_ATTR vk::Bool32 VKAPI_CALL
   debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity,
