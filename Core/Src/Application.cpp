@@ -19,7 +19,8 @@ void Application::run() {
 void Application::initVulkan() {
   createInstance();
   setupDebugMessenger();
-  device = Device(instance);
+  createSurface();
+  device = Device(instance, surface);
 }
 
 void Application::createInstance() {
@@ -99,6 +100,15 @@ void Application::setupDebugMessenger() {
 
   debugMessenger =
       instance.createDebugUtilsMessengerEXT(debugUtilsMessengerCreateInfoEXT);
+}
+
+void Application::createSurface() {
+  VkSurfaceKHR _surface;
+  if (glfwCreateWindowSurface(*instance, window.handle(), nullptr, &_surface) !=
+      0) {
+    throw std::runtime_error("failed to create window surface!");
+  }
+  surface = vk::raii::SurfaceKHR(instance, _surface);
 }
 
 void Application::mainLoop() {

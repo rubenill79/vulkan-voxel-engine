@@ -5,15 +5,18 @@
 class Device {
 public:
   Device() = default;
-  explicit Device(vk::raii::Instance const &instance);
+  explicit Device(vk::raii::Instance const &instance,
+                  vk::raii::SurfaceKHR const &surface);
 
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
   vk::raii::Device device = nullptr;
-  vk::raii::Queue graphicsQueue = nullptr;
+  vk::raii::Queue queue = nullptr;
 
-  void pickPhysicalDevice(vk::raii::Instance const &instance);
-  void createLogicalDevice();
+  void pickPhysicalDevice(vk::raii::Instance const &instance,
+                          vk::raii::SurfaceKHR const &surface);
+  void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
 
-  bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice);
+  bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
+                        vk::raii::SurfaceKHR const &surface);
 };

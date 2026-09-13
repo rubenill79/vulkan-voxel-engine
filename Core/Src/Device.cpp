@@ -3,17 +3,19 @@
 const std::vector<const char *> requiredDeviceExtension = {
     vk::KHRSwapchainExtensionName};
 
-Device::Device(vk::raii::Instance const &instance) {
-  pickPhysicalDevice(instance);
-  createLogicalDevice();
+Device::Device(vk::raii::Instance const &instance,
+               vk::raii::SurfaceKHR const &surface) {
+  pickPhysicalDevice(instance, surface);
+  createLogicalDevice(surface);
 }
 
-void Device::pickPhysicalDevice(vk::raii::Instance const &instance) {
+void Device::pickPhysicalDevice(vk::raii::Instance const &instance,
+                                vk::raii::SurfaceKHR const &surface) {
   std::vector<vk::raii::PhysicalDevice> physicalDevices =
       instance.enumeratePhysicalDevices();
   auto const devIter =
       std::ranges::find_if(physicalDevices, [&](auto const &physicalDevice) {
-        return isDeviceSuitable(physicalDevice);
+        return isDeviceSuitable(physicalDevice, surface);
       });
   if (devIter == physicalDevices.end()) {
     throw std::runtime_error("failed to find a suitable GPU!");
@@ -21,22 +23,28 @@ void Device::pickPhysicalDevice(vk::raii::Instance const &instance) {
   physicalDevice = *devIter;
 }
 
-void Device::createLogicalDevice() {
+void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
   // find the index of the first queue family that supports graphics
   std::vector<vk::QueueFamilyProperties> queueFamilyProperties =
       physicalDevice.getQueueFamilyProperties();
 
-  // get the first index into queueFamilyProperties which supports graphics
-  auto graphicsQueueFamilyProperty =
-      std::ranges::find_if(queueFamilyProperties, [](auto const &qfp) {
-        return (qfp.queueFlags & vk::QueueFlagBits::eGraphics) !=
-               static_cast<vk::QueueFlags>(0);
-      });
-  assert(graphicsQueueFamilyProperty != queueFamilyProperties.end() &&
-         "No graphics queue family found!");
-
-  auto graphicsIndex = static_cast<uint32_t>(std::distance(
-      queueFamilyProperties.begin(), graphicsQueueFamilyProperty));
+  // get the first index into queueFamilyProperties which supports both
+  // graphics and present
+  uint32_t queueIndex = ~0;
+  for (uint32_t qfpIndex = 0; qfpIndex < queueFamilyProperties.size();
+       qfpIndex++) {
+    if ((queueFamilyProperties[qfpIndex].queueFlags &
+         vk::QueueFlagBits::eGraphics) &&
+        physicalDevice.getSurfaceSupportKHR(qfpIndex, *surface)) {
+      // found a queue family that supports both graphics and present
+      queueIndex = qfpIndex;
+      break;
+    }
+  }
+  if (queueIndex == ~0) {
+    throw std::runtime_error(
+        "Could not find a queue for graphics and present -> terminating");
+  }
 
   // query for Vulkan 1.3 features
   vk::StructureChain<vk::PhysicalDeviceFeatures2,
@@ -54,7 +62,7 @@ void Device::createLogicalDevice() {
   // create a Device
   float queuePriority = 0.5f;
   vk::DeviceQueueCreateInfo deviceQueueCreateInfo{
-      .queueFamilyIndex = graphicsIndex,
+      .queueFamilyIndex = queueIndex,
       .queueCount = 1,
       .pQueuePriorities = &queuePriority};
   vk::DeviceCreateInfo deviceCreateInfo{
@@ -66,19 +74,26 @@ void Device::createLogicalDevice() {
       .ppEnabledExtensionNames = requiredDeviceExtension.data()};
 
   device = vk::raii::Device(physicalDevice, deviceCreateInfo);
-  graphicsQueue = vk::raii::Queue(device, graphicsIndex, 0);
+  queue = vk::raii::Queue(device, queueIndex, 0);
 }
 
-bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice) {
+bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
+                              vk::raii::SurfaceKHR const &surface) {
   // Check if the physicalDevice supports the Vulkan 1.3 API version
   bool supportsVulkan1_3 =
       physicalDevice.getProperties().apiVersion >= VK_API_VERSION_1_3;
 
-  // Check if any of the queue families support graphics operations
+  // Check if any of the queue families support both graphics and
+  // presentation to our surface
   auto queueFamilies = physicalDevice.getQueueFamilyProperties();
-  bool supportsGraphics =
-      std::ranges::any_of(queueFamilies, [](auto const &qfp) {
-        return !!(qfp.queueFlags & vk::QueueFlagBits::eGraphics);
+  uint32_t qfpIndex = 0;
+  bool supportsGraphicsAndPresent = std::ranges::any_of(
+      queueFamilies, [&physicalDevice, &surface, &qfpIndex](auto const &qfp) {
+        bool const suitable =
+            (qfp.queueFlags & vk::QueueFlagBits::eGraphics) &&
+            physicalDevice.getSurfaceSupportKHR(qfpIndex, *surface);
+        qfpIndex++;
+        return suitable;
       });
 
   // Check if all required physicalDevice extensions are available
@@ -109,6 +124,6 @@ bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice) {
           .extendedDynamicState;
 
   // Return true if the physicalDevice meets all the criteria
-  return supportsVulkan1_3 && supportsGraphics &&
+  return supportsVulkan1_3 && supportsGraphicsAndPresent &&
          supportsAllRequiredExtensions && supportsRequiredFeatures;
 }

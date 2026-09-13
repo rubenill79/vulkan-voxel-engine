@@ -16,10 +16,12 @@ private:
   vk::raii::Context context;
   vk::raii::Instance instance = nullptr;
   vk::raii::DebugUtilsMessengerEXT debugMessenger = nullptr;
+  vk::raii::SurfaceKHR surface = nullptr;
 
   void initVulkan();
   void createInstance();
   void setupDebugMessenger();
+  void createSurface();
   void mainLoop();
 
   std::vector<const char *> getRequiredInstanceExtensions();
