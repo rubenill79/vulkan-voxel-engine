@@ -2,6 +2,7 @@
 
 #include <vulkan/vulkan_raii.hpp>
 
+#include "Device.hpp"
 #include "Window.hpp"
 
 class Application {
@@ -10,21 +11,18 @@ public:
 
 private:
   Window window;
+  Device device;
 
   vk::raii::Context context;
   vk::raii::Instance instance = nullptr;
   vk::raii::DebugUtilsMessengerEXT debugMessenger = nullptr;
 
-  vk::raii::PhysicalDevice physicalDevice = nullptr;
-
   void initVulkan();
   void createInstance();
   void setupDebugMessenger();
-  void pickPhysicalDevice();
   void mainLoop();
 
   std::vector<const char *> getRequiredInstanceExtensions();
-  bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice);
 
   static VKAPI_ATTR vk::Bool32 VKAPI_CALL
   debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity,
