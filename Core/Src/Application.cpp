@@ -1,5 +1,6 @@
 #include "Application.hpp"
 
+#include <fstream>
 #include <iostream>
 
 const std::vector<char const *> validationLayers = {
@@ -22,6 +23,7 @@ void Application::initVulkan() {
   createSurface();
   device = Device(instance, surface);
   swapchain = Swapchain(device, surface, window);
+  createGraphicsPipeline();
 }
 
 void Application::createInstance() {
@@ -112,6 +114,22 @@ void Application::createSurface() {
   surface = vk::raii::SurfaceKHR(instance, _surface);
 }
 
+void Application::createGraphicsPipeline() {
+  vk::raii::ShaderModule shaderModule =
+      createShaderModule(readFile("shaders/slang.spv"));
+
+  vk::PipelineShaderStageCreateInfo vertShaderStageInfo{
+      .stage = vk::ShaderStageFlagBits::eVertex,
+      .module = shaderModule,
+      .pName = "vertMain"};
+  vk::PipelineShaderStageCreateInfo fragShaderStageInfo{
+      .stage = vk::ShaderStageFlagBits::eFragment,
+      .module = shaderModule,
+      .pName = "fragMain"};
+  vk::PipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo,
+                                                      fragShaderStageInfo};
+}
+
 void Application::mainLoop() {
   while (!glfwWindowShouldClose(window.handle())) {
     glfwPollEvents();
@@ -128,6 +146,28 @@ std::vector<const char *> Application::getRequiredInstanceExtensions() {
   }
 
   return extensions;
+}
+
+vk::raii::ShaderModule
+Application::createShaderModule(const std::vector<char> &code) const {
+  vk::ShaderModuleCreateInfo createInfo{
+      .codeSize = code.size() * sizeof(char),
+      .pCode = reinterpret_cast<const uint32_t *>(code.data())};
+  vk::raii::ShaderModule shaderModule{device.getDevice(), createInfo};
+
+  return shaderModule;
+}
+
+std::vector<char> Application::readFile(const std::string &filename) {
+  std::ifstream file(filename, std::ios::ate | std::ios::binary);
+  if (!file.is_open()) {
+    throw std::runtime_error("failed to open file!");
+  }
+  std::vector<char> buffer(file.tellg());
+  file.seekg(0, std::ios::beg);
+  file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+  file.close();
+  return buffer;
 }
 
 VKAPI_ATTR vk::Bool32 VKAPI_CALL Application::debugCallback(

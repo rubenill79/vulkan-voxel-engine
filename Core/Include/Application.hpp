@@ -24,9 +24,15 @@ private:
   void createInstance();
   void setupDebugMessenger();
   void createSurface();
+  void createGraphicsPipeline();
   void mainLoop();
 
   std::vector<const char *> getRequiredInstanceExtensions();
+
+  [[nodiscard]] vk::raii::ShaderModule
+  createShaderModule(const std::vector<char> &code) const;
+
+  static std::vector<char> readFile(const std::string &filename);
 
   static VKAPI_ATTR vk::Bool32 VKAPI_CALL
   debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT severity,
