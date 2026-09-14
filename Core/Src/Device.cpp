@@ -55,7 +55,8 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
       featureChain = {
           {},                             // vk::PhysicalDeviceFeatures2
           {.shaderDrawParameters = true}, // vk::PhysicalDeviceVulkan11Features
-          {.dynamicRendering = true},     // vk::PhysicalDeviceVulkan13Features
+          {.synchronization2 = true,
+           .dynamicRendering = true}, // vk::PhysicalDeviceVulkan13Features
           {.extendedDynamicState =
                true} // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
       };
@@ -87,9 +88,11 @@ void Device::createCommandPool() {
 
 void Device::createCommandBuffer() {
   vk::CommandBufferAllocateInfo allocInfo{.commandPool = commandPool,
-                                          .level = vk::CommandBufferLevel::ePrimary,
+                                          .level =
+                                              vk::CommandBufferLevel::ePrimary,
                                           .commandBufferCount = 1};
-  commandBuffer = std::move(vk::raii::CommandBuffers(device, allocInfo).front());
+  commandBuffer =
+      std::move(vk::raii::CommandBuffers(device, allocInfo).front());
 }
 
 bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
@@ -135,6 +138,8 @@ bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
           .shaderDrawParameters &&
       features.template get<vk::PhysicalDeviceVulkan13Features>()
           .dynamicRendering &&
+      features.template get<vk::PhysicalDeviceVulkan13Features>()
+          .synchronization2 &&
       features.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>()
           .extendedDynamicState;
 

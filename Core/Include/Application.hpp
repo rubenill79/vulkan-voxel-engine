@@ -21,12 +21,24 @@ private:
   vk::raii::Instance instance = nullptr;
   vk::raii::DebugUtilsMessengerEXT debugMessenger = nullptr;
   vk::raii::SurfaceKHR surface = nullptr;
+  vk::raii::Semaphore presentCompleteSemaphore = nullptr;
+  vk::raii::Semaphore renderFinishedSemaphore = nullptr;
+  vk::raii::Fence drawFence = nullptr;
 
   void initVulkan();
   void createInstance();
   void setupDebugMessenger();
   void createSurface();
+  void createSyncObjects();
   void mainLoop();
+  void drawFrame();
+  void recordCommandBuffer(uint32_t imageIndex);
+  void transition_image_layout(uint32_t imageIndex, vk::ImageLayout old_layout,
+                               vk::ImageLayout new_layout,
+                               vk::AccessFlags2 src_access_mask,
+                               vk::AccessFlags2 dst_access_mask,
+                               vk::PipelineStageFlags2 src_stage_mask,
+                               vk::PipelineStageFlags2 dst_stage_mask);
 
   std::vector<const char *> getRequiredInstanceExtensions();
 

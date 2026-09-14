@@ -14,6 +14,12 @@ public:
   vk::SurfaceFormatKHR const &getSurfaceFormat() const {
     return swapChainSurfaceFormat;
   }
+  vk::raii::SwapchainKHR const &getSwapChain() const { return swapChain; }
+  std::vector<vk::Image> const &getImages() const { return swapChainImages; }
+  std::vector<vk::raii::ImageView> const &getImageViews() const {
+    return swapChainImageViews;
+  }
+  vk::Extent2D const &getExtent() const { return swapChainExtent; }
 
 private:
   vk::raii::SwapchainKHR swapChain = nullptr;

@@ -10,6 +10,8 @@ public:
   Pipeline() = default;
   explicit Pipeline(Device const &device, Swapchain const &swapchain);
 
+  vk::raii::Pipeline const &getPipeline() const { return graphicsPipeline; }
+
 private:
   vk::raii::PipelineLayout pipelineLayout = nullptr;
   vk::raii::Pipeline graphicsPipeline = nullptr;

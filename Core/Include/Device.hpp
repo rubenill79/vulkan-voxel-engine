@@ -12,6 +12,10 @@ public:
     return physicalDevice;
   }
   vk::raii::Device const &getDevice() const { return device; }
+  vk::raii::Queue const &getQueue() const { return queue; }
+  vk::raii::CommandBuffer const &getCommandBuffer() const {
+    return commandBuffer;
+  }
 
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
