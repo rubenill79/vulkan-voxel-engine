@@ -2,8 +2,8 @@
 
 #include <vulkan/vulkan_raii.hpp>
 
-#include "Window.hpp"
 #include "Device.hpp"
+#include "Window.hpp"
 
 class Swapchain {
 public:
@@ -16,10 +16,12 @@ private:
   std::vector<vk::Image> swapChainImages;
   vk::SurfaceFormatKHR swapChainSurfaceFormat;
   vk::Extent2D swapChainExtent;
+  std::vector<vk::raii::ImageView> swapChainImageViews;
 
   void createSwapChain(Device const &device,
                        vk::raii::SurfaceKHR const &surface,
                        Window const &window);
+  void createImageViews(Device const &device);
 
   static uint32_t chooseSwapMinImageCount(
       vk::SurfaceCapabilitiesKHR const &surfaceCapabilities);
