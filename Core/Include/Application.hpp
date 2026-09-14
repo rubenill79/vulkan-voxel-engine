@@ -19,6 +19,7 @@ private:
   vk::raii::Instance instance = nullptr;
   vk::raii::DebugUtilsMessengerEXT debugMessenger = nullptr;
   vk::raii::SurfaceKHR surface = nullptr;
+  vk::raii::PipelineLayout pipelineLayout = nullptr;
 
   void initVulkan();
   void createInstance();
