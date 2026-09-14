@@ -170,6 +170,27 @@ void Application::createGraphicsPipeline() {
                                                   .pushConstantRangeCount = 0};
   pipelineLayout =
       vk::raii::PipelineLayout(device.getDevice(), pipelineLayoutInfo);
+
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo,
+                     vk::PipelineRenderingCreateInfo>
+      pipelineCreateInfoChain = {
+          {.stageCount = 2,
+           .pStages = shaderStages,
+           .pVertexInputState = &vertexInputInfo,
+           .pInputAssemblyState = &inputAssembly,
+           .pViewportState = &viewportState,
+           .pRasterizationState = &rasterizer,
+           .pMultisampleState = &multisampling,
+           .pColorBlendState = &colorBlending,
+           .pDynamicState = &dynamicState,
+           .layout = pipelineLayout,
+           .renderPass = nullptr},
+          {.colorAttachmentCount = 1,
+           .pColorAttachmentFormats = &swapchain.getSurfaceFormat().format}};
+
+  graphicsPipeline = vk::raii::Pipeline(
+      device.getDevice(), nullptr,
+      pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 }
 
 void Application::mainLoop() {

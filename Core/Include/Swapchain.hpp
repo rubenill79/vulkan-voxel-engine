@@ -11,6 +11,10 @@ public:
   explicit Swapchain(Device const &device, vk::raii::SurfaceKHR const &surface,
                      Window const &window);
 
+  vk::SurfaceFormatKHR const &getSurfaceFormat() const {
+    return swapChainSurfaceFormat;
+  }
+
 private:
   vk::raii::SwapchainKHR swapChain = nullptr;
   std::vector<vk::Image> swapChainImages;
