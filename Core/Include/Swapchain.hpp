@@ -11,6 +11,10 @@ public:
   explicit Swapchain(Device const &device, vk::raii::SurfaceKHR const &surface,
                      Window const &window);
 
+  void recreateSwapChain(Device const &device,
+                         vk::raii::SurfaceKHR const &surface,
+                         Window const &window);
+
   vk::SurfaceFormatKHR const &getSurfaceFormat() const {
     return swapChainSurfaceFormat;
   }
@@ -32,6 +36,7 @@ private:
                        vk::raii::SurfaceKHR const &surface,
                        Window const &window);
   void createImageViews(Device const &device);
+  void cleanupSwapChain();
 
   static uint32_t chooseSwapMinImageCount(
       vk::SurfaceCapabilitiesKHR const &surfaceCapabilities);

@@ -87,6 +87,7 @@ void Device::createCommandPool() {
 }
 
 void Device::createCommandBuffers() {
+  commandBuffers.clear();
   vk::CommandBufferAllocateInfo allocInfo{
       .commandPool = commandPool,
       .level = vk::CommandBufferLevel::ePrimary,

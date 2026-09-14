@@ -6,6 +6,27 @@ Swapchain::Swapchain(Device const &device, vk::raii::SurfaceKHR const &surface,
   createImageViews(device);
 }
 
+void Swapchain::recreateSwapChain(Device const &device,
+                                  vk::raii::SurfaceKHR const &surface,
+                                  Window const &window) {
+  int width = 0, height = 0;
+  glfwGetFramebufferSize(window.handle(), &width, &height);
+  while ((width == 0 || height == 0) &&
+        !glfwWindowShouldClose(window.handle())) {
+    glfwGetFramebufferSize(window.handle(), &width, &height);
+    glfwWaitEvents();
+  }
+  if (glfwWindowShouldClose(window.handle())) {
+    return;
+  }
+
+  device.getDevice().waitIdle();
+
+  cleanupSwapChain();
+  createSwapChain(device, surface, window);
+  createImageViews(device);
+}
+
 void Swapchain::createSwapChain(Device const &device,
                                 vk::raii::SurfaceKHR const &surface,
                                 Window const &window) {
@@ -53,6 +74,11 @@ void Swapchain::createImageViews(Device const &device) {
     imageViewCreateInfo.image = image;
     swapChainImageViews.emplace_back(device.getDevice(), imageViewCreateInfo);
   }
+}
+
+void Swapchain::cleanupSwapChain() {
+  swapChainImageViews.clear();
+  swapChain = nullptr;
 }
 
 uint32_t Swapchain::chooseSwapMinImageCount(

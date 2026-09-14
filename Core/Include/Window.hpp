@@ -13,9 +13,16 @@ public:
 
   GLFWwindow *handle() const { return window; }
 
+  bool wasFramebufferResized() const { return framebufferResized; }
+  void resetFramebufferResized() { framebufferResized = false; }
+
 private:
   static constexpr uint32_t WIDTH = 800;
   static constexpr uint32_t HEIGHT = 600;
 
   GLFWwindow *window = nullptr;
+  bool framebufferResized = false;
+
+  static void framebufferResizeCallback(GLFWwindow *window, int width,
+                                        int height);
 };
