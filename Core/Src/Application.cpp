@@ -115,12 +115,21 @@ void Application::createSurface() {
 }
 
 void Application::createSyncObjects() {
-  presentCompleteSemaphore =
-      vk::raii::Semaphore(device.getDevice(), vk::SemaphoreCreateInfo());
-  renderFinishedSemaphore =
-      vk::raii::Semaphore(device.getDevice(), vk::SemaphoreCreateInfo());
-  drawFence = vk::raii::Fence(device.getDevice(),
-                              {.flags = vk::FenceCreateFlagBits::eSignaled});
+  assert(presentCompleteSemaphores.empty() &&
+         renderFinishedSemaphores.empty() && inFlightFences.empty());
+
+  for (size_t i = 0; i < swapchain.getImages().size(); i++) {
+    renderFinishedSemaphores.emplace_back(device.getDevice(),
+                                          vk::SemaphoreCreateInfo());
+  }
+
+  for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+    presentCompleteSemaphores.emplace_back(device.getDevice(),
+                                           vk::SemaphoreCreateInfo());
+    inFlightFences.emplace_back(
+        device.getDevice(),
+        vk::FenceCreateInfo{.flags = vk::FenceCreateFlagBits::eSignaled});
+  }
 }
 
 void Application::mainLoop() {
@@ -128,46 +137,44 @@ void Application::mainLoop() {
     glfwPollEvents();
     drawFrame();
   }
-  device.getDevice().waitIdle(); // wait for device to finish operations before
-                                 // destroying resources
+
+  device.getDevice().waitIdle();
 }
 
 void Application::drawFrame() {
   vk::raii::Device const &vulkanDevice = device.getDevice();
 
-  auto fenceResult =
-      vulkanDevice.waitForFences(*drawFence, vk::True, UINT64_MAX);
+  // Note: inFlightFences, presentCompleteSemaphores, and commandBuffers are
+  // indexed by frameIndex, while renderFinishedSemaphores is indexed by
+  // imageIndex
+  auto fenceResult = vulkanDevice.waitForFences(*inFlightFences[frameIndex],
+                                                vk::True, UINT64_MAX);
   if (fenceResult != vk::Result::eSuccess) {
     throw std::runtime_error("failed to wait for fence!");
   }
-  vulkanDevice.resetFences(*drawFence);
+  vulkanDevice.resetFences(*inFlightFences[frameIndex]);
 
   auto [result, imageIndex] = swapchain.getSwapChain().acquireNextImage(
-      UINT64_MAX, *presentCompleteSemaphore, nullptr);
+      UINT64_MAX, *presentCompleteSemaphores[frameIndex], nullptr);
 
+  device.getCommandBuffers()[frameIndex].reset();
   recordCommandBuffer(imageIndex);
-
-  device.getQueue()
-      .waitIdle(); // NOTE: for simplicity, wait for the queue to be idle
-                   // before starting the frame
-                   // In the next chapter you see how to use multiple frames
-                   // in flight and fences to sync
 
   vk::PipelineStageFlags waitDestinationStageMask(
       vk::PipelineStageFlagBits::eColorAttachmentOutput);
   const vk::SubmitInfo submitInfo{
       .waitSemaphoreCount = 1,
-      .pWaitSemaphores = &*presentCompleteSemaphore,
+      .pWaitSemaphores = &*presentCompleteSemaphores[frameIndex],
       .pWaitDstStageMask = &waitDestinationStageMask,
       .commandBufferCount = 1,
-      .pCommandBuffers = &*device.getCommandBuffer(),
+      .pCommandBuffers = &*device.getCommandBuffers()[frameIndex],
       .signalSemaphoreCount = 1,
-      .pSignalSemaphores = &*renderFinishedSemaphore};
-  device.getQueue().submit(submitInfo, *drawFence);
+      .pSignalSemaphores = &*renderFinishedSemaphores[imageIndex]};
+  device.getQueue().submit(submitInfo, *inFlightFences[frameIndex]);
 
   const vk::PresentInfoKHR presentInfoKHR{
       .waitSemaphoreCount = 1,
-      .pWaitSemaphores = &*renderFinishedSemaphore,
+      .pWaitSemaphores = &*renderFinishedSemaphores[imageIndex],
       .swapchainCount = 1,
       .pSwapchains = &*swapchain.getSwapChain(),
       .pImageIndices = &imageIndex};
@@ -182,10 +189,12 @@ void Application::drawFrame() {
   default:
     break; // an unexpected result is returned!
   }
+  frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
 }
 
 void Application::recordCommandBuffer(uint32_t imageIndex) {
-  vk::raii::CommandBuffer const &commandBuffer = device.getCommandBuffer();
+  vk::raii::CommandBuffer const &commandBuffer =
+      device.getCommandBuffers()[frameIndex];
 
   commandBuffer.begin({});
 
@@ -260,7 +269,7 @@ void Application::transition_image_layout(
   vk::DependencyInfo dependency_info = {.dependencyFlags = {},
                                         .imageMemoryBarrierCount = 1,
                                         .pImageMemoryBarriers = &barrier};
-  device.getCommandBuffer().pipelineBarrier2(dependency_info);
+  device.getCommandBuffers()[frameIndex].pipelineBarrier2(dependency_info);
 }
 
 std::vector<const char *> Application::getRequiredInstanceExtensions() {

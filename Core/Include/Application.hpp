@@ -28,9 +28,10 @@ private:
   Swapchain swapchain;
   Pipeline pipeline;
 
-  vk::raii::Semaphore presentCompleteSemaphore = nullptr;
-  vk::raii::Semaphore renderFinishedSemaphore = nullptr;
-  vk::raii::Fence drawFence = nullptr;
+  std::vector<vk::raii::Semaphore> presentCompleteSemaphores;
+  std::vector<vk::raii::Semaphore> renderFinishedSemaphores;
+  std::vector<vk::raii::Fence> inFlightFences;
+  uint32_t frameIndex = 0;
 
   void initVulkan();
   void createInstance();

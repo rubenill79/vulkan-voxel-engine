@@ -2,6 +2,8 @@
 
 #include <vulkan/vulkan_raii.hpp>
 
+constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
+
 class Device {
 public:
   Device() = default;
@@ -13,8 +15,8 @@ public:
   }
   vk::raii::Device const &getDevice() const { return device; }
   vk::raii::Queue const &getQueue() const { return queue; }
-  vk::raii::CommandBuffer const &getCommandBuffer() const {
-    return commandBuffer;
+  std::vector<vk::raii::CommandBuffer> const &getCommandBuffers() const {
+    return commandBuffers;
   }
 
 private:
@@ -23,13 +25,13 @@ private:
   uint32_t queueIndex = ~0;
   vk::raii::Queue queue = nullptr;
   vk::raii::CommandPool commandPool = nullptr;
-  vk::raii::CommandBuffer commandBuffer = nullptr;
+  std::vector<vk::raii::CommandBuffer> commandBuffers;
 
   void pickPhysicalDevice(vk::raii::Instance const &instance,
                           vk::raii::SurfaceKHR const &surface);
   void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
   void createCommandPool();
-  void createCommandBuffer();
+  void createCommandBuffers();
 
   bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
                         vk::raii::SurfaceKHR const &surface);

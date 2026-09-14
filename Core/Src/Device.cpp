@@ -8,7 +8,7 @@ Device::Device(vk::raii::Instance const &instance,
   pickPhysicalDevice(instance, surface);
   createLogicalDevice(surface);
   createCommandPool();
-  createCommandBuffer();
+  createCommandBuffers();
 }
 
 void Device::pickPhysicalDevice(vk::raii::Instance const &instance,
@@ -86,13 +86,12 @@ void Device::createCommandPool() {
   commandPool = vk::raii::CommandPool(device, poolInfo);
 }
 
-void Device::createCommandBuffer() {
-  vk::CommandBufferAllocateInfo allocInfo{.commandPool = commandPool,
-                                          .level =
-                                              vk::CommandBufferLevel::ePrimary,
-                                          .commandBufferCount = 1};
-  commandBuffer =
-      std::move(vk::raii::CommandBuffers(device, allocInfo).front());
+void Device::createCommandBuffers() {
+  vk::CommandBufferAllocateInfo allocInfo{
+      .commandPool = commandPool,
+      .level = vk::CommandBufferLevel::ePrimary,
+      .commandBufferCount = MAX_FRAMES_IN_FLIGHT};
+  commandBuffers = vk::raii::CommandBuffers(device, allocInfo);
 }
 
 bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
