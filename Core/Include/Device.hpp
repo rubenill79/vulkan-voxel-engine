@@ -8,6 +8,11 @@ public:
   explicit Device(vk::raii::Instance const &instance,
                   vk::raii::SurfaceKHR const &surface);
 
+  vk::raii::PhysicalDevice const &getPhysicalDevice() const {
+    return physicalDevice;
+  }
+  vk::raii::Device const &getDevice() const { return device; }
+
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
   vk::raii::Device device = nullptr;

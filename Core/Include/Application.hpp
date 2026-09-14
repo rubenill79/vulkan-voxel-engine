@@ -3,6 +3,7 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include "Device.hpp"
+#include "Swapchain.hpp"
 #include "Window.hpp"
 
 class Application {
@@ -12,6 +13,7 @@ public:
 private:
   Window window;
   Device device;
+  Swapchain swapchain;
 
   vk::raii::Context context;
   vk::raii::Instance instance = nullptr;

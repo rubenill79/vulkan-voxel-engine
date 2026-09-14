@@ -21,6 +21,7 @@ void Application::initVulkan() {
   setupDebugMessenger();
   createSurface();
   device = Device(instance, surface);
+  swapchain = Swapchain(device, surface, window);
 }
 
 void Application::createInstance() {
