@@ -12,15 +12,22 @@ public:
   void run();
 
 private:
+  // Declared in creation order: C++ destroys members in reverse declaration
+  // order, and that reverse order must match the dependency chain (image
+  // views before swap chain, swap chain before surface, surface before
+  // instance, everything device-allocated before device, device before
+  // instance) or teardown hits use-after-free/validation errors.
   Window window;
-  Device device;
-  Swapchain swapchain;
-  Pipeline pipeline;
 
   vk::raii::Context context;
   vk::raii::Instance instance = nullptr;
   vk::raii::DebugUtilsMessengerEXT debugMessenger = nullptr;
   vk::raii::SurfaceKHR surface = nullptr;
+
+  Device device;
+  Swapchain swapchain;
+  Pipeline pipeline;
+
   vk::raii::Semaphore presentCompleteSemaphore = nullptr;
   vk::raii::Semaphore renderFinishedSemaphore = nullptr;
   vk::raii::Fence drawFence = nullptr;
