@@ -16,11 +16,16 @@ public:
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
   vk::raii::Device device = nullptr;
+  uint32_t queueIndex = ~0;
   vk::raii::Queue queue = nullptr;
+  vk::raii::CommandPool commandPool = nullptr;
+  vk::raii::CommandBuffer commandBuffer = nullptr;
 
   void pickPhysicalDevice(vk::raii::Instance const &instance,
                           vk::raii::SurfaceKHR const &surface);
   void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
+  void createCommandPool();
+  void createCommandBuffer();
 
   bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
                         vk::raii::SurfaceKHR const &surface);

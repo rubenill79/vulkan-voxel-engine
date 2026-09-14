@@ -7,6 +7,8 @@ Device::Device(vk::raii::Instance const &instance,
                vk::raii::SurfaceKHR const &surface) {
   pickPhysicalDevice(instance, surface);
   createLogicalDevice(surface);
+  createCommandPool();
+  createCommandBuffer();
 }
 
 void Device::pickPhysicalDevice(vk::raii::Instance const &instance,
@@ -30,7 +32,6 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
 
   // get the first index into queueFamilyProperties which supports both
   // graphics and present
-  uint32_t queueIndex = ~0;
   for (uint32_t qfpIndex = 0; qfpIndex < queueFamilyProperties.size();
        qfpIndex++) {
     if ((queueFamilyProperties[qfpIndex].queueFlags &
@@ -75,6 +76,20 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
 
   device = vk::raii::Device(physicalDevice, deviceCreateInfo);
   queue = vk::raii::Queue(device, queueIndex, 0);
+}
+
+void Device::createCommandPool() {
+  vk::CommandPoolCreateInfo poolInfo{
+      .flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
+      .queueFamilyIndex = queueIndex};
+  commandPool = vk::raii::CommandPool(device, poolInfo);
+}
+
+void Device::createCommandBuffer() {
+  vk::CommandBufferAllocateInfo allocInfo{.commandPool = commandPool,
+                                          .level = vk::CommandBufferLevel::ePrimary,
+                                          .commandBufferCount = 1};
+  commandBuffer = std::move(vk::raii::CommandBuffers(device, allocInfo).front());
 }
 
 bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
