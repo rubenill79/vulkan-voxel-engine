@@ -1,6 +1,5 @@
 #include "Application.hpp"
 
-#include <fstream>
 #include <iostream>
 
 const std::vector<char const *> validationLayers = {
@@ -23,7 +22,7 @@ void Application::initVulkan() {
   createSurface();
   device = Device(instance, surface);
   swapchain = Swapchain(device, surface, window);
-  createGraphicsPipeline();
+  pipeline = Pipeline(device, swapchain);
 }
 
 void Application::createInstance() {
@@ -114,85 +113,6 @@ void Application::createSurface() {
   surface = vk::raii::SurfaceKHR(instance, _surface);
 }
 
-void Application::createGraphicsPipeline() {
-  vk::raii::ShaderModule shaderModule =
-      createShaderModule(readFile("shaders/slang.spv"));
-
-  vk::PipelineShaderStageCreateInfo vertShaderStageInfo{
-      .stage = vk::ShaderStageFlagBits::eVertex,
-      .module = shaderModule,
-      .pName = "vertMain"};
-  vk::PipelineShaderStageCreateInfo fragShaderStageInfo{
-      .stage = vk::ShaderStageFlagBits::eFragment,
-      .module = shaderModule,
-      .pName = "fragMain"};
-  vk::PipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo,
-                                                      fragShaderStageInfo};
-
-  vk::PipelineVertexInputStateCreateInfo vertexInputInfo;
-  vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
-      .topology = vk::PrimitiveTopology::eTriangleList};
-  vk::PipelineViewportStateCreateInfo viewportState{.viewportCount = 1,
-                                                    .scissorCount = 1};
-
-  vk::PipelineRasterizationStateCreateInfo rasterizer{
-      .depthClampEnable = vk::False,
-      .rasterizerDiscardEnable = vk::False,
-      .polygonMode = vk::PolygonMode::eFill,
-      .cullMode = vk::CullModeFlagBits::eBack,
-      .frontFace = vk::FrontFace::eClockwise,
-      .depthBiasEnable = vk::False,
-      .lineWidth = 1.0f};
-
-  vk::PipelineMultisampleStateCreateInfo multisampling{
-      .rasterizationSamples = vk::SampleCountFlagBits::e1,
-      .sampleShadingEnable = vk::False};
-
-  vk::PipelineColorBlendAttachmentState colorBlendAttachment{
-      .blendEnable = vk::False,
-      .colorWriteMask =
-          vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
-          vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
-
-  vk::PipelineColorBlendStateCreateInfo colorBlending{
-      .logicOpEnable = vk::False,
-      .logicOp = vk::LogicOp::eCopy,
-      .attachmentCount = 1,
-      .pAttachments = &colorBlendAttachment};
-
-  std::vector<vk::DynamicState> dynamicStates = {vk::DynamicState::eViewport,
-                                                 vk::DynamicState::eScissor};
-  vk::PipelineDynamicStateCreateInfo dynamicState{
-      .dynamicStateCount = static_cast<uint32_t>(dynamicStates.size()),
-      .pDynamicStates = dynamicStates.data()};
-
-  vk::PipelineLayoutCreateInfo pipelineLayoutInfo{.setLayoutCount = 0,
-                                                  .pushConstantRangeCount = 0};
-  pipelineLayout =
-      vk::raii::PipelineLayout(device.getDevice(), pipelineLayoutInfo);
-
-  vk::StructureChain<vk::GraphicsPipelineCreateInfo,
-                     vk::PipelineRenderingCreateInfo>
-      pipelineCreateInfoChain = {
-          {.stageCount = 2,
-           .pStages = shaderStages,
-           .pVertexInputState = &vertexInputInfo,
-           .pInputAssemblyState = &inputAssembly,
-           .pViewportState = &viewportState,
-           .pRasterizationState = &rasterizer,
-           .pMultisampleState = &multisampling,
-           .pColorBlendState = &colorBlending,
-           .pDynamicState = &dynamicState,
-           .layout = pipelineLayout,
-           .renderPass = nullptr},
-          {.colorAttachmentCount = 1,
-           .pColorAttachmentFormats = &swapchain.getSurfaceFormat().format}};
-
-  graphicsPipeline = vk::raii::Pipeline(
-      device.getDevice(), nullptr,
-      pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
-}
-
 void Application::mainLoop() {
   while (!glfwWindowShouldClose(window.handle())) {
     glfwPollEvents();
@@ -209,28 +129,6 @@ std::vector<const char *> Application::getRequiredInstanceExtensions() {
   }
 
   return extensions;
-}
-
-vk::raii::ShaderModule
-Application::createShaderModule(const std::vector<char> &code) const {
-  vk::ShaderModuleCreateInfo createInfo{
-      .codeSize = code.size() * sizeof(char),
-      .pCode = reinterpret_cast<const uint32_t *>(code.data())};
-  vk::raii::ShaderModule shaderModule{device.getDevice(), createInfo};
-
-  return shaderModule;
-}
-
-std::vector<char> Application::readFile(const std::string &filename) {
-  std::ifstream file(filename, std::ios::ate | std::ios::binary);
-  if (!file.is_open()) {
-    throw std::runtime_error("failed to open file!");
-  }
-  std::vector<char> buffer(file.tellg());
-  file.seekg(0, std::ios::beg);
-  file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-  file.close();
-  return buffer;
 }
 
 VKAPI_ATTR vk::Bool32 VKAPI_CALL Application::debugCallback(
