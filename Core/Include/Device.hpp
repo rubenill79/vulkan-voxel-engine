@@ -35,6 +35,8 @@ private:
   vk::raii::CommandPool commandPool = nullptr;
   vk::raii::Image textureImage = nullptr;
   vk::raii::DeviceMemory textureImageMemory = nullptr;
+  vk::raii::ImageView textureImageView = nullptr;
+  vk::raii::Sampler textureSampler = nullptr;
   vk::raii::Buffer vertexBuffer = nullptr;
   vk::raii::DeviceMemory vertexBufferMemory = nullptr;
   vk::raii::Buffer indexBuffer = nullptr;
@@ -50,18 +52,21 @@ private:
   void createCommandPool();
 
   void createTextureImage();
+  void createTextureImageView();
+  void createTextureSampler();
   std::pair<vk::raii::Image, vk::raii::DeviceMemory>
   createImage(uint32_t width, uint32_t height, vk::Format format,
-             vk::ImageTiling tiling, vk::ImageUsageFlags usage,
-             vk::MemoryPropertyFlags properties);
+              vk::ImageTiling tiling, vk::ImageUsageFlags usage,
+              vk::MemoryPropertyFlags properties);
+  vk::raii::ImageView createImageView(vk::Image const &image,
+                                      vk::Format format);
   void transitionImageLayout(vk::raii::CommandBuffer &commandBuffer,
                              const vk::raii::Image &image,
                              vk::ImageLayout oldLayout,
                              vk::ImageLayout newLayout);
   void copyBufferToImage(vk::raii::CommandBuffer &commandBuffer,
-                         const vk::raii::Buffer &buffer,
-                         vk::raii::Image &image, uint32_t width,
-                         uint32_t height);
+                         const vk::raii::Buffer &buffer, vk::raii::Image &image,
+                         uint32_t width, uint32_t height);
 
   std::pair<vk::raii::Buffer, vk::raii::DeviceMemory>
   createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,

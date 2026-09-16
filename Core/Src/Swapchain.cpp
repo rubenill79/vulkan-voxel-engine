@@ -66,14 +66,26 @@ void Swapchain::createSwapChain(Device const &device,
 void Swapchain::createImageViews(Device const &device) {
   assert(swapChainImageViews.empty());
 
-  vk::ImageViewCreateInfo imageViewCreateInfo{
-      .viewType = vk::ImageViewType::e2D,
-      .format = swapChainSurfaceFormat.format,
-      .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+  swapChainImageViews.reserve(swapChainImages.size());
   for (auto &image : swapChainImages) {
-    imageViewCreateInfo.image = image;
-    swapChainImageViews.emplace_back(device.getDevice(), imageViewCreateInfo);
+    swapChainImageViews.emplace_back(
+        createImageView(device, image, swapChainSurfaceFormat.format));
   }
+}
+
+vk::raii::ImageView Swapchain::createImageView(Device const &device,
+                                               vk::Image const &image,
+                                               vk::Format format) {
+  vk::ImageViewCreateInfo viewInfo{
+      .image = image,
+      .viewType = vk::ImageViewType::e2D,
+      .format = format,
+      .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
+                           .baseMipLevel = 0,
+                           .levelCount = 1,
+                           .baseArrayLayer = 0,
+                           .layerCount = 1}};
+  return vk::raii::ImageView(device.getDevice(), viewInfo);
 }
 
 void Swapchain::cleanupSwapChain() {

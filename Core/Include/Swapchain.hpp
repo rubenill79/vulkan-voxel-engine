@@ -36,6 +36,9 @@ private:
                        vk::raii::SurfaceKHR const &surface,
                        Window const &window);
   void createImageViews(Device const &device);
+  vk::raii::ImageView createImageView(Device const &device,
+                                      vk::Image const &image,
+                                      vk::Format format);
   void cleanupSwapChain();
 
   static uint32_t chooseSwapMinImageCount(

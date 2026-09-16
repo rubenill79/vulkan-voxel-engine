@@ -15,6 +15,8 @@ Device::Device(vk::raii::Instance const &instance,
   createLogicalDevice(surface);
   createCommandPool();
   createTextureImage();
+  createTextureImageView();
+  createTextureSampler();
   createVertexBuffer();
   createIndexBuffer();
   createUniformBuffers();
@@ -57,14 +59,13 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
         "Could not find a queue for graphics and present -> terminating");
   }
 
-  // query for required features (Vulkan 1.1 and 1.3)
+  // query for Vulkan 1.3 features
   vk::StructureChain<vk::PhysicalDeviceFeatures2,
-                     vk::PhysicalDeviceVulkan11Features,
                      vk::PhysicalDeviceVulkan13Features,
                      vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>
       featureChain = {
-          {},                             // vk::PhysicalDeviceFeatures2
-          {.shaderDrawParameters = true}, // vk::PhysicalDeviceVulkan11Features
+          {.features = {.samplerAnisotropy =
+                            true}}, // vk::PhysicalDeviceFeatures2
           {.synchronization2 = true,
            .dynamicRendering = true}, // vk::PhysicalDeviceVulkan13Features
           {.extendedDynamicState =
@@ -106,10 +107,10 @@ void Device::createTextureImage() {
     throw std::runtime_error("failed to load texture image!");
   }
 
-  auto [stagingBuffer, stagingBufferMemory] = createBuffer(
-      imageSize, vk::BufferUsageFlagBits::eTransferSrc,
-      vk::MemoryPropertyFlagBits::eHostVisible |
-          vk::MemoryPropertyFlagBits::eHostCoherent);
+  auto [stagingBuffer, stagingBufferMemory] =
+      createBuffer(imageSize, vk::BufferUsageFlagBits::eTransferSrc,
+                   vk::MemoryPropertyFlagBits::eHostVisible |
+                       vk::MemoryPropertyFlagBits::eHostCoherent);
 
   void *data = stagingBufferMemory.mapMemory(0, imageSize);
   memcpy(data, pixels, imageSize);
@@ -118,8 +119,7 @@ void Device::createTextureImage() {
   stbi_image_free(pixels);
 
   std::tie(textureImage, textureImageMemory) = createImage(
-      texWidth, texHeight, vk::Format::eR8G8B8A8Srgb,
-      vk::ImageTiling::eOptimal,
+      texWidth, texHeight, vk::Format::eR8G8B8A8Srgb, vk::ImageTiling::eOptimal,
       vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
       vk::MemoryPropertyFlagBits::eDeviceLocal);
 
@@ -134,6 +134,41 @@ void Device::createTextureImage() {
                         vk::ImageLayout::eTransferDstOptimal,
                         vk::ImageLayout::eShaderReadOnlyOptimal);
   endSingleTimeCommands(std::move(commandBuffer));
+}
+
+void Device::createTextureImageView() {
+  textureImageView = createImageView(*textureImage, vk::Format::eR8G8B8A8Srgb);
+}
+
+void Device::createTextureSampler() {
+  vk::PhysicalDeviceProperties properties = physicalDevice.getProperties();
+  vk::SamplerCreateInfo samplerInfo{
+      .magFilter = vk::Filter::eLinear,
+      .minFilter = vk::Filter::eLinear,
+      .mipmapMode = vk::SamplerMipmapMode::eLinear,
+      .addressModeU = vk::SamplerAddressMode::eRepeat,
+      .addressModeV = vk::SamplerAddressMode::eRepeat,
+      .addressModeW = vk::SamplerAddressMode::eRepeat,
+      .mipLodBias = 0.0f,
+      .anisotropyEnable = vk::True,
+      .maxAnisotropy = properties.limits.maxSamplerAnisotropy,
+      .compareEnable = vk::False,
+      .compareOp = vk::CompareOp::eAlways};
+  textureSampler = vk::raii::Sampler(device, samplerInfo);
+}
+
+vk::raii::ImageView Device::createImageView(vk::Image const &image,
+                                            vk::Format format) {
+  vk::ImageViewCreateInfo viewInfo{
+      .image = image,
+      .viewType = vk::ImageViewType::e2D,
+      .format = format,
+      .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
+                           .baseMipLevel = 0,
+                           .levelCount = 1,
+                           .baseArrayLayer = 0,
+                           .layerCount = 1}};
+  return vk::raii::ImageView(device, viewInfo);
 }
 
 std::pair<vk::raii::Image, vk::raii::DeviceMemory>
@@ -157,7 +192,8 @@ Device::createImage(uint32_t width, uint32_t height, vk::Format format,
       .allocationSize = memRequirements.size,
       .memoryTypeIndex =
           findMemoryType(memRequirements.memoryTypeBits, properties)};
-  vk::raii::DeviceMemory imageMemory = vk::raii::DeviceMemory(device, allocInfo);
+  vk::raii::DeviceMemory imageMemory =
+      vk::raii::DeviceMemory(device, allocInfo);
   image.bindMemory(imageMemory, 0);
 
   return {std::move(image), std::move(imageMemory)};
@@ -216,8 +252,7 @@ void Device::copyBufferToImage(vk::raii::CommandBuffer &commandBuffer,
       .imageOffset = {0, 0, 0},
       .imageExtent = {width, height, 1}};
   commandBuffer.copyBufferToImage(buffer, image,
-                                  vk::ImageLayout::eTransferDstOptimal,
-                                  region);
+                                  vk::ImageLayout::eTransferDstOptimal, region);
 }
 
 std::pair<vk::raii::Buffer, vk::raii::DeviceMemory>
@@ -384,12 +419,11 @@ bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
 
   // Check if the physicalDevice supports the required features
   auto features = physicalDevice.template getFeatures2<
-      vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
-      vk::PhysicalDeviceVulkan13Features,
+      vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features,
       vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>();
   bool supportsRequiredFeatures =
-      features.template get<vk::PhysicalDeviceVulkan11Features>()
-          .shaderDrawParameters &&
+      features.template get<vk::PhysicalDeviceFeatures2>()
+          .features.samplerAnisotropy &&
       features.template get<vk::PhysicalDeviceVulkan13Features>()
           .dynamicRendering &&
       features.template get<vk::PhysicalDeviceVulkan13Features>()
