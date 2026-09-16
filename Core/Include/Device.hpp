@@ -33,6 +33,8 @@ private:
   uint32_t queueIndex = ~0;
   vk::raii::Queue queue = nullptr;
   vk::raii::CommandPool commandPool = nullptr;
+  vk::raii::Image textureImage = nullptr;
+  vk::raii::DeviceMemory textureImageMemory = nullptr;
   vk::raii::Buffer vertexBuffer = nullptr;
   vk::raii::DeviceMemory vertexBufferMemory = nullptr;
   vk::raii::Buffer indexBuffer = nullptr;
@@ -47,6 +49,20 @@ private:
   void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
   void createCommandPool();
 
+  void createTextureImage();
+  std::pair<vk::raii::Image, vk::raii::DeviceMemory>
+  createImage(uint32_t width, uint32_t height, vk::Format format,
+             vk::ImageTiling tiling, vk::ImageUsageFlags usage,
+             vk::MemoryPropertyFlags properties);
+  void transitionImageLayout(vk::raii::CommandBuffer &commandBuffer,
+                             const vk::raii::Image &image,
+                             vk::ImageLayout oldLayout,
+                             vk::ImageLayout newLayout);
+  void copyBufferToImage(vk::raii::CommandBuffer &commandBuffer,
+                         const vk::raii::Buffer &buffer,
+                         vk::raii::Image &image, uint32_t width,
+                         uint32_t height);
+
   std::pair<vk::raii::Buffer, vk::raii::DeviceMemory>
   createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
                vk::MemoryPropertyFlags properties);
@@ -55,6 +71,9 @@ private:
   void createUniformBuffers();
   void copyBuffer(vk::raii::Buffer &srcBuffer, vk::raii::Buffer &dstBuffer,
                   vk::DeviceSize size);
+
+  [[nodiscard]] vk::raii::CommandBuffer beginSingleTimeCommands();
+  void endSingleTimeCommands(vk::raii::CommandBuffer &&commandBuffer);
 
   void createCommandBuffers();
 
