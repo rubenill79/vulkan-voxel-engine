@@ -89,25 +89,61 @@ void Device::createCommandPool() {
   commandPool = vk::raii::CommandPool(device, poolInfo);
 }
 
-void Device::createVertexBuffer() {
-  vk::BufferCreateInfo bufferInfo{.size = sizeof(vertices[0]) * vertices.size(),
-                                  .usage = vk::BufferUsageFlagBits::eVertexBuffer,
-                                  .sharingMode = vk::SharingMode::eExclusive};
-  vertexBuffer = vk::raii::Buffer(device, bufferInfo);
-
-  vk::MemoryRequirements memRequirements = vertexBuffer.getMemoryRequirements();
-  vk::MemoryAllocateInfo memoryAllocateInfo{
+std::pair<vk::raii::Buffer, vk::raii::DeviceMemory>
+Device::createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
+                     vk::MemoryPropertyFlags properties) {
+  vk::BufferCreateInfo bufferInfo{
+      .size = size, .usage = usage, .sharingMode = vk::SharingMode::eExclusive};
+  vk::raii::Buffer buffer = vk::raii::Buffer(device, bufferInfo);
+  vk::MemoryRequirements memRequirements = buffer.getMemoryRequirements();
+  vk::MemoryAllocateInfo allocInfo{
       .allocationSize = memRequirements.size,
-      .memoryTypeIndex = findMemoryType(memRequirements.memoryTypeBits,
-                                        vk::MemoryPropertyFlagBits::eHostVisible |
-                                            vk::MemoryPropertyFlagBits::eHostCoherent)};
-  vertexBufferMemory = vk::raii::DeviceMemory(device, memoryAllocateInfo);
+      .memoryTypeIndex =
+          findMemoryType(memRequirements.memoryTypeBits, properties)};
+  vk::raii::DeviceMemory bufferMemory =
+      vk::raii::DeviceMemory(device, allocInfo);
+  buffer.bindMemory(*bufferMemory, 0);
+  return {std::move(buffer), std::move(bufferMemory)};
+}
 
-  vertexBuffer.bindMemory(*vertexBufferMemory, 0);
+void Device::createVertexBuffer() {
+  vk::DeviceSize bufferSize = sizeof(vertices[0]) * vertices.size();
 
-  void *data = vertexBufferMemory.mapMemory(0, bufferInfo.size);
-  memcpy(data, vertices.data(), bufferInfo.size);
-  vertexBufferMemory.unmapMemory();
+  auto [stagingBuffer, stagingBufferMemory] =
+      createBuffer(bufferSize, vk::BufferUsageFlagBits::eTransferSrc,
+                   vk::MemoryPropertyFlagBits::eHostVisible |
+                       vk::MemoryPropertyFlagBits::eHostCoherent);
+
+  void *dataStaging = stagingBufferMemory.mapMemory(0, bufferSize);
+  memcpy(dataStaging, vertices.data(), bufferSize);
+  stagingBufferMemory.unmapMemory();
+
+  std::tie(vertexBuffer, vertexBufferMemory) =
+      createBuffer(bufferSize,
+                   vk::BufferUsageFlagBits::eVertexBuffer |
+                       vk::BufferUsageFlagBits::eTransferDst,
+                   vk::MemoryPropertyFlagBits::eDeviceLocal);
+
+  copyBuffer(stagingBuffer, vertexBuffer, bufferSize);
+}
+
+void Device::copyBuffer(vk::raii::Buffer &srcBuffer,
+                        vk::raii::Buffer &dstBuffer, vk::DeviceSize size) {
+  vk::CommandBufferAllocateInfo allocInfo{.commandPool = commandPool,
+                                          .level =
+                                              vk::CommandBufferLevel::ePrimary,
+                                          .commandBufferCount = 1};
+  vk::raii::CommandBuffer commandCopyBuffer =
+      std::move(device.allocateCommandBuffers(allocInfo).front());
+  commandCopyBuffer.begin(
+      {.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+  commandCopyBuffer.copyBuffer(*srcBuffer, *dstBuffer,
+                               vk::BufferCopy(0, 0, size));
+  commandCopyBuffer.end();
+  queue.submit(vk::SubmitInfo{.commandBufferCount = 1,
+                              .pCommandBuffers = &*commandCopyBuffer},
+               nullptr);
+  queue.waitIdle();
 }
 
 uint32_t Device::findMemoryType(uint32_t typeFilter,
@@ -116,9 +152,8 @@ uint32_t Device::findMemoryType(uint32_t typeFilter,
       physicalDevice.getMemoryProperties();
 
   for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
-    if ((typeFilter & (1 << i)) &&
-        (memProperties.memoryTypes[i].propertyFlags & properties) ==
-            properties) {
+    if ((typeFilter & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags &
+                                    properties) == properties) {
       return i;
     }
   }

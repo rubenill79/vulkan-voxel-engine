@@ -12,7 +12,7 @@ void Swapchain::recreateSwapChain(Device const &device,
   int width = 0, height = 0;
   glfwGetFramebufferSize(window.handle(), &width, &height);
   while ((width == 0 || height == 0) &&
-        !glfwWindowShouldClose(window.handle())) {
+         !glfwWindowShouldClose(window.handle())) {
     glfwGetFramebufferSize(window.handle(), &width, &height);
     glfwWaitEvents();
   }

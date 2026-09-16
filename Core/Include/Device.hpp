@@ -34,7 +34,14 @@ private:
                           vk::raii::SurfaceKHR const &surface);
   void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
   void createCommandPool();
+
+  std::pair<vk::raii::Buffer, vk::raii::DeviceMemory>
+  createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
+               vk::MemoryPropertyFlags properties);
   void createVertexBuffer();
+  void copyBuffer(vk::raii::Buffer &srcBuffer, vk::raii::Buffer &dstBuffer,
+                  vk::DeviceSize size);
+
   void createCommandBuffers();
 
   uint32_t findMemoryType(uint32_t typeFilter,
