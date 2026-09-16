@@ -253,7 +253,10 @@ void Application::recordCommandBuffer(uint32_t imageIndex) {
   commandBuffer.setScissor(
       0, vk::Rect2D(vk::Offset2D(0, 0), swapchain.getExtent()));
   commandBuffer.bindVertexBuffers(0, *device.getVertexBuffer(), {0});
-  commandBuffer.draw(static_cast<uint32_t>(vertices.size()), 1, 0, 0);
+  commandBuffer.bindIndexBuffer(
+      *device.getIndexBuffer(), 0,
+      vk::IndexTypeValue<decltype(indices)::value_type>::value);
+  commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
   commandBuffer.endRendering();
 
   // After rendering, transition the swapchain image to

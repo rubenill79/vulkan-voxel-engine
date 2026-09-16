@@ -99,7 +99,7 @@ vk::raii::ShaderModule
 Pipeline::createShaderModule(Device const &device,
                              const std::vector<char> &code) const {
   vk::ShaderModuleCreateInfo createInfo{
-      .codeSize = code.size() * sizeof(char),
+      .codeSize = code.size(),
       .pCode = reinterpret_cast<const uint32_t *>(code.data())};
   vk::raii::ShaderModule shaderModule{device.getDevice(), createInfo};
 

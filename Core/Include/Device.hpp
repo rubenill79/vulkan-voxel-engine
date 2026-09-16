@@ -19,6 +19,7 @@ public:
     return commandBuffers;
   }
   vk::raii::Buffer const &getVertexBuffer() const { return vertexBuffer; }
+  vk::raii::Buffer const &getIndexBuffer() const { return indexBuffer; }
 
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
@@ -28,6 +29,8 @@ private:
   vk::raii::CommandPool commandPool = nullptr;
   vk::raii::Buffer vertexBuffer = nullptr;
   vk::raii::DeviceMemory vertexBufferMemory = nullptr;
+  vk::raii::Buffer indexBuffer = nullptr;
+  vk::raii::DeviceMemory indexBufferMemory = nullptr;
   std::vector<vk::raii::CommandBuffer> commandBuffers;
 
   void pickPhysicalDevice(vk::raii::Instance const &instance,
@@ -39,6 +42,7 @@ private:
   createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
                vk::MemoryPropertyFlags properties);
   void createVertexBuffer();
+  void createIndexBuffer();
   void copyBuffer(vk::raii::Buffer &srcBuffer, vk::raii::Buffer &dstBuffer,
                   vk::DeviceSize size);
 

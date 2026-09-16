@@ -11,6 +11,7 @@ Device::Device(vk::raii::Instance const &instance,
   createLogicalDevice(surface);
   createCommandPool();
   createVertexBuffer();
+  createIndexBuffer();
   createCommandBuffers();
 }
 
@@ -125,6 +126,27 @@ void Device::createVertexBuffer() {
                    vk::MemoryPropertyFlagBits::eDeviceLocal);
 
   copyBuffer(stagingBuffer, vertexBuffer, bufferSize);
+}
+
+void Device::createIndexBuffer() {
+  vk::DeviceSize bufferSize = sizeof(indices[0]) * indices.size();
+
+  auto [stagingBuffer, stagingBufferMemory] =
+      createBuffer(bufferSize, vk::BufferUsageFlagBits::eTransferSrc,
+                   vk::MemoryPropertyFlagBits::eHostVisible |
+                       vk::MemoryPropertyFlagBits::eHostCoherent);
+
+  void *data = stagingBufferMemory.mapMemory(0, bufferSize);
+  memcpy(data, indices.data(), (size_t)bufferSize);
+  stagingBufferMemory.unmapMemory();
+
+  std::tie(indexBuffer, indexBufferMemory) =
+      createBuffer(bufferSize,
+                   vk::BufferUsageFlagBits::eIndexBuffer |
+                       vk::BufferUsageFlagBits::eTransferDst,
+                   vk::MemoryPropertyFlagBits::eDeviceLocal);
+
+  copyBuffer(stagingBuffer, indexBuffer, bufferSize);
 }
 
 void Device::copyBuffer(vk::raii::Buffer &srcBuffer,
