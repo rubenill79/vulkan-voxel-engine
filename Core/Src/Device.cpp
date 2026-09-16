@@ -1,5 +1,7 @@
 #include "Device.hpp"
 
+#include "Vertex.hpp"
+
 const std::vector<const char *> requiredDeviceExtension = {
     vk::KHRSwapchainExtensionName};
 
@@ -8,6 +10,7 @@ Device::Device(vk::raii::Instance const &instance,
   pickPhysicalDevice(instance, surface);
   createLogicalDevice(surface);
   createCommandPool();
+  createVertexBuffer();
   createCommandBuffers();
 }
 
@@ -47,7 +50,7 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
         "Could not find a queue for graphics and present -> terminating");
   }
 
-  // query for Vulkan 1.3 features
+  // query for required features (Vulkan 1.1 and 1.3)
   vk::StructureChain<vk::PhysicalDeviceFeatures2,
                      vk::PhysicalDeviceVulkan11Features,
                      vk::PhysicalDeviceVulkan13Features,
@@ -84,6 +87,43 @@ void Device::createCommandPool() {
       .flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
       .queueFamilyIndex = queueIndex};
   commandPool = vk::raii::CommandPool(device, poolInfo);
+}
+
+void Device::createVertexBuffer() {
+  vk::BufferCreateInfo bufferInfo{.size = sizeof(vertices[0]) * vertices.size(),
+                                  .usage = vk::BufferUsageFlagBits::eVertexBuffer,
+                                  .sharingMode = vk::SharingMode::eExclusive};
+  vertexBuffer = vk::raii::Buffer(device, bufferInfo);
+
+  vk::MemoryRequirements memRequirements = vertexBuffer.getMemoryRequirements();
+  vk::MemoryAllocateInfo memoryAllocateInfo{
+      .allocationSize = memRequirements.size,
+      .memoryTypeIndex = findMemoryType(memRequirements.memoryTypeBits,
+                                        vk::MemoryPropertyFlagBits::eHostVisible |
+                                            vk::MemoryPropertyFlagBits::eHostCoherent)};
+  vertexBufferMemory = vk::raii::DeviceMemory(device, memoryAllocateInfo);
+
+  vertexBuffer.bindMemory(*vertexBufferMemory, 0);
+
+  void *data = vertexBufferMemory.mapMemory(0, bufferInfo.size);
+  memcpy(data, vertices.data(), bufferInfo.size);
+  vertexBufferMemory.unmapMemory();
+}
+
+uint32_t Device::findMemoryType(uint32_t typeFilter,
+                                vk::MemoryPropertyFlags properties) {
+  vk::PhysicalDeviceMemoryProperties memProperties =
+      physicalDevice.getMemoryProperties();
+
+  for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
+    if ((typeFilter & (1 << i)) &&
+        (memProperties.memoryTypes[i].propertyFlags & properties) ==
+            properties) {
+      return i;
+    }
+  }
+
+  throw std::runtime_error("failed to find suitable memory type!");
 }
 
 void Device::createCommandBuffers() {

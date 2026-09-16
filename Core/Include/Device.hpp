@@ -18,6 +18,7 @@ public:
   std::vector<vk::raii::CommandBuffer> const &getCommandBuffers() const {
     return commandBuffers;
   }
+  vk::raii::Buffer const &getVertexBuffer() const { return vertexBuffer; }
 
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
@@ -25,13 +26,19 @@ private:
   uint32_t queueIndex = ~0;
   vk::raii::Queue queue = nullptr;
   vk::raii::CommandPool commandPool = nullptr;
+  vk::raii::Buffer vertexBuffer = nullptr;
+  vk::raii::DeviceMemory vertexBufferMemory = nullptr;
   std::vector<vk::raii::CommandBuffer> commandBuffers;
 
   void pickPhysicalDevice(vk::raii::Instance const &instance,
                           vk::raii::SurfaceKHR const &surface);
   void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
   void createCommandPool();
+  void createVertexBuffer();
   void createCommandBuffers();
+
+  uint32_t findMemoryType(uint32_t typeFilter,
+                          vk::MemoryPropertyFlags properties);
 
   bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
                         vk::raii::SurfaceKHR const &surface);

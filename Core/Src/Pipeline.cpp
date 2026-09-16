@@ -1,5 +1,7 @@
 #include "Pipeline.hpp"
 
+#include "Vertex.hpp"
+
 #include <fstream>
 
 Pipeline::Pipeline(Device const &device, Swapchain const &swapchain) {
@@ -22,7 +24,14 @@ void Pipeline::createGraphicsPipeline(Device const &device,
   vk::PipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo,
                                                       fragShaderStageInfo};
 
-  vk::PipelineVertexInputStateCreateInfo vertexInputInfo;
+  auto bindingDescription = Vertex::getBindingDescription();
+  auto attributeDescriptions = Vertex::getAttributeDescriptions();
+  vk::PipelineVertexInputStateCreateInfo vertexInputInfo{
+      .vertexBindingDescriptionCount = 1,
+      .pVertexBindingDescriptions = &bindingDescription,
+      .vertexAttributeDescriptionCount =
+          static_cast<uint32_t>(attributeDescriptions.size()),
+      .pVertexAttributeDescriptions = attributeDescriptions.data()};
   vk::PipelineInputAssemblyStateCreateInfo inputAssembly{
       .topology = vk::PrimitiveTopology::eTriangleList};
   vk::PipelineViewportStateCreateInfo viewportState{.viewportCount = 1,
