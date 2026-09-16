@@ -1,7 +1,6 @@
 #include "Application.hpp"
 
 #include "UniformBufferObject.hpp"
-#include "Vertex.hpp"
 
 #include <chrono>
 #include <glm/gtc/matrix_transform.hpp>
@@ -258,7 +257,7 @@ void Application::recordCommandBuffer(uint32_t imageIndex) {
   // Transition depth image to depth attachment optimal layout
   transition_image_layout(*swapchain.getDepthImage(),
                           vk::ImageLayout::eUndefined,
-                          vk::ImageLayout::eDepthAttachmentOptimal,
+                          vk::ImageLayout::eDepthStencilAttachmentOptimal,
                           vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
                           vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
                           vk::PipelineStageFlagBits2::eEarlyFragmentTests |
@@ -279,7 +278,7 @@ void Application::recordCommandBuffer(uint32_t imageIndex) {
 
   vk::RenderingAttachmentInfo depthAttachmentInfo = {
       .imageView = swapchain.getDepthImageView(),
-      .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
+      .imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal,
       .loadOp = vk::AttachmentLoadOp::eClear,
       .storeOp = vk::AttachmentStoreOp::eDontCare,
       .clearValue = clearDepth};
@@ -303,13 +302,13 @@ void Application::recordCommandBuffer(uint32_t imageIndex) {
   commandBuffer.setScissor(
       0, vk::Rect2D(vk::Offset2D(0, 0), swapchain.getExtent()));
   commandBuffer.bindVertexBuffers(0, *device.getVertexBuffer(), {0});
-  commandBuffer.bindIndexBuffer(
-      *device.getIndexBuffer(), 0,
-      vk::IndexTypeValue<decltype(indices)::value_type>::value);
+  commandBuffer.bindIndexBuffer(*device.getIndexBuffer(), 0,
+                                vk::IndexType::eUint32);
   commandBuffer.bindDescriptorSets(
       vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 0,
       *pipeline.getDescriptorSets()[frameIndex], nullptr);
-  commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
+  commandBuffer.drawIndexed(static_cast<uint32_t>(device.getIndices().size()),
+                            1, 0, 0, 0);
   commandBuffer.endRendering();
 
   // After rendering, transition the swapchain image to

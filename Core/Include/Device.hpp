@@ -2,6 +2,8 @@
 
 #include <vulkan/vulkan_raii.hpp>
 
+#include "Vertex.hpp"
+
 constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
 
 class Device {
@@ -22,6 +24,8 @@ public:
     return textureImageView;
   }
   vk::raii::Sampler const &getTextureSampler() const { return textureSampler; }
+  std::vector<Vertex> const &getVertices() const { return vertices; }
+  std::vector<uint32_t> const &getIndices() const { return indices; }
   vk::raii::Buffer const &getVertexBuffer() const { return vertexBuffer; }
   vk::raii::Buffer const &getIndexBuffer() const { return indexBuffer; }
   std::vector<vk::raii::Buffer> const &getUniformBuffers() const {
@@ -46,6 +50,8 @@ private:
   vk::raii::DeviceMemory textureImageMemory = nullptr;
   vk::raii::ImageView textureImageView = nullptr;
   vk::raii::Sampler textureSampler = nullptr;
+  std::vector<Vertex> vertices;
+  std::vector<uint32_t> indices;
   vk::raii::Buffer vertexBuffer = nullptr;
   vk::raii::DeviceMemory vertexBufferMemory = nullptr;
   vk::raii::Buffer indexBuffer = nullptr;
@@ -72,6 +78,8 @@ private:
   void copyBufferToImage(vk::raii::CommandBuffer &commandBuffer,
                          const vk::raii::Buffer &buffer, vk::raii::Image &image,
                          uint32_t width, uint32_t height);
+
+  void loadModel();
 
   std::pair<vk::raii::Buffer, vk::raii::DeviceMemory>
   createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage,
