@@ -25,6 +25,10 @@ public:
   }
   vk::Extent2D const &getExtent() const { return swapChainExtent; }
   vk::Format const &getDepthFormat() const { return depthFormat; }
+  vk::raii::Image const &getColorImage() const { return colorImage; }
+  vk::raii::ImageView const &getColorImageView() const {
+    return colorImageView;
+  }
   vk::raii::Image const &getDepthImage() const { return depthImage; }
   vk::raii::ImageView const &getDepthImageView() const {
     return depthImageView;
@@ -36,6 +40,10 @@ private:
   vk::SurfaceFormatKHR swapChainSurfaceFormat;
   vk::Extent2D swapChainExtent;
   std::vector<vk::raii::ImageView> swapChainImageViews;
+
+  vk::raii::Image colorImage = nullptr;
+  vk::raii::DeviceMemory colorImageMemory = nullptr;
+  vk::raii::ImageView colorImageView = nullptr;
 
   vk::raii::Image depthImage = nullptr;
   vk::raii::DeviceMemory depthImageMemory = nullptr;
@@ -50,6 +58,7 @@ private:
                                       vk::Image const &image, vk::Format format,
                                       vk::ImageAspectFlags aspectFlags,
                                       uint32_t mipLevels);
+  void createColorResources(Device const &device);
   void createDepthResources(Device const &device);
   vk::Format findSupportedFormat(Device const &device,
                                  std::vector<vk::Format> const &candidates,

@@ -44,6 +44,36 @@ void Device::pickPhysicalDevice(vk::raii::Instance const &instance,
     throw std::runtime_error("failed to find a suitable GPU!");
   }
   physicalDevice = *devIter;
+  msaaSamples = getMaxUsableSampleCount();
+}
+
+vk::SampleCountFlagBits Device::getMaxUsableSampleCount() const {
+  vk::PhysicalDeviceProperties physicalDeviceProperties =
+      physicalDevice.getProperties();
+
+  vk::SampleCountFlags counts =
+      physicalDeviceProperties.limits.framebufferColorSampleCounts &
+      physicalDeviceProperties.limits.framebufferDepthSampleCounts;
+  if (counts & vk::SampleCountFlagBits::e64) {
+    return vk::SampleCountFlagBits::e64;
+  }
+  if (counts & vk::SampleCountFlagBits::e32) {
+    return vk::SampleCountFlagBits::e32;
+  }
+  if (counts & vk::SampleCountFlagBits::e16) {
+    return vk::SampleCountFlagBits::e16;
+  }
+  if (counts & vk::SampleCountFlagBits::e8) {
+    return vk::SampleCountFlagBits::e8;
+  }
+  if (counts & vk::SampleCountFlagBits::e4) {
+    return vk::SampleCountFlagBits::e4;
+  }
+  if (counts & vk::SampleCountFlagBits::e2) {
+    return vk::SampleCountFlagBits::e2;
+  }
+
+  return vk::SampleCountFlagBits::e1;
 }
 
 void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
@@ -130,12 +160,13 @@ void Device::createTextureImage() {
 
   stbi_image_free(pixels);
 
-  std::tie(textureImage, textureImageMemory) = createImage(
-      texWidth, texHeight, mipLevels, vk::Format::eR8G8B8A8Srgb,
-      vk::ImageTiling::eOptimal,
-      vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst |
-          vk::ImageUsageFlagBits::eSampled,
-      vk::MemoryPropertyFlagBits::eDeviceLocal);
+  std::tie(textureImage, textureImageMemory) =
+      createImage(texWidth, texHeight, mipLevels, vk::SampleCountFlagBits::e1,
+                  vk::Format::eR8G8B8A8Srgb, vk::ImageTiling::eOptimal,
+                  vk::ImageUsageFlagBits::eTransferSrc |
+                      vk::ImageUsageFlagBits::eTransferDst |
+                      vk::ImageUsageFlagBits::eSampled,
+                  vk::MemoryPropertyFlagBits::eDeviceLocal);
 
   vk::raii::CommandBuffer commandBuffer = beginSingleTimeCommands();
   transitionImageLayout(commandBuffer, textureImage,
@@ -192,13 +223,15 @@ void Device::generateMipmaps(vk::raii::CommandBuffer &commandBuffer,
         .srcSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor,
                            .mipLevel = i - 1,
                            .layerCount = 1},
-        .srcOffsets = std::array<vk::Offset3D, 2>({{}, {mipWidth, mipHeight, 1}}),
+        .srcOffsets =
+            std::array<vk::Offset3D, 2>({{}, {mipWidth, mipHeight, 1}}),
         .dstSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor,
                            .mipLevel = i,
                            .layerCount = 1},
         .dstOffsets = std::array<vk::Offset3D, 2>(
-            {{}, {1 < mipWidth ? mipWidth / 2 : 1,
-                 1 < mipHeight ? mipHeight / 2 : 1, 1}})};
+            {{},
+             {1 < mipWidth ? mipWidth / 2 : 1,
+              1 < mipHeight ? mipHeight / 2 : 1, 1}})};
 
     commandBuffer.blitImage(image, vk::ImageLayout::eTransferSrcOptimal, image,
                             vk::ImageLayout::eTransferDstOptimal, blit,
@@ -210,8 +243,8 @@ void Device::generateMipmaps(vk::raii::CommandBuffer &commandBuffer,
     barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
 
     commandBuffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                                  vk::PipelineStageFlagBits::eFragmentShader, {},
-                                  {}, {}, barrier);
+                                  vk::PipelineStageFlagBits::eFragmentShader,
+                                  {}, {}, {}, barrier);
 
     if (1 < mipWidth) {
       mipWidth /= 2;
@@ -233,8 +266,9 @@ void Device::generateMipmaps(vk::raii::CommandBuffer &commandBuffer,
 }
 
 void Device::createTextureImageView() {
-  textureImageView = createImageView(*textureImage, vk::Format::eR8G8B8A8Srgb,
-                                     vk::ImageAspectFlagBits::eColor, mipLevels);
+  textureImageView =
+      createImageView(*textureImage, vk::Format::eR8G8B8A8Srgb,
+                      vk::ImageAspectFlagBits::eColor, mipLevels);
 }
 
 void Device::createTextureSampler() {
@@ -274,15 +308,15 @@ vk::raii::ImageView Device::createImageView(vk::Image const &image,
 
 std::pair<vk::raii::Image, vk::raii::DeviceMemory>
 Device::createImage(uint32_t width, uint32_t height, uint32_t mipLevels,
-                    vk::Format format, vk::ImageTiling tiling,
-                    vk::ImageUsageFlags usage,
+                    vk::SampleCountFlagBits numSamples, vk::Format format,
+                    vk::ImageTiling tiling, vk::ImageUsageFlags usage,
                     vk::MemoryPropertyFlags properties) const {
   vk::ImageCreateInfo imageInfo{.imageType = vk::ImageType::e2D,
                                 .format = format,
                                 .extent = {width, height, 1},
                                 .mipLevels = mipLevels,
                                 .arrayLayers = 1,
-                                .samples = vk::SampleCountFlagBits::e1,
+                                .samples = numSamples,
                                 .tiling = tiling,
                                 .usage = usage,
                                 .sharingMode = vk::SharingMode::eExclusive,

@@ -254,10 +254,21 @@ void Application::recordCommandBuffer(uint32_t imageIndex) {
       vk::PipelineStageFlagBits2::eColorAttachmentOutput, // dstStage
       vk::ImageAspectFlagBits::eColor);
 
-  // Transition depth image to depth attachment optimal layout
+  // Transition the multisampled color image to
+  // vk::ImageLayout::eColorAttachmentOptimal
+  transition_image_layout(
+      *swapchain.getColorImage(), vk::ImageLayout::eUndefined,
+      vk::ImageLayout::eColorAttachmentOptimal,
+      vk::AccessFlagBits2::eColorAttachmentWrite,
+      vk::AccessFlagBits2::eColorAttachmentWrite,
+      vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+      vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+      vk::ImageAspectFlagBits::eColor);
+
+  // Transition the depth image to vk::ImageLayout::eDepthAttachmentOptimal
   transition_image_layout(*swapchain.getDepthImage(),
                           vk::ImageLayout::eUndefined,
-                          vk::ImageLayout::eDepthStencilAttachmentOptimal,
+                          vk::ImageLayout::eDepthAttachmentOptimal,
                           vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
                           vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
                           vk::PipelineStageFlagBits2::eEarlyFragmentTests |
@@ -269,16 +280,21 @@ void Application::recordCommandBuffer(uint32_t imageIndex) {
   vk::ClearValue clearColor = vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f);
   vk::ClearValue clearDepth = vk::ClearDepthStencilValue(1.0f, 0);
 
+  // Color attachment (multisampled) with resolve attachment
   vk::RenderingAttachmentInfo colorAttachmentInfo = {
-      .imageView = swapchain.getImageViews()[imageIndex],
+      .imageView = swapchain.getColorImageView(),
       .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+      .resolveMode = vk::ResolveModeFlagBits::eAverage,
+      .resolveImageView = swapchain.getImageViews()[imageIndex],
+      .resolveImageLayout = vk::ImageLayout::eColorAttachmentOptimal,
       .loadOp = vk::AttachmentLoadOp::eClear,
       .storeOp = vk::AttachmentStoreOp::eStore,
       .clearValue = clearColor};
 
+  // Depth attachment
   vk::RenderingAttachmentInfo depthAttachmentInfo = {
       .imageView = swapchain.getDepthImageView(),
-      .imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal,
+      .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
       .loadOp = vk::AttachmentLoadOp::eClear,
       .storeOp = vk::AttachmentStoreOp::eDontCare,
       .clearValue = clearDepth};

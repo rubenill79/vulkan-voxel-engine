@@ -69,7 +69,7 @@ void Pipeline::createGraphicsPipeline(Device const &device,
       .lineWidth = 1.0f};
 
   vk::PipelineMultisampleStateCreateInfo multisampling{
-      .rasterizationSamples = vk::SampleCountFlagBits::e1,
+      .rasterizationSamples = device.getMsaaSamples(),
       .sampleShadingEnable = vk::False};
 
   vk::PipelineDepthStencilStateCreateInfo depthStencil{

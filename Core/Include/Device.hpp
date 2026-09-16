@@ -24,6 +24,7 @@ public:
     return textureImageView;
   }
   vk::raii::Sampler const &getTextureSampler() const { return textureSampler; }
+  vk::SampleCountFlagBits getMsaaSamples() const { return msaaSamples; }
   std::vector<Vertex> const &getVertices() const { return vertices; }
   std::vector<uint32_t> const &getIndices() const { return indices; }
   vk::raii::Buffer const &getVertexBuffer() const { return vertexBuffer; }
@@ -37,12 +38,13 @@ public:
 
   std::pair<vk::raii::Image, vk::raii::DeviceMemory>
   createImage(uint32_t width, uint32_t height, uint32_t mipLevels,
-              vk::Format format, vk::ImageTiling tiling,
-              vk::ImageUsageFlags usage,
+              vk::SampleCountFlagBits numSamples, vk::Format format,
+              vk::ImageTiling tiling, vk::ImageUsageFlags usage,
               vk::MemoryPropertyFlags properties) const;
 
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
+  vk::SampleCountFlagBits msaaSamples = vk::SampleCountFlagBits::e1;
   vk::raii::Device device = nullptr;
   uint32_t queueIndex = ~0;
   vk::raii::Queue queue = nullptr;
@@ -65,6 +67,7 @@ private:
 
   void pickPhysicalDevice(vk::raii::Instance const &instance,
                           vk::raii::SurfaceKHR const &surface);
+  vk::SampleCountFlagBits getMaxUsableSampleCount() const;
   void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
   void createCommandPool();
 
