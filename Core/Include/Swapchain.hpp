@@ -48,7 +48,8 @@ private:
   void createImageViews(Device const &device);
   vk::raii::ImageView createImageView(Device const &device,
                                       vk::Image const &image, vk::Format format,
-                                      vk::ImageAspectFlags aspectFlags);
+                                      vk::ImageAspectFlags aspectFlags,
+                                      uint32_t mipLevels);
   void createDepthResources(Device const &device);
   vk::Format findSupportedFormat(Device const &device,
                                  std::vector<vk::Format> const &candidates,

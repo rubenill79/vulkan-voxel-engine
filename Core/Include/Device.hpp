@@ -36,8 +36,9 @@ public:
   }
 
   std::pair<vk::raii::Image, vk::raii::DeviceMemory>
-  createImage(uint32_t width, uint32_t height, vk::Format format,
-              vk::ImageTiling tiling, vk::ImageUsageFlags usage,
+  createImage(uint32_t width, uint32_t height, uint32_t mipLevels,
+              vk::Format format, vk::ImageTiling tiling,
+              vk::ImageUsageFlags usage,
               vk::MemoryPropertyFlags properties) const;
 
 private:
@@ -46,6 +47,7 @@ private:
   uint32_t queueIndex = ~0;
   vk::raii::Queue queue = nullptr;
   vk::raii::CommandPool commandPool = nullptr;
+  uint32_t mipLevels = 0;
   vk::raii::Image textureImage = nullptr;
   vk::raii::DeviceMemory textureImageMemory = nullptr;
   vk::raii::ImageView textureImageView = nullptr;
@@ -67,14 +69,19 @@ private:
   void createCommandPool();
 
   void createTextureImage();
+  void generateMipmaps(vk::raii::CommandBuffer &commandBuffer,
+                       vk::raii::Image &image, vk::Format imageFormat,
+                       int32_t texWidth, int32_t texHeight,
+                       uint32_t mipLevels) const;
   void createTextureImageView();
   void createTextureSampler();
   vk::raii::ImageView createImageView(vk::Image const &image, vk::Format format,
-                                      vk::ImageAspectFlags aspectFlags);
+                                      vk::ImageAspectFlags aspectFlags,
+                                      uint32_t mipLevels) const;
   void transitionImageLayout(vk::raii::CommandBuffer &commandBuffer,
                              const vk::raii::Image &image,
                              vk::ImageLayout oldLayout,
-                             vk::ImageLayout newLayout);
+                             vk::ImageLayout newLayout, uint32_t mipLevels);
   void copyBufferToImage(vk::raii::CommandBuffer &commandBuffer,
                          const vk::raii::Buffer &buffer, vk::raii::Image &image,
                          uint32_t width, uint32_t height);

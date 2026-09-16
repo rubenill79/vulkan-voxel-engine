@@ -71,21 +71,22 @@ void Swapchain::createImageViews(Device const &device) {
   for (auto &image : swapChainImages) {
     swapChainImageViews.emplace_back(
         createImageView(device, image, swapChainSurfaceFormat.format,
-                        vk::ImageAspectFlagBits::eColor));
+                        vk::ImageAspectFlagBits::eColor, 1));
   }
 }
 
 vk::raii::ImageView
 Swapchain::createImageView(Device const &device, vk::Image const &image,
                            vk::Format format,
-                           vk::ImageAspectFlags aspectFlags) {
+                           vk::ImageAspectFlags aspectFlags,
+                           uint32_t mipLevels) {
   vk::ImageViewCreateInfo viewInfo{
       .image = image,
       .viewType = vk::ImageViewType::e2D,
       .format = format,
       .subresourceRange = {.aspectMask = aspectFlags,
                            .baseMipLevel = 0,
-                           .levelCount = 1,
+                           .levelCount = mipLevels,
                            .baseArrayLayer = 0,
                            .layerCount = 1}};
   return vk::raii::ImageView(device.getDevice(), viewInfo);
@@ -95,12 +96,12 @@ void Swapchain::createDepthResources(Device const &device) {
   depthFormat = findDepthFormat(device);
 
   std::tie(depthImage, depthImageMemory) =
-      device.createImage(swapChainExtent.width, swapChainExtent.height,
+      device.createImage(swapChainExtent.width, swapChainExtent.height, 1,
                          depthFormat, vk::ImageTiling::eOptimal,
                          vk::ImageUsageFlagBits::eDepthStencilAttachment,
                          vk::MemoryPropertyFlagBits::eDeviceLocal);
   depthImageView = createImageView(device, *depthImage, depthFormat,
-                                   vk::ImageAspectFlagBits::eDepth);
+                                   vk::ImageAspectFlagBits::eDepth, 1);
 }
 
 vk::Format Swapchain::findSupportedFormat(
