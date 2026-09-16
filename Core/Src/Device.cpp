@@ -7,7 +7,8 @@
 #include <stb_image.h>
 
 const std::vector<const char *> requiredDeviceExtension = {
-    vk::KHRSwapchainExtensionName};
+    vk::KHRSwapchainExtensionName, vk::KHRSpirv14ExtensionName,
+    vk::KHRSynchronization2ExtensionName};
 
 Device::Device(vk::raii::Instance const &instance,
                vk::raii::SurfaceKHR const &surface) {
@@ -137,7 +138,8 @@ void Device::createTextureImage() {
 }
 
 void Device::createTextureImageView() {
-  textureImageView = createImageView(*textureImage, vk::Format::eR8G8B8A8Srgb);
+  textureImageView = createImageView(*textureImage, vk::Format::eR8G8B8A8Srgb,
+                                     vk::ImageAspectFlagBits::eColor);
 }
 
 void Device::createTextureSampler() {
@@ -158,12 +160,13 @@ void Device::createTextureSampler() {
 }
 
 vk::raii::ImageView Device::createImageView(vk::Image const &image,
-                                            vk::Format format) {
+                                            vk::Format format,
+                                            vk::ImageAspectFlags aspectFlags) {
   vk::ImageViewCreateInfo viewInfo{
       .image = image,
       .viewType = vk::ImageViewType::e2D,
       .format = format,
-      .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
+      .subresourceRange = {.aspectMask = aspectFlags,
                            .baseMipLevel = 0,
                            .levelCount = 1,
                            .baseArrayLayer = 0,
@@ -174,7 +177,7 @@ vk::raii::ImageView Device::createImageView(vk::Image const &image,
 std::pair<vk::raii::Image, vk::raii::DeviceMemory>
 Device::createImage(uint32_t width, uint32_t height, vk::Format format,
                     vk::ImageTiling tiling, vk::ImageUsageFlags usage,
-                    vk::MemoryPropertyFlags properties) {
+                    vk::MemoryPropertyFlags properties) const {
   vk::ImageCreateInfo imageInfo{.imageType = vk::ImageType::e2D,
                                 .format = format,
                                 .extent = {width, height, 1},
@@ -361,7 +364,7 @@ void Device::copyBuffer(vk::raii::Buffer &srcBuffer,
 }
 
 uint32_t Device::findMemoryType(uint32_t typeFilter,
-                                vk::MemoryPropertyFlags properties) {
+                                vk::MemoryPropertyFlags properties) const {
   vk::PhysicalDeviceMemoryProperties memProperties =
       physicalDevice.getMemoryProperties();
 

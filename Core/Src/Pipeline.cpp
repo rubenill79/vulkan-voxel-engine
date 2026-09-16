@@ -72,6 +72,12 @@ void Pipeline::createGraphicsPipeline(Device const &device,
       .rasterizationSamples = vk::SampleCountFlagBits::e1,
       .sampleShadingEnable = vk::False};
 
+  vk::PipelineDepthStencilStateCreateInfo depthStencil{
+      .depthTestEnable = vk::True,
+      .depthWriteEnable = vk::True,
+      .depthCompareOp = vk::CompareOp::eLess,
+      .depthBoundsTestEnable = vk::False,
+      .stencilTestEnable = vk::False};
   vk::PipelineColorBlendAttachmentState colorBlendAttachment{
       .blendEnable = vk::False,
       .colorWriteMask =
@@ -97,6 +103,8 @@ void Pipeline::createGraphicsPipeline(Device const &device,
   pipelineLayout =
       vk::raii::PipelineLayout(device.getDevice(), pipelineLayoutInfo);
 
+  vk::Format depthFormat = swapchain.getDepthFormat();
+
   vk::StructureChain<vk::GraphicsPipelineCreateInfo,
                      vk::PipelineRenderingCreateInfo>
       pipelineCreateInfoChain = {
@@ -107,12 +115,14 @@ void Pipeline::createGraphicsPipeline(Device const &device,
            .pViewportState = &viewportState,
            .pRasterizationState = &rasterizer,
            .pMultisampleState = &multisampling,
+           .pDepthStencilState = &depthStencil,
            .pColorBlendState = &colorBlending,
            .pDynamicState = &dynamicState,
            .layout = pipelineLayout,
            .renderPass = nullptr},
           {.colorAttachmentCount = 1,
-           .pColorAttachmentFormats = &swapchain.getSurfaceFormat().format}};
+           .pColorAttachmentFormats = &swapchain.getSurfaceFormat().format,
+           .depthAttachmentFormat = depthFormat}};
 
   graphicsPipeline = vk::raii::Pipeline(
       device.getDevice(), nullptr,

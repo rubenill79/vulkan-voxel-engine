@@ -4,13 +4,13 @@ Swapchain::Swapchain(Device const &device, vk::raii::SurfaceKHR const &surface,
                      Window const &window) {
   createSwapChain(device, surface, window);
   createImageViews(device);
+  createDepthResources(device);
 }
 
 void Swapchain::recreateSwapChain(Device const &device,
                                   vk::raii::SurfaceKHR const &surface,
                                   Window const &window) {
   int width = 0, height = 0;
-  glfwGetFramebufferSize(window.handle(), &width, &height);
   while ((width == 0 || height == 0) &&
          !glfwWindowShouldClose(window.handle())) {
     glfwGetFramebufferSize(window.handle(), &width, &height);
@@ -25,6 +25,7 @@ void Swapchain::recreateSwapChain(Device const &device,
   cleanupSwapChain();
   createSwapChain(device, surface, window);
   createImageViews(device);
+  createDepthResources(device);
 }
 
 void Swapchain::createSwapChain(Device const &device,
@@ -69,23 +70,63 @@ void Swapchain::createImageViews(Device const &device) {
   swapChainImageViews.reserve(swapChainImages.size());
   for (auto &image : swapChainImages) {
     swapChainImageViews.emplace_back(
-        createImageView(device, image, swapChainSurfaceFormat.format));
+        createImageView(device, image, swapChainSurfaceFormat.format,
+                        vk::ImageAspectFlagBits::eColor));
   }
 }
 
-vk::raii::ImageView Swapchain::createImageView(Device const &device,
-                                               vk::Image const &image,
-                                               vk::Format format) {
+vk::raii::ImageView
+Swapchain::createImageView(Device const &device, vk::Image const &image,
+                           vk::Format format,
+                           vk::ImageAspectFlags aspectFlags) {
   vk::ImageViewCreateInfo viewInfo{
       .image = image,
       .viewType = vk::ImageViewType::e2D,
       .format = format,
-      .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
+      .subresourceRange = {.aspectMask = aspectFlags,
                            .baseMipLevel = 0,
                            .levelCount = 1,
                            .baseArrayLayer = 0,
                            .layerCount = 1}};
   return vk::raii::ImageView(device.getDevice(), viewInfo);
+}
+
+void Swapchain::createDepthResources(Device const &device) {
+  depthFormat = findDepthFormat(device);
+
+  std::tie(depthImage, depthImageMemory) =
+      device.createImage(swapChainExtent.width, swapChainExtent.height,
+                         depthFormat, vk::ImageTiling::eOptimal,
+                         vk::ImageUsageFlagBits::eDepthStencilAttachment,
+                         vk::MemoryPropertyFlagBits::eDeviceLocal);
+  depthImageView = createImageView(device, *depthImage, depthFormat,
+                                   vk::ImageAspectFlagBits::eDepth);
+}
+
+vk::Format Swapchain::findSupportedFormat(
+    Device const &device, std::vector<vk::Format> const &candidates,
+    vk::ImageTiling tiling, vk::FormatFeatureFlags features) {
+  for (const auto format : candidates) {
+    vk::FormatProperties props =
+        device.getPhysicalDevice().getFormatProperties(format);
+    if (((tiling == vk::ImageTiling::eLinear) &&
+         ((props.linearTilingFeatures & features) == features)) ||
+        ((tiling == vk::ImageTiling::eOptimal) &&
+         ((props.optimalTilingFeatures & features) == features))) {
+      return format;
+    }
+  }
+
+  throw std::runtime_error("failed to find supported format!");
+}
+
+vk::Format Swapchain::findDepthFormat(Device const &device) {
+  return findSupportedFormat(
+      device,
+      {vk::Format::eD32Sfloat, vk::Format::eD32SfloatS8Uint,
+       vk::Format::eD24UnormS8Uint},
+      vk::ImageTiling::eOptimal,
+      vk::FormatFeatureFlagBits::eDepthStencilAttachment);
 }
 
 void Swapchain::cleanupSwapChain() {

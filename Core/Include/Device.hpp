@@ -31,6 +31,11 @@ public:
     return uniformBuffersMapped;
   }
 
+  std::pair<vk::raii::Image, vk::raii::DeviceMemory>
+  createImage(uint32_t width, uint32_t height, vk::Format format,
+              vk::ImageTiling tiling, vk::ImageUsageFlags usage,
+              vk::MemoryPropertyFlags properties) const;
+
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
   vk::raii::Device device = nullptr;
@@ -58,12 +63,8 @@ private:
   void createTextureImage();
   void createTextureImageView();
   void createTextureSampler();
-  std::pair<vk::raii::Image, vk::raii::DeviceMemory>
-  createImage(uint32_t width, uint32_t height, vk::Format format,
-              vk::ImageTiling tiling, vk::ImageUsageFlags usage,
-              vk::MemoryPropertyFlags properties);
-  vk::raii::ImageView createImageView(vk::Image const &image,
-                                      vk::Format format);
+  vk::raii::ImageView createImageView(vk::Image const &image, vk::Format format,
+                                      vk::ImageAspectFlags aspectFlags);
   void transitionImageLayout(vk::raii::CommandBuffer &commandBuffer,
                              const vk::raii::Image &image,
                              vk::ImageLayout oldLayout,
@@ -87,7 +88,7 @@ private:
   void createCommandBuffers();
 
   uint32_t findMemoryType(uint32_t typeFilter,
-                          vk::MemoryPropertyFlags properties);
+                          vk::MemoryPropertyFlags properties) const;
 
   bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
                         vk::raii::SurfaceKHR const &surface);

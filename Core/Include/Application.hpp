@@ -42,12 +42,13 @@ private:
   void drawFrame();
   void updateUniformBuffer(uint32_t currentImage);
   void recordCommandBuffer(uint32_t imageIndex);
-  void transition_image_layout(uint32_t imageIndex, vk::ImageLayout old_layout,
+  void transition_image_layout(vk::Image image, vk::ImageLayout old_layout,
                                vk::ImageLayout new_layout,
                                vk::AccessFlags2 src_access_mask,
                                vk::AccessFlags2 dst_access_mask,
                                vk::PipelineStageFlags2 src_stage_mask,
-                               vk::PipelineStageFlags2 dst_stage_mask);
+                               vk::PipelineStageFlags2 dst_stage_mask,
+                               vk::ImageAspectFlags image_aspect_flags);
 
   std::vector<const char *> getRequiredInstanceExtensions();
 

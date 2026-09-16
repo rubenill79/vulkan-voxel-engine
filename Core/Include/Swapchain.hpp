@@ -24,6 +24,11 @@ public:
     return swapChainImageViews;
   }
   vk::Extent2D const &getExtent() const { return swapChainExtent; }
+  vk::Format const &getDepthFormat() const { return depthFormat; }
+  vk::raii::Image const &getDepthImage() const { return depthImage; }
+  vk::raii::ImageView const &getDepthImageView() const {
+    return depthImageView;
+  }
 
 private:
   vk::raii::SwapchainKHR swapChain = nullptr;
@@ -32,13 +37,24 @@ private:
   vk::Extent2D swapChainExtent;
   std::vector<vk::raii::ImageView> swapChainImageViews;
 
+  vk::raii::Image depthImage = nullptr;
+  vk::raii::DeviceMemory depthImageMemory = nullptr;
+  vk::raii::ImageView depthImageView = nullptr;
+  vk::Format depthFormat = vk::Format::eUndefined;
+
   void createSwapChain(Device const &device,
                        vk::raii::SurfaceKHR const &surface,
                        Window const &window);
   void createImageViews(Device const &device);
   vk::raii::ImageView createImageView(Device const &device,
-                                      vk::Image const &image,
-                                      vk::Format format);
+                                      vk::Image const &image, vk::Format format,
+                                      vk::ImageAspectFlags aspectFlags);
+  void createDepthResources(Device const &device);
+  vk::Format findSupportedFormat(Device const &device,
+                                 std::vector<vk::Format> const &candidates,
+                                 vk::ImageTiling tiling,
+                                 vk::FormatFeatureFlags features);
+  vk::Format findDepthFormat(Device const &device);
   void cleanupSwapChain();
 
   static uint32_t chooseSwapMinImageCount(

@@ -247,25 +247,49 @@ void Application::recordCommandBuffer(uint32_t imageIndex) {
   // Before starting rendering, transition the swapchain image to
   // vk::ImageLayout::eColorAttachmentOptimal
   transition_image_layout(
-      imageIndex, vk::ImageLayout::eUndefined,
+      swapchain.getImages()[imageIndex], vk::ImageLayout::eUndefined,
       vk::ImageLayout::eColorAttachmentOptimal,
       {}, // srcAccessMask (no need to wait for previous operations)
       vk::AccessFlagBits2::eColorAttachmentWrite,         // dstAccessMask
       vk::PipelineStageFlagBits2::eColorAttachmentOutput, // srcStage
-      vk::PipelineStageFlagBits2::eColorAttachmentOutput  // dstStage
-  );
+      vk::PipelineStageFlagBits2::eColorAttachmentOutput, // dstStage
+      vk::ImageAspectFlagBits::eColor);
+
+  // Transition depth image to depth attachment optimal layout
+  transition_image_layout(*swapchain.getDepthImage(),
+                          vk::ImageLayout::eUndefined,
+                          vk::ImageLayout::eDepthAttachmentOptimal,
+                          vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+                          vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+                          vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                              vk::PipelineStageFlagBits2::eLateFragmentTests,
+                          vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                              vk::PipelineStageFlagBits2::eLateFragmentTests,
+                          vk::ImageAspectFlagBits::eDepth);
+
   vk::ClearValue clearColor = vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f);
-  vk::RenderingAttachmentInfo attachmentInfo = {
+  vk::ClearValue clearDepth = vk::ClearDepthStencilValue(1.0f, 0);
+
+  vk::RenderingAttachmentInfo colorAttachmentInfo = {
       .imageView = swapchain.getImageViews()[imageIndex],
       .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
       .loadOp = vk::AttachmentLoadOp::eClear,
       .storeOp = vk::AttachmentStoreOp::eStore,
       .clearValue = clearColor};
+
+  vk::RenderingAttachmentInfo depthAttachmentInfo = {
+      .imageView = swapchain.getDepthImageView(),
+      .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
+      .loadOp = vk::AttachmentLoadOp::eClear,
+      .storeOp = vk::AttachmentStoreOp::eDontCare,
+      .clearValue = clearDepth};
+
   vk::RenderingInfo renderingInfo = {
       .renderArea = {.offset = {0, 0}, .extent = swapchain.getExtent()},
       .layerCount = 1,
       .colorAttachmentCount = 1,
-      .pColorAttachments = &attachmentInfo};
+      .pColorAttachments = &colorAttachmentInfo,
+      .pDepthAttachment = &depthAttachmentInfo};
 
   commandBuffer.beginRendering(renderingInfo);
   commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics,
@@ -291,21 +315,22 @@ void Application::recordCommandBuffer(uint32_t imageIndex) {
   // After rendering, transition the swapchain image to
   // vk::ImageLayout::ePresentSrcKHR
   transition_image_layout(
-      imageIndex, vk::ImageLayout::eColorAttachmentOptimal,
-      vk::ImageLayout::ePresentSrcKHR,
+      swapchain.getImages()[imageIndex],
+      vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::ePresentSrcKHR,
       vk::AccessFlagBits2::eColorAttachmentWrite,         // srcAccessMask
       {},                                                 // dstAccessMask
       vk::PipelineStageFlagBits2::eColorAttachmentOutput, // srcStage
-      vk::PipelineStageFlagBits2::eBottomOfPipe           // dstStage
-  );
+      vk::PipelineStageFlagBits2::eBottomOfPipe,          // dstStage
+      vk::ImageAspectFlagBits::eColor);
   commandBuffer.end();
 }
 
 void Application::transition_image_layout(
-    uint32_t imageIndex, vk::ImageLayout old_layout, vk::ImageLayout new_layout,
+    vk::Image image, vk::ImageLayout old_layout, vk::ImageLayout new_layout,
     vk::AccessFlags2 src_access_mask, vk::AccessFlags2 dst_access_mask,
     vk::PipelineStageFlags2 src_stage_mask,
-    vk::PipelineStageFlags2 dst_stage_mask) {
+    vk::PipelineStageFlags2 dst_stage_mask,
+    vk::ImageAspectFlags image_aspect_flags) {
   vk::ImageMemoryBarrier2 barrier = {
       .srcStageMask = src_stage_mask,
       .srcAccessMask = src_access_mask,
@@ -315,8 +340,8 @@ void Application::transition_image_layout(
       .newLayout = new_layout,
       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .image = swapchain.getImages()[imageIndex],
-      .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
+      .image = image,
+      .subresourceRange = {.aspectMask = image_aspect_flags,
                            .baseMipLevel = 0,
                            .levelCount = 1,
                            .baseArrayLayer = 0,
