@@ -426,8 +426,6 @@ bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice,
           .features.samplerAnisotropy &&
       features.template get<vk::PhysicalDeviceVulkan13Features>()
           .dynamicRendering &&
-      features.template get<vk::PhysicalDeviceVulkan13Features>()
-          .synchronization2 &&
       features.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>()
           .extendedDynamicState;
 

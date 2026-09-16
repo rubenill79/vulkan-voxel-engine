@@ -18,6 +18,10 @@ public:
   std::vector<vk::raii::CommandBuffer> const &getCommandBuffers() const {
     return commandBuffers;
   }
+  vk::raii::ImageView const &getTextureImageView() const {
+    return textureImageView;
+  }
+  vk::raii::Sampler const &getTextureSampler() const { return textureSampler; }
   vk::raii::Buffer const &getVertexBuffer() const { return vertexBuffer; }
   vk::raii::Buffer const &getIndexBuffer() const { return indexBuffer; }
   std::vector<vk::raii::Buffer> const &getUniformBuffers() const {
