@@ -1,5 +1,6 @@
 #include "Device.hpp"
 
+#include "UniformBufferObject.hpp"
 #include "Vertex.hpp"
 
 const std::vector<const char *> requiredDeviceExtension = {
@@ -12,6 +13,7 @@ Device::Device(vk::raii::Instance const &instance,
   createCommandPool();
   createVertexBuffer();
   createIndexBuffer();
+  createUniformBuffers();
   createCommandBuffers();
 }
 
@@ -147,6 +149,20 @@ void Device::createIndexBuffer() {
                    vk::MemoryPropertyFlagBits::eDeviceLocal);
 
   copyBuffer(stagingBuffer, indexBuffer, bufferSize);
+}
+
+void Device::createUniformBuffers() {
+  for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+    vk::DeviceSize bufferSize = sizeof(UniformBufferObject);
+    auto [buffer, bufferMem] =
+        createBuffer(bufferSize, vk::BufferUsageFlagBits::eUniformBuffer,
+                     vk::MemoryPropertyFlagBits::eHostVisible |
+                         vk::MemoryPropertyFlagBits::eHostCoherent);
+    uniformBuffers.emplace_back(std::move(buffer));
+    uniformBuffersMemory.emplace_back(std::move(bufferMem));
+    uniformBuffersMapped.emplace_back(
+        uniformBuffersMemory.back().mapMemory(0, bufferSize));
+  }
 }
 
 void Device::copyBuffer(vk::raii::Buffer &srcBuffer,

@@ -1,11 +1,27 @@
 #include "Pipeline.hpp"
 
+#include "UniformBufferObject.hpp"
 #include "Vertex.hpp"
 
 #include <fstream>
 
 Pipeline::Pipeline(Device const &device, Swapchain const &swapchain) {
+  createDescriptorSetLayout(device);
   createGraphicsPipeline(device, swapchain);
+  createDescriptorPool(device);
+  createDescriptorSets(device);
+}
+
+void Pipeline::createDescriptorSetLayout(Device const &device) {
+  vk::DescriptorSetLayoutBinding uboLayoutBinding{
+      .binding = 0,
+      .descriptorType = vk::DescriptorType::eUniformBuffer,
+      .descriptorCount = 1,
+      .stageFlags = vk::ShaderStageFlagBits::eVertex};
+  vk::DescriptorSetLayoutCreateInfo layoutInfo{.bindingCount = 1,
+                                               .pBindings = &uboLayoutBinding};
+  descriptorSetLayout =
+      vk::raii::DescriptorSetLayout(device.getDevice(), layoutInfo);
 }
 
 void Pipeline::createGraphicsPipeline(Device const &device,
@@ -42,7 +58,7 @@ void Pipeline::createGraphicsPipeline(Device const &device,
       .rasterizerDiscardEnable = vk::False,
       .polygonMode = vk::PolygonMode::eFill,
       .cullMode = vk::CullModeFlagBits::eBack,
-      .frontFace = vk::FrontFace::eClockwise,
+      .frontFace = vk::FrontFace::eCounterClockwise,
       .depthBiasEnable = vk::False,
       .lineWidth = 1.0f};
 
@@ -68,7 +84,9 @@ void Pipeline::createGraphicsPipeline(Device const &device,
       .dynamicStateCount = static_cast<uint32_t>(dynamicStates.size()),
       .pDynamicStates = dynamicStates.data()};
 
-  vk::PipelineLayoutCreateInfo pipelineLayoutInfo{.setLayoutCount = 0,
+  vk::PipelineLayoutCreateInfo pipelineLayoutInfo{.setLayoutCount = 1,
+                                                  .pSetLayouts =
+                                                      &*descriptorSetLayout,
                                                   .pushConstantRangeCount = 0};
   pipelineLayout =
       vk::raii::PipelineLayout(device.getDevice(), pipelineLayoutInfo);
@@ -93,6 +111,42 @@ void Pipeline::createGraphicsPipeline(Device const &device,
   graphicsPipeline = vk::raii::Pipeline(
       device.getDevice(), nullptr,
       pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+}
+
+void Pipeline::createDescriptorPool(Device const &device) {
+  vk::DescriptorPoolSize poolSize{.type = vk::DescriptorType::eUniformBuffer,
+                                  .descriptorCount = MAX_FRAMES_IN_FLIGHT};
+  vk::DescriptorPoolCreateInfo poolInfo{
+      .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+      .maxSets = MAX_FRAMES_IN_FLIGHT,
+      .poolSizeCount = 1,
+      .pPoolSizes = &poolSize};
+  descriptorPool = vk::raii::DescriptorPool(device.getDevice(), poolInfo);
+}
+
+void Pipeline::createDescriptorSets(Device const &device) {
+  std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT,
+                                               *descriptorSetLayout);
+  vk::DescriptorSetAllocateInfo allocInfo{
+      .descriptorPool = descriptorPool,
+      .descriptorSetCount = static_cast<uint32_t>(layouts.size()),
+      .pSetLayouts = layouts.data()};
+
+  descriptorSets = device.getDevice().allocateDescriptorSets(allocInfo);
+
+  for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+    vk::DescriptorBufferInfo bufferInfo{.buffer = device.getUniformBuffers()[i],
+                                        .offset = 0,
+                                        .range = sizeof(UniformBufferObject)};
+    vk::WriteDescriptorSet descriptorWrite{
+        .dstSet = descriptorSets[i],
+        .dstBinding = 0,
+        .dstArrayElement = 0,
+        .descriptorCount = 1,
+        .descriptorType = vk::DescriptorType::eUniformBuffer,
+        .pBufferInfo = &bufferInfo};
+    device.getDevice().updateDescriptorSets(descriptorWrite, {});
+  }
 }
 
 vk::raii::ShaderModule

@@ -1,7 +1,10 @@
 #include "Application.hpp"
 
+#include "UniformBufferObject.hpp"
 #include "Vertex.hpp"
 
+#include <chrono>
+#include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 
 const std::vector<char const *> validationLayers = {
@@ -172,6 +175,7 @@ void Application::drawFrame() {
     assert(result == vk::Result::eTimeout || result == vk::Result::eNotReady);
     throw std::runtime_error("failed to acquire swap chain image!");
   }
+  updateUniformBuffer(frameIndex);
 
   // Only reset the fence if we are submitting work
   vulkanDevice.resetFences(*inFlightFences[frameIndex]);
@@ -214,6 +218,26 @@ void Application::drawFrame() {
   frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
 }
 
+void Application::updateUniformBuffer(uint32_t currentImage) {
+  static auto startTime = std::chrono::high_resolution_clock::now();
+
+  auto currentTime = std::chrono::high_resolution_clock::now();
+  float time = std::chrono::duration<float>(currentTime - startTime).count();
+
+  UniformBufferObject ubo{};
+  ubo.model = rotate(glm::mat4(1.0f), time * glm::radians(90.0f),
+                     glm::vec3(0.0f, 0.0f, 1.0f));
+  ubo.view = lookAt(glm::vec3(2.0f, 2.0f, 2.0f), glm::vec3(0.0f, 0.0f, 0.0f),
+                    glm::vec3(0.0f, 0.0f, 1.0f));
+  ubo.proj =
+      glm::perspective(glm::radians(45.0f),
+                       static_cast<float>(swapchain.getExtent().width) /
+                           static_cast<float>(swapchain.getExtent().height),
+                       0.1f, 10.0f);
+
+  memcpy(device.getUniformBuffersMapped()[currentImage], &ubo, sizeof(ubo));
+}
+
 void Application::recordCommandBuffer(uint32_t imageIndex) {
   vk::raii::CommandBuffer const &commandBuffer =
       device.getCommandBuffers()[frameIndex];
@@ -246,16 +270,21 @@ void Application::recordCommandBuffer(uint32_t imageIndex) {
   commandBuffer.beginRendering(renderingInfo);
   commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics,
                              *pipeline.getPipeline());
+  // Negative height flips Y for Vulkan; see Uniform buffers.
   commandBuffer.setViewport(
-      0, vk::Viewport(
-             0.0f, 0.0f, static_cast<float>(swapchain.getExtent().width),
-             static_cast<float>(swapchain.getExtent().height), 0.0f, 1.0f));
+      0, vk::Viewport(0.0f, static_cast<float>(swapchain.getExtent().height),
+                      static_cast<float>(swapchain.getExtent().width),
+                      -static_cast<float>(swapchain.getExtent().height), 0.0f,
+                      1.0f));
   commandBuffer.setScissor(
       0, vk::Rect2D(vk::Offset2D(0, 0), swapchain.getExtent()));
   commandBuffer.bindVertexBuffers(0, *device.getVertexBuffer(), {0});
   commandBuffer.bindIndexBuffer(
       *device.getIndexBuffer(), 0,
       vk::IndexTypeValue<decltype(indices)::value_type>::value);
+  commandBuffer.bindDescriptorSets(
+      vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 0,
+      *pipeline.getDescriptorSets()[frameIndex], nullptr);
   commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
   commandBuffer.endRendering();
 

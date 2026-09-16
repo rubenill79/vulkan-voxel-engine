@@ -40,6 +40,7 @@ private:
   void createSyncObjects();
   void mainLoop();
   void drawFrame();
+  void updateUniformBuffer(uint32_t currentImage);
   void recordCommandBuffer(uint32_t imageIndex);
   void transition_image_layout(uint32_t imageIndex, vk::ImageLayout old_layout,
                                vk::ImageLayout new_layout,
