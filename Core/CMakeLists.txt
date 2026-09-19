@@ -1,6 +1,7 @@
-# CONFIGURE_DEPENDS re-runs this glob on reconfigure, so new .cpp files under Src/ are picked
-# up automatically (just re-run cmake / rebuild) without editing this list by hand.
+# CONFIGURE_DEPENDS re-runs these globs on reconfigure, so new .cpp/.cppm files are picked up
+# automatically (just re-run cmake / rebuild) without editing the lists by hand.
 file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Src/*.cpp")
+file(GLOB_RECURSE CORE_MODULES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Modules/*.cppm")
 
 # Vulkan::Vulkan already resolved by the root CMakeLists.txt's find_package(Vulkan REQUIRED),
 # which runs before add_subdirectory(Core), so no need to find_package() it again here.
@@ -15,6 +16,15 @@ include(Dependencies.cmake)
 add_library(Core STATIC)
 
 target_sources(Core PRIVATE ${CORE_SOURCES})
+
+# C++20 module interface units. PUBLIC so Game (anything linking Core) can `import` them; BASE_DIRS
+# is Modules/ so each unit's path is relative to it.
+target_sources(Core
+    PUBLIC
+        FILE_SET CXX_MODULES
+        BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/Modules"
+        FILES ${CORE_MODULES}
+)
 
 # PUBLIC: Game (and anything else linking Core) also gets this include path.
 target_include_directories(Core PUBLIC
