@@ -97,9 +97,10 @@ public:
    * @brief Create the descriptor set layouts, pipeline layout and graphics pipeline.
    * @param device The device to create them on.
    * @param swapchain Supplies the color/depth attachment formats the pipeline renders to.
-   * @param shaderPath Path to the compiled SPIR-V shader (entry points vertMain / fragMain / shadowVertMain).
+   * @param shaderDirectory Where the compiled SPIR-V shaders are: scene.spv (vertMain / fragMain), shadow.spv
+   * (shadowVertMain) and lines.spv (lineVertMain / lineFragMain).
    */
-  Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderPath);
+  Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory);
 
   /**
    * @brief Get the graphics pipeline.
@@ -157,5 +158,5 @@ private:
 
   void createDescriptorSetLayouts(Device const &device);
   void createGraphicsPipeline(Device const &device, Swapchain const &swapchain,
-                              std::filesystem::path const &shaderPath);
+                              std::filesystem::path const &shaderDirectory);
 };

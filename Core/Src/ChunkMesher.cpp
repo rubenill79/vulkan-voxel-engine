@@ -37,40 +37,27 @@ uint32_t tileFor(BlockType const &type, glm::ivec3 const &normal) {
   return normal.z > 0 ? type.topTile : normal.z < 0 ? type.bottomTile : type.sideTile;
 }
 
-// The blocks of a chunk plus a one-block border copied from the chunks around it, so that the neighbours of
-// any block (and the blocks diagonal to those) can be looked up without asking which chunk they are in.
-class PaddedBlocks {
-public:
-  PaddedBlocks(Chunk const &chunk, ChunkNeighbours const &neighbours) {
-    auto side = [](int coordinate) { return coordinate < 0 ? -1 : coordinate >= CHUNK_SIZE ? 1 : 0; };
-    auto wrap = [](int coordinate) { return (coordinate + CHUNK_SIZE) % CHUNK_SIZE; };
-    for (int z = -1; z <= CHUNK_SIZE; ++z) {
-      for (int y = -1; y <= CHUNK_SIZE; ++y) {
-        for (int x = -1; x <= CHUNK_SIZE; ++x) {
-          glm::ivec3 offset{side(x), side(y), side(z)};
-          Chunk const *source = offset == glm::ivec3(0) ? &chunk : neighbours[chunkNeighbourIndex(offset)];
-          blocks[index({x, y, z})] = source ? source->getBlock(wrap(x), wrap(y), wrap(z)) : BLOCK_AIR;
-        }
+} // namespace
+
+PaddedBlocks::PaddedBlocks(Chunk const &chunk, ChunkNeighbours const &neighbours) {
+  auto side = [](int coordinate) { return coordinate < 0 ? -1 : coordinate >= CHUNK_SIZE ? 1 : 0; };
+  auto wrap = [](int coordinate) { return (coordinate + CHUNK_SIZE) % CHUNK_SIZE; };
+  for (int z = -1; z <= CHUNK_SIZE; ++z) {
+    for (int y = -1; y <= CHUNK_SIZE; ++y) {
+      for (int x = -1; x <= CHUNK_SIZE; ++x) {
+        glm::ivec3 offset{side(x), side(y), side(z)};
+        Chunk const *source = offset == glm::ivec3(0) ? &chunk : neighbours[chunkNeighbourIndex(offset)];
+        blocks[index({x, y, z})] = source ? source->getBlock(wrap(x), wrap(y), wrap(z)) : BLOCK_AIR;
       }
     }
   }
-
-  // The block at a position with every coordinate from -1 to CHUNK_SIZE.
-  BlockId at(glm::ivec3 const &position) const { return blocks[index(position)]; }
-
-private:
-  static constexpr int SIZE = CHUNK_SIZE + 2;
-  std::array<BlockId, SIZE * SIZE * SIZE> blocks;
-
-  static std::size_t index(glm::ivec3 const &position) {
-    return static_cast<std::size_t>((position.x + 1) + SIZE * ((position.y + 1) + SIZE * (position.z + 1)));
-  }
-};
-
-} // namespace
+}
 
 ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours) {
-  PaddedBlocks blocks(chunk, neighbours);
+  return meshPadded(PaddedBlocks(chunk, neighbours), blockTypes);
+}
+
+ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> blockTypes) {
   ChunkMeshes meshes;
 
   // What each block id is: opaque blocks hide whatever is behind them, translucent ones let it show.

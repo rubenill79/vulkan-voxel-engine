@@ -43,6 +43,39 @@ inline std::size_t chunkNeighbourIndex(glm::ivec3 const &offset) {
 using ChunkNeighbours = std::array<Chunk const *, 27>;
 
 /**
+ * @brief The blocks of a chunk plus a one-block border copied from the chunks around it, so that the
+ * neighbours of any block (and the blocks diagonal to those) can be looked up without asking which chunk
+ * they are in.
+ *
+ * It is a small self-contained copy (about 6 KB), so a chunk can be meshed later, or on another thread,
+ * while the chunk itself keeps changing.
+ */
+class PaddedBlocks {
+public:
+  /**
+   * @brief Copy a chunk's blocks and the border blocks of its neighbours.
+   * @param chunk The chunk.
+   * @param neighbours The chunks around it, if loaded; a missing one counts as air.
+   */
+  PaddedBlocks(Chunk const &chunk, ChunkNeighbours const &neighbours);
+
+  /**
+   * @brief Get a block.
+   * @param position The position relative to the chunk, each coordinate from -1 to CHUNK_SIZE.
+   * @return The block.
+   */
+  BlockId at(glm::ivec3 const &position) const { return blocks[index(position)]; }
+
+private:
+  static constexpr int SIZE = CHUNK_SIZE + 2;
+  std::array<BlockId, SIZE * SIZE * SIZE> blocks;
+
+  static std::size_t index(glm::ivec3 const &position) {
+    return static_cast<std::size_t>((position.x + 1) + SIZE * ((position.y + 1) + SIZE * (position.z + 1)));
+  }
+};
+
+/**
  * @brief A chunk's geometry, split by how it is drawn.
  */
 struct ChunkMeshes {
@@ -69,3 +102,13 @@ struct ChunkMeshes {
  * @return The mesh geometry; each part is empty if the chunk has no visible faces of that kind.
  */
 ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours = {});
+
+/**
+ * @brief Build the meshes for a chunk whose blocks (and its neighbours' border blocks) were copied already.
+ *
+ * The same as meshChunk(), but it only reads its arguments, so it can run on any thread.
+ * @param blocks The chunk's blocks and its border.
+ * @param blockTypes How each BlockId looks, indexed by BlockId.
+ * @return The mesh geometry.
+ */
+ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> blockTypes);

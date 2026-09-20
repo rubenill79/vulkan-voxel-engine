@@ -113,12 +113,12 @@ whatever commit was the tip of `master` when it was added, same as pinning to "l
 of the other submodules that also don't tag releases. `tinyobjloader`, unlike `stb`, does tag
 releases, so it's pinned to its latest tag (`v2.0.0rc13`) instead of a `master` tip.
 
-**Shader build step (`Game/CMakeLists.txt`):** the Slang shader
-(`Game/Resources/Shaders/shader.slang`, single file with `vertMain`/`fragMain` entry points) is
-compiled to SPIR-V by a custom command at build time — not manually. It runs `slangc` (located via
-`VULKAN_SDK`) targeting `spirv_1_4+spvRayQueryKHR`, outputting to
-`<build-dir>/Shaders/slang.spv`. That's why the app has to run with the build dir as its working
-directory: it loads the shader with the relative path `"Shaders/slang.spv"`.
+**Shader build step (`Game/CMakeLists.txt`):** the Slang shaders
+(`Game/Resources/Shaders/`: `scene.slang`, `shadow.slang` and `lines.slang`, which all `#include` the shared
+`common.slang`) are compiled to SPIR-V by custom commands at build time — not manually. Each runs `slangc`
+(located via `VULKAN_SDK`) targeting `spirv_1_4+spvRayQueryKHR`, outputting one module per file to
+`<build-dir>/Shaders/<name>.spv`. That's why the app has to run with the build dir as its working
+directory: it loads the shaders from the relative directory `"Shaders"`.
 
 **Texture copy step (`Game/CMakeLists.txt`):** textures under `Game/Resources/Textures/` get a
 plain `add_custom_command` copy (no compilation, unlike shaders) to `<build-dir>/textures/` at

@@ -1,7 +1,9 @@
 #include "Engine/World.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <memory>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -29,6 +31,23 @@ Chunk const &bedrockChunk() {
 }
 
 } // namespace
+
+namespace {
+
+unsigned chooseWorkerThreads(unsigned requested) {
+  if (requested > 0) {
+    return requested;
+  }
+  // Leave a couple of cores for the main thread and the driver.
+  unsigned cores = std::thread::hardware_concurrency();
+  return std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 8u);
+}
+
+} // namespace
+
+World::World(MeshPool &meshPool, unsigned workerThreads)
+    : meshPool(meshPool), maxInFlight(std::max(16u, chooseWorkerThreads(workerThreads) * 8u)),
+      workers(chooseWorkerThreads(workerThreads)) {}
 
 void World::setChunk(glm::ivec3 const &coord, Chunk chunk) {
   auto it = chunks.find(coord);
@@ -59,16 +78,27 @@ std::optional<std::pair<glm::vec3, glm::vec3>> World::getBounds() const {
   return std::make_pair(glm::vec3(minChunk * CHUNK_SIZE), glm::vec3((maxChunk + 1) * CHUNK_SIZE));
 }
 
+void World::setEntryState(ChunkEntry &entry, bool dirty, bool meshing) {
+  bool wasPending = entry.dirty || entry.meshing;
+  entry.dirty = dirty;
+  entry.meshing = meshing;
+  bool isPending = dirty || meshing;
+  if (isPending && !wasPending) {
+    ++pendingCount;
+  } else if (!isPending && wasPending) {
+    --pendingCount;
+  }
+}
+
 void World::markDirty(glm::ivec3 const &coord, bool urgent) {
   auto it = chunks.find(coord);
   if (it == chunks.end()) {
     return;
   }
-  bool wasDirty = it->second.dirty;
-  if (!wasDirty) {
-    it->second.dirty = true;
-    ++pendingCount;
-  }
+  ChunkEntry &entry = it->second;
+  ++entry.version;
+  bool wasDirty = entry.dirty;
+  setEntryState(entry, true, entry.meshing);
   if (urgent) {
     // Also when it is already waiting in the ordinary queue: whichever entry comes up first meshes it.
     urgentQueue.push_back(coord);
@@ -77,10 +107,28 @@ void World::markDirty(glm::ivec3 const &coord, bool urgent) {
   }
 }
 
-void World::update(std::size_t maxChunksToMesh) {
-  std::size_t meshed = 0;
+void World::update(std::size_t maxChunksToApply) {
+  // Take the meshes the workers have finished, and apply a few of them.
+  {
+    std::lock_guard lock(resultsMutex);
+    for (MeshResult &result : finished) {
+      ready.push_back(std::move(result));
+    }
+    finished.clear();
+  }
+  std::size_t applied = 0;
+  while (!ready.empty() && applied < maxChunksToApply) {
+    MeshResult result = std::move(ready.front());
+    ready.pop_front();
+    --inFlight;
+    applyMeshResult(result);
+    ++applied;
+  }
+
+  // Start meshing more chunks: edited ones first, keeping the workers busy but not far ahead of the main thread.
   for (std::deque<glm::ivec3> *queue : {&urgentQueue, &dirtyQueue}) {
-    while (meshed < maxChunksToMesh && !queue->empty()) {
+    std::size_t entries = queue->size(); // look at each queued chunk at most once per call
+    while (entries-- > 0 && inFlight < maxInFlight) {
       glm::ivec3 coord = queue->front();
       queue->pop_front();
 
@@ -88,10 +136,12 @@ void World::update(std::size_t maxChunksToMesh) {
       if (it == chunks.end() || !it->second.dirty) {
         continue;
       }
-      it->second.dirty = false;
-      --pendingCount;
-      rebuildMesh(coord, it->second);
-      ++meshed;
+      if (it->second.meshing) {
+        // Its previous mesh is still being built; try again once that one is done.
+        queue->push_back(coord);
+        continue;
+      }
+      dispatchMeshing(coord, it->second);
     }
   }
 }
@@ -188,7 +238,7 @@ std::optional<BlockHit> World::raycast(Ray const &ray, float maxDistance, bool h
   }
 }
 
-void World::rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry) {
+void World::dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry) {
   ChunkNeighbours neighbours{};
   for (glm::ivec3 const &offset : CHUNK_NEIGHBOUR_OFFSETS) {
     Chunk const *neighbour = getChunk(coord + offset);
@@ -198,17 +248,39 @@ void World::rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry) {
     neighbours[chunkNeighbourIndex(offset)] = neighbour;
   }
 
-  ChunkMeshes meshData = meshChunk(entry.chunk, blockTypes, neighbours);
-  std::shared_ptr<Mesh const> opaque;
-  if (!meshData.opaque.indices.empty()) {
-    opaque = std::make_shared<Mesh const>(meshPool, meshData.opaque);
+  // The worker gets its own copy of everything it reads, so the chunk (and its neighbours) can keep changing.
+  setEntryState(entry, false, true);
+  ++inFlight;
+  workers.submit([this, coord, version = entry.version, blocks = PaddedBlocks(entry.chunk, neighbours),
+                  types = blockTypes] {
+    ChunkMeshes meshes = meshPadded(blocks, *types);
+    std::lock_guard lock(resultsMutex);
+    finished.push_back(MeshResult{coord, version, std::move(meshes)});
+  });
+}
+
+void World::applyMeshResult(MeshResult &result) {
+  auto it = chunks.find(result.coord);
+  if (it == chunks.end()) {
+    return;
   }
-  std::shared_ptr<Mesh const> translucent;
-  if (!meshData.translucent.indices.empty()) {
-    translucent = std::make_shared<Mesh const>(meshPool, meshData.translucent);
+  ChunkEntry &entry = it->second;
+  setEntryState(entry, entry.dirty, false);
+  if (entry.version != result.version) {
+    // The chunk changed while it was being meshed. It is dirty again and queued, so a new mesh is coming.
+    return;
   }
 
-  setMeshes(coord, entry, std::move(opaque), std::move(translucent));
+  // Creating a mesh copies its data into the staging buffer; the GPU copy is recorded with the next frame.
+  std::shared_ptr<Mesh const> opaque;
+  if (!result.meshes.opaque.indices.empty()) {
+    opaque = std::make_shared<Mesh const>(meshPool, result.meshes.opaque);
+  }
+  std::shared_ptr<Mesh const> translucent;
+  if (!result.meshes.translucent.indices.empty()) {
+    translucent = std::make_shared<Mesh const>(meshPool, result.meshes.translucent);
+  }
+  setMeshes(result.coord, entry, std::move(opaque), std::move(translucent));
 }
 
 void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> opaque,
@@ -254,6 +326,7 @@ WorldStats World::getStats() const {
   return WorldStats{.chunks = chunks.size(),
                     .meshedChunks = renderables.size(),
                     .pendingChunks = pendingCount,
+                    .meshesInFlight = inFlight,
                     .vertices = meshVertices,
                     .indices = meshIndices,
                     .meshBytes = meshVertices * sizeof(Vertex) + meshIndices * sizeof(uint32_t)};

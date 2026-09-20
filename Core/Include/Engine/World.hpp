@@ -4,6 +4,7 @@
 #include <deque>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "Engine/MeshPool.hpp"
 #include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
+#include "Engine/ThreadPool.hpp"
 
 /**
  * @brief How much the world holds, for the debug overlay and for finding the engine's limits.
@@ -29,8 +31,10 @@ struct WorldStats {
   std::size_t chunks = 0;
   /** @brief Chunks that have a mesh on the GPU (the rest are empty, hidden or not meshed yet). */
   std::size_t meshedChunks = 0;
-  /** @brief Chunks waiting to have their mesh (re)built. */
+  /** @brief Chunks waiting to have their mesh (re)built, including the ones being meshed right now. */
   std::size_t pendingChunks = 0;
+  /** @brief Chunks being meshed on the worker threads, or meshed but not yet handed to the GPU. */
+  std::size_t meshesInFlight = 0;
   /** @brief Vertices in all the chunk meshes. */
   std::size_t vertices = 0;
   /** @brief Indices in all the chunk meshes (three per triangle). */
@@ -73,21 +77,28 @@ struct BlockHit {
  * Chunks are plain data, not entities. The world hands the renderer one draw item per non-empty
  * chunk; a chunk at chunk coordinate c is drawn at c * CHUNK_SIZE. A chunk's mesh depends on its
  * neighbours (faces between two solid chunks are hidden), so adding or replacing a chunk only marks it
- * and its neighbours dirty; update() rebuilds the dirty meshes, a few per call.
+ * and its neighbours dirty.
+ *
+ * Meshing happens on worker threads: update() copies the blocks a dirty chunk's mesh depends on, hands
+ * the copy to a worker, and later picks up the finished geometry and queues it for upload to the GPU. A
+ * chunk that changes while its mesh is being built gets built again, and the outdated result is thrown away.
  */
 class World {
 public:
   /**
    * @brief Create an empty world.
    * @param meshPool The pool chunk meshes are created in (must outlive the world).
+   * @param workerThreads How many threads mesh chunks; 0 picks a number from the machine's core count.
    */
-  explicit World(MeshPool &meshPool) : meshPool(meshPool) {}
+  explicit World(MeshPool &meshPool, unsigned workerThreads = 0);
 
   /**
    * @brief Set how each BlockId looks. Set before update() first meshes any chunk.
    * @param types The block types, indexed by BlockId.
    */
-  void setBlockTypes(std::vector<BlockType> types) { blockTypes = std::move(types); }
+  void setBlockTypes(std::vector<BlockType> types) {
+    blockTypes = std::make_shared<std::vector<BlockType> const>(std::move(types));
+  }
 
   /**
    * @brief Set the material every chunk is drawn with. Its texture is an array with one layer per block
@@ -105,11 +116,12 @@ public:
   void setChunk(glm::ivec3 const &coord, Chunk chunk);
 
   /**
-   * @brief Rebuild the meshes of chunks that were added or changed, oldest first.
-   * @param maxChunksToMesh The most chunks to rebuild in this call, so that adding many chunks at once
-   * spreads the meshing and GPU upload over several frames instead of stalling one.
+   * @brief Start meshing chunks that were added or changed (edited ones first, then oldest first), and take
+   * the meshes the workers have finished and queue them for upload to the GPU.
+   * @param maxChunksToApply The most finished meshes to take in this call, so that adding many chunks at
+   * once spreads the copying over several frames.
    */
-  void update(std::size_t maxChunksToMesh);
+  void update(std::size_t maxChunksToApply);
 
   /**
    * @brief Get a chunk.
@@ -151,7 +163,7 @@ public:
    * @return Its entry in the block type table, or nullptr for BLOCK_AIR and ids that have none.
    */
   BlockType const *getBlockType(BlockId id) const {
-    return id != BLOCK_AIR && id < blockTypes.size() ? &blockTypes[id] : nullptr;
+    return id != BLOCK_AIR && id < blockTypes->size() ? &(*blockTypes)[id] : nullptr;
   }
 
   /**
@@ -167,11 +179,11 @@ public:
   /**
    * @brief Check whether a chunk is waiting to have its mesh (re)built.
    * @param coord The chunk coordinate.
-   * @return True if the chunk exists and its mesh is out of date.
+   * @return True if the chunk exists and its mesh is out of date (or being rebuilt right now).
    */
   bool isPending(glm::ivec3 const &coord) const {
     auto it = chunks.find(coord);
-    return it != chunks.end() && it->second.dirty;
+    return it != chunks.end() && (it->second.dirty || it->second.meshing);
   }
 
   /**
@@ -213,8 +225,20 @@ private:
     // Where the chunk's mesh is in `renderables`, or NO_RENDERABLE if it has none (no visible faces, or
     // not meshed yet).
     uint32_t renderable = NO_RENDERABLE;
-    // True while the chunk is waiting in dirtyQueue for its mesh to be rebuilt.
+    // True while the chunk is waiting in a queue to have its mesh rebuilt.
     bool dirty = false;
+    // True while a worker is building its mesh from a copy of its blocks.
+    bool meshing = false;
+    // Counts the changes that matter to the mesh; a finished mesh is only used if it was started at the
+    // chunk's current version.
+    uint32_t version = 0;
+  };
+
+  // A mesh a worker has finished, on its way back to the main thread.
+  struct MeshResult {
+    glm::ivec3 coord;
+    uint32_t version;
+    ChunkMeshes meshes;
   };
 
   // What drawing a chunk needs. These are kept in one contiguous array, apart from the chunks' 4 KB of
@@ -228,7 +252,8 @@ private:
   };
 
   MeshPool &meshPool;
-  std::vector<BlockType> blockTypes;
+  // Shared with the meshing jobs, which read it on their own threads; replaced, never modified.
+  std::shared_ptr<std::vector<BlockType> const> blockTypes = std::make_shared<std::vector<BlockType> const>();
   std::shared_ptr<Material const> material;
   std::unordered_map<glm::ivec3, ChunkEntry> chunks;
   std::vector<Renderable> renderables;
@@ -244,9 +269,22 @@ private:
   std::size_t meshVertices = 0;
   std::size_t meshIndices = 0;
 
+  // Meshes the workers have finished (guarded by resultsMutex), and the ones the main thread has taken from
+  // there but not applied yet. inFlight counts the jobs whose result hasn't been applied or dropped.
+  std::mutex resultsMutex;
+  std::vector<MeshResult> finished;
+  std::deque<MeshResult> ready;
+  std::size_t inFlight = 0;
+  std::size_t maxInFlight;
+
+  // Declared last, so that it is destroyed first: the workers must be gone before anything they use is.
+  ThreadPool workers;
+
   void markDirty(glm::ivec3 const &coord, bool urgent = false);
+  void setEntryState(ChunkEntry &entry, bool dirty, bool meshing);
   void addToBounds(glm::ivec3 const &coord);
-  void rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry);
+  void dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry);
+  void applyMeshResult(MeshResult &result);
   void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> opaque,
                  std::shared_ptr<Mesh const> translucent);
 };

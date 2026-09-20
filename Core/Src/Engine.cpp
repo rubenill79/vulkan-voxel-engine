@@ -1,7 +1,9 @@
 #include "Engine/Engine.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -17,12 +19,14 @@
 
 Engine::Engine(EngineConfig const &config)
     : window(config.appName, config.width, config.height), context(window, config.appName, config.enableValidation),
-      device(context), renderer(window, context, device, config.shaderPath, config.shadowMapSize),
-      world(renderer.getMeshPool()),
+      device(context), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
+      world(renderer.getMeshPool(), config.meshWorkerThreads),
       gui(window, context, device, renderer) {
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
   shadowMapSize = config.shadowMapSize;
   chunkBorderRadius = config.chunkBorderRadius;
+  ticksPerSecond = std::max(1u, config.ticksPerSecond);
+  maxTicksPerFrame = std::max(1u, config.maxTicksPerFrame);
   renderer.setOverlay([this](auto commandBuffer) { gui.render(commandBuffer); });
 
   window.setResizeCallback([this](int, int) { renderer.notifyResized(); });
@@ -38,6 +42,15 @@ Engine::Engine(EngineConfig const &config)
     }
     if (pressed && key == static_cast<int>(Key::F6)) {
       chunkBorderMode = (chunkBorderMode + 1) % 3;
+    }
+    if (pressed && key == static_cast<int>(Key::F7)) {
+      paused = !paused;
+    }
+    if (pressed && key == static_cast<int>(Key::F8)) {
+      // Cycle through the speeds; from the fastest, back to the slowest.
+      constexpr std::array<float, 5> SPEEDS = {0.5f, 1.0f, 2.0f, 4.0f, 8.0f};
+      auto next = std::ranges::find_if(SPEEDS, [this](float speed) { return speed > timeScale + 1e-3f; });
+      timeScale = next != SPEEDS.end() ? *next : SPEEDS.front();
     }
     input.onKey(key, pressed);
   });
@@ -68,6 +81,11 @@ void Engine::run() {
 
     processPendingRemovals();
 
+    // The simulation runs first, in fixed steps of simulated time.
+    auto tickStart = std::chrono::steady_clock::now();
+    lastTicksRun = runTicks(deltaTime);
+    lastTickMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tickStart).count();
+
     auto updateStart = std::chrono::steady_clock::now();
     update(deltaTime);
     float updateMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - updateStart).count();
@@ -78,7 +96,7 @@ void Engine::run() {
     auto guiStart = std::chrono::steady_clock::now();
     gui.beginFrame();
     if (showOverlay) {
-      debugOverlay.draw(FrameTimings{deltaTime * 1000.0f, updateMs, lastMeshMs, lastBuildMs, lastGuiMs},
+      debugOverlay.draw(FrameTimings{deltaTime * 1000.0f, updateMs, lastMeshMs, lastTickMs, lastBuildMs, lastGuiMs},
                         renderer.getStats(), lastSceneCounts);
     }
     if (guiFunction) {
@@ -142,6 +160,40 @@ std::vector<Entity *> Engine::snapshotEntities() const {
     snapshot.push_back(entity.get());
   }
   return snapshot;
+}
+
+uint32_t Engine::runTicks(float deltaTime) {
+  if (paused) {
+    return 0;
+  }
+  // A very long frame (a breakpoint, dragging the window) shouldn't make the simulation try to catch up on all
+  // of it.
+  constexpr double LONGEST_FRAME = 0.25;
+  tickAccumulator += std::min(static_cast<double>(deltaTime), LONGEST_FRAME) * static_cast<double>(timeScale);
+
+  double interval = 1.0 / static_cast<double>(ticksPerSecond);
+  uint32_t ticks = 0;
+  while (tickAccumulator >= interval && ticks < maxTicksPerFrame) {
+    fixedUpdate(static_cast<float>(interval));
+    tickAccumulator -= interval;
+    ++tickCount;
+    ++ticks;
+  }
+  if (tickAccumulator >= interval) {
+    // Too slow to keep up: forget the backlog instead of falling ever further behind.
+    tickAccumulator = std::fmod(tickAccumulator, interval);
+  }
+  tickAlpha = static_cast<float>(tickAccumulator / interval);
+  return ticks;
+}
+
+void Engine::fixedUpdate(float fixedDeltaTime) {
+  for (TickFunction const &system : tickSystems) {
+    system(tickCount, fixedDeltaTime);
+  }
+  for (Entity *entity : snapshotEntities()) {
+    entity->fixedUpdate(fixedDeltaTime);
+  }
 }
 
 void Engine::update(float deltaTime) {
@@ -250,7 +302,12 @@ void Engine::render() {
 
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
                                                       sunFrustum ? &*sunFrustum : nullptr);
-  lastSceneCounts = SceneCounts{.world = world.getStats(),
+  lastSceneCounts = SceneCounts{.simulation = {.tickCount = tickCount,
+                                               .ticksPerSecond = ticksPerSecond,
+                                               .ticksThisFrame = lastTicksRun,
+                                               .timeScale = timeScale,
+                                               .paused = paused},
+                                .world = world.getStats(),
                                 .chunksDrawn = static_cast<uint32_t>(chunkCounts.seen),
                                 .chunksCastingShadows = static_cast<uint32_t>(chunkCounts.shadowCasters),
                                 .shadows = shadow.enabled,

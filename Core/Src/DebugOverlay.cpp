@@ -10,6 +10,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
   frameMs.add(timings.frameMs);
   updateMs.add(timings.updateMs);
   meshMs.add(timings.meshMs);
+  tickMs.add(timings.tickMs);
   buildMs.add(timings.buildMs);
   guiMs.add(timings.guiMs);
   recordMs.add(stats.recordMs);
@@ -39,6 +40,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     auto percentOfFrame = [frame](float ms) { return frame > 0.0f ? 100.0f * ms / frame : 0.0f; };
 
     ImGui::SeparatorText("CPU");
+    ImGui::Text("Simulation ticks        %6.2f ms", tickMs.value);
     ImGui::Text("Update (entities, world)%6.2f ms", updateMs.value);
     ImGui::Text("  of which chunk meshing%6.2f ms", meshMs.value);
     ImGui::Text("Build draw list         %6.2f ms", buildMs.value);
@@ -69,16 +71,23 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
                                                                        : "see-through");
 
     WorldStats const &world = scene.world;
+    SimulationInfo const &simulation = scene.simulation;
+    ImGui::Text("Simulation: tick %llu, %u ticks/s x%.2g, %u this frame%s (F7 pause, F8 speed)",
+                static_cast<unsigned long long>(simulation.tickCount), simulation.ticksPerSecond,
+                static_cast<double>(simulation.timeScale), simulation.ticksThisFrame,
+                simulation.paused ? "  PAUSED" : "");
+
     ImGui::SeparatorText("World");
     ImGui::Text("Chunks: %zu drawn / %zu meshed / %zu loaded", static_cast<size_t>(scene.chunksDrawn),
                 world.meshedChunks, world.chunks);
-    ImGui::Text("Waiting to be meshed: %zu", world.pendingChunks);
+    ImGui::Text("Waiting to be meshed: %zu (%zu in progress)", world.pendingChunks, world.meshesInFlight);
     ImGui::Text("Meshes: %.2f M triangles, %.1f MB", static_cast<double>(world.indices) / 3.0e6,
                 static_cast<double>(world.meshBytes) / (1024.0 * 1024.0));
     constexpr double MEGABYTE = 1024.0 * 1024.0;
-    ImGui::Text("Mesh pool: %u pages, %.1f of %.1f MB used", scene.pool.pages,
+    ImGui::Text("Mesh pool: %u pages, %.1f of %.1f MB used, %.2f MB queued to upload", scene.pool.pages,
                 static_cast<double>(scene.pool.usedBytes) / MEGABYTE,
-                static_cast<double>(scene.pool.reservedBytes) / MEGABYTE);
+                static_cast<double>(scene.pool.reservedBytes) / MEGABYTE,
+                static_cast<double>(scene.pool.queuedUploadBytes) / MEGABYTE);
 
     ImGui::Separator();
     char const *limitedBy = "the CPU";

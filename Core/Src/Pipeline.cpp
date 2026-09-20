@@ -34,9 +34,9 @@ vk::raii::ShaderModule createShaderModule(Device const &device, const std::vecto
 
 } // namespace
 
-Pipeline::Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderPath) {
+Pipeline::Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory) {
   createDescriptorSetLayouts(device);
-  createGraphicsPipeline(device, swapchain, shaderPath);
+  createGraphicsPipeline(device, swapchain, shaderDirectory);
 }
 
 void Pipeline::createDescriptorSetLayouts(Device const &device) {
@@ -62,13 +62,16 @@ void Pipeline::createDescriptorSetLayouts(Device const &device) {
 }
 
 void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swapchain,
-                                      std::filesystem::path const &shaderPath) {
-  vk::raii::ShaderModule shaderModule = createShaderModule(device, readFile(shaderPath));
+                                      std::filesystem::path const &shaderDirectory) {
+  // One SPIR-V module per shader file: the scene, the shadow pass and the debug lines.
+  vk::raii::ShaderModule sceneModule = createShaderModule(device, readFile(shaderDirectory / "scene.spv"));
+  vk::raii::ShaderModule shadowModule = createShaderModule(device, readFile(shaderDirectory / "shadow.spv"));
+  vk::raii::ShaderModule lineModule = createShaderModule(device, readFile(shaderDirectory / "lines.spv"));
 
   vk::PipelineShaderStageCreateInfo vertShaderStageInfo{
-      .stage = vk::ShaderStageFlagBits::eVertex, .module = shaderModule, .pName = "vertMain"};
+      .stage = vk::ShaderStageFlagBits::eVertex, .module = sceneModule, .pName = "vertMain"};
   vk::PipelineShaderStageCreateInfo fragShaderStageInfo{
-      .stage = vk::ShaderStageFlagBits::eFragment, .module = shaderModule, .pName = "fragMain"};
+      .stage = vk::ShaderStageFlagBits::eFragment, .module = sceneModule, .pName = "fragMain"};
   vk::PipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo, fragShaderStageInfo};
 
   // Binding 0 is the mesh's vertices, binding 1 the per-draw instance data.
@@ -184,7 +187,20 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   // The shadow pipeline: only depth is written (no fragment shader, no color attachment), single sampled, and
   // both faces are drawn. The slope-scaled depth bias keeps surfaces from shadowing themselves at steep angles.
   vk::PipelineShaderStageCreateInfo shadowStageInfo{
-      .stage = vk::ShaderStageFlagBits::eVertex, .module = shaderModule, .pName = "shadowVertMain"};
+      .stage = vk::ShaderStageFlagBits::eVertex, .module = shadowModule, .pName = "shadowVertMain"};
+
+  // The depth-only shader reads just each vertex's position (location 0) and the draw's model matrix, so that
+  // is all the pipeline's vertex input describes. The vertex buffer is still bound with the full vertex stride.
+  std::vector<vk::VertexInputAttributeDescription> shadowAttributeDescriptions = {
+      Vertex::getAttributeDescriptions()[0]};
+  for (auto const &attribute : InstanceData::getAttributeDescriptions()) {
+    shadowAttributeDescriptions.push_back(attribute);
+  }
+  vk::PipelineVertexInputStateCreateInfo shadowVertexInput{
+      .vertexBindingDescriptionCount = static_cast<uint32_t>(bindingDescriptions.size()),
+      .pVertexBindingDescriptions = bindingDescriptions.data(),
+      .vertexAttributeDescriptionCount = static_cast<uint32_t>(shadowAttributeDescriptions.size()),
+      .pVertexAttributeDescriptions = shadowAttributeDescriptions.data()};
   vk::PipelineRasterizationStateCreateInfo shadowRasterizer{.depthClampEnable = vk::False,
                                                             .rasterizerDiscardEnable = vk::False,
                                                             .polygonMode = vk::PolygonMode::eFill,
@@ -202,7 +218,7 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> shadowCreateInfoChain = {
       {.stageCount = 1,
        .pStages = &shadowStageInfo,
-       .pVertexInputState = &vertexInputInfo,
+       .pVertexInputState = &shadowVertexInput,
        .pInputAssemblyState = &inputAssembly,
        .pViewportState = &viewportState,
        .pRasterizationState = &shadowRasterizer,
@@ -220,8 +236,8 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   // but never written, and whether it is tested at all is set while recording, so the same pipeline draws lines
   // that are hidden by the terrain and lines that show through it.
   vk::PipelineShaderStageCreateInfo lineStages[] = {
-      {.stage = vk::ShaderStageFlagBits::eVertex, .module = shaderModule, .pName = "lineVertMain"},
-      {.stage = vk::ShaderStageFlagBits::eFragment, .module = shaderModule, .pName = "lineFragMain"}};
+      {.stage = vk::ShaderStageFlagBits::eVertex, .module = lineModule, .pName = "lineVertMain"},
+      {.stage = vk::ShaderStageFlagBits::eFragment, .module = lineModule, .pName = "lineFragMain"}};
   auto lineBinding = DebugLineVertex::getBindingDescription();
   auto lineAttributes = DebugLineVertex::getAttributeDescriptions();
   vk::PipelineVertexInputStateCreateInfo lineVertexInput{

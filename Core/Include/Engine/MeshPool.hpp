@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -75,6 +76,8 @@ struct MeshPoolStats {
   uint64_t reservedBytes = 0;
   /** @brief Bytes of the pages that meshes are using. */
   uint64_t usedBytes = 0;
+  /** @brief Bytes of new mesh data queued to be uploaded in the next frame. */
+  uint64_t queuedUploadBytes = 0;
 };
 
 /**
@@ -82,8 +85,14 @@ struct MeshPoolStats {
  *
  * A mesh is a range of one page's vertices and a range of its indices (see Mesh), so drawing many
  * meshes doesn't need a buffer bind each, and creating one doesn't cost a device memory allocation
- * (drivers cap how many of those can exist). Pages are added on demand. Not thread safe.
+ * (drivers cap how many of those can exist). Pages are added on demand.
  *
+ * Creating a mesh doesn't wait for the GPU: its data is copied into a staging buffer in host memory, and the
+ * copy into the page is recorded into the next frame's command buffer (see recordUploads()), ahead of
+ * everything that draws. The staging buffer is split into a region for each frame that can be in flight at
+ * once, plus one for the frame being built, so a region is never overwritten while the GPU still reads it.
+ *
+ * Not thread safe: create and destroy meshes from one thread.
  * A pool must outlive every mesh created in it.
  */
 class MeshPool {
@@ -91,8 +100,9 @@ public:
   /**
    * @brief Create an empty pool; the first page is allocated when the first mesh is created.
    * @param device The device to create the buffers on (must outlive the pool).
+   * @param stagingRegions How many staging regions to use: the number of frames in flight plus one.
    */
-  explicit MeshPool(Device const &device) : device(device) {}
+  MeshPool(Device const &device, uint32_t stagingRegions);
 
   MeshPool(MeshPool const &) = delete;
   MeshPool &operator=(MeshPool const &) = delete;
@@ -110,6 +120,19 @@ public:
    * @return The buffer; a mesh's indices start at Mesh::getFirstIndex() indices into it.
    */
   vk::Buffer getIndexBuffer(uint32_t page) const { return pages[page]->indexBuffer.getBuffer(); }
+
+  /**
+   * @brief Record the copies that upload every mesh created since the last call, and a barrier that makes
+   * the new data readable by the draws that follow. Call it once a frame, at the start of the frame's command
+   * buffer, before anything draws.
+   * @param commandBuffer The frame's command buffer, in the recording state.
+   */
+  void recordUploads(vk::raii::CommandBuffer const &commandBuffer);
+
+  /**
+   * @brief Move on to the next staging region. Call it once a frame, after that frame was submitted.
+   */
+  void endFrame();
 
   /**
    * @brief Get how much memory the pool holds and how much of it is used.
@@ -136,10 +159,23 @@ private:
     RangeAllocator indices;
   };
 
+  // A copy from the staging buffer into a page's buffer that hasn't been recorded yet.
+  struct PendingCopy {
+    vk::Buffer destination;
+    vk::BufferCopy region;
+  };
+
   Device const &device;
   std::vector<std::unique_ptr<Page>> pages;
 
-  // Reserve room for a mesh, copy its data to the GPU (waiting for the copy to finish) and return where it went.
+  Buffer staging;
+  std::byte *stagingMapped = nullptr;
+  uint32_t regionCount;
+  uint32_t region = 0;           // the region being filled
+  vk::DeviceSize regionUsed = 0; // how much of it
+  std::vector<PendingCopy> pending;
+
+  // Reserve room for a mesh, queue its data for upload and return where it went.
   Allocation create(std::span<Vertex const> vertices, std::span<uint32_t const> indices);
   // Give back what create() reserved.
   void destroy(Allocation const &allocation, uint32_t vertexCount, uint32_t indexCount);
@@ -147,4 +183,8 @@ private:
   std::optional<Allocation> tryAllocate(uint32_t page, uint32_t vertexCount, uint32_t indexCount);
   void upload(Page &page, Allocation const &allocation, std::span<Vertex const> vertices,
               std::span<uint32_t const> indices);
+  void uploadImmediately(Page &page, Allocation const &allocation, std::span<Vertex const> vertices,
+                         std::span<uint32_t const> indices);
+  void recordCopies(vk::raii::CommandBuffer const &commandBuffer);
+  void flushPending();
 };

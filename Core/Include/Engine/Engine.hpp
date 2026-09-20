@@ -32,9 +32,19 @@ struct EngineConfig {
   std::string appName = "Vulkan Voxel Engine";
   uint32_t width = 1280;
   uint32_t height = 720;
-  std::filesystem::path shaderPath = "Shaders/slang.spv";
-  /** @brief How many changed chunks the world may re-mesh and upload per frame (spreads out big changes). */
-  uint32_t maxChunkMeshesPerFrame = 8;
+  /** @brief Where the compiled shaders (scene.spv, shadow.spv, lines.spv) are, relative to the working directory. */
+  std::filesystem::path shaderDirectory = "Shaders";
+  /**
+   * @brief How many finished chunk meshes the world takes from its worker threads per frame and queues for
+   * the GPU (spreads out big changes; meshing itself happens on the workers).
+   */
+  uint32_t maxChunkMeshesPerFrame = 32;
+  /** @brief How many threads mesh chunks; 0 picks a number from the machine's core count. */
+  uint32_t meshWorkerThreads = 0;
+  /** @brief How many simulation ticks make up a second of simulated time (see Component::fixedUpdate()). */
+  uint32_t ticksPerSecond = 60;
+  /** @brief The most ticks run in one frame; if the frame took longer than that, the simulation falls behind. */
+  uint32_t maxTicksPerFrame = 5;
   /** @brief The width and height of the sun's shadow maps, in texels; bigger maps give sharper shadows. */
   uint32_t shadowMapSize = 4096;
   /** @brief How many chunks around the camera's focus the debug chunk borders (F6) are drawn for. */
@@ -133,6 +143,56 @@ public:
    */
   void setGuiFunction(std::function<void()> function) { guiFunction = std::move(function); }
 
+  /**
+   * @brief A function that advances part of the simulation by one tick.
+   * @param tick The number of the tick, counted from 0.
+   * @param fixedDeltaTime Seconds one tick lasts.
+   */
+  using TickFunction = std::function<void(uint64_t tick, float fixedDeltaTime)>;
+
+  /**
+   * @brief Add a function run on every simulation tick, before the entities' fixed updates. For simulation
+   * that isn't attached to entities (like the state of a factory's belts in the world).
+   * @param system The function.
+   */
+  void addTickSystem(TickFunction system) { tickSystems.push_back(std::move(system)); }
+
+  /**
+   * @brief Get how many ticks have run.
+   * @return The tick count.
+   */
+  uint64_t getTickCount() const { return tickCount; }
+
+  /**
+   * @brief Get how far the clock is between the last tick and the next one, for drawing things smoothly.
+   * @return A number from 0 (just ticked) to 1 (about to tick). Interpolate from an object's previous
+   * simulated state to its current one by this much.
+   */
+  float getTickAlpha() const { return tickAlpha; }
+
+  /**
+   * @brief Pause or resume the simulation. Frame updates (camera, input, GUI) keep running.
+   * @param shouldPause True to pause.
+   */
+  void setPaused(bool shouldPause) { paused = shouldPause; }
+
+  /**
+   * @brief Check whether the simulation is paused.
+   * @return True if it is.
+   */
+  bool isPaused() const { return paused; }
+
+  /**
+   * @brief Set how fast simulated time runs compared to real time.
+   * @param scale 1 is real time; 2 runs two ticks for every one in real time.
+   */
+  void setTimeScale(float scale) { timeScale = scale; }
+
+  /**
+   * @brief Get how fast simulated time runs compared to real time.
+   * @return The speed factor.
+   */
+  float getTimeScale() const { return timeScale; }
 private:
   // Declared in creation order: C++ destroys members in reverse declaration order, so the entities
   // and the world (and the meshes/materials they reference) go before the GUI, the GUI before the
@@ -158,6 +218,17 @@ private:
   bool cullingEnabled = true;
   bool shadowsEnabled = true;
   uint32_t shadowMapSize = 0;
+  // The fixed-rate simulation: it runs as many ticks per frame as the real time that passed calls for.
+  uint32_t ticksPerSecond = 60;
+  uint32_t maxTicksPerFrame = 5;
+  double tickAccumulator = 0.0; // simulated seconds not yet run as ticks
+  uint64_t tickCount = 0;
+  float tickAlpha = 0.0f;
+  float timeScale = 1.0f;
+  bool paused = false;
+  uint32_t lastTicksRun = 0;
+  float lastTickMs = 0.0f;
+  std::vector<TickFunction> tickSystems;
   // Debug chunk borders (F6): 0 off, 1 hidden by the terrain, 2 shown through it.
   int chunkBorderMode = 0;
   int chunkBorderRadius = 0;
@@ -171,6 +242,8 @@ private:
 
   void processPendingRemovals();
   std::vector<Entity *> snapshotEntities() const;
+  uint32_t runTicks(float deltaTime);
+  void fixedUpdate(float fixedDeltaTime);
   void update(float deltaTime);
   void addChunkBorders();
   void render();

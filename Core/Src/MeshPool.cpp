@@ -13,6 +13,10 @@ namespace {
 constexpr uint32_t PAGE_VERTICES = 1u << 21;
 constexpr uint32_t PAGE_INDICES = 3u << 20;
 
+// How much mesh data can be queued for upload in one frame before the pool has to stop and copy it at once. A
+// typical chunk mesh is about 100 KB, so this is room for hundreds.
+constexpr vk::DeviceSize STAGING_REGION_SIZE = vk::DeviceSize{16} * 1024 * 1024;
+
 } // namespace
 
 std::optional<uint32_t> RangeAllocator::allocate(uint32_t count) {
@@ -56,6 +60,13 @@ void RangeAllocator::free(uint32_t first, uint32_t count) {
   freeRanges.emplace_hint(next, first, count);
 }
 
+MeshPool::MeshPool(Device const &device, uint32_t stagingRegions)
+    : device(device), regionCount(std::max(1u, stagingRegions)) {
+  staging = Buffer(device, STAGING_REGION_SIZE * regionCount, vk::BufferUsageFlagBits::eTransferSrc,
+                   vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+  stagingMapped = static_cast<std::byte *>(staging.map());
+}
+
 MeshPool::Page::Page(Device const &device, uint32_t vertexCapacity, uint32_t indexCapacity)
     : vertexBuffer(device, vk::DeviceSize{vertexCapacity} * sizeof(Vertex),
                    vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst,
@@ -74,6 +85,7 @@ MeshPoolStats MeshPool::getStats() const {
     stats.usedBytes += uint64_t{page->vertices.getUsed()} * sizeof(Vertex) +
                        uint64_t{page->indices.getUsed()} * sizeof(uint32_t);
   }
+  stats.queuedUploadBytes = regionUsed;
   return stats;
 }
 
@@ -126,22 +138,94 @@ void MeshPool::upload(Page &page, Allocation const &allocation, std::span<Vertex
                       std::span<uint32_t const> indices) {
   vk::DeviceSize vertexBytes = vertices.size_bytes();
   vk::DeviceSize indexBytes = indices.size_bytes();
+  vk::DeviceSize bytes = vertexBytes + indexBytes;
 
-  // One staging buffer and one submit for both copies.
-  Buffer staging(device, vertexBytes + indexBytes, vk::BufferUsageFlagBits::eTransferSrc,
-                 vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-  auto *mapped = static_cast<std::byte *>(staging.map());
+  if (bytes > STAGING_REGION_SIZE) {
+    // Too big for the staging buffer at all: rare, so it just waits for the GPU.
+    uploadImmediately(page, allocation, vertices, indices);
+    return;
+  }
+  if (regionUsed + bytes > STAGING_REGION_SIZE) {
+    // This frame has queued more than a region holds: copy what is queued now, and start over.
+    flushPending();
+  }
+
+  // Copy the data into this frame's staging region; the copy into the page is recorded later.
+  vk::DeviceSize offset = STAGING_REGION_SIZE * region + regionUsed;
+  regionUsed += bytes;
+  std::memcpy(stagingMapped + offset, vertices.data(), vertexBytes);
+  std::memcpy(stagingMapped + offset + vertexBytes, indices.data(), indexBytes);
+  pending.push_back({page.vertexBuffer.getBuffer(),
+                     {.srcOffset = offset,
+                      .dstOffset = vk::DeviceSize{allocation.firstVertex} * sizeof(Vertex),
+                      .size = vertexBytes}});
+  pending.push_back({page.indexBuffer.getBuffer(),
+                     {.srcOffset = offset + vertexBytes,
+                      .dstOffset = vk::DeviceSize{allocation.firstIndex} * sizeof(uint32_t),
+                      .size = indexBytes}});
+}
+
+void MeshPool::uploadImmediately(Page &page, Allocation const &allocation, std::span<Vertex const> vertices,
+                                 std::span<uint32_t const> indices) {
+  vk::DeviceSize vertexBytes = vertices.size_bytes();
+  vk::DeviceSize indexBytes = indices.size_bytes();
+
+  Buffer temporary(device, vertexBytes + indexBytes, vk::BufferUsageFlagBits::eTransferSrc,
+                   vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+  auto *mapped = static_cast<std::byte *>(temporary.map());
   std::memcpy(mapped, vertices.data(), vertexBytes);
   std::memcpy(mapped + vertexBytes, indices.data(), indexBytes);
 
   vk::raii::CommandBuffer commandBuffer = device.beginSingleTimeCommands();
-  commandBuffer.copyBuffer(staging.getBuffer(), page.vertexBuffer.getBuffer(),
+  commandBuffer.copyBuffer(temporary.getBuffer(), page.vertexBuffer.getBuffer(),
                            vk::BufferCopy{.srcOffset = 0,
                                           .dstOffset = vk::DeviceSize{allocation.firstVertex} * sizeof(Vertex),
                                           .size = vertexBytes});
-  commandBuffer.copyBuffer(staging.getBuffer(), page.indexBuffer.getBuffer(),
+  commandBuffer.copyBuffer(temporary.getBuffer(), page.indexBuffer.getBuffer(),
                            vk::BufferCopy{.srcOffset = vertexBytes,
                                           .dstOffset = vk::DeviceSize{allocation.firstIndex} * sizeof(uint32_t),
                                           .size = indexBytes});
   device.endSingleTimeCommands(std::move(commandBuffer));
+}
+
+void MeshPool::recordCopies(vk::raii::CommandBuffer const &commandBuffer) {
+  for (PendingCopy const &copy : pending) {
+    commandBuffer.copyBuffer(staging.getBuffer(), copy.destination, copy.region);
+  }
+  pending.clear();
+}
+
+void MeshPool::recordUploads(vk::raii::CommandBuffer const &commandBuffer) {
+  if (pending.empty()) {
+    return;
+  }
+  recordCopies(commandBuffer);
+
+  // The copies must finish before anything reads the new data as vertices or indices (in this frame or, for
+  // meshes that aren't drawn yet, in a later one), and before a later copy into a range that was given back
+  // and handed out again.
+  vk::MemoryBarrier2 barrier{.srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                             .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                             .dstStageMask = vk::PipelineStageFlagBits2::eVertexInput |
+                                             vk::PipelineStageFlagBits2::eTransfer,
+                             .dstAccessMask = vk::AccessFlagBits2::eVertexAttributeRead |
+                                              vk::AccessFlagBits2::eIndexRead |
+                                              vk::AccessFlagBits2::eTransferWrite};
+  vk::DependencyInfo dependency{.memoryBarrierCount = 1, .pMemoryBarriers = &barrier};
+  commandBuffer.pipelineBarrier2(dependency);
+}
+
+void MeshPool::endFrame() {
+  region = (region + 1) % regionCount;
+  regionUsed = 0;
+}
+
+void MeshPool::flushPending() {
+  if (!pending.empty()) {
+    vk::raii::CommandBuffer commandBuffer = device.beginSingleTimeCommands();
+    recordCopies(commandBuffer);
+    device.endSingleTimeCommands(std::move(commandBuffer));
+  }
+  // The GPU is idle now, so the region can be filled again from the start.
+  regionUsed = 0;
 }

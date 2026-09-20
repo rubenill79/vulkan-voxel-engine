@@ -1,47 +1,12 @@
-struct VSInput
-{
-    // Vertex binding 0: the mesh's vertices.
-    float3 inPosition;
-    float3 inColor;
-    float2 inTexCoord;
-    uint inTextureLayer;
-    // Surface normal (xyz) and ambient occlusion (w, 1 = fully lit). A zero normal means "unlit".
-    float4 inLighting;
-    // Vertex binding 1, advancing once per draw: the columns of the draw's model matrix.
-    float4 inModelColumn0;
-    float4 inModelColumn1;
-    float4 inModelColumn2;
-    float4 inModelColumn3;
-};
+// The scene as the camera sees it: lit, textured, shadowed geometry. Used by the opaque and the translucent
+// pipelines (the translucent one only differs in how the result is blended).
+#include "common.slang"
 
-// Set 0: per-frame globals, shared by every draw in the frame.
-struct GlobalUniforms
-{
-    float4x4 view;
-    float4x4 proj;
-    float4 sunDirection;  // xyz: unit vector from the scene toward the sun
-    float4 sunColor;      // rgb: linear color with the intensity multiplied in
-    float4 ambientColor;  // rgb
-    float4x4 sunViewProj; // world space to the shadow map's clip space
-    // x: how far to push a surface along its normal before the shadow lookup (world units)
-    // y: the size of a shadow map texel in texture coordinates
-    // z: depth bias, in the shadow map's 0..1 depth units
-    // w: 1 if the sun casts shadows
-    float4 shadowParams;
-};
-[[vk::binding(0, 0)]] ConstantBuffer<GlobalUniforms> globals;
+// Set 0 binding 1: the sun's shadow map, compared against.
 [[vk::binding(1, 0)]] Sampler2DShadow shadowMap;
 
 // Set 1: per-material texture array (a plain texture is an array with one layer).
 [[vk::binding(0, 1)]] Sampler2DArray albedo;
-
-// model * (position, 1), written out column by column so it doesn't depend on matrix layout rules.
-float4 toWorld(VSInput input)
-{
-    float3 p = input.inPosition;
-    return input.inModelColumn0 * p.x + input.inModelColumn1 * p.y + input.inModelColumn2 * p.z +
-           input.inModelColumn3;
-}
 
 struct VSOutput
 {
@@ -56,7 +21,8 @@ struct VSOutput
 [shader("vertex")]
 VSOutput vertMain(VSInput input)
 {
-    float4 world = toWorld(input);
+    float4 world = modelToWorld(input.inPosition, input.inModelColumn0, input.inModelColumn1, input.inModelColumn2,
+                                input.inModelColumn3);
 
     // Lighting: ambient plus the sun's diffuse light, both dimmed by the baked occlusion. The normal is rotated
     // by the model matrix (fine for the rotations and translations used here). A surface without a normal is
@@ -114,51 +80,4 @@ float4 fragMain(VSOutput vertIn) : SV_TARGET
     float3 texCoord = float3(vertIn.fragTexCoord, float(vertIn.fragTextureLayer));
     float3 light = vertIn.fragAmbient + vertIn.fragSun * sunVisibility(vertIn.fragShadowCoord);
     return albedo.Sample(texCoord) * float4(light, 1.0);
-}
-
-// Renders the scene from the sun's point of view into the shadow map: only depth is written.
-struct ShadowVSOutput
-{
-    float4 pos : SV_Position;
-};
-
-[shader("vertex")]
-ShadowVSOutput shadowVertMain(VSInput input)
-{
-    ShadowVSOutput output;
-    output.pos = mul(globals.sunViewProj, toWorld(input));
-    return output;
-}
-
-// Debug lines: unlit, one color per vertex.
-struct LineVSInput
-{
-    float3 inPosition;
-    float3 inColor;
-};
-
-struct LineVSOutput
-{
-    float4 pos : SV_Position;
-    float3 color;
-};
-
-[shader("vertex")]
-LineVSOutput lineVertMain(LineVSInput input)
-{
-    float4 clip = mul(globals.proj, mul(globals.view, float4(input.inPosition, 1.0)));
-    // Pull the line a hair toward the camera, so a line along the edge of a block isn't broken up by the
-    // faces it lies in.
-    clip.z -= clip.w * 2e-6;
-
-    LineVSOutput output;
-    output.pos = clip;
-    output.color = input.inColor;
-    return output;
-}
-
-[shader("fragment")]
-float4 lineFragMain(LineVSOutput vertIn) : SV_TARGET
-{
-    return float4(vertIn.color, 1.0);
 }

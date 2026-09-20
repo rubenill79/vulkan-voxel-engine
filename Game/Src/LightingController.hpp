@@ -22,6 +22,8 @@ public:
   explicit LightingController(Renderer &renderer);
 
   void initialize() override { apply(); }
+  // The day/night cycle advances with the simulation, so it pauses and speeds up with it.
+  void fixedUpdate(float fixedDeltaTime) override;
   void update(float deltaTime) override;
 
   /**

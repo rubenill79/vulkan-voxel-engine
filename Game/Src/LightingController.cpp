@@ -10,10 +10,13 @@
 
 LightingController::LightingController(Renderer &renderer) : renderer(renderer) {}
 
-void LightingController::update(float deltaTime) {
+void LightingController::fixedUpdate(float fixedDeltaTime) {
   if (cycle) {
-    timeOfDay = std::fmod(timeOfDay + deltaTime * 24.0f / dayLength, 24.0f);
+    timeOfDay = std::fmod(timeOfDay + fixedDeltaTime * 24.0f / dayLength, 24.0f);
   }
+}
+
+void LightingController::update(float) {
   apply();
 }
 

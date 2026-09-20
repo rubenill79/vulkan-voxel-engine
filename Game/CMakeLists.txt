@@ -19,29 +19,39 @@ find_program(SLANGC_EXECUTABLE slangc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
 # Single-config generator only (Ninja): the executable lands directly in CMAKE_CURRENT_BINARY_DIR.
 set(GAME_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
 
-set(SLANG_SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Shaders/shader.slang")
-set(SLANG_SHADER_OUTPUT "${GAME_OUTPUT_DIR}/Shaders/slang.spv")
+set(SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Shaders")
+# Included by every shader, so a change to it rebuilds all of them.
+set(SHADER_COMMON "${SHADER_DIR}/common.slang")
 
-# Only wire up the shader-compile step once shader.slang actually exists. Early tutorial chapters
-# (before shader modules) have no shader yet, and without this guard ninja hard-fails the whole
-# Game build over a missing input file for a step the current chapter doesn't need.
-if(EXISTS ${SLANG_SHADER_SOURCE})
+# Compile Resources/Shaders/<name>.slang to <build-dir>/Game/Shaders/<name>.spv, with the given entry points.
+# Each shader file is its own SPIR-V module, which the renderer loads for the pipeline that needs it.
+function(add_slang_shader NAME)
+    set(SHADER_SOURCE "${SHADER_DIR}/${NAME}.slang")
+    set(SHADER_OUTPUT "${GAME_OUTPUT_DIR}/Shaders/${NAME}.spv")
+    set(ENTRY_ARGUMENTS "")
+    foreach(ENTRY IN LISTS ARGN)
+        list(APPEND ENTRY_ARGUMENTS -entry ${ENTRY})
+    endforeach()
     add_custom_command(
-        OUTPUT ${SLANG_SHADER_OUTPUT}
+        OUTPUT ${SHADER_OUTPUT}
         COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_OUTPUT_DIR}/Shaders"
-        COMMAND ${SLANGC_EXECUTABLE} ${SLANG_SHADER_SOURCE}
+        COMMAND ${SLANGC_EXECUTABLE} ${SHADER_SOURCE}
                 -target spirv -profile spirv_1_4+spvRayQueryKHR -emit-spirv-directly
-                -fvk-use-entrypoint-name -entry vertMain -entry fragMain -entry shadowVertMain -entry lineVertMain -entry lineFragMain
-                -o ${SLANG_SHADER_OUTPUT}
-        DEPENDS ${SLANG_SHADER_SOURCE}
-        COMMENT "Compiling Slang shaders"
+                -fvk-use-entrypoint-name ${ENTRY_ARGUMENTS}
+                -o ${SHADER_OUTPUT}
+        DEPENDS ${SHADER_SOURCE} ${SHADER_COMMON}
+        COMMENT "Compiling Slang shader ${NAME}"
         VERBATIM
     )
-    add_custom_target(GameShaders DEPENDS ${SLANG_SHADER_OUTPUT})
-    add_dependencies(Game GameShaders)
-else()
-    message(STATUS "Game: ${SLANG_SHADER_SOURCE} not found yet, skipping shader compile step")
-endif()
+    set(GAME_SHADER_OUTPUTS ${GAME_SHADER_OUTPUTS} ${SHADER_OUTPUT} PARENT_SCOPE)
+endfunction()
+
+add_slang_shader(scene vertMain fragMain)          # the lit, textured, shadowed scene (opaque and translucent)
+add_slang_shader(shadow shadowVertMain)            # the sun's shadow map
+add_slang_shader(lines lineVertMain lineFragMain)  # debug lines
+
+add_custom_target(GameShaders DEPENDS ${GAME_SHADER_OUTPUTS})
+add_dependencies(Game GameShaders)
 
 # Textures: plain copy, no compile step needed.
 set(TEXTURE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Textures/viking_room.png")

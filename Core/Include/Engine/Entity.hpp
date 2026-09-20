@@ -24,10 +24,20 @@ public:
   virtual void initialize() {}
 
   /**
-   * @brief Called every frame while the component and its entity are active.
+   * @brief Called every frame while the component and its entity are active. Use it for what should follow
+   * the real clock: reading input, moving a camera, animating what is on screen.
    * @param deltaTime Seconds elapsed since the previous frame.
    */
   virtual void update(float deltaTime) {}
+
+  /**
+   * @brief Called at a fixed rate (see EngineConfig::ticksPerSecond) while the component and its entity are
+   * active: zero, one or several times per frame, always with the same interval. Use it for the game
+   * simulation (machines, belts, growth), which then behaves the same at any frame rate and can be paused or
+   * sped up. Don't read "pressed this frame" input here; do that in update().
+   * @param fixedDeltaTime Seconds one tick lasts.
+   */
+  virtual void fixedUpdate(float fixedDeltaTime) {}
 
   /**
    * @brief Set the entity this component belongs to.
@@ -99,6 +109,21 @@ public:
     for (size_t i = 0; i < components.size(); ++i) {
       if (components[i]->isActive()) {
         components[i]->update(deltaTime);
+      }
+    }
+  }
+
+  /**
+   * @brief Run one simulation tick of every active component.
+   * @param fixedDeltaTime Seconds one tick lasts.
+   */
+  void fixedUpdate(float fixedDeltaTime) {
+    if (!active) {
+      return;
+    }
+    for (size_t i = 0; i < components.size(); ++i) {
+      if (components[i]->isActive()) {
+        components[i]->fixedUpdate(fixedDeltaTime);
       }
     }
   }

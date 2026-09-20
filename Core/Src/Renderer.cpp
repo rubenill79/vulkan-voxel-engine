@@ -48,9 +48,9 @@ constexpr uint32_t NO_BATCH = UINT32_MAX;
 } // namespace
 
 Renderer::Renderer(Window const &window, Context const &context, Device const &device,
-                   std::filesystem::path const &shaderPath, uint32_t shadowMapSize)
+                   std::filesystem::path const &shaderDirectory, uint32_t shadowMapSize)
     : window(window), context(context), device(device), shadowMapSize(shadowMapSize),
-      swapchain(device, context, window), pipeline(device, swapchain, shaderPath), meshPool(device) {
+      swapchain(device, context, window), pipeline(device, swapchain, shaderDirectory), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1) {
   maxDrawIndirectCount = device.getPhysicalDevice().getProperties().limits.maxDrawIndirectCount;
   createDescriptorPool();
   createGlobalUniforms();
@@ -260,6 +260,7 @@ void Renderer::render(std::vector<DrawItem> &drawList, glm::mat4 const &view, gl
                                   .pSignalSemaphores = &*renderFinishedSemaphores[imageIndex]};
   device.getQueue().submit(submitInfo, *frame.inFlightFence);
   frame.timestampsPending = timestampsSupported;
+  meshPool.endFrame();
 
   const vk::PresentInfoKHR presentInfoKHR{.waitSemaphoreCount = 1,
                                           .pWaitSemaphores = &*renderFinishedSemaphores[imageIndex],
@@ -525,6 +526,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
     commandBuffer.resetQueryPool(*timestampQueryPool, frameIndex * 2, 2);
     commandBuffer.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, *timestampQueryPool, frameIndex * 2);
   }
+
+  // Copy the meshes created since the last frame into the pool before anything draws them.
+  meshPool.recordUploads(commandBuffer);
 
   recordShadowPass(frame);
 

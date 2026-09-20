@@ -103,11 +103,11 @@ public:
    * @param window The window to present to (must outlive the renderer).
    * @param context The Vulkan instance/surface (must outlive the renderer).
    * @param device The device to render on (must outlive the renderer).
-   * @param shaderPath Path to the compiled SPIR-V shader used by the forward pipeline.
+   * @param shaderDirectory Where the compiled SPIR-V shaders are (see Pipeline).
    * @param shadowMapSize The width and height of the sun's shadow maps, in texels (one map per frame in flight).
    */
   Renderer(Window const &window, Context const &context, Device const &device,
-           std::filesystem::path const &shaderPath, uint32_t shadowMapSize = 4096);
+           std::filesystem::path const &shaderDirectory, uint32_t shadowMapSize = 4096);
 
   /**
    * @brief Wait for the GPU to finish before any of the renderer's resources are destroyed.

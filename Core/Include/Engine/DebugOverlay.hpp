@@ -19,6 +19,8 @@ struct FrameTimings {
   float updateMs;
   /** @brief The part of updateMs spent re-meshing changed chunks and uploading their meshes. */
   float meshMs;
+  /** @brief Time spent running simulation ticks (the fixed updates), in the frame's zero or more ticks. */
+  float tickMs;
   /** @brief Time spent building the draw list. */
   float buildMs;
   /** @brief Time spent in the GUI: building it, and rendering + presenting any extra OS windows. */
@@ -26,9 +28,27 @@ struct FrameTimings {
 };
 
 /**
+ * @brief The state of the fixed-rate simulation.
+ */
+struct SimulationInfo {
+  /** @brief Ticks run since the start. */
+  uint64_t tickCount = 0;
+  /** @brief How many ticks a second of simulated time has. */
+  uint32_t ticksPerSecond = 60;
+  /** @brief How many ticks ran in this frame. */
+  uint32_t ticksThisFrame = 0;
+  /** @brief How fast simulated time runs compared to real time. */
+  float timeScale = 1.0f;
+  /** @brief Whether the simulation is paused. */
+  bool paused = false;
+};
+
+/**
  * @brief What the engine knows about the voxel world's contribution to the frame.
  */
 struct SceneCounts {
+  /** @brief The simulation clock. */
+  SimulationInfo simulation;
   /** @brief What the world holds. */
   WorldStats world;
   /** @brief How many chunks were handed to the renderer (the rest were culled or have nothing to draw). */
@@ -80,6 +100,7 @@ private:
   SmoothedValue frameMs;
   SmoothedValue updateMs;
   SmoothedValue meshMs;
+  SmoothedValue tickMs;
   SmoothedValue buildMs;
   SmoothedValue guiMs;
   SmoothedValue recordMs;

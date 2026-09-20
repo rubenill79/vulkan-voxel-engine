@@ -40,7 +40,7 @@ struct WorldConfig {
   /** @brief How many chunks tall it is; the terrain gets taller with it. */
   int layers = 2;
   /** @brief How many changed chunks the engine may mesh per frame. */
-  uint32_t meshesPerFrame = 16;
+  uint32_t meshesPerFrame = 64;
   /** @brief Which world to generate. */
   uint32_t seed = 1337;
 

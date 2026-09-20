@@ -121,8 +121,9 @@ There are no tests or linters configured in this repo yet.
   `PUBLIC`, so anything linking `Core` gets these transitively.
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from
   `Game/Src/*.cpp`. Owns `Game/Resources/` (assets, shaders, textures). The Slang shader
-  (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at build time via `slangc`
-  (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. Textures and models
+  (`Game/Resources/Shaders/*.slang`: `scene`, `shadow` and `lines`, sharing `common.slang`) gets compiled
+  to one SPIR-V module each at build time via `slangc` (found via `VULKAN_SDK`), output to
+  `<build-dir>/Game/Shaders/<name>.spv`. Textures and models
   (`Game/Resources/Textures/`, `Game/Resources/Models/`) get a plain copy step (no compilation) to
   `<build-dir>/Game/textures/` and `<build-dir>/Game/models/`.
 - **`Core/Dependencies/`**: git submodules, wired up in `Core/Dependencies.cmake` — `glfw`
