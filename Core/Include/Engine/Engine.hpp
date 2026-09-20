@@ -30,6 +30,8 @@ struct EngineConfig {
   uint32_t width = 1280;
   uint32_t height = 720;
   std::filesystem::path shaderPath = "Shaders/slang.spv";
+  /** @brief How many changed chunks the world may re-mesh and upload per frame (spreads out big changes). */
+  uint32_t maxChunkMeshesPerFrame = 8;
 #ifdef NDEBUG
   bool enableValidation = false;
 #else
@@ -118,6 +120,9 @@ private:
 
   CameraComponent *activeCamera = nullptr;
   bool showOverlay = true;
+  bool cullingEnabled = true;
+  SceneCounts lastSceneCounts;
+  std::size_t maxChunkMeshesPerFrame = 0;
   float lastBuildMs = 0.0f;
   float lastGuiMs = 0.0f;
 

@@ -18,12 +18,16 @@ Engine::Engine(EngineConfig const &config)
     : window(config.appName, config.width, config.height), context(window, config.appName, config.enableValidation),
       device(context), renderer(window, context, device, config.shaderPath), world(device),
       gui(window, context, device, renderer) {
+  maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
   renderer.setOverlay([this](auto commandBuffer) { gui.render(commandBuffer); });
 
   window.setResizeCallback([this](int, int) { renderer.notifyResized(); });
   window.setKeyCallback([this](int key, bool pressed) {
     if (pressed && key == static_cast<int>(Key::F3)) {
       showOverlay = !showOverlay;
+    }
+    if (pressed && key == static_cast<int>(Key::F4)) {
+      cullingEnabled = !cullingEnabled;
     }
     input.onKey(key, pressed);
   });
@@ -64,7 +68,8 @@ void Engine::run() {
     auto guiStart = std::chrono::steady_clock::now();
     gui.beginFrame();
     if (showOverlay) {
-      debugOverlay.draw(FrameTimings{deltaTime * 1000.0f, updateMs, lastBuildMs, lastGuiMs}, renderer.getStats());
+      debugOverlay.draw(FrameTimings{deltaTime * 1000.0f, updateMs, lastBuildMs, lastGuiMs}, renderer.getStats(),
+                        lastSceneCounts);
     }
     gui.endFrame();
     lastGuiMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - guiStart).count();
@@ -118,6 +123,7 @@ void Engine::update(float deltaTime) {
   for (Entity *entity : snapshotEntities()) {
     entity->update(deltaTime);
   }
+  world.update(maxChunkMeshesPerFrame);
 }
 
 void Engine::render() {
@@ -144,8 +150,14 @@ void Engine::render() {
     }
     drawList.push_back(DrawItem{meshComponent->getMesh(), meshComponent->getMaterial(), transform->getModelMatrix()});
   }
-  world.appendDrawItems(drawList);
+
+  glm::mat4 view = activeCamera->getViewMatrix();
+  glm::mat4 projection = activeCamera->getProjectionMatrix();
+  Frustum frustum(projection * view);
+  std::size_t chunksDrawn = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr);
+  lastSceneCounts = SceneCounts{static_cast<uint32_t>(world.getChunkCount()), static_cast<uint32_t>(chunksDrawn),
+                                cullingEnabled};
   lastBuildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
 
-  renderer.render(std::move(drawList), activeCamera->getViewMatrix(), activeCamera->getProjectionMatrix());
+  renderer.render(std::move(drawList), view, projection);
 }

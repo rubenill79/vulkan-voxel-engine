@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <imgui.h>
 
-void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats) {
+void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, SceneCounts const &scene) {
   frameMs.add(timings.frameMs);
   updateMs.add(timings.updateMs);
   buildMs.add(timings.buildMs);
@@ -38,7 +38,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats) {
     auto percentOfFrame = [frame](float ms) { return frame > 0.0f ? 100.0f * ms / frame : 0.0f; };
 
     ImGui::SeparatorText("CPU");
-    ImGui::Text("Update entities         %6.2f ms", updateMs.value);
+    ImGui::Text("Update (entities, world)%6.2f ms", updateMs.value);
     ImGui::Text("Build draw list         %6.2f ms", buildMs.value);
     ImGui::Text("GUI (build, extra wins) %6.2f ms", guiMs.value);
     ImGui::Text("Record scene            %6.2f ms", recordMs.value);
@@ -58,6 +58,8 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats) {
 
     ImGui::SeparatorText("Scene");
     ImGui::Text("%u draw calls, %u triangles", stats.drawCalls, stats.triangles);
+    ImGui::Text("Chunks: %u drawn of %u loaded", scene.chunksDrawn, scene.chunksLoaded);
+    ImGui::Text("Frustum culling: %s (F4)", scene.culling ? "on" : "off");
 
     ImGui::Separator();
     char const *limitedBy = "the CPU";

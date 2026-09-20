@@ -4,6 +4,7 @@
 #include <array>
 #include <cfloat>
 #include <cstddef>
+#include <cstdint>
 
 #include "Engine/Renderer.hpp"
 
@@ -19,6 +20,18 @@ struct FrameTimings {
   float buildMs;
   /** @brief Time spent in the GUI: building it, and rendering + presenting any extra OS windows. */
   float guiMs;
+};
+
+/**
+ * @brief What the engine knows about the voxel world's contribution to the frame.
+ */
+struct SceneCounts {
+  /** @brief How many chunks the world holds. */
+  uint32_t chunksLoaded = 0;
+  /** @brief How many chunks were handed to the renderer (the rest were culled or have nothing to draw). */
+  uint32_t chunksDrawn = 0;
+  /** @brief Whether chunks outside the camera's view are being skipped. */
+  bool culling = true;
 };
 
 // An exponential moving average, so the numbers on screen are readable instead of flickering.
@@ -43,8 +56,9 @@ public:
    * @brief Add the performance window to the current ImGui frame.
    * @param timings The engine's CPU-side timings for this frame.
    * @param stats What the renderer measured about the previous frame.
+   * @param scene What the world contributed to the frame.
    */
-  void draw(FrameTimings const &timings, RenderStats const &stats);
+  void draw(FrameTimings const &timings, RenderStats const &stats, SceneCounts const &scene);
 
 private:
   static constexpr size_t HISTORY_SIZE = 120;

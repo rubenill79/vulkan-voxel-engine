@@ -29,9 +29,25 @@ const std::array<glm::vec2, 4> CORNER_UVS = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f,
 
 const glm::vec3 UNKNOWN_BLOCK_COLOR = {1.0f, 0.0f, 1.0f};
 
+// The block at a position one step from a block of `chunk`. Inside the chunk that is a plain lookup;
+// outside it, exactly one coordinate has stepped past the edge, so wrap it into the chunk on that
+// side (`across`), or report air if that chunk isn't loaded.
+BlockId blockAt(Chunk const &chunk, Chunk const *across, glm::ivec3 position) {
+  bool inside = position.x >= 0 && position.x < CHUNK_SIZE && position.y >= 0 && position.y < CHUNK_SIZE &&
+                position.z >= 0 && position.z < CHUNK_SIZE;
+  if (inside) {
+    return chunk.getBlock(position.x, position.y, position.z);
+  }
+  if (!across) {
+    return BLOCK_AIR;
+  }
+  auto wrap = [](int v) { return (v + CHUNK_SIZE) % CHUNK_SIZE; };
+  return across->getBlock(wrap(position.x), wrap(position.y), wrap(position.z));
+}
+
 } // namespace
 
-MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes) {
+MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours) {
   MeshData mesh;
 
   for (int z = 0; z < CHUNK_SIZE; ++z) {
@@ -44,9 +60,10 @@ MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes) {
         glm::vec3 color = id < blockTypes.size() ? blockTypes[id].color : UNKNOWN_BLOCK_COLOR;
         glm::ivec3 position{x, y, z};
 
-        for (Face const &face : FACES) {
-          glm::ivec3 neighbour = position + face.normal;
-          if (chunk.getBlock(neighbour.x, neighbour.y, neighbour.z) != BLOCK_AIR) {
+        // FACES is in the same order as ChunkNeighbours, so neighbours[f] is the chunk across face f.
+        for (size_t f = 0; f < FACES.size(); ++f) {
+          Face const &face = FACES[f];
+          if (blockAt(chunk, neighbours[f], position + face.normal) != BLOCK_AIR) {
             continue;
           }
 

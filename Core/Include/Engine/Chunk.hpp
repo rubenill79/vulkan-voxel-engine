@@ -49,6 +49,12 @@ public:
   }
 
   /**
+   * @brief Set every block in the chunk.
+   * @param id The block to fill the chunk with.
+   */
+  void fill(BlockId id) { blocks.fill(id); }
+
+  /**
    * @brief Set the block at a position inside the chunk.
    * @param x The x coordinate, 0 <= x < CHUNK_SIZE.
    * @param y The y coordinate, 0 <= y < CHUNK_SIZE.

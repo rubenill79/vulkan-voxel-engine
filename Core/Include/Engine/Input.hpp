@@ -19,6 +19,7 @@ enum class Key : int {
   W = GLFW_KEY_W,
   Escape = GLFW_KEY_ESCAPE,
   F3 = GLFW_KEY_F3,
+  F4 = GLFW_KEY_F4,
   Right = GLFW_KEY_RIGHT,
   Left = GLFW_KEY_LEFT,
   Down = GLFW_KEY_DOWN,
