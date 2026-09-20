@@ -60,7 +60,10 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
 
     ImGui::SeparatorText("Scene");
     ImGui::Text("%u draw calls for %u meshes, %u triangles", stats.drawCalls, stats.meshesDrawn, stats.triangles);
-    ImGui::Text("Frustum culling: %s (F4)", scene.culling ? "on" : "off");
+    ImGui::Text("Shadows: %u meshes in %u draw calls, %u triangles", stats.shadowMeshes, stats.shadowDrawCalls,
+                stats.shadowTriangles);
+    ImGui::Text("Frustum culling: %s (F4)   Sun shadows: %s (F5)", scene.culling ? "on" : "off",
+                scene.shadows ? "on" : "off");
 
     WorldStats const &world = scene.world;
     ImGui::SeparatorText("World");

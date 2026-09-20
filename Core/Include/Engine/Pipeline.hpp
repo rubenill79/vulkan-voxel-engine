@@ -51,9 +51,13 @@ struct InstanceData {
 /**
  * @brief The forward-rendering graphics pipeline and the descriptor set layouts it expects.
  *
- * Shader interface: set 0 binding 0 is a per-frame uniform buffer (view/proj, vertex stage); set 1
- * binding 0 is a per-material texture array (fragment stage); vertex binding 0 is the mesh's Vertex
- * data and vertex binding 1 is the per-draw InstanceData. There are no push constants.
+ * Shader interface: set 0 binding 0 is a per-frame uniform buffer (camera, lights; vertex and fragment
+ * stages) and binding 1 the sun's shadow map (a comparison sampler, fragment stage); set 1 binding 0 is a
+ * per-material texture array (fragment stage); vertex binding 0 is the mesh's Vertex data and vertex
+ * binding 1 is the per-draw InstanceData. There are no push constants.
+ *
+ * Besides the forward pipeline there is a depth-only pipeline (vertex shader only) for rendering the
+ * shadow map; it uses the same layout and vertex input.
  */
 class Pipeline {
 public:
@@ -61,7 +65,7 @@ public:
    * @brief Create the descriptor set layouts, pipeline layout and graphics pipeline.
    * @param device The device to create them on.
    * @param swapchain Supplies the color/depth attachment formats the pipeline renders to.
-   * @param shaderPath Path to the compiled SPIR-V shader (entry points vertMain / fragMain).
+   * @param shaderPath Path to the compiled SPIR-V shader (entry points vertMain / fragMain / shadowVertMain).
    */
   Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderPath);
 
@@ -70,6 +74,12 @@ public:
    * @return The pipeline.
    */
   vk::raii::Pipeline const &getPipeline() const { return graphicsPipeline; }
+
+  /**
+   * @brief Get the depth-only pipeline that renders the scene into a shadow map (see ShadowMap).
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getShadowPipeline() const { return shadowPipeline; }
 
   /**
    * @brief Get the pipeline layout (both descriptor set layouts).
@@ -94,6 +104,7 @@ private:
   vk::raii::DescriptorSetLayout materialSetLayout = nullptr;
   vk::raii::PipelineLayout pipelineLayout = nullptr;
   vk::raii::Pipeline graphicsPipeline = nullptr;
+  vk::raii::Pipeline shadowPipeline = nullptr;
 
   void createDescriptorSetLayouts(Device const &device);
   void createGraphicsPipeline(Device const &device, Swapchain const &swapchain,

@@ -34,6 +34,7 @@ void World::setChunk(glm::ivec3 const &coord, Chunk chunk) {
   auto it = chunks.find(coord);
   if (it == chunks.end()) {
     chunks.emplace(coord, ChunkEntry{std::move(chunk)});
+    addToBounds(coord);
   } else {
     // Keep the old mesh, so the chunk doesn't vanish while it waits to be rebuilt.
     it->second.chunk = std::move(chunk);
@@ -44,6 +45,18 @@ void World::setChunk(glm::ivec3 const &coord, Chunk chunk) {
   for (glm::ivec3 const &offset : CHUNK_NEIGHBOUR_OFFSETS) {
     markDirty(coord + offset);
   }
+}
+
+void World::addToBounds(glm::ivec3 const &coord) {
+  minChunk = glm::min(minChunk, coord);
+  maxChunk = glm::max(maxChunk, coord);
+}
+
+std::optional<std::pair<glm::vec3, glm::vec3>> World::getBounds() const {
+  if (chunks.empty()) {
+    return std::nullopt;
+  }
+  return std::make_pair(glm::vec3(minChunk * CHUNK_SIZE), glm::vec3((maxChunk + 1) * CHUNK_SIZE));
 }
 
 void World::markDirty(glm::ivec3 const &coord, bool urgent) {
@@ -98,6 +111,7 @@ bool World::setBlock(glm::ivec3 const &position, BlockId id) {
       return false;
     }
     it = chunks.emplace(coord, ChunkEntry{}).first;
+    addToBounds(coord);
   }
   if (it->second.chunk.getBlock(local) == id) {
     return false;
@@ -238,23 +252,29 @@ Chunk const *World::getChunk(glm::ivec3 const &coord) const {
   return it != chunks.end() ? &it->second.chunk : nullptr;
 }
 
-std::size_t World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum) const {
+ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
+                                       Frustum const *sunFrustum) const {
   if (!material) {
-    return 0;
+    return {};
   }
   drawList.reserve(drawList.size() + renderables.size());
 
-  std::size_t appended = 0;
+  ChunkDrawCounts counts;
   glm::vec3 const chunkSize(CHUNK_SIZE);
   for (Renderable const &renderable : renderables) {
-    if (frustum && !frustum->intersectsBox(renderable.origin, renderable.origin + chunkSize)) {
+    glm::vec3 boxMax = renderable.origin + chunkSize;
+    bool seen = !cameraFrustum || cameraFrustum->intersectsBox(renderable.origin, boxMax);
+    bool casts = sunFrustum && sunFrustum->intersectsBox(renderable.origin, boxMax);
+    if (!seen && !casts) {
       continue;
     }
     // A translation by the chunk's origin, built directly rather than through glm::translate.
     glm::mat4 model(1.0f);
     model[3] = glm::vec4(renderable.origin, 1.0f);
-    drawList.push_back(DrawItem{renderable.mesh, material, model});
-    ++appended;
+    drawList.push_back(DrawItem{renderable.mesh, material, model,
+                                static_cast<uint8_t>((seen ? DRAW_MAIN : 0) | (casts ? DRAW_SHADOW : 0))});
+    counts.seen += seen;
+    counts.shadowCasters += casts;
   }
-  return appended;
+  return counts;
 }

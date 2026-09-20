@@ -44,7 +44,20 @@ public:
    */
   std::shared_ptr<Material const> const &getMaterial() const { return material; }
 
+  /**
+   * @brief Set whether the mesh casts shadows (it does by default).
+   * @param casts True if it should.
+   */
+  void setCastsShadow(bool casts) { castsShadow = casts; }
+
+  /**
+   * @brief Check whether the mesh casts shadows.
+   * @return True if it does.
+   */
+  bool getCastsShadow() const { return castsShadow; }
+
 private:
   std::shared_ptr<Mesh const> mesh;
   std::shared_ptr<Material const> material;
+  bool castsShadow = true;
 };

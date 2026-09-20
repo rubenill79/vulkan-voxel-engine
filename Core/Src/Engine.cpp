@@ -12,13 +12,16 @@
 #include <glm/glm.hpp>
 
 #include "Engine/MeshComponent.hpp"
+#include "Engine/ShadowFit.hpp"
 #include "Engine/TransformComponent.hpp"
 
 Engine::Engine(EngineConfig const &config)
     : window(config.appName, config.width, config.height), context(window, config.appName, config.enableValidation),
-      device(context), renderer(window, context, device, config.shaderPath), world(renderer.getMeshPool()),
+      device(context), renderer(window, context, device, config.shaderPath, config.shadowMapSize),
+      world(renderer.getMeshPool()),
       gui(window, context, device, renderer) {
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
+  shadowMapSize = config.shadowMapSize;
   renderer.setOverlay([this](auto commandBuffer) { gui.render(commandBuffer); });
 
   window.setResizeCallback([this](int, int) { renderer.notifyResized(); });
@@ -28,6 +31,9 @@ Engine::Engine(EngineConfig const &config)
     }
     if (pressed && key == static_cast<int>(Key::F4)) {
       cullingEnabled = !cullingEnabled;
+    }
+    if (pressed && key == static_cast<int>(Key::F5)) {
+      shadowsEnabled = !shadowsEnabled;
     }
     input.onKey(key, pressed);
   });
@@ -167,18 +173,35 @@ void Engine::render() {
     if (!meshComponent || !transform || !meshComponent->getMesh() || !meshComponent->getMaterial()) {
       continue;
     }
-    drawList.push_back(DrawItem{meshComponent->getMesh(), meshComponent->getMaterial(), transform->getModelMatrix()});
+    drawList.push_back(DrawItem{meshComponent->getMesh(), meshComponent->getMaterial(), transform->getModelMatrix(),
+                                static_cast<uint8_t>(DRAW_MAIN | (meshComponent->getCastsShadow() ? DRAW_SHADOW : 0))});
   }
 
   glm::mat4 view = activeCamera->getViewMatrix();
   glm::mat4 projection = activeCamera->getProjectionMatrix();
   Frustum frustum(projection * view);
-  std::size_t chunksDrawn = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr);
+
+  // The sun's shadow map is fitted to what the camera sees of the world. There is no shadow while the sun is
+  // off or below the horizon, or when shadows are switched off.
+  SunShadow shadow;
+  std::optional<Frustum> sunFrustum;
+  Lighting const &lighting = renderer.getLighting();
+  auto bounds = world.getBounds();
+  bool sunIsUp = lighting.sunDirection.z > 0.02f && glm::dot(lighting.sunColor, glm::vec3(1.0f)) > 0.001f;
+  if (shadowsEnabled && sunIsUp && bounds) {
+    shadow = fitSunShadow(projection * view, lighting.sunDirection, bounds->first, bounds->second, shadowMapSize);
+    sunFrustum.emplace(shadow.viewProjection);
+  }
+
+  ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
+                                                      sunFrustum ? &*sunFrustum : nullptr);
   lastSceneCounts = SceneCounts{.world = world.getStats(),
-                                .chunksDrawn = static_cast<uint32_t>(chunksDrawn),
+                                .chunksDrawn = static_cast<uint32_t>(chunkCounts.seen),
+                                .chunksCastingShadows = static_cast<uint32_t>(chunkCounts.shadowCasters),
+                                .shadows = shadow.enabled,
                                 .pool = renderer.getMeshPool().getStats(),
                                 .culling = cullingEnabled};
   lastBuildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
 
-  renderer.render(drawList, view, projection);
+  renderer.render(drawList, view, projection, shadow);
 }

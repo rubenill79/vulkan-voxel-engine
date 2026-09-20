@@ -11,6 +11,7 @@
 #include <glm/glm.hpp>
 
 #include "BuildController.hpp"
+#include "CameraController.hpp"
 #include "Engine/CameraComponent.hpp"
 #include "Engine/Chunk.hpp"
 #include "Engine/Engine.hpp"
@@ -158,77 +159,6 @@ std::optional<Chunk> makeTerrainChunk(glm::ivec3 chunkCoord, int maxHeight) {
   return hasBlocks ? std::optional<Chunk>(std::move(chunk)) : std::nullopt;
 }
 
-/**
- * @brief Overhead camera controls: pan across the ground, orbit around the focus point, and zoom.
- *
- * WASD / arrow keys pan (relative to the current view direction), Q / E orbit, the scroll wheel zooms,
- * and Shift pans faster. The camera always looks at the focus point from a fixed downward angle.
- */
-class CameraController final : public Component {
-public:
-  /**
-   * @brief Create a controller.
-   * @param input The input state to read.
-   * @param focus The initial point on the ground the camera looks at.
-   * @param distance The initial distance from the focus point to the camera.
-   * @param maxDistance The furthest the camera can zoom out from the focus point.
-   */
-  CameraController(Input const &input, glm::vec3 focus, float distance, float maxDistance)
-      : input(input), focus(focus), distance(distance), maxDistance(maxDistance) {}
-
-  void initialize() override {
-    transform = getOwner()->getComponent<TransformComponent>();
-    camera = getOwner()->getComponent<CameraComponent>();
-    apply();
-  }
-
-  void update(float deltaTime) override {
-    yaw += (axis(Key::Q, Key::E)) * TURN_SPEED * deltaTime;
-
-    glm::vec2 forward{-std::sin(yaw), std::cos(yaw)};
-    glm::vec2 right{std::cos(yaw), std::sin(yaw)};
-    glm::vec2 move = forward * (axis(Key::W, Key::S) + axis(Key::Up, Key::Down)) +
-                     right * (axis(Key::D, Key::A) + axis(Key::Right, Key::Left));
-    if (glm::length(move) > 1.0f) {
-      move = glm::normalize(move);
-    }
-    // Pan speed scales with the distance so it feels the same at any zoom level.
-    float speed = distance * PAN_SPEED * (input.isKeyDown(Key::LeftShift) ? 2.0f : 1.0f);
-    focus += glm::vec3(move * speed * deltaTime, 0.0f);
-
-    distance = glm::clamp(distance * std::pow(ZOOM_STEP, static_cast<float>(input.getScrollDelta())), MIN_DISTANCE,
-                          maxDistance);
-
-    apply();
-  }
-
-private:
-  static constexpr float PITCH = glm::radians(47.0f);
-  static constexpr float TURN_SPEED = glm::radians(90.0f);
-  static constexpr float PAN_SPEED = 0.6f;
-  static constexpr float ZOOM_STEP = 0.9f;
-  static constexpr float MIN_DISTANCE = 4.0f;
-
-  Input const &input;
-  TransformComponent *transform = nullptr;
-  CameraComponent *camera = nullptr;
-  glm::vec3 focus;
-  float distance;
-  float maxDistance;
-  float yaw = 0.0f;
-
-  float axis(Key positive, Key negative) const {
-    return (input.isKeyDown(positive) ? 1.0f : 0.0f) - (input.isKeyDown(negative) ? 1.0f : 0.0f);
-  }
-
-  void apply() {
-    glm::vec2 forward{-std::sin(yaw), std::cos(yaw)};
-    glm::vec3 offset{-forward * (distance * std::cos(PITCH)), distance * std::sin(PITCH)};
-    transform->setPosition(focus + offset);
-    camera->setTarget(focus);
-  }
-};
-
 } // namespace
 
 int main(int argc, char **argv) {
@@ -281,10 +211,10 @@ int main(int argc, char **argv) {
     auto *camera = cameraEntity->addComponent<CameraComponent>();
     camera->setUp({0.0f, 0.0f, 1.0f});
     camera->setClipPlanes(std::clamp(farPlane / 3000.0f, 0.5f, 2.0f), farPlane);
-    cameraEntity->addComponent<CameraController>(
-        engine.getInput(),
+    auto *cameraController = cameraEntity->addComponent<CameraController>(
+        engine,
         glm::vec3(worldSize / 2.0f, worldSize / 2.0f, static_cast<float>(worldConfig.heightInBlocks()) / 2.0f - 2.0f),
-        std::min(maxDistance, worldSize * 0.7f), maxDistance);
+        std::min(maxDistance, worldSize * 0.7f), maxDistance, farPlane);
     engine.setActiveCamera(camera);
 
     // Breaking and placing blocks. The outline is an ordinary entity that the controller shows around the
@@ -292,6 +222,7 @@ int main(int argc, char **argv) {
     Entity *outline = engine.createEntity("Block outline");
     outline->addComponent<TransformComponent>();
     outline->addComponent<MeshComponent>(engine.getRenderer().createMesh(makeBlockOutline(TILE_OUTLINE)), material);
+    outline->getComponent<MeshComponent>()->setCastsShadow(false);
     outline->setActive(false);
 
     Entity *builder = engine.createEntity("Builder");
@@ -303,9 +234,10 @@ int main(int argc, char **argv) {
     Entity *sky = engine.createEntity("Lighting");
     auto *lightingController = sky->addComponent<LightingController>(engine.getRenderer());
 
-    engine.setGuiFunction([buildController, lightingController] {
+    engine.setGuiFunction([buildController, lightingController, cameraController] {
       buildController->drawGui();
       lightingController->drawGui();
+      cameraController->drawGui();
     });
 
     engine.run();

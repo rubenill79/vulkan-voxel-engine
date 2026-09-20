@@ -10,6 +10,7 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include "Engine/Mesh.hpp"
+#include "Engine/ShadowMap.hpp"
 
 namespace {
 
@@ -39,11 +40,17 @@ Pipeline::Pipeline(Device const &device, Swapchain const &swapchain, std::filesy
 }
 
 void Pipeline::createDescriptorSetLayouts(Device const &device) {
-  vk::DescriptorSetLayoutBinding globalBinding{.binding = 0,
-                                               .descriptorType = vk::DescriptorType::eUniformBuffer,
-                                               .descriptorCount = 1,
-                                               .stageFlags = vk::ShaderStageFlagBits::eVertex};
-  vk::DescriptorSetLayoutCreateInfo globalLayoutInfo{.bindingCount = 1, .pBindings = &globalBinding};
+  std::array<vk::DescriptorSetLayoutBinding, 2> globalBindings{
+      {{.binding = 0,
+        .descriptorType = vk::DescriptorType::eUniformBuffer,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment},
+       {.binding = 1,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eFragment}}};
+  vk::DescriptorSetLayoutCreateInfo globalLayoutInfo{.bindingCount = static_cast<uint32_t>(globalBindings.size()),
+                                                     .pBindings = globalBindings.data()};
   globalSetLayout = vk::raii::DescriptorSetLayout(device.getDevice(), globalLayoutInfo);
 
   vk::DescriptorSetLayoutBinding materialBinding{.binding = 0,
@@ -137,4 +144,39 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
 
   graphicsPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                         pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // The shadow pipeline: only depth is written (no fragment shader, no color attachment), single sampled, and
+  // both faces are drawn. The slope-scaled depth bias keeps surfaces from shadowing themselves at steep angles.
+  vk::PipelineShaderStageCreateInfo shadowStageInfo{
+      .stage = vk::ShaderStageFlagBits::eVertex, .module = shaderModule, .pName = "shadowVertMain"};
+  vk::PipelineRasterizationStateCreateInfo shadowRasterizer{.depthClampEnable = vk::False,
+                                                            .rasterizerDiscardEnable = vk::False,
+                                                            .polygonMode = vk::PolygonMode::eFill,
+                                                            .cullMode = vk::CullModeFlagBits::eNone,
+                                                            .frontFace = vk::FrontFace::eCounterClockwise,
+                                                            .depthBiasEnable = vk::True,
+                                                            .depthBiasConstantFactor = 1.0f,
+                                                            .depthBiasSlopeFactor = 1.5f,
+                                                            .lineWidth = 1.0f};
+  vk::PipelineMultisampleStateCreateInfo shadowMultisampling{.rasterizationSamples = vk::SampleCountFlagBits::e1,
+                                                             .sampleShadingEnable = vk::False};
+  vk::PipelineColorBlendStateCreateInfo shadowColorBlending{.logicOpEnable = vk::False, .attachmentCount = 0};
+  vk::Format shadowDepthFormat = ShadowMap::getFormat();
+
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> shadowCreateInfoChain = {
+      {.stageCount = 1,
+       .pStages = &shadowStageInfo,
+       .pVertexInputState = &vertexInputInfo,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &shadowRasterizer,
+       .pMultisampleState = &shadowMultisampling,
+       .pDepthStencilState = &depthStencil,
+       .pColorBlendState = &shadowColorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 0, .depthAttachmentFormat = shadowDepthFormat}};
+  shadowPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
+                                      shadowCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 }

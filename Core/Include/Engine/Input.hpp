@@ -24,16 +24,20 @@ enum class Key : int {
   D = GLFW_KEY_D,
   E = GLFW_KEY_E,
   Q = GLFW_KEY_Q,
+  R = GLFW_KEY_R,
+  F = GLFW_KEY_F,
   S = GLFW_KEY_S,
   W = GLFW_KEY_W,
   Escape = GLFW_KEY_ESCAPE,
   F3 = GLFW_KEY_F3,
   F4 = GLFW_KEY_F4,
+  F5 = GLFW_KEY_F5,
   Right = GLFW_KEY_RIGHT,
   Left = GLFW_KEY_LEFT,
   Down = GLFW_KEY_DOWN,
   Up = GLFW_KEY_UP,
   LeftShift = GLFW_KEY_LEFT_SHIFT,
+  LeftControl = GLFW_KEY_LEFT_CONTROL,
 };
 
 /**

@@ -35,6 +35,8 @@ struct EngineConfig {
   std::filesystem::path shaderPath = "Shaders/slang.spv";
   /** @brief How many changed chunks the world may re-mesh and upload per frame (spreads out big changes). */
   uint32_t maxChunkMeshesPerFrame = 8;
+  /** @brief The width and height of the sun's shadow maps, in texels; bigger maps give sharper shadows. */
+  uint32_t shadowMapSize = 4096;
 #ifdef NDEBUG
   bool enableValidation = false;
 #else
@@ -117,6 +119,12 @@ public:
   bool isMouseOverGui() const { return gui.wantsMouse(); }
 
   /**
+   * @brief Get the window's size in the units the cursor position is given in.
+   * @return The width and height, in screen coordinates.
+   */
+  std::pair<int, int> getWindowSize() const { return window.getSize(); }
+
+  /**
    * @brief Set a function that builds the game's own GUI (ImGui calls), run every frame right after the
    * debug overlay.
    * @param function The function; pass nullptr to remove it.
@@ -146,6 +154,8 @@ private:
   bool showOverlay = true;
   std::function<void()> guiFunction;
   bool cullingEnabled = true;
+  bool shadowsEnabled = true;
+  uint32_t shadowMapSize = 0;
   SceneCounts lastSceneCounts;
   std::size_t maxChunkMeshesPerFrame = 0;
   // Rebuilt every frame; kept as a member so its memory is reused (see Renderer::render()).

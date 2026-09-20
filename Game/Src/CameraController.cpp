@@ -1,0 +1,214 @@
+#include "CameraController.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include <glm/glm.hpp>
+#include <imgui.h>
+
+namespace {
+
+constexpr float DEFAULT_PITCH = glm::radians(47.0f);
+constexpr float MIN_PITCH = glm::radians(12.0f);
+constexpr float MAX_PITCH = glm::radians(89.0f);
+constexpr float MIN_DISTANCE = 4.0f;
+
+constexpr float TURN_SPEED = glm::radians(90.0f);     // Q / E, per second
+constexpr float TILT_SPEED = glm::radians(45.0f);     // R / F, per second
+constexpr float ORBIT_SENSITIVITY = glm::radians(0.25f); // per pixel of mouse drag
+constexpr float PAN_SPEED = 0.6f;                     // ground covered per second, in distances to the focus
+constexpr float FAST_FACTOR = 2.5f;                   // Shift
+constexpr float SLOW_FACTOR = 0.3f;                   // Ctrl
+constexpr float ZOOM_STEP = 0.88f;                    // per wheel notch
+constexpr double EDGE_MARGIN = 6.0;                   // pixels from the window's edge that scroll the view
+
+// Where a ray meets the horizontal plane at a height, in front of the ray's origin.
+std::optional<glm::vec3> intersectPlane(Ray const &ray, float height) {
+  if (std::abs(ray.direction.z) < 1e-4f) {
+    return std::nullopt;
+  }
+  float t = (height - ray.origin.z) / ray.direction.z;
+  if (t <= 0.0f) {
+    return std::nullopt;
+  }
+  return ray.origin + ray.direction * t;
+}
+
+} // namespace
+
+CameraController::CameraController(Engine &engine, glm::vec3 focus, float distance, float maxDistance, float reach)
+    : engine(engine), maxDistance(maxDistance), reach(reach), targetFocus(focus), targetDistance(distance),
+      targetPitch(DEFAULT_PITCH), focus(focus), distance(distance), pitch(DEFAULT_PITCH) {}
+
+void CameraController::initialize() {
+  transform = getOwner()->getComponent<TransformComponent>();
+  camera = getOwner()->getComponent<CameraComponent>();
+  apply();
+}
+
+float CameraController::axis(Key positive, Key negative) const {
+  Input const &input = engine.getInput();
+  return (input.isKeyDown(positive) ? 1.0f : 0.0f) - (input.isKeyDown(negative) ? 1.0f : 0.0f);
+}
+
+std::optional<glm::vec3> CameraController::groundUnderCursor(float height) const {
+  std::optional<Ray> ray = engine.getCursorRay();
+  return ray ? intersectPlane(*ray, height) : std::nullopt;
+}
+
+std::optional<glm::vec3> CameraController::pointUnderCursor() const {
+  std::optional<Ray> ray = engine.getCursorRay();
+  if (!ray) {
+    return std::nullopt;
+  }
+  if (std::optional<BlockHit> hit = engine.getWorld().raycast(*ray, reach)) {
+    return ray->origin + ray->direction * hit->distance;
+  }
+  return intersectPlane(*ray, focus.z);
+}
+
+void CameraController::followGround() {
+  // Stand on the ground: the focus's height follows the terrain below it (the top of the highest block), so
+  // the camera rises over hills and sinks into valleys as it moves.
+  if (!followTerrain) {
+    return;
+  }
+  auto bounds = engine.getWorld().getBounds();
+  if (!bounds) {
+    return;
+  }
+  float top = bounds->second.z + 1.0f;
+  Ray down{{targetFocus.x, targetFocus.y, top}, {0.0f, 0.0f, -1.0f}};
+  if (std::optional<BlockHit> hit = engine.getWorld().raycast(down, top - bounds->first.z + 1.0f)) {
+    targetFocus.z = top - hit->distance;
+  }
+}
+
+void CameraController::moveFocus(glm::vec2 groundMove) {
+  targetFocus.x += groundMove.x;
+  targetFocus.y += groundMove.y;
+  followGround();
+}
+
+void CameraController::zoom(double scroll) {
+  float newDistance = std::clamp(targetDistance * std::pow(ZOOM_STEP, static_cast<float>(scroll)), MIN_DISTANCE,
+                                 maxDistance);
+  float scale = newDistance / targetDistance;
+  if (scale == 1.0f) {
+    return;
+  }
+
+  // The camera keeps its orientation, so a point stays under the cursor if the camera moves along the ray
+  // through it: scaling the focus's offset from that point by the same factor as the distance does exactly
+  // that. Without a point (the cursor is off the world) it just zooms toward the focus.
+  if (std::optional<glm::vec3> point = pointUnderCursor()) {
+    targetFocus = *point + (targetFocus - *point) * scale;
+  }
+  targetDistance = newDistance;
+}
+
+void CameraController::update(float deltaTime) {
+  Input const &input = engine.getInput();
+  glm::dvec2 cursor = input.getCursorPosition();
+
+  // Turning and tilting from the keyboard.
+  targetYaw += axis(Key::Q, Key::E) * TURN_SPEED * deltaTime;
+  targetPitch = std::clamp(targetPitch + axis(Key::R, Key::F) * TILT_SPEED * deltaTime, MIN_PITCH, MAX_PITCH);
+
+  // Mouse dragging: orbit, or with Shift, grab the ground. A press over a GUI window never reaches the game, so
+  // a drag that started there doesn't happen.
+  bool shift = input.isKeyDown(Key::LeftShift);
+  if (input.isMouseButtonDown(MouseButton::Middle)) {
+    glm::dvec2 delta = cursor - lastCursor;
+    if (shift) {
+      // Keep the point that was under the cursor when the drag started under it, on the ground plane at the focus.
+      if (!dragAnchor) {
+        dragAnchor = groundUnderCursor(focus.z);
+      }
+      if (dragAnchor) {
+        if (std::optional<glm::vec3> now = groundUnderCursor(dragAnchor->z)) {
+          glm::vec2 move = glm::vec2(*dragAnchor - *now);
+          // Moved at once, not smoothed, so the ground sticks to the cursor.
+          focus.x += move.x;
+          focus.y += move.y;
+          moveFocus(move);
+        }
+      }
+    } else {
+      dragAnchor.reset();
+      float tiltDirection = invertTilt ? -1.0f : 1.0f;
+      targetYaw += static_cast<float>(delta.x) * ORBIT_SENSITIVITY;
+      targetPitch = std::clamp(targetPitch + static_cast<float>(delta.y) * ORBIT_SENSITIVITY * tiltDirection,
+                               MIN_PITCH, MAX_PITCH);
+    }
+  } else {
+    dragAnchor.reset();
+  }
+  lastCursor = cursor;
+
+  // Moving the focus over the ground from the keyboard (and the window's edges), relative to where the
+  // camera looks right now. Faster when far away, so it feels the same at any zoom.
+  glm::vec2 forward{-std::sin(yaw), std::cos(yaw)};
+  glm::vec2 right{std::cos(yaw), std::sin(yaw)};
+  glm::vec2 move = forward * (axis(Key::W, Key::S) + axis(Key::Up, Key::Down)) +
+                   right * (axis(Key::D, Key::A) + axis(Key::Right, Key::Left));
+  if (edgeScrolling && !engine.isMouseOverGui()) {
+    auto [width, height] = engine.getWindowSize();
+    if (cursor.x >= 0.0 && cursor.y >= 0.0 && cursor.x <= width && cursor.y <= height) {
+      move += right * ((cursor.x >= width - EDGE_MARGIN ? 1.0f : 0.0f) - (cursor.x <= EDGE_MARGIN ? 1.0f : 0.0f));
+      move += forward * ((cursor.y <= EDGE_MARGIN ? 1.0f : 0.0f) - (cursor.y >= height - EDGE_MARGIN ? 1.0f : 0.0f));
+    }
+  }
+  if (glm::length(move) > 1.0f) {
+    move = glm::normalize(move);
+  }
+  if (move != glm::vec2(0.0f)) {
+    float speed = targetDistance * PAN_SPEED;
+    speed *= shift ? FAST_FACTOR : input.isKeyDown(Key::LeftControl) ? SLOW_FACTOR : 1.0f;
+    moveFocus(move * speed * deltaTime);
+  }
+
+  if (input.getScrollDelta() != 0.0) {
+    zoom(input.getScrollDelta());
+  }
+
+  // Ease toward the targets. The focus and the distance share one factor, so a zoom that keeps a point under
+  // the cursor keeps it there while it eases.
+  float ease = smoothing ? 1.0f - std::exp(-responsiveness * deltaTime) : 1.0f;
+  focus += (targetFocus - focus) * ease;
+  distance += (targetDistance - distance) * ease;
+  yaw += (targetYaw - yaw) * ease;
+  pitch += (targetPitch - pitch) * ease;
+  apply();
+}
+
+void CameraController::apply() {
+  glm::vec2 forward{-std::sin(yaw), std::cos(yaw)};
+  glm::vec3 offset{-forward * (distance * std::cos(pitch)), distance * std::sin(pitch)};
+  transform->setPosition(focus + offset);
+  camera->setTarget(focus);
+  camera->setFieldOfView(fieldOfView);
+}
+
+void CameraController::drawGui() {
+  ImGui::SetNextWindowPos(ImVec2(10.0f, 780.0f), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowBgAlpha(0.65f);
+  if (ImGui::Begin("Camera")) {
+    ImGui::TextUnformatted("WASD / arrows: move    Shift faster, Ctrl slower");
+    ImGui::TextUnformatted("Q / E: turn    R / F: raise / lower");
+    ImGui::TextUnformatted("Wheel: zoom to cursor");
+    ImGui::TextUnformatted("Middle drag: orbit    Shift + middle drag: grab ground");
+
+    ImGui::SeparatorText("Settings");
+    ImGui::Checkbox("Smooth movement", &smoothing);
+    if (smoothing) {
+      ImGui::SliderFloat("Responsiveness", &responsiveness, 4.0f, 40.0f, "%.0f");
+    }
+    ImGui::Checkbox("Follow terrain height", &followTerrain);
+    ImGui::Checkbox("Edge scrolling", &edgeScrolling);
+    ImGui::Checkbox("Invert tilt drag", &invertTilt);
+    ImGui::SliderFloat("Field of view", &fieldOfView, 20.0f, 90.0f, "%.0f deg");
+    ImGui::Text("Distance %.0f   Tilt %.0f deg", distance, glm::degrees(pitch));
+  }
+  ImGui::End();
+}

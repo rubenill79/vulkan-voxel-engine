@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -36,6 +37,16 @@ struct WorldStats {
   std::size_t indices = 0;
   /** @brief Bytes of vertex and index data the chunk meshes hold on the GPU. */
   std::size_t meshBytes = 0;
+};
+
+/**
+ * @brief How many chunks World::appendDrawItems() put in a draw list.
+ */
+struct ChunkDrawCounts {
+  /** @brief Chunks the camera can see. */
+  std::size_t seen = 0;
+  /** @brief Chunks that are drawn into the sun's shadow map (they may cast a shadow into view). */
+  std::size_t shadowCasters = 0;
 };
 
 /**
@@ -145,12 +156,23 @@ public:
   WorldStats getStats() const;
 
   /**
-   * @brief Append a draw item for every chunk that has something to draw and could be on screen.
+   * @brief Append a draw item for every chunk that has something to draw and could be on screen, or could cast
+   * a shadow onto what is.
    * @param drawList The list to append to.
-   * @param frustum What the camera sees; chunks entirely outside it are skipped. Null skips nothing.
-   * @return How many chunks were appended.
+   * @param cameraFrustum What the camera sees; chunks entirely outside it are not drawn in the main pass. Null
+   * draws them all.
+   * @param sunFrustum What the sun's shadow map covers; chunks inside it are drawn into the shadow map. Null
+   * draws none (no shadows).
+   * @return How many chunks are in each pass.
    */
-  std::size_t appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum) const;
+  ChunkDrawCounts appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
+                                  Frustum const *sunFrustum) const;
+
+  /**
+   * @brief Get the box around all the chunks.
+   * @return The box's minimum and maximum corner in world coordinates, or nothing if there are no chunks.
+   */
+  std::optional<std::pair<glm::vec3, glm::vec3>> getBounds() const;
 
 private:
   static constexpr uint32_t NO_RENDERABLE = UINT32_MAX;
@@ -182,12 +204,16 @@ private:
   std::deque<glm::ivec3> dirtyQueue;
   std::deque<glm::ivec3> urgentQueue;
   std::size_t pendingCount = 0;
+  // The lowest and highest chunk coordinate on each axis (only meaningful while there are chunks).
+  glm::ivec3 minChunk{std::numeric_limits<int>::max()};
+  glm::ivec3 maxChunk{std::numeric_limits<int>::min()};
   // Running totals over all chunk meshes, for getStats().
   std::size_t meshCount = 0;
   std::size_t meshVertices = 0;
   std::size_t meshIndices = 0;
 
   void markDirty(glm::ivec3 const &coord, bool urgent = false);
+  void addToBounds(glm::ivec3 const &coord);
   void rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry);
   void setMesh(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> mesh);
 };

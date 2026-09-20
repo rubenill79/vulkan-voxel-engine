@@ -33,6 +33,10 @@ struct SceneCounts {
   WorldStats world;
   /** @brief How many chunks were handed to the renderer (the rest were culled or have nothing to draw). */
   uint32_t chunksDrawn = 0;
+  /** @brief How many chunks were drawn into the sun's shadow map. */
+  uint32_t chunksCastingShadows = 0;
+  /** @brief Whether the sun is casting shadows (they can be switched off, and the sun sets at night). */
+  bool shadows = false;
   /** @brief How much GPU memory the meshes are in. */
   MeshPoolStats pool;
   /** @brief Whether chunks outside the camera's view are being skipped. */

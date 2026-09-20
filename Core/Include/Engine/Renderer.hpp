@@ -23,20 +23,34 @@
 #include "Engine/Mesh.hpp"
 #include "Engine/MeshPool.hpp"
 #include "Engine/Pipeline.hpp"
+#include "Engine/ShadowMap.hpp"
 #include "Engine/Swapchain.hpp"
 #include "Engine/Texture.hpp"
 #include "Engine/Window.hpp"
 
 /**
+ * @brief The render passes a draw item can take part in; combine them with |.
+ */
+enum DrawPass : uint8_t {
+  /** @brief The scene as the camera sees it. */
+  DRAW_MAIN = 1,
+  /** @brief The sun's shadow map: the item casts shadows. */
+  DRAW_SHADOW = 2,
+};
+
+/**
  * @brief One thing to draw this frame: a mesh, the material to draw it with, and where it is.
  *
  * The renderer keeps the shared pointers alive until the GPU has finished the frame, so whatever
- * built the draw list is free to drop its own references immediately.
+ * built the draw list is free to drop its own references immediately. An item can be in the main pass (it is
+ * seen by the camera), in the shadow pass (it may cast a shadow into what the camera sees, even from off
+ * screen), or both; the shadow pass ignores the material.
  */
 struct DrawItem {
   std::shared_ptr<Mesh const> mesh;
   std::shared_ptr<Material const> material;
   glm::mat4 model;
+  uint8_t passes = DRAW_MAIN | DRAW_SHADOW;
 };
 
 /**
@@ -61,6 +75,12 @@ struct RenderStats {
   uint32_t meshesDrawn = 0;
   /** @brief Triangles submitted in the frame. */
   uint32_t triangles = 0;
+  /** @brief Meshes drawn into the shadow map in the frame. */
+  uint32_t shadowMeshes = 0;
+  /** @brief Draw calls recorded for the shadow map in the frame. */
+  uint32_t shadowDrawCalls = 0;
+  /** @brief Triangles submitted for the shadow map in the frame. */
+  uint32_t shadowTriangles = 0;
 };
 
 /**
@@ -79,9 +99,10 @@ public:
    * @param context The Vulkan instance/surface (must outlive the renderer).
    * @param device The device to render on (must outlive the renderer).
    * @param shaderPath Path to the compiled SPIR-V shader used by the forward pipeline.
+   * @param shadowMapSize The width and height of the sun's shadow maps, in texels (one map per frame in flight).
    */
   Renderer(Window const &window, Context const &context, Device const &device,
-           std::filesystem::path const &shaderPath);
+           std::filesystem::path const &shaderPath, uint32_t shadowMapSize = 4096);
 
   /**
    * @brief Wait for the GPU to finish before any of the renderer's resources are destroyed.
@@ -131,8 +152,10 @@ public:
    * If the frame is skipped (e.g. the swap chain had to be recreated) it is left as it was.
    * @param view The camera's view matrix.
    * @param proj The camera's projection matrix.
+   * @param shadow How the sun's shadow map is set up. If it isn't enabled, the shadow pass draws nothing and
+   * nothing is in shadow.
    */
-  void render(std::vector<DrawItem> &drawList, glm::mat4 const &view, glm::mat4 const &proj);
+  void render(std::vector<DrawItem> &drawList, glm::mat4 const &view, glm::mat4 const &proj, SunShadow const &shadow);
 
   /**
    * @brief Set a function that records 2D drawing (e.g. a debug GUI) on top of the finished scene.
@@ -189,6 +212,7 @@ private:
   Window const &window;
   Context const &context;
   Device const &device;
+  uint32_t shadowMapSize;
 
   // Declared in creation order: C++ destroys members in reverse declaration order, and that reverse
   // order must match the dependency chain (frames, which keep meshes and materials alive, before the
@@ -197,6 +221,7 @@ private:
   Pipeline pipeline;
   MeshPool meshPool;
   vk::raii::DescriptorPool descriptorPool = nullptr;
+  std::vector<ShadowMap> shadowMaps; // one per frame in flight, so frames never share one
   std::vector<Buffer> globalUniformBuffers;
   std::vector<vk::raii::DescriptorSet> globalDescriptorSets;
   std::vector<vk::raii::Semaphore> renderFinishedSemaphores;
@@ -217,7 +242,16 @@ private:
     uint32_t commandCount;
   };
   std::vector<Batch> batches;
-  std::vector<uint32_t> batchOfItem; // scratch, reused every frame
+  // The same for the shadow pass, where the material doesn't matter: its batches are per page only.
+  std::vector<Batch> shadowBatches;
+  // Where each draw item of the frame went: its slot in the instance buffer, and its batch in each pass.
+  struct ItemPlacement {
+    uint32_t slot;
+    uint32_t mainBatch;
+    uint32_t shadowBatch;
+  };
+  std::vector<ItemPlacement> placements; // scratch, reused every frame
+  SunShadow sunShadow;
   RenderStats stats;
   std::function<void(vk::CommandBuffer)> overlay;
   uint32_t frameIndex = 0;
@@ -229,5 +263,6 @@ private:
   void createTimestampQueries();
   void readGpuTime(FrameData &frame);
   void buildDraws(FrameData &frame);
+  void recordShadowPass(FrameData const &frame);
   void recordCommandBuffer(FrameData &frame, uint32_t imageIndex);
 };

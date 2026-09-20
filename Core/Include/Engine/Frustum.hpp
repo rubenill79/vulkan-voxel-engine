@@ -26,6 +26,13 @@ public:
    */
   bool intersectsBox(glm::vec3 const &min, glm::vec3 const &max) const;
 
+  /**
+   * @brief Get the six bounding planes.
+   * @return The planes (left, right, bottom, top, near, far), each (a, b, c, d) with a*x + b*y + c*z + d >= 0
+   * for points on the inside and (a, b, c) normalized.
+   */
+  std::array<glm::vec4, 6> const &getPlanes() const { return planes; }
+
 private:
   // Each plane is (a, b, c, d) with a*x + b*y + c*z + d >= 0 for points on the inside, and (a, b, c)
   // normalized.

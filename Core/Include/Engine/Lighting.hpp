@@ -20,3 +20,18 @@ struct Lighting {
   /** @brief The color of the sky, i.e. of the background where nothing is drawn. */
   glm::vec3 skyColor = glm::vec3(0.1f, 0.2f, 0.4f);
 };
+
+/**
+ * @brief How the sun's shadow map is set up for one frame: the orthographic view from the sun that the
+ * scene is rendered into, and what is needed to look shadows up again.
+ */
+struct SunShadow {
+  /** @brief Whether the sun casts shadows this frame; if not, everything is lit. */
+  bool enabled = false;
+  /** @brief World space to the shadow map's clip space (an orthographic view along the sun's rays). */
+  glm::mat4 viewProjection{1.0f};
+  /** @brief How many world units one shadow map texel covers. */
+  float texelSize = 1.0f;
+  /** @brief How many world units the shadow map's depth range 0 to 1 spans. */
+  float depthRange = 1.0f;
+};
