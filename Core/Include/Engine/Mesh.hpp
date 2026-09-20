@@ -19,6 +19,8 @@ struct Vertex {
   glm::vec3 pos;
   glm::vec3 color;
   glm::vec2 texCoord;
+  /** @brief Which layer of the material's texture array to sample; 0 for an ordinary single-layer texture. */
+  uint32_t textureLayer = 0;
 
   /**
    * @brief Describe how the vertex buffer is laid out for the pipeline's vertex input state.
@@ -32,7 +34,7 @@ struct Vertex {
    * @brief Describe the vertex attributes for the pipeline's vertex input state.
    * @return The attribute descriptions.
    */
-  static std::array<vk::VertexInputAttributeDescription, 3> getAttributeDescriptions() {
+  static std::array<vk::VertexInputAttributeDescription, 4> getAttributeDescriptions() {
     return {{{.location = 0,
               .binding = 0,
               .format = vk::Format::eR32G32B32Sfloat,
@@ -44,11 +46,16 @@ struct Vertex {
              {.location = 2,
               .binding = 0,
               .format = vk::Format::eR32G32Sfloat,
-              .offset = offsetof(Vertex, texCoord)}}};
+              .offset = offsetof(Vertex, texCoord)},
+             {.location = 3,
+              .binding = 0,
+              .format = vk::Format::eR32Uint,
+              .offset = offsetof(Vertex, textureLayer)}}};
   }
 
   bool operator==(const Vertex &other) const {
-    return pos == other.pos && color == other.color && texCoord == other.texCoord;
+    return pos == other.pos && color == other.color && texCoord == other.texCoord &&
+           textureLayer == other.textureLayer;
   }
 };
 

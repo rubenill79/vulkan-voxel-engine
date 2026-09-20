@@ -23,25 +23,68 @@ constexpr BlockId STONE = 1;
 constexpr BlockId DIRT = 2;
 constexpr BlockId GRASS = 3;
 
-// A 16x16 tile of light grey noise with a darker outline, tinted per block by the vertex color.
-std::vector<uint8_t> makeBlockTile() {
-  constexpr uint32_t size = 16;
-  std::vector<uint8_t> pixels(size * size * 4);
-  for (uint32_t y = 0; y < size; ++y) {
-    for (uint32_t x = 0; x < size; ++x) {
-      uint32_t hash = (x * 73856093u) ^ (y * 19349663u);
-      hash ^= hash >> 13;
-      hash *= 0x5bd1e995u;
-      hash ^= hash >> 15;
+// The block tiles are the layers of one texture array; block types refer to them by these indices.
+constexpr uint32_t TILE_SIZE = 16;
+constexpr uint32_t TILE_STONE = 0;
+constexpr uint32_t TILE_DIRT = 1;
+constexpr uint32_t TILE_GRASS_TOP = 2;
+constexpr uint32_t TILE_GRASS_SIDE = 3;
+constexpr uint32_t TILE_COUNT = 4;
 
-      float value = static_cast<float>(192 + (hash & 0x3F));
-      if (x == 0 || y == 0 || x == size - 1 || y == size - 1) {
-        value *= 0.75f;
+// A well-mixed hash of a pixel position, so that each seed gives a different noise pattern.
+uint32_t hashPixel(uint32_t x, uint32_t y, uint32_t seed) {
+  uint32_t hash = (x * 73856093u) ^ (y * 19349663u) ^ (seed * 83492791u);
+  hash ^= hash >> 13;
+  hash *= 0x5bd1e995u;
+  hash ^= hash >> 15;
+  return hash;
+}
+
+// The hash as a number in [0, 1).
+float noise(uint32_t x, uint32_t y, uint32_t seed) {
+  return static_cast<float>(hashPixel(x, y, seed) & 0xFFFF) / 65536.0f;
+}
+
+// The color of one pixel of a tile: a base color with some grain, plus a few details per tile.
+glm::vec3 tileColor(uint32_t tile, uint32_t x, uint32_t y) {
+  float grain = 0.8f + 0.4f * noise(x, y, tile);
+  switch (tile) {
+  case TILE_STONE: {
+    glm::vec3 color = glm::vec3(0.50f, 0.50f, 0.53f) * grain;
+    return noise(x, y, 100) > 0.9f ? color * 0.7f : color; // dark specks
+  }
+  case TILE_DIRT: {
+    glm::vec3 color = glm::vec3(0.45f, 0.30f, 0.18f) * grain;
+    return noise(x, y, 101) > 0.92f ? color * 0.7f : color; // dark clumps
+  }
+  case TILE_GRASS_TOP:
+    return glm::vec3(0.30f, 0.62f, 0.22f) * grain;
+  case TILE_GRASS_SIDE: {
+    // Dirt with a ragged strip of grass hanging from the top edge.
+    uint32_t grassDepth = 3 + hashPixel(x, 0, 102) % 3;
+    return y < grassDepth ? tileColor(TILE_GRASS_TOP, x, y) : tileColor(TILE_DIRT, x, y);
+  }
+  }
+  return {1.0f, 0.0f, 1.0f};
+}
+
+// Placeholder pixel art for every tile, drawn in code: the layers back to back, each row by row from the top.
+// Every tile gets a slightly darker rim so the block grid stays readable.
+std::vector<uint8_t> makeBlockTiles() {
+  std::vector<uint8_t> pixels(size_t{TILE_COUNT} * TILE_SIZE * TILE_SIZE * 4);
+  for (uint32_t tile = 0; tile < TILE_COUNT; ++tile) {
+    for (uint32_t y = 0; y < TILE_SIZE; ++y) {
+      for (uint32_t x = 0; x < TILE_SIZE; ++x) {
+        glm::vec3 color = tileColor(tile, x, y);
+        if (x == 0 || y == 0 || x == TILE_SIZE - 1 || y == TILE_SIZE - 1) {
+          color *= 0.85f;
+        }
+        uint8_t *pixel = &pixels[((size_t{tile} * TILE_SIZE + y) * TILE_SIZE + x) * 4];
+        for (int channel = 0; channel < 3; ++channel) {
+          pixel[channel] = static_cast<uint8_t>(glm::clamp(color[channel], 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+        pixel[3] = 255;
       }
-      auto channel = static_cast<uint8_t>(value);
-      uint8_t *pixel = &pixels[(y * size + x) * 4];
-      pixel[0] = pixel[1] = pixel[2] = channel;
-      pixel[3] = 255;
     }
   }
   return pixels;
@@ -151,15 +194,17 @@ int main() {
   try {
     Engine engine(EngineConfig{});
 
-    auto tile = makeBlockTile();
-    auto texture = std::make_shared<Texture const>(engine.getDevice(), 16, 16, tile);
+    // Nearest magnification keeps the pixel art crisp when zoomed in; mipmaps smooth it when far away.
+    auto tiles = makeBlockTiles();
+    auto texture = std::make_shared<Texture const>(engine.getDevice(), TILE_SIZE, TILE_SIZE, TILE_COUNT, tiles,
+                                                   vk::Filter::eNearest);
 
     World &world = engine.getWorld();
     world.setBlockTypes({
-        {},                                 // BLOCK_AIR (never drawn)
-        {.color = {0.50f, 0.50f, 0.55f}},   // STONE
-        {.color = {0.45f, 0.30f, 0.18f}},   // DIRT
-        {.color = {0.30f, 0.65f, 0.25f}},   // GRASS
+        {}, // BLOCK_AIR (never drawn)
+        {.topTile = TILE_STONE, .sideTile = TILE_STONE, .bottomTile = TILE_STONE},         // STONE
+        {.topTile = TILE_DIRT, .sideTile = TILE_DIRT, .bottomTile = TILE_DIRT},            // DIRT
+        {.topTile = TILE_GRASS_TOP, .sideTile = TILE_GRASS_SIDE, .bottomTile = TILE_DIRT}, // GRASS
     });
     world.setMaterial(engine.getRenderer().createMaterial(texture));
     // The world meshes a few chunks per frame, so the terrain fills in over a handful of frames.

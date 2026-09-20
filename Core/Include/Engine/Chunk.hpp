@@ -24,9 +24,18 @@ constexpr BlockId BLOCK_AIR = 0;
 
 /**
  * @brief How a block type looks. Games supply a table of these indexed by BlockId.
+ *
+ * A tile is a layer of the texture array the world is drawn with (see World::setMaterial()).
  */
 struct BlockType {
-  glm::vec3 color;
+  /** @brief Multiplied with the tile's colors; white leaves them as they are. */
+  glm::vec3 tint = {1.0f, 1.0f, 1.0f};
+  /** @brief The tile on the faces that point up (+Z). */
+  uint32_t topTile = 0;
+  /** @brief The tile on the four faces that point sideways. */
+  uint32_t sideTile = 0;
+  /** @brief The tile on the faces that point down (-Z). */
+  uint32_t bottomTile = 0;
 };
 
 /**

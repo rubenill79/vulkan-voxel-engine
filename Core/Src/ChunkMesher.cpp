@@ -27,7 +27,13 @@ const std::array<Face, 6> FACES = {{
 // One texture-tile UV per corner: v = 1 at the bottom of a side face, v = 0 at the top.
 const std::array<glm::vec2, 4> CORNER_UVS = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
 
-const glm::vec3 UNKNOWN_BLOCK_COLOR = {1.0f, 0.0f, 1.0f};
+// Blocks whose id has no entry in the block type table are drawn magenta, with the first tile.
+const BlockType UNKNOWN_BLOCK = {.tint = {1.0f, 0.0f, 1.0f}};
+
+// Which of a block type's tiles a face shows. Z is up.
+uint32_t tileFor(BlockType const &type, glm::ivec3 const &normal) {
+  return normal.z > 0 ? type.topTile : normal.z < 0 ? type.bottomTile : type.sideTile;
+}
 
 // The block at a position one step from a block of `chunk`. Inside the chunk that is a plain lookup;
 // outside it, exactly one coordinate has stepped past the edge, so wrap it into the chunk on that
@@ -57,7 +63,7 @@ MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, Ch
         if (id == BLOCK_AIR) {
           continue;
         }
-        glm::vec3 color = id < blockTypes.size() ? blockTypes[id].color : UNKNOWN_BLOCK_COLOR;
+        BlockType const &type = id < blockTypes.size() ? blockTypes[id] : UNKNOWN_BLOCK;
         glm::ivec3 position{x, y, z};
 
         // FACES is in the same order as ChunkNeighbours, so neighbours[f] is the chunk across face f.
@@ -67,11 +73,13 @@ MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, Ch
             continue;
           }
 
+          uint32_t tile = tileFor(type, face.normal);
           auto base = static_cast<uint32_t>(mesh.vertices.size());
           for (size_t corner = 0; corner < 4; ++corner) {
             mesh.vertices.push_back(Vertex{.pos = glm::vec3(position) + face.corners[corner],
-                                           .color = color * face.shade,
-                                           .texCoord = CORNER_UVS[corner]});
+                                           .color = type.tint * face.shade,
+                                           .texCoord = CORNER_UVS[corner],
+                                           .textureLayer = tile});
           }
           for (uint32_t offset : {0u, 1u, 2u, 0u, 2u, 3u}) {
             mesh.indices.push_back(base + offset);

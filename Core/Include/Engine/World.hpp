@@ -41,7 +41,8 @@ public:
   void setBlockTypes(std::vector<BlockType> types) { blockTypes = std::move(types); }
 
   /**
-   * @brief Set the material every chunk is drawn with (its texture is tiled once per block face).
+   * @brief Set the material every chunk is drawn with. Its texture is an array with one layer per block
+   * tile (BlockType::topTile and friends index it), shown once per block face.
    * @param newMaterial The material.
    */
   void setMaterial(std::shared_ptr<Material const> newMaterial) { material = std::move(newMaterial); }

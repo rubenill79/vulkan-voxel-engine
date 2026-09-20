@@ -2,12 +2,13 @@
 
 Image::Image(Device const &device, uint32_t width, uint32_t height, uint32_t mipLevels,
              vk::SampleCountFlagBits numSamples, vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage,
-             vk::MemoryPropertyFlags properties, vk::ImageAspectFlags aspectFlags) {
+             vk::MemoryPropertyFlags properties, vk::ImageAspectFlags aspectFlags, uint32_t arrayLayers,
+             vk::ImageViewType viewType) {
   vk::ImageCreateInfo imageInfo{.imageType = vk::ImageType::e2D,
                                 .format = format,
                                 .extent = {width, height, 1},
                                 .mipLevels = mipLevels,
-                                .arrayLayers = 1,
+                                .arrayLayers = arrayLayers,
                                 .samples = numSamples,
                                 .tiling = tiling,
                                 .usage = usage,
@@ -23,13 +24,13 @@ Image::Image(Device const &device, uint32_t width, uint32_t height, uint32_t mip
   image.bindMemory(memory, 0);
 
   vk::ImageViewCreateInfo viewInfo{.image = *image,
-                                   .viewType = vk::ImageViewType::e2D,
+                                   .viewType = viewType,
                                    .format = format,
                                    .subresourceRange = {.aspectMask = aspectFlags,
                                                         .baseMipLevel = 0,
                                                         .levelCount = mipLevels,
                                                         .baseArrayLayer = 0,
-                                                        .layerCount = 1}};
+                                                        .layerCount = arrayLayers}};
   view = vk::raii::ImageView(device.getDevice(), viewInfo);
 }
 

@@ -7,14 +7,16 @@
 #include "Engine/Device.hpp"
 
 /**
- * @brief A 2D Vulkan image, its backing device memory, and a full-range view of it.
+ * @brief A 2D Vulkan image (optionally with several array layers), its backing device memory, and a
+ * full-range view of it.
  */
 class Image {
 public:
   Image() = default;
 
   /**
-   * @brief Create an image, allocate/bind memory for it, and create a view over all its mip levels.
+   * @brief Create an image, allocate/bind memory for it, and create a view over all its mip levels and
+   * array layers.
    * @param device The device to create the image on.
    * @param width The image width, in pixels.
    * @param height The image height, in pixels.
@@ -25,10 +27,14 @@ public:
    * @param usage How the image will be used.
    * @param properties The memory properties the backing memory must have.
    * @param aspectFlags Which aspects (color/depth) the view covers.
+   * @param arrayLayers The number of array layers.
+   * @param viewType The view's type; e2DArray for an image a shader samples as a texture array, even if it has
+   * a single layer.
    */
   Image(Device const &device, uint32_t width, uint32_t height, uint32_t mipLevels, vk::SampleCountFlagBits numSamples,
         vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::MemoryPropertyFlags properties,
-        vk::ImageAspectFlags aspectFlags);
+        vk::ImageAspectFlags aspectFlags, uint32_t arrayLayers = 1,
+        vk::ImageViewType viewType = vk::ImageViewType::e2D);
 
   /**
    * @brief Get the underlying image handle.
@@ -37,7 +43,7 @@ public:
   vk::Image getImage() const { return *image; }
 
   /**
-   * @brief Get the view covering all of the image's mip levels.
+   * @brief Get the view covering all of the image's mip levels and array layers.
    * @return The image view handle.
    */
   vk::ImageView getImageView() const { return *view; }
