@@ -137,7 +137,7 @@ void CameraController::update(float deltaTime) {
     } else {
       dragAnchor.reset();
       float tiltDirection = invertTilt ? -1.0f : 1.0f;
-      targetYaw += static_cast<float>(delta.x) * ORBIT_SENSITIVITY;
+      targetYaw -= static_cast<float>(delta.x) * ORBIT_SENSITIVITY;
       targetPitch = std::clamp(targetPitch + static_cast<float>(delta.y) * ORBIT_SENSITIVITY * tiltDirection,
                                MIN_PITCH, MAX_PITCH);
     }
