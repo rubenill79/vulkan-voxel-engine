@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/MeshPool.hpp"
+#include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
 
 /**
@@ -34,6 +36,24 @@ struct WorldStats {
   std::size_t indices = 0;
   /** @brief Bytes of vertex and index data the chunk meshes hold on the GPU. */
   std::size_t meshBytes = 0;
+};
+
+/**
+ * @brief Where a ray hit the world, as found by World::raycast().
+ */
+struct BlockHit {
+  /** @brief The block that was hit, in world coordinates. */
+  glm::ivec3 block;
+  /**
+   * @brief The face that was hit, as the direction it points away from the block. The empty cell in front
+   * of the face, where a block could be placed against it, is block + normal. All zero if the ray
+   * started inside the block.
+   */
+  glm::ivec3 normal;
+  /** @brief What kind of block it is. */
+  BlockId id;
+  /** @brief How far along the ray the face was hit. */
+  float distance;
 };
 
 /**
@@ -88,6 +108,31 @@ public:
   Chunk const *getChunk(glm::ivec3 const &coord) const;
 
   /**
+   * @brief Get a block.
+   * @param position The block position in world coordinates.
+   * @return The block, or BLOCK_AIR if there is no chunk there.
+   */
+  BlockId getBlock(glm::ivec3 const &position) const;
+
+  /**
+   * @brief Change a block, creating its chunk if there is none. The changed chunk (and any neighbour whose
+   * border faces it touches) is re-meshed by the next update(), ahead of chunks that are merely waiting
+   * to be meshed for the first time.
+   * @param position The block position in world coordinates.
+   * @param id The new block; BLOCK_AIR removes it.
+   * @return True if the block changed, false if it already was that block.
+   */
+  bool setBlock(glm::ivec3 const &position, BlockId id);
+
+  /**
+   * @brief Find the first solid block along a ray.
+   * @param ray Where to look from and in which direction.
+   * @param maxDistance How far along the ray to look.
+   * @return What the ray hit, or nothing if it reached maxDistance first.
+   */
+  std::optional<BlockHit> raycast(Ray const &ray, float maxDistance) const;
+
+  /**
    * @brief Get how many chunks the world holds.
    * @return The chunk count.
    */
@@ -132,13 +177,17 @@ private:
   std::shared_ptr<Material const> material;
   std::unordered_map<glm::ivec3, ChunkEntry> chunks;
   std::vector<Renderable> renderables;
+  // Chunks to re-mesh: edits go through urgentQueue, which update() empties first. A chunk can be in both;
+  // the dirty flag makes sure it is only meshed once.
   std::deque<glm::ivec3> dirtyQueue;
+  std::deque<glm::ivec3> urgentQueue;
+  std::size_t pendingCount = 0;
   // Running totals over all chunk meshes, for getStats().
   std::size_t meshCount = 0;
   std::size_t meshVertices = 0;
   std::size_t meshIndices = 0;
 
-  void markDirty(glm::ivec3 const &coord);
+  void markDirty(glm::ivec3 const &coord, bool urgent = false);
   void rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry);
   void setMesh(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> mesh);
 };

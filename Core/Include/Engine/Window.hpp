@@ -46,6 +46,12 @@ public:
   bool shouldClose() const;
 
   /**
+   * @brief Get the window's size in screen coordinates, the unit the cursor position is reported in.
+   * @return The width and height, in screen coordinates (not pixels, on high-DPI displays).
+   */
+  std::pair<int, int> getSize() const;
+
+  /**
    * @brief Get the current framebuffer size.
    * @return The framebuffer width and height, in pixels.
    */

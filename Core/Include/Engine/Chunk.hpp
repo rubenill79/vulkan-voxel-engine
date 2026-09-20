@@ -39,6 +39,30 @@ struct BlockType {
 };
 
 /**
+ * @brief Get the chunk that contains a block.
+ * @param position A block position in world coordinates; may be negative.
+ * @return The chunk coordinate. Chunk c holds the blocks from c * CHUNK_SIZE to (c + 1) * CHUNK_SIZE - 1
+ * along each axis.
+ */
+inline glm::ivec3 chunkCoordOf(glm::ivec3 const &position) {
+  // Floor division, so that block -1 is in chunk -1 rather than chunk 0.
+  auto floorDivide = [](int value) {
+    int quotient = value / CHUNK_SIZE;
+    return value % CHUNK_SIZE < 0 ? quotient - 1 : quotient;
+  };
+  return {floorDivide(position.x), floorDivide(position.y), floorDivide(position.z)};
+}
+
+/**
+ * @brief Get where a block is inside its chunk.
+ * @param position A block position in world coordinates; may be negative.
+ * @return The position relative to the chunk's first block, each coordinate from 0 to CHUNK_SIZE - 1.
+ */
+inline glm::ivec3 localCoordOf(glm::ivec3 const &position) {
+  return position - chunkCoordOf(position) * CHUNK_SIZE;
+}
+
+/**
  * @brief A CHUNK_SIZE^3 cube of blocks, stored densely. Z is up.
  */
 class Chunk {
@@ -56,6 +80,20 @@ public:
     }
     return blocks[index(x, y, z)];
   }
+
+  /**
+   * @brief Get the block at a position inside the chunk.
+   * @param position The position, each coordinate from 0 to CHUNK_SIZE - 1.
+   * @return The block, or BLOCK_AIR if the position is outside the chunk.
+   */
+  BlockId getBlock(glm::ivec3 const &position) const { return getBlock(position.x, position.y, position.z); }
+
+  /**
+   * @brief Set the block at a position inside the chunk.
+   * @param position The position, each coordinate from 0 to CHUNK_SIZE - 1.
+   * @param id The new block.
+   */
+  void setBlock(glm::ivec3 const &position, BlockId id) { setBlock(position.x, position.y, position.z, id); }
 
   /**
    * @brief Set every block in the chunk.

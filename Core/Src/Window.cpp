@@ -29,6 +29,12 @@ bool Window::shouldClose() const {
   return glfwWindowShouldClose(window);
 }
 
+std::pair<int, int> Window::getSize() const {
+  int width = 0, height = 0;
+  glfwGetWindowSize(window, &width, &height);
+  return {width, height};
+}
+
 std::pair<int, int> Window::getFramebufferSize() const {
   int width = 0, height = 0;
   glfwGetFramebufferSize(window, &width, &height);

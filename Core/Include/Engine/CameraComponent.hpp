@@ -4,6 +4,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Engine/Entity.hpp"
+#include "Engine/Ray.hpp"
 #include "Engine/TransformComponent.hpp"
 
 /**
@@ -61,6 +62,21 @@ public:
    */
   glm::mat4 getProjectionMatrix() const {
     return glm::perspective(glm::radians(fieldOfView), aspectRatio, nearPlane, farPlane);
+  }
+
+  /**
+   * @brief Get the ray that passes through a point of the screen, e.g. the mouse cursor.
+   * @param ndc The point in normalized device coordinates: x from -1 (left edge) to 1 (right edge), y from
+   * -1 (bottom edge) to 1 (top edge).
+   * @return The ray, starting at the near plane and running away from the camera.
+   */
+  Ray getRay(glm::vec2 const &ndc) const {
+    glm::mat4 inverse = glm::inverse(getProjectionMatrix() * getViewMatrix());
+    // Vulkan's clip depth runs from 0 at the near plane to 1 at the far plane.
+    glm::vec4 nearPoint = inverse * glm::vec4(ndc, 0.0f, 1.0f);
+    glm::vec4 farPoint = inverse * glm::vec4(ndc, 1.0f, 1.0f);
+    glm::vec3 origin = glm::vec3(nearPoint) / nearPoint.w;
+    return Ray{origin, glm::normalize(glm::vec3(farPoint) / farPoint.w - origin)};
   }
 
 private:

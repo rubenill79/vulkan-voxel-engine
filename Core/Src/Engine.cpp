@@ -71,6 +71,9 @@ void Engine::run() {
       debugOverlay.draw(FrameTimings{deltaTime * 1000.0f, updateMs, lastMeshMs, lastBuildMs, lastGuiMs},
                         renderer.getStats(), lastSceneCounts);
     }
+    if (guiFunction) {
+      guiFunction();
+    }
     gui.endFrame();
     lastGuiMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - guiStart).count();
 
@@ -78,6 +81,18 @@ void Engine::run() {
   }
 
   device.waitIdle();
+}
+
+std::optional<Ray> Engine::getCursorRay() const {
+  auto [width, height] = window.getSize();
+  if (!activeCamera || width <= 0 || height <= 0) {
+    return std::nullopt;
+  }
+  // The cursor is in screen coordinates from the window's top-left corner; normalized device coordinates
+  // run from the bottom-left (-1, -1) to the top-right (1, 1).
+  glm::dvec2 const &cursor = input.getCursorPosition();
+  glm::vec2 ndc(static_cast<float>(2.0 * cursor.x / width - 1.0), static_cast<float>(1.0 - 2.0 * cursor.y / height));
+  return activeCamera->getRay(ndc);
 }
 
 Entity *Engine::createEntity(std::string const &name) {

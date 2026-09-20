@@ -1,0 +1,68 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "Engine/Chunk.hpp"
+#include "Engine/Engine.hpp"
+#include "Engine/Entity.hpp"
+#include "Engine/Mesh.hpp"
+#include "Engine/World.hpp"
+
+/**
+ * @brief Build the outline drawn around the block the player is pointing at.
+ *
+ * Twelve thin bars along the edges of a unit cube, a little bigger than the block so the block doesn't
+ * hide them. Draw it at the block's position.
+ * @param tile The tile (texture array layer) to draw it with; it should be a plain light one, because
+ * the outline's color comes from the vertices.
+ * @return The mesh geometry.
+ */
+MeshData makeBlockOutline(uint32_t tile);
+
+/**
+ * @brief Lets the player break and place blocks with the mouse.
+ *
+ * Left click breaks the block under the cursor, right click places the chosen block against the face under
+ * the cursor, and keys 1 to 9 (or clicking in the "Build" window) choose which block to place. The block under
+ * the cursor is marked by an outline entity that this component moves around.
+ */
+class BuildController final : public Component {
+public:
+  /**
+   * @brief A block the player can place.
+   */
+  struct Choice {
+    BlockId block;
+    std::string name;
+  };
+
+  /**
+   * @brief Create a controller.
+   * @param engine The engine, for the cursor ray, the input and the world (must outlive the controller).
+   * @param outline The entity that marks the targeted block: it needs a TransformComponent, and is hidden
+   * while nothing is targeted.
+   * @param choices The blocks the player can place; the first one is chosen at the start.
+   * @param reach How far from the camera the player can target blocks.
+   */
+  BuildController(Engine &engine, Entity *outline, std::vector<Choice> choices, float reach);
+
+  void update(float deltaTime) override;
+
+  /**
+   * @brief Add the "Build" window (chosen block, targeted block, controls) to the current ImGui frame.
+   */
+  void drawGui();
+
+private:
+  Engine &engine;
+  Entity *outline;
+  std::vector<Choice> choices;
+  float reach;
+  std::size_t chosen = 0;
+  // The block under the cursor as of the last update, if any.
+  std::optional<BlockHit> target;
+};

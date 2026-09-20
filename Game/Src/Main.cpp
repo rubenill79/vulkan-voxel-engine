@@ -10,11 +10,13 @@
 
 #include <glm/glm.hpp>
 
+#include "BuildController.hpp"
 #include "Engine/CameraComponent.hpp"
 #include "Engine/Chunk.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Entity.hpp"
 #include "Engine/Input.hpp"
+#include "Engine/MeshComponent.hpp"
 #include "Engine/Texture.hpp"
 #include "Engine/TransformComponent.hpp"
 #include "Engine/World.hpp"
@@ -31,7 +33,8 @@ constexpr uint32_t TILE_STONE = 0;
 constexpr uint32_t TILE_DIRT = 1;
 constexpr uint32_t TILE_GRASS_TOP = 2;
 constexpr uint32_t TILE_GRASS_SIDE = 3;
-constexpr uint32_t TILE_COUNT = 4;
+constexpr uint32_t TILE_OUTLINE = 4; // plain white, for the outline around the targeted block
+constexpr uint32_t TILE_COUNT = 5;
 
 // A well-mixed hash of a pixel position, so that each seed gives a different noise pattern.
 uint32_t hashPixel(uint32_t x, uint32_t y, uint32_t seed) {
@@ -66,6 +69,8 @@ glm::vec3 tileColor(uint32_t tile, uint32_t x, uint32_t y) {
     uint32_t grassDepth = 3 + hashPixel(x, 0, 102) % 3;
     return y < grassDepth ? tileColor(TILE_GRASS_TOP, x, y) : tileColor(TILE_DIRT, x, y);
   }
+  case TILE_OUTLINE:
+    return {1.0f, 1.0f, 1.0f};
   }
   return {1.0f, 0.0f, 1.0f};
 }
@@ -249,7 +254,8 @@ int main(int argc, char **argv) {
         {.topTile = TILE_DIRT, .sideTile = TILE_DIRT, .bottomTile = TILE_DIRT},            // DIRT
         {.topTile = TILE_GRASS_TOP, .sideTile = TILE_GRASS_SIDE, .bottomTile = TILE_DIRT}, // GRASS
     });
-    world.setMaterial(engine.getRenderer().createMaterial(texture));
+    auto material = engine.getRenderer().createMaterial(texture);
+    world.setMaterial(material);
     // The world meshes a few chunks per frame, so the terrain fills in over a handful of frames.
     for (int chunkZ = 0; chunkZ < worldConfig.layers; ++chunkZ) {
       for (int chunkY = 0; chunkY < worldConfig.chunksPerSide; ++chunkY) {
@@ -279,6 +285,19 @@ int main(int argc, char **argv) {
         glm::vec3(worldSize / 2.0f, worldSize / 2.0f, static_cast<float>(worldConfig.heightInBlocks()) / 2.0f - 2.0f),
         std::min(maxDistance, worldSize * 0.7f), maxDistance);
     engine.setActiveCamera(camera);
+
+    // Breaking and placing blocks. The outline is an ordinary entity that the controller shows around the
+    // block under the cursor.
+    Entity *outline = engine.createEntity("Block outline");
+    outline->addComponent<TransformComponent>();
+    outline->addComponent<MeshComponent>(engine.getRenderer().createMesh(makeBlockOutline(TILE_OUTLINE)), material);
+    outline->setActive(false);
+
+    Entity *builder = engine.createEntity("Builder");
+    auto *buildController = builder->addComponent<BuildController>(
+        engine, outline,
+        std::vector<BuildController::Choice>{{STONE, "Stone"}, {DIRT, "Dirt"}, {GRASS, "Grass"}}, farPlane);
+    engine.setGuiFunction([buildController] { buildController->drawGui(); });
 
     engine.run();
   } catch (std::exception const &e) {

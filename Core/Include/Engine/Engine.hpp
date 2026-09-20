@@ -4,8 +4,10 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <vector>
@@ -18,6 +20,7 @@
 #include "Engine/Entity.hpp"
 #include "Engine/Gui.hpp"
 #include "Engine/Input.hpp"
+#include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
 #include "Engine/Window.hpp"
 #include "Engine/World.hpp"
@@ -99,6 +102,27 @@ public:
    */
   Input const &getInput() const { return input; }
 
+  /**
+   * @brief Get the ray under the mouse cursor, e.g. to find the block the player is pointing at.
+   * @return The ray from the active camera through the cursor, or nothing if there is no active camera or
+   * the window has no size.
+   */
+  std::optional<Ray> getCursorRay() const;
+
+  /**
+   * @brief Check whether the cursor is over one of the GUI's windows. Mouse clicks and scrolling over
+   * them are not passed on to the game, and the game should not act on the cursor's position either.
+   * @return True if the GUI has the mouse.
+   */
+  bool isMouseOverGui() const { return gui.wantsMouse(); }
+
+  /**
+   * @brief Set a function that builds the game's own GUI (ImGui calls), run every frame right after the
+   * debug overlay.
+   * @param function The function; pass nullptr to remove it.
+   */
+  void setGuiFunction(std::function<void()> function) { guiFunction = std::move(function); }
+
 private:
   // Declared in creation order: C++ destroys members in reverse declaration order, so the entities
   // and the world (and the meshes/materials they reference) go before the GUI, the GUI before the
@@ -120,6 +144,7 @@ private:
 
   CameraComponent *activeCamera = nullptr;
   bool showOverlay = true;
+  std::function<void()> guiFunction;
   bool cullingEnabled = true;
   SceneCounts lastSceneCounts;
   std::size_t maxChunkMeshesPerFrame = 0;

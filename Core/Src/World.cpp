@@ -1,5 +1,6 @@
 #include "Engine/World.hpp"
 
+#include <limits>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -46,27 +47,129 @@ void World::setChunk(glm::ivec3 const &coord, Chunk chunk) {
   }
 }
 
-void World::markDirty(glm::ivec3 const &coord) {
+void World::markDirty(glm::ivec3 const &coord, bool urgent) {
   auto it = chunks.find(coord);
-  if (it != chunks.end() && !it->second.dirty) {
+  if (it == chunks.end()) {
+    return;
+  }
+  bool wasDirty = it->second.dirty;
+  if (!wasDirty) {
     it->second.dirty = true;
+    ++pendingCount;
+  }
+  if (urgent) {
+    // Also when it is already waiting in the ordinary queue: whichever entry comes up first meshes it.
+    urgentQueue.push_back(coord);
+  } else if (!wasDirty) {
     dirtyQueue.push_back(coord);
   }
 }
 
 void World::update(std::size_t maxChunksToMesh) {
   std::size_t meshed = 0;
-  while (meshed < maxChunksToMesh && !dirtyQueue.empty()) {
-    glm::ivec3 coord = dirtyQueue.front();
-    dirtyQueue.pop_front();
+  for (std::deque<glm::ivec3> *queue : {&urgentQueue, &dirtyQueue}) {
+    while (meshed < maxChunksToMesh && !queue->empty()) {
+      glm::ivec3 coord = queue->front();
+      queue->pop_front();
 
-    auto it = chunks.find(coord);
-    if (it == chunks.end() || !it->second.dirty) {
-      continue;
+      auto it = chunks.find(coord);
+      if (it == chunks.end() || !it->second.dirty) {
+        continue;
+      }
+      it->second.dirty = false;
+      --pendingCount;
+      rebuildMesh(coord, it->second);
+      ++meshed;
     }
-    it->second.dirty = false;
-    rebuildMesh(coord, it->second);
-    ++meshed;
+  }
+}
+
+BlockId World::getBlock(glm::ivec3 const &position) const {
+  Chunk const *chunk = getChunk(chunkCoordOf(position));
+  return chunk ? chunk->getBlock(localCoordOf(position)) : BLOCK_AIR;
+}
+
+bool World::setBlock(glm::ivec3 const &position, BlockId id) {
+  glm::ivec3 coord = chunkCoordOf(position);
+  glm::ivec3 local = position - coord * CHUNK_SIZE;
+
+  auto it = chunks.find(coord);
+  if (it == chunks.end()) {
+    if (id == BLOCK_AIR) {
+      return false;
+    }
+    it = chunks.emplace(coord, ChunkEntry{}).first;
+  }
+  if (it->second.chunk.getBlock(local) == id) {
+    return false;
+  }
+  it->second.chunk.setBlock(local, id);
+
+  // The chunk's own mesh changes, and so do the faces of a neighbour that touch a block on the border.
+  markDirty(coord, true);
+  for (int axis = 0; axis < 3; ++axis) {
+    glm::ivec3 unit(0);
+    unit[axis] = 1;
+    if (local[axis] == 0) {
+      markDirty(coord - unit, true);
+    }
+    if (local[axis] == CHUNK_SIZE - 1) {
+      markDirty(coord + unit, true);
+    }
+  }
+  return true;
+}
+
+std::optional<BlockHit> World::raycast(Ray const &ray, float maxDistance) const {
+  // Amanatides & Woo: step from cell to cell along the ray, always crossing the nearest cell boundary.
+  constexpr float INFINITE = std::numeric_limits<float>::infinity();
+  glm::ivec3 cell(glm::floor(ray.origin));
+  glm::ivec3 step(0);
+  glm::vec3 nextBoundary(INFINITE); // distance along the ray to the next boundary crossing on each axis
+  glm::vec3 boundaryGap(INFINITE);  // distance along the ray between two boundaries on each axis
+  for (int axis = 0; axis < 3; ++axis) {
+    float direction = ray.direction[axis];
+    if (direction > 0.0f) {
+      step[axis] = 1;
+      boundaryGap[axis] = 1.0f / direction;
+      nextBoundary[axis] = (static_cast<float>(cell[axis] + 1) - ray.origin[axis]) / direction;
+    } else if (direction < 0.0f) {
+      step[axis] = -1;
+      boundaryGap[axis] = -1.0f / direction;
+      nextBoundary[axis] = (ray.origin[axis] - static_cast<float>(cell[axis])) / -direction;
+    }
+  }
+
+  // Most steps stay inside one chunk, so remember the last one looked up.
+  glm::ivec3 cachedCoord(std::numeric_limits<int>::max());
+  Chunk const *cachedChunk = nullptr;
+  auto blockAt = [&](glm::ivec3 const &position) {
+    glm::ivec3 coord = chunkCoordOf(position);
+    if (coord != cachedCoord) {
+      cachedCoord = coord;
+      cachedChunk = getChunk(coord);
+    }
+    return cachedChunk ? cachedChunk->getBlock(position - coord * CHUNK_SIZE) : BLOCK_AIR;
+  };
+
+  glm::ivec3 normal(0);
+  float distance = 0.0f;
+  while (true) {
+    BlockId id = blockAt(cell);
+    if (id != BLOCK_AIR) {
+      return BlockHit{cell, normal, id, distance};
+    }
+
+    int axis = nextBoundary.x < nextBoundary.y ? (nextBoundary.x < nextBoundary.z ? 0 : 2)
+                                               : (nextBoundary.y < nextBoundary.z ? 1 : 2);
+    if (nextBoundary[axis] > maxDistance) {
+      return std::nullopt;
+    }
+    distance = nextBoundary[axis];
+    cell[axis] += step[axis];
+    nextBoundary[axis] += boundaryGap[axis];
+    normal = glm::ivec3(0);
+    normal[axis] = -step[axis];
   }
 }
 
@@ -123,7 +226,7 @@ void World::setMesh(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<
 WorldStats World::getStats() const {
   return WorldStats{.chunks = chunks.size(),
                     .meshedChunks = meshCount,
-                    .pendingChunks = dirtyQueue.size(),
+                    .pendingChunks = pendingCount,
                     .vertices = meshVertices,
                     .indices = meshIndices,
                     .meshBytes = meshVertices * sizeof(Vertex) + meshIndices * sizeof(uint32_t)};

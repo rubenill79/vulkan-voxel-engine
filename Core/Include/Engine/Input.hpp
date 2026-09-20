@@ -11,6 +11,15 @@
  */
 enum class Key : int {
   Space = GLFW_KEY_SPACE,
+  Num1 = GLFW_KEY_1,
+  Num2 = GLFW_KEY_2,
+  Num3 = GLFW_KEY_3,
+  Num4 = GLFW_KEY_4,
+  Num5 = GLFW_KEY_5,
+  Num6 = GLFW_KEY_6,
+  Num7 = GLFW_KEY_7,
+  Num8 = GLFW_KEY_8,
+  Num9 = GLFW_KEY_9,
   A = GLFW_KEY_A,
   D = GLFW_KEY_D,
   E = GLFW_KEY_E,
@@ -58,6 +67,20 @@ public:
   bool isMouseButtonDown(MouseButton button) const { return mouseButtons[static_cast<size_t>(button)]; }
 
   /**
+   * @brief Check whether a key went down during the current frame (not counting key repeat).
+   * @param key The key.
+   * @return True for the one frame in which the key was pressed.
+   */
+  bool wasKeyPressed(Key key) const { return keysPressed[static_cast<size_t>(key)]; }
+
+  /**
+   * @brief Check whether a mouse button went down during the current frame.
+   * @param button The mouse button.
+   * @return True for the one frame in which the button was pressed.
+   */
+  bool wasMouseButtonPressed(MouseButton button) const { return mouseButtonsPressed[static_cast<size_t>(button)]; }
+
+  /**
    * @brief Get the cursor position.
    * @return The position in screen coordinates, relative to the window's top-left corner.
    */
@@ -76,6 +99,9 @@ public:
    */
   void onKey(int key, bool pressed) {
     if (key >= 0 && key <= GLFW_KEY_LAST) {
+      if (pressed && !keys[static_cast<size_t>(key)]) {
+        keysPressed[static_cast<size_t>(key)] = true;
+      }
       keys[static_cast<size_t>(key)] = pressed;
     }
   }
@@ -87,6 +113,9 @@ public:
    */
   void onMouseButton(int button, bool pressed) {
     if (button >= 0 && button <= GLFW_MOUSE_BUTTON_LAST) {
+      if (pressed && !mouseButtons[static_cast<size_t>(button)]) {
+        mouseButtonsPressed[static_cast<size_t>(button)] = true;
+      }
       mouseButtons[static_cast<size_t>(button)] = pressed;
     }
   }
@@ -106,13 +135,20 @@ public:
   void onScroll(double xOffset, double yOffset) { scrollDelta += yOffset; }
 
   /**
-   * @brief Clear the per-frame state (scroll). Called by the engine once a frame's update is done.
+   * @brief Clear the per-frame state (scroll, "pressed this frame"). Called by the engine once a frame's
+   * update is done.
    */
-  void endFrame() { scrollDelta = 0.0; }
+  void endFrame() {
+    scrollDelta = 0.0;
+    keysPressed.fill(false);
+    mouseButtonsPressed.fill(false);
+  }
 
 private:
   std::array<bool, GLFW_KEY_LAST + 1> keys{};
+  std::array<bool, GLFW_KEY_LAST + 1> keysPressed{};
   std::array<bool, GLFW_MOUSE_BUTTON_LAST + 1> mouseButtons{};
+  std::array<bool, GLFW_MOUSE_BUTTON_LAST + 1> mouseButtonsPressed{};
   glm::dvec2 cursorPosition{0.0};
   double scrollDelta = 0.0;
 };
