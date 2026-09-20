@@ -80,11 +80,53 @@ void World::rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry) {
   }
 
   MeshData meshData = meshChunk(entry.chunk, blockTypes, neighbours);
-  if (meshData.indices.empty()) {
-    entry.mesh = nullptr;
-  } else {
-    entry.mesh = std::make_shared<Mesh const>(device, meshData);
+  std::shared_ptr<Mesh const> mesh;
+  if (!meshData.indices.empty()) {
+    mesh = std::make_shared<Mesh const>(meshPool, meshData);
   }
+
+  setMesh(coord, entry, std::move(mesh));
+}
+
+void World::setMesh(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> mesh) {
+  if (entry.renderable != NO_RENDERABLE) {
+    Mesh const &old = *renderables[entry.renderable].mesh;
+    --meshCount;
+    meshVertices -= old.getVertexCount();
+    meshIndices -= old.getIndexCount();
+
+    if (!mesh) {
+      // Remove it by moving the last renderable into its place, and tell that renderable's chunk.
+      uint32_t index = entry.renderable;
+      entry.renderable = NO_RENDERABLE;
+      if (index != renderables.size() - 1) {
+        renderables[index] = std::move(renderables.back());
+        chunks.find(renderables[index].coord)->second.renderable = index;
+      }
+      renderables.pop_back();
+      return;
+    }
+    renderables[entry.renderable].mesh = std::move(mesh);
+  } else if (mesh) {
+    entry.renderable = static_cast<uint32_t>(renderables.size());
+    renderables.push_back(Renderable{coord, glm::vec3(coord * CHUNK_SIZE), std::move(mesh)});
+  } else {
+    return;
+  }
+
+  Mesh const &added = *renderables[entry.renderable].mesh;
+  ++meshCount;
+  meshVertices += added.getVertexCount();
+  meshIndices += added.getIndexCount();
+}
+
+WorldStats World::getStats() const {
+  return WorldStats{.chunks = chunks.size(),
+                    .meshedChunks = meshCount,
+                    .pendingChunks = dirtyQueue.size(),
+                    .vertices = meshVertices,
+                    .indices = meshIndices,
+                    .meshBytes = meshVertices * sizeof(Vertex) + meshIndices * sizeof(uint32_t)};
 }
 
 Chunk const *World::getChunk(glm::ivec3 const &coord) const {
@@ -96,16 +138,18 @@ std::size_t World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum cons
   if (!material) {
     return 0;
   }
+  drawList.reserve(drawList.size() + renderables.size());
+
   std::size_t appended = 0;
-  for (auto const &[coord, entry] : chunks) {
-    if (!entry.mesh) {
+  glm::vec3 const chunkSize(CHUNK_SIZE);
+  for (Renderable const &renderable : renderables) {
+    if (frustum && !frustum->intersectsBox(renderable.origin, renderable.origin + chunkSize)) {
       continue;
     }
-    glm::vec3 boxMin(coord * CHUNK_SIZE);
-    if (frustum && !frustum->intersectsBox(boxMin, boxMin + glm::vec3(CHUNK_SIZE))) {
-      continue;
-    }
-    drawList.push_back(DrawItem{entry.mesh, material, glm::translate(glm::mat4(1.0f), boxMin)});
+    // A translation by the chunk's origin, built directly rather than through glm::translate.
+    glm::mat4 model(1.0f);
+    model[3] = glm::vec4(renderable.origin, 1.0f);
+    drawList.push_back(DrawItem{renderable.mesh, material, model});
     ++appended;
   }
   return appended;

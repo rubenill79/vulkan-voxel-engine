@@ -16,7 +16,7 @@
 
 Engine::Engine(EngineConfig const &config)
     : window(config.appName, config.width, config.height), context(window, config.appName, config.enableValidation),
-      device(context), renderer(window, context, device, config.shaderPath), world(device),
+      device(context), renderer(window, context, device, config.shaderPath), world(renderer.getMeshPool()),
       gui(window, context, device, renderer) {
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
   renderer.setOverlay([this](auto commandBuffer) { gui.render(commandBuffer); });
@@ -68,8 +68,8 @@ void Engine::run() {
     auto guiStart = std::chrono::steady_clock::now();
     gui.beginFrame();
     if (showOverlay) {
-      debugOverlay.draw(FrameTimings{deltaTime * 1000.0f, updateMs, lastBuildMs, lastGuiMs}, renderer.getStats(),
-                        lastSceneCounts);
+      debugOverlay.draw(FrameTimings{deltaTime * 1000.0f, updateMs, lastMeshMs, lastBuildMs, lastGuiMs},
+                        renderer.getStats(), lastSceneCounts);
     }
     gui.endFrame();
     lastGuiMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - guiStart).count();
@@ -123,7 +123,10 @@ void Engine::update(float deltaTime) {
   for (Entity *entity : snapshotEntities()) {
     entity->update(deltaTime);
   }
+
+  auto meshStart = std::chrono::steady_clock::now();
   world.update(maxChunkMeshesPerFrame);
+  lastMeshMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - meshStart).count();
 }
 
 void Engine::render() {
@@ -138,7 +141,8 @@ void Engine::render() {
   activeCamera->setAspectRatio(static_cast<float>(extent.width) / static_cast<float>(extent.height));
 
   auto buildStart = std::chrono::steady_clock::now();
-  std::vector<DrawItem> drawList;
+  // The same vector every frame: the renderer hands back its memory, so nothing is allocated here.
+  drawList.clear();
   for (Entity *entity : snapshotEntities()) {
     if (!entity->isActive()) {
       continue;
@@ -155,9 +159,11 @@ void Engine::render() {
   glm::mat4 projection = activeCamera->getProjectionMatrix();
   Frustum frustum(projection * view);
   std::size_t chunksDrawn = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr);
-  lastSceneCounts = SceneCounts{static_cast<uint32_t>(world.getChunkCount()), static_cast<uint32_t>(chunksDrawn),
-                                cullingEnabled};
+  lastSceneCounts = SceneCounts{.world = world.getStats(),
+                                .chunksDrawn = static_cast<uint32_t>(chunksDrawn),
+                                .pool = renderer.getMeshPool().getStats(),
+                                .culling = cullingEnabled};
   lastBuildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
 
-  renderer.render(std::move(drawList), view, projection);
+  renderer.render(drawList, view, projection);
 }

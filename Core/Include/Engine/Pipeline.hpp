@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -14,12 +15,44 @@
 #include "Engine/Swapchain.hpp"
 
 /**
- * @brief The forward-rendering graphics pipeline and the descriptor set layouts / push constants it
- * expects.
+ * @brief Per-draw data, read by the vertex shader as per-instance vertex attributes (binding 1).
+ *
+ * Every draw is one instance, and an indirect draw command selects its element of the instance buffer
+ * with its firstInstance.
+ */
+struct InstanceData {
+  glm::mat4 model;
+
+  /**
+   * @brief Describe how the instance buffer is laid out for the pipeline's vertex input state.
+   * @return The binding description (advances once per instance, not per vertex).
+   */
+  static vk::VertexInputBindingDescription getBindingDescription() {
+    return {.binding = 1, .stride = sizeof(InstanceData), .inputRate = vk::VertexInputRate::eInstance};
+  }
+
+  /**
+   * @brief Describe the instance attributes: the four columns of the model matrix, at locations 4 to 7.
+   * @return The attribute descriptions.
+   */
+  static std::array<vk::VertexInputAttributeDescription, 4> getAttributeDescriptions() {
+    std::array<vk::VertexInputAttributeDescription, 4> attributes;
+    for (uint32_t column = 0; column < attributes.size(); ++column) {
+      attributes[column] = {.location = 4 + column,
+                            .binding = 1,
+                            .format = vk::Format::eR32G32B32A32Sfloat,
+                            .offset = static_cast<uint32_t>(offsetof(InstanceData, model) + column * sizeof(glm::vec4))};
+    }
+    return attributes;
+  }
+};
+
+/**
+ * @brief The forward-rendering graphics pipeline and the descriptor set layouts it expects.
  *
  * Shader interface: set 0 binding 0 is a per-frame uniform buffer (view/proj, vertex stage); set 1
- * binding 0 is a per-material combined image sampler (fragment stage); the per-draw model matrix is
- * a push constant (vertex stage).
+ * binding 0 is a per-material texture array (fragment stage); vertex binding 0 is the mesh's Vertex
+ * data and vertex binding 1 is the per-draw InstanceData. There are no push constants.
  */
 class Pipeline {
 public:
@@ -38,7 +71,7 @@ public:
   vk::raii::Pipeline const &getPipeline() const { return graphicsPipeline; }
 
   /**
-   * @brief Get the pipeline layout (both descriptor set layouts plus the model push constant).
+   * @brief Get the pipeline layout (both descriptor set layouts).
    * @return The pipeline layout.
    */
   vk::raii::PipelineLayout const &getPipelineLayout() const { return pipelineLayout; }

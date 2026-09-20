@@ -64,11 +64,19 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
       .stage = vk::ShaderStageFlagBits::eFragment, .module = shaderModule, .pName = "fragMain"};
   vk::PipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo, fragShaderStageInfo};
 
-  auto bindingDescription = Vertex::getBindingDescription();
-  auto attributeDescriptions = Vertex::getAttributeDescriptions();
+  // Binding 0 is the mesh's vertices, binding 1 the per-draw instance data.
+  std::array<vk::VertexInputBindingDescription, 2> bindingDescriptions = {Vertex::getBindingDescription(),
+                                                                          InstanceData::getBindingDescription()};
+  std::vector<vk::VertexInputAttributeDescription> attributeDescriptions;
+  for (auto const &attribute : Vertex::getAttributeDescriptions()) {
+    attributeDescriptions.push_back(attribute);
+  }
+  for (auto const &attribute : InstanceData::getAttributeDescriptions()) {
+    attributeDescriptions.push_back(attribute);
+  }
   vk::PipelineVertexInputStateCreateInfo vertexInputInfo{
-      .vertexBindingDescriptionCount = 1,
-      .pVertexBindingDescriptions = &bindingDescription,
+      .vertexBindingDescriptionCount = static_cast<uint32_t>(bindingDescriptions.size()),
+      .pVertexBindingDescriptions = bindingDescriptions.data(),
       .vertexAttributeDescriptionCount = static_cast<uint32_t>(attributeDescriptions.size()),
       .pVertexAttributeDescriptions = attributeDescriptions.data()};
   vk::PipelineInputAssemblyStateCreateInfo inputAssembly{.topology = vk::PrimitiveTopology::eTriangleList};
@@ -105,12 +113,8 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
                                                   .pDynamicStates = dynamicStates.data()};
 
   std::array<vk::DescriptorSetLayout, 2> setLayouts{*globalSetLayout, *materialSetLayout};
-  vk::PushConstantRange modelPushConstant{
-      .stageFlags = vk::ShaderStageFlagBits::eVertex, .offset = 0, .size = sizeof(glm::mat4)};
   vk::PipelineLayoutCreateInfo pipelineLayoutInfo{.setLayoutCount = static_cast<uint32_t>(setLayouts.size()),
-                                                  .pSetLayouts = setLayouts.data(),
-                                                  .pushConstantRangeCount = 1,
-                                                  .pPushConstantRanges = &modelPushConstant};
+                                                  .pSetLayouts = setLayouts.data()};
   pipelineLayout = vk::raii::PipelineLayout(device.getDevice(), pipelineLayoutInfo);
 
   vk::Format colorFormat = swapchain.getSurfaceFormat().format;

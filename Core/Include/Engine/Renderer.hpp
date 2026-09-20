@@ -20,6 +20,7 @@
 #include "Engine/Image.hpp"
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
+#include "Engine/MeshPool.hpp"
 #include "Engine/Pipeline.hpp"
 #include "Engine/Swapchain.hpp"
 #include "Engine/Texture.hpp"
@@ -53,8 +54,10 @@ struct RenderStats {
   float presentMs = 0.0f;
   /** @brief GPU time the last completed frame took, in milliseconds; negative if unsupported or not yet known. */
   float gpuMs = -1.0f;
-  /** @brief Draw calls recorded in the frame. */
+  /** @brief Draw calls recorded in the frame; one draw call draws many meshes that share a material and pool page. */
   uint32_t drawCalls = 0;
+  /** @brief Meshes drawn in the frame. */
+  uint32_t meshesDrawn = 0;
   /** @brief Triangles submitted in the frame. */
   uint32_t triangles = 0;
 };
@@ -63,7 +66,9 @@ struct RenderStats {
  * @brief Renders a flat list of draw items into the swap chain, one frame at a time.
  *
  * Knows nothing about entities or components: whatever owns the scene (entities today, terrain
- * chunks later) builds a DrawItem list and hands it over, already culled.
+ * chunks later) builds a DrawItem list and hands it over, already culled. Every mesh lives in the
+ * renderer's MeshPool, so the renderer groups the list by material and pool page and draws each group
+ * with a single indirect draw call, however many meshes it holds.
  */
 class Renderer {
 public:
@@ -93,13 +98,28 @@ public:
   std::shared_ptr<Material> createMaterial(std::shared_ptr<Texture const> texture) const;
 
   /**
+   * @brief Create a mesh in this renderer's mesh pool, uploading its geometry to the GPU.
+   * @param data The mesh geometry.
+   * @return The mesh. It must not outlive the renderer.
+   */
+  std::shared_ptr<Mesh> createMesh(MeshData const &data);
+
+  /**
+   * @brief Get the pool all meshes drawn by this renderer live in.
+   * @return The pool; meshes are created in it (see Mesh) and must not outlive the renderer.
+   */
+  MeshPool &getMeshPool() { return meshPool; }
+
+  /**
    * @brief Render and present one frame.
-   * @param drawList What to draw. Moved into the frame so its meshes and materials stay alive until
-   * the GPU is done with them.
+   * @param drawList What to draw. Its items move into the frame so its meshes and materials stay alive
+   * until the GPU is done with them. On return it is empty but keeps its memory (it is swapped with a
+   * list the renderer is finished with), so reusing the same vector every frame allocates nothing.
+   * If the frame is skipped (e.g. the swap chain had to be recreated) it is left as it was.
    * @param view The camera's view matrix.
    * @param proj The camera's projection matrix.
    */
-  void render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, glm::mat4 const &proj);
+  void render(std::vector<DrawItem> &drawList, glm::mat4 const &view, glm::mat4 const &proj);
 
   /**
    * @brief Set a function that records 2D drawing (e.g. a debug GUI) on top of the finished scene.
@@ -145,6 +165,10 @@ private:
     vk::raii::Semaphore presentCompleteSemaphore = nullptr;
     vk::raii::Fence inFlightFence = nullptr;
     std::vector<DrawItem> drawList;
+    // This frame's draw commands and per-draw data, written by the CPU each frame; they grow on demand.
+    Buffer indirectBuffer;
+    Buffer instanceBuffer;
+    uint32_t drawCapacity = 0;
     // True while this slot has submitted timestamp queries whose results have not been read yet.
     bool timestampsPending = false;
   };
@@ -158,6 +182,7 @@ private:
   // descriptor pool their descriptor sets were allocated from, before the pipeline and swap chain).
   Swapchain swapchain;
   Pipeline pipeline;
+  MeshPool meshPool;
   vk::raii::DescriptorPool descriptorPool = nullptr;
   std::vector<Buffer> globalUniformBuffers;
   std::vector<vk::raii::DescriptorSet> globalDescriptorSets;
@@ -167,6 +192,17 @@ private:
   bool timestampsSupported = false;
   float timestampPeriodMs = 0.0f;
   uint64_t timestampMask = 0;
+  uint32_t maxDrawIndirectCount = 1;
+  // The draw items of a frame that share a material and pool page are drawn with one indirect draw call.
+  struct Batch {
+    Material const *material;
+    uint32_t page;
+    // Where the batch's draw commands start in the frame's indirect buffer, and how many there are.
+    uint32_t firstCommand;
+    uint32_t commandCount;
+  };
+  std::vector<Batch> batches;
+  std::vector<uint32_t> batchOfItem; // scratch, reused every frame
   RenderStats stats;
   std::function<void(vk::CommandBuffer)> overlay;
   uint32_t frameIndex = 0;
@@ -177,5 +213,6 @@ private:
   void createSyncObjects();
   void createTimestampQueries();
   void readGpuTime(FrameData &frame);
-  void recordCommandBuffer(FrameData const &frame, uint32_t imageIndex);
+  void buildDraws(FrameData &frame);
+  void recordCommandBuffer(FrameData &frame, uint32_t imageIndex);
 };

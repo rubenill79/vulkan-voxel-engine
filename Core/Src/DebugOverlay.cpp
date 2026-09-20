@@ -9,6 +9,7 @@
 void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, SceneCounts const &scene) {
   frameMs.add(timings.frameMs);
   updateMs.add(timings.updateMs);
+  meshMs.add(timings.meshMs);
   buildMs.add(timings.buildMs);
   guiMs.add(timings.guiMs);
   recordMs.add(stats.recordMs);
@@ -39,6 +40,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
 
     ImGui::SeparatorText("CPU");
     ImGui::Text("Update (entities, world)%6.2f ms", updateMs.value);
+    ImGui::Text("  of which chunk meshing%6.2f ms", meshMs.value);
     ImGui::Text("Build draw list         %6.2f ms", buildMs.value);
     ImGui::Text("GUI (build, extra wins) %6.2f ms", guiMs.value);
     ImGui::Text("Record scene            %6.2f ms", recordMs.value);
@@ -57,9 +59,20 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     }
 
     ImGui::SeparatorText("Scene");
-    ImGui::Text("%u draw calls, %u triangles", stats.drawCalls, stats.triangles);
-    ImGui::Text("Chunks: %u drawn of %u loaded", scene.chunksDrawn, scene.chunksLoaded);
+    ImGui::Text("%u draw calls for %u meshes, %u triangles", stats.drawCalls, stats.meshesDrawn, stats.triangles);
     ImGui::Text("Frustum culling: %s (F4)", scene.culling ? "on" : "off");
+
+    WorldStats const &world = scene.world;
+    ImGui::SeparatorText("World");
+    ImGui::Text("Chunks: %zu drawn / %zu meshed / %zu loaded", static_cast<size_t>(scene.chunksDrawn),
+                world.meshedChunks, world.chunks);
+    ImGui::Text("Waiting to be meshed: %zu", world.pendingChunks);
+    ImGui::Text("Meshes: %.2f M triangles, %.1f MB", static_cast<double>(world.indices) / 3.0e6,
+                static_cast<double>(world.meshBytes) / (1024.0 * 1024.0));
+    constexpr double MEGABYTE = 1024.0 * 1024.0;
+    ImGui::Text("Mesh pool: %u pages, %.1f of %.1f MB used", scene.pool.pages,
+                static_cast<double>(scene.pool.usedBytes) / MEGABYTE,
+                static_cast<double>(scene.pool.reservedBytes) / MEGABYTE);
 
     ImGui::Separator();
     char const *limitedBy = "the CPU";

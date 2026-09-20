@@ -1,0 +1,150 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include <vulkan/vulkan_raii.hpp>
+
+#include "Engine/Buffer.hpp"
+#include "Engine/Device.hpp"
+#include "Engine/Mesh.hpp"
+
+/**
+ * @brief Hands out ranges of a numbered space (e.g. the vertices of a big buffer) and takes them back.
+ *
+ * First fit: a request takes the lowest-addressed free range that is large enough. Freed ranges are
+ * merged with their free neighbours, so the space doesn't fragment into unusable slivers as long as
+ * blocks are given back.
+ */
+class RangeAllocator {
+public:
+  /**
+   * @brief Create an allocator with everything free.
+   * @param capacity How many elements the space holds.
+   */
+  explicit RangeAllocator(uint32_t capacity = 0) : capacity(capacity) {
+    if (capacity > 0) {
+      freeRanges.emplace(0, capacity);
+    }
+  }
+
+  /**
+   * @brief Reserve a range of elements.
+   * @param count How many elements to reserve.
+   * @return The index of the range's first element, or nothing if no free range is large enough.
+   */
+  std::optional<uint32_t> allocate(uint32_t count);
+
+  /**
+   * @brief Give back a range obtained from allocate().
+   * @param first The index of the range's first element.
+   * @param count The range's size, as it was allocated.
+   */
+  void free(uint32_t first, uint32_t count);
+
+  /**
+   * @brief Get how many elements the space holds.
+   * @return The capacity.
+   */
+  uint32_t getCapacity() const { return capacity; }
+
+  /**
+   * @brief Get how many elements are currently reserved.
+   * @return The number of reserved elements.
+   */
+  uint32_t getUsed() const { return used; }
+
+private:
+  // Free ranges, keyed by their first element, holding their size.
+  std::map<uint32_t, uint32_t> freeRanges;
+  uint32_t capacity;
+  uint32_t used = 0;
+};
+
+/**
+ * @brief How much GPU memory the mesh pool holds, for the debug overlay.
+ */
+struct MeshPoolStats {
+  /** @brief How many pages (pairs of big vertex and index buffers) exist. */
+  uint32_t pages = 0;
+  /** @brief Bytes of GPU memory the pages occupy. */
+  uint64_t reservedBytes = 0;
+  /** @brief Bytes of the pages that meshes are using. */
+  uint64_t usedBytes = 0;
+};
+
+/**
+ * @brief The GPU memory all meshes live in: a few big vertex and index buffers, shared by every mesh.
+ *
+ * A mesh is a range of one page's vertices and a range of its indices (see Mesh), so drawing many
+ * meshes doesn't need a buffer bind each, and creating one doesn't cost a device memory allocation
+ * (drivers cap how many of those can exist). Pages are added on demand. Not thread safe.
+ *
+ * A pool must outlive every mesh created in it.
+ */
+class MeshPool {
+public:
+  /**
+   * @brief Create an empty pool; the first page is allocated when the first mesh is created.
+   * @param device The device to create the buffers on (must outlive the pool).
+   */
+  explicit MeshPool(Device const &device) : device(device) {}
+
+  MeshPool(MeshPool const &) = delete;
+  MeshPool &operator=(MeshPool const &) = delete;
+
+  /**
+   * @brief Get a page's vertex buffer.
+   * @param page The page index, from Mesh::getPage().
+   * @return The buffer; a mesh's vertices start at Mesh::getFirstVertex() vertices into it.
+   */
+  vk::Buffer getVertexBuffer(uint32_t page) const { return pages[page]->vertexBuffer.getBuffer(); }
+
+  /**
+   * @brief Get a page's index buffer (32-bit indices, relative to the mesh's first vertex).
+   * @param page The page index, from Mesh::getPage().
+   * @return The buffer; a mesh's indices start at Mesh::getFirstIndex() indices into it.
+   */
+  vk::Buffer getIndexBuffer(uint32_t page) const { return pages[page]->indexBuffer.getBuffer(); }
+
+  /**
+   * @brief Get how much memory the pool holds and how much of it is used.
+   * @return The statistics.
+   */
+  MeshPoolStats getStats() const;
+
+private:
+  friend class Mesh;
+
+  // Where a mesh lives: which page, and where in that page's vertex and index buffers.
+  struct Allocation {
+    uint32_t page;
+    uint32_t firstVertex;
+    uint32_t firstIndex;
+  };
+
+  struct Page {
+    Page(Device const &device, uint32_t vertexCapacity, uint32_t indexCapacity);
+
+    Buffer vertexBuffer;
+    Buffer indexBuffer;
+    RangeAllocator vertices;
+    RangeAllocator indices;
+  };
+
+  Device const &device;
+  std::vector<std::unique_ptr<Page>> pages;
+
+  // Reserve room for a mesh, copy its data to the GPU (waiting for the copy to finish) and return where it went.
+  Allocation create(std::span<Vertex const> vertices, std::span<uint32_t const> indices);
+  // Give back what create() reserved.
+  void destroy(Allocation const &allocation, uint32_t vertexCount, uint32_t indexCount);
+
+  std::optional<Allocation> tryAllocate(uint32_t page, uint32_t vertexCount, uint32_t indexCount);
+  void upload(Page &page, Allocation const &allocation, std::span<Vertex const> vertices,
+              std::span<uint32_t const> indices);
+};

@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "Engine/Renderer.hpp"
+#include "Engine/World.hpp"
 
 /**
  * @brief What the engine measured about a frame on the CPU side, in milliseconds.
@@ -14,8 +15,10 @@
 struct FrameTimings {
   /** @brief Time since the previous frame started. */
   float frameMs;
-  /** @brief Time spent updating entities. */
+  /** @brief Time spent updating entities and the world (including chunk meshing). */
   float updateMs;
+  /** @brief The part of updateMs spent re-meshing changed chunks and uploading their meshes. */
+  float meshMs;
   /** @brief Time spent building the draw list. */
   float buildMs;
   /** @brief Time spent in the GUI: building it, and rendering + presenting any extra OS windows. */
@@ -26,10 +29,12 @@ struct FrameTimings {
  * @brief What the engine knows about the voxel world's contribution to the frame.
  */
 struct SceneCounts {
-  /** @brief How many chunks the world holds. */
-  uint32_t chunksLoaded = 0;
+  /** @brief What the world holds. */
+  WorldStats world;
   /** @brief How many chunks were handed to the renderer (the rest were culled or have nothing to draw). */
   uint32_t chunksDrawn = 0;
+  /** @brief How much GPU memory the meshes are in. */
+  MeshPoolStats pool;
   /** @brief Whether chunks outside the camera's view are being skipped. */
   bool culling = true;
 };
@@ -68,6 +73,7 @@ private:
 
   SmoothedValue frameMs;
   SmoothedValue updateMs;
+  SmoothedValue meshMs;
   SmoothedValue buildMs;
   SmoothedValue guiMs;
   SmoothedValue recordMs;

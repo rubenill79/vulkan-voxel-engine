@@ -1,5 +1,6 @@
 #include "Engine/Renderer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -20,6 +21,9 @@ namespace {
 
 constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
 constexpr uint32_t MAX_MATERIALS = 1024;
+// The per-frame draw buffers start with room for this many draws and double when they fill up.
+constexpr uint32_t MIN_DRAW_CAPACITY = 1024;
+constexpr uint32_t SKIPPED_ITEM = UINT32_MAX;
 
 struct GlobalUniforms {
   alignas(16) glm::mat4 view;
@@ -31,7 +35,8 @@ struct GlobalUniforms {
 Renderer::Renderer(Window const &window, Context const &context, Device const &device,
                    std::filesystem::path const &shaderPath)
     : window(window), context(context), device(device), swapchain(device, context, window),
-      pipeline(device, swapchain, shaderPath) {
+      pipeline(device, swapchain, shaderPath), meshPool(device) {
+  maxDrawIndirectCount = device.getPhysicalDevice().getProperties().limits.maxDrawIndirectCount;
   createDescriptorPool();
   createGlobalUniforms();
   createSyncObjects();
@@ -122,6 +127,10 @@ std::shared_ptr<Material> Renderer::createMaterial(std::shared_ptr<Texture const
   return std::make_shared<Material>(device, descriptorPool, pipeline.getMaterialSetLayout(), std::move(texture));
 }
 
+std::shared_ptr<Mesh> Renderer::createMesh(MeshData const &data) {
+  return std::make_shared<Mesh>(meshPool, data);
+}
+
 void Renderer::readGpuTime(FrameData &frame) {
   if (!frame.timestampsPending) {
     return;
@@ -135,7 +144,7 @@ void Renderer::readGpuTime(FrameData &frame) {
   }
 }
 
-void Renderer::render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, glm::mat4 const &proj) {
+void Renderer::render(std::vector<DrawItem> &drawList, glm::mat4 const &view, glm::mat4 const &proj) {
   using Clock = std::chrono::steady_clock;
   auto elapsedMs = [](Clock::time_point from, Clock::time_point to) {
     return std::chrono::duration<float, std::milli>(to - from).count();
@@ -177,8 +186,10 @@ void Renderer::render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, g
   auto recordStart = Clock::now();
 
   // The fence wait above means the GPU is done with the previous use of this frame slot, so its old
-  // draw list (and the meshes/materials it kept alive) can go now.
-  frame.drawList = std::move(drawList);
+  // draw list (and the meshes/materials it kept alive) can go now. The swap hands the caller the old
+  // list's memory back, and this frame's items take its place.
+  frame.drawList.clear();
+  std::swap(frame.drawList, drawList);
 
   GlobalUniforms uniforms{.view = view, .proj = proj};
   std::memcpy(globalUniformBuffers[frameIndex].map(), &uniforms, sizeof(uniforms));
@@ -224,8 +235,92 @@ void Renderer::render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, g
   frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
 }
 
-void Renderer::recordCommandBuffer(FrameData const &frame, uint32_t imageIndex) {
+void Renderer::buildDraws(FrameData &frame) {
+  batches.clear();
+  batchOfItem.clear();
+  batchOfItem.reserve(frame.drawList.size());
+
+  // Group the draw items into batches that share a material and a pool page, and count each batch's
+  // items. Consecutive items almost always share a batch, so the previous one is tried first.
+  size_t lastBatch = 0;
+  uint32_t drawCount = 0;
+  for (DrawItem const &item : frame.drawList) {
+    if (!item.mesh || !item.material) {
+      batchOfItem.push_back(SKIPPED_ITEM);
+      continue;
+    }
+    Material const *material = item.material.get();
+    uint32_t page = item.mesh->getPage();
+    auto matches = [&](Batch const &batch) { return batch.material == material && batch.page == page; };
+
+    size_t batch = batches.size();
+    if (!batches.empty() && matches(batches[lastBatch])) {
+      batch = lastBatch;
+    } else {
+      auto found = std::ranges::find_if(batches, matches);
+      batch = static_cast<size_t>(found - batches.begin());
+    }
+    if (batch == batches.size()) {
+      batches.push_back(Batch{.material = material, .page = page, .firstCommand = 0, .commandCount = 0});
+    }
+    lastBatch = batch;
+    ++batches[batch].commandCount;
+    batchOfItem.push_back(static_cast<uint32_t>(batch));
+    ++drawCount;
+  }
+
+  stats.drawCalls = 0;
+  stats.meshesDrawn = drawCount;
+  stats.triangles = 0;
+  if (drawCount == 0) {
+    return;
+  }
+
+  // Every batch gets a contiguous run of the frame's draw commands. commandCount is reused as the
+  // running fill position below, and ends up as the batch's size again.
+  uint32_t nextCommand = 0;
+  for (Batch &batch : batches) {
+    batch.firstCommand = nextCommand;
+    nextCommand += batch.commandCount;
+    batch.commandCount = 0;
+  }
+
+  // The fence wait means the GPU is done with this frame slot's buffers, so they can be replaced.
+  if (drawCount > frame.drawCapacity) {
+    uint32_t capacity = std::max({drawCount, frame.drawCapacity * 2, MIN_DRAW_CAPACITY});
+    constexpr auto hostVisible = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+    frame.indirectBuffer = Buffer(device, vk::DeviceSize{capacity} * sizeof(vk::DrawIndexedIndirectCommand),
+                                  vk::BufferUsageFlagBits::eIndirectBuffer, hostVisible);
+    frame.instanceBuffer = Buffer(device, vk::DeviceSize{capacity} * sizeof(InstanceData),
+                                  vk::BufferUsageFlagBits::eVertexBuffer, hostVisible);
+    frame.drawCapacity = capacity;
+  }
+
+  auto *commands = static_cast<vk::DrawIndexedIndirectCommand *>(frame.indirectBuffer.map());
+  auto *instances = static_cast<InstanceData *>(frame.instanceBuffer.map());
+  for (size_t i = 0; i < frame.drawList.size(); ++i) {
+    if (batchOfItem[i] == SKIPPED_ITEM) {
+      continue;
+    }
+    DrawItem const &item = frame.drawList[i];
+    Batch &batch = batches[batchOfItem[i]];
+    uint32_t slot = batch.firstCommand + batch.commandCount++;
+
+    // The draw's firstInstance picks its element of the instance buffer, which is why the two share a slot.
+    commands[slot] = vk::DrawIndexedIndirectCommand{.indexCount = item.mesh->getIndexCount(),
+                                                    .instanceCount = 1,
+                                                    .firstIndex = item.mesh->getFirstIndex(),
+                                                    .vertexOffset = static_cast<int32_t>(item.mesh->getFirstVertex()),
+                                                    .firstInstance = slot};
+    instances[slot].model = item.model;
+    stats.triangles += item.mesh->getIndexCount() / 3;
+  }
+}
+
+void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+
+  buildDraws(frame);
 
   commandBuffer.begin({});
 
@@ -294,26 +389,28 @@ void Renderer::recordCommandBuffer(FrameData const &frame, uint32_t imageIndex) 
   commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 0,
                                    *globalDescriptorSets[frameIndex], nullptr);
 
-  stats.drawCalls = 0;
-  stats.triangles = 0;
   stats.overlayMs = 0.0f;
   Material const *boundMaterial = nullptr;
-  for (DrawItem const &item : frame.drawList) {
-    if (!item.mesh || !item.material) {
-      continue;
-    }
-    if (item.material.get() != boundMaterial) {
+  for (Batch const &batch : batches) {
+    if (batch.material != boundMaterial) {
       commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 1,
-                                       item.material->getDescriptorSet(), nullptr);
-      boundMaterial = item.material.get();
+                                       batch.material->getDescriptorSet(), nullptr);
+      boundMaterial = batch.material;
     }
-    commandBuffer.pushConstants<glm::mat4>(*pipeline.getPipelineLayout(), vk::ShaderStageFlagBits::eVertex, 0,
-                                           item.model);
-    commandBuffer.bindVertexBuffers(0, item.mesh->getVertexBuffer().getBuffer(), {0});
-    commandBuffer.bindIndexBuffer(item.mesh->getIndexBuffer().getBuffer(), 0, vk::IndexType::eUint32);
-    commandBuffer.drawIndexed(item.mesh->getIndexCount(), 1, 0, 0, 0);
-    stats.drawCalls++;
-    stats.triangles += item.mesh->getIndexCount() / 3;
+    // The page's vertices at binding 0, this frame's per-draw data at binding 1.
+    std::array<vk::Buffer, 2> vertexBuffers = {meshPool.getVertexBuffer(batch.page), frame.instanceBuffer.getBuffer()};
+    std::array<vk::DeviceSize, 2> vertexOffsets = {0, 0};
+    commandBuffer.bindVertexBuffers(0, vertexBuffers, vertexOffsets);
+    commandBuffer.bindIndexBuffer(meshPool.getIndexBuffer(batch.page), 0, vk::IndexType::eUint32);
+
+    // One indirect draw call draws the batch's meshes (more only if the device limits how many one call may draw).
+    for (uint32_t drawn = 0; drawn < batch.commandCount; drawn += maxDrawIndirectCount) {
+      uint32_t count = std::min(batch.commandCount - drawn, maxDrawIndirectCount);
+      commandBuffer.drawIndexedIndirect(frame.indirectBuffer.getBuffer(),
+                                        vk::DeviceSize{batch.firstCommand + drawn} * sizeof(vk::DrawIndexedIndirectCommand),
+                                        count, sizeof(vk::DrawIndexedIndirectCommand));
+      stats.drawCalls++;
+    }
   }
   commandBuffer.endRendering();
 

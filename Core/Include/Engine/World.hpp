@@ -12,11 +12,29 @@
 
 #include "Engine/Chunk.hpp"
 #include "Engine/ChunkMesher.hpp"
-#include "Engine/Device.hpp"
 #include "Engine/Frustum.hpp"
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
+#include "Engine/MeshPool.hpp"
 #include "Engine/Renderer.hpp"
+
+/**
+ * @brief How much the world holds, for the debug overlay and for finding the engine's limits.
+ */
+struct WorldStats {
+  /** @brief Chunks in the world. */
+  std::size_t chunks = 0;
+  /** @brief Chunks that have a mesh on the GPU (the rest are empty, hidden or not meshed yet). */
+  std::size_t meshedChunks = 0;
+  /** @brief Chunks waiting to have their mesh (re)built. */
+  std::size_t pendingChunks = 0;
+  /** @brief Vertices in all the chunk meshes. */
+  std::size_t vertices = 0;
+  /** @brief Indices in all the chunk meshes (three per triangle). */
+  std::size_t indices = 0;
+  /** @brief Bytes of vertex and index data the chunk meshes hold on the GPU. */
+  std::size_t meshBytes = 0;
+};
 
 /**
  * @brief The voxel terrain: a set of chunks, each with its own mesh.
@@ -30,9 +48,9 @@ class World {
 public:
   /**
    * @brief Create an empty world.
-   * @param device The device chunk meshes are created on (must outlive the world).
+   * @param meshPool The pool chunk meshes are created in (must outlive the world).
    */
-  explicit World(Device const &device) : device(device) {}
+  explicit World(MeshPool &meshPool) : meshPool(meshPool) {}
 
   /**
    * @brief Set how each BlockId looks. Set before update() first meshes any chunk.
@@ -76,6 +94,12 @@ public:
   std::size_t getChunkCount() const { return chunks.size(); }
 
   /**
+   * @brief Get what the world holds; cheap, the totals are kept up to date as meshes are rebuilt.
+   * @return The stats.
+   */
+  WorldStats getStats() const;
+
+  /**
    * @brief Append a draw item for every chunk that has something to draw and could be on screen.
    * @param drawList The list to append to.
    * @param frustum What the camera sees; chunks entirely outside it are skipped. Null skips nothing.
@@ -84,20 +108,37 @@ public:
   std::size_t appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum) const;
 
 private:
+  static constexpr uint32_t NO_RENDERABLE = UINT32_MAX;
+
   struct ChunkEntry {
     Chunk chunk;
-    // Null when the chunk has no visible faces (or hasn't been meshed yet).
-    std::shared_ptr<Mesh const> mesh;
+    // Where the chunk's mesh is in `renderables`, or NO_RENDERABLE if it has none (no visible faces, or
+    // not meshed yet).
+    uint32_t renderable = NO_RENDERABLE;
     // True while the chunk is waiting in dirtyQueue for its mesh to be rebuilt.
     bool dirty = false;
   };
 
-  Device const &device;
+  // What drawing a chunk needs. These are kept in one contiguous array, apart from the chunks' 4 KB of
+  // voxel data, so that walking every drawable chunk each frame streams through a small block of memory.
+  struct Renderable {
+    glm::ivec3 coord;
+    glm::vec3 origin;
+    std::shared_ptr<Mesh const> mesh;
+  };
+
+  MeshPool &meshPool;
   std::vector<BlockType> blockTypes;
   std::shared_ptr<Material const> material;
   std::unordered_map<glm::ivec3, ChunkEntry> chunks;
+  std::vector<Renderable> renderables;
   std::deque<glm::ivec3> dirtyQueue;
+  // Running totals over all chunk meshes, for getStats().
+  std::size_t meshCount = 0;
+  std::size_t meshVertices = 0;
+  std::size_t meshIndices = 0;
 
   void markDirty(glm::ivec3 const &coord);
   void rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry);
+  void setMesh(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> mesh);
 };

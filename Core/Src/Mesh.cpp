@@ -1,6 +1,16 @@
 #include "Engine/Mesh.hpp"
 
-Mesh::Mesh(Device const &device, std::span<Vertex const> vertices, std::span<uint32_t const> indices)
-    : vertexBuffer(Buffer::createDeviceLocal(device, vertices, vk::BufferUsageFlagBits::eVertexBuffer)),
-      indexBuffer(Buffer::createDeviceLocal(device, indices, vk::BufferUsageFlagBits::eIndexBuffer)),
-      indexCount(static_cast<uint32_t>(indices.size())) {}
+#include "Engine/MeshPool.hpp"
+
+Mesh::Mesh(MeshPool &pool, std::span<Vertex const> vertices, std::span<uint32_t const> indices)
+    : pool(pool), indexCount(static_cast<uint32_t>(indices.size())),
+      vertexCount(static_cast<uint32_t>(vertices.size())) {
+  MeshPool::Allocation allocation = pool.create(vertices, indices);
+  page = allocation.page;
+  firstVertex = allocation.firstVertex;
+  firstIndex = allocation.firstIndex;
+}
+
+Mesh::~Mesh() {
+  pool.destroy({page, firstVertex, firstIndex}, vertexCount, indexCount);
+}

@@ -76,7 +76,8 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
   vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features,
                      vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>
       featureChain = {
-          {.features = {.samplerAnisotropy = true}},                         // vk::PhysicalDeviceFeatures2
+          // vk::PhysicalDeviceFeatures2; the indirect draw features let one call draw many meshes
+          {.features = {.multiDrawIndirect = true, .drawIndirectFirstInstance = true, .samplerAnisotropy = true}},
           {.synchronization2 = true, .dynamicRendering = true},              // vk::PhysicalDeviceVulkan13Features
           {.extendedDynamicState = true}                                     // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
       };
@@ -161,8 +162,9 @@ bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice, vk
   // Check if the physicalDevice supports the required features
   auto features = physicalDevice.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features,
                                                        vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>();
+  vk::PhysicalDeviceFeatures const &baseFeatures = features.template get<vk::PhysicalDeviceFeatures2>().features;
   bool supportsRequiredFeatures =
-      features.template get<vk::PhysicalDeviceFeatures2>().features.samplerAnisotropy &&
+      baseFeatures.samplerAnisotropy && baseFeatures.multiDrawIndirect && baseFeatures.drawIndirectFirstInstance &&
       features.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering &&
       features.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>().extendedDynamicState;
 

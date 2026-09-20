@@ -1,9 +1,15 @@
 struct VSInput
 {
+    // Vertex binding 0: the mesh's vertices.
     float3 inPosition;
     float3 inColor;
     float2 inTexCoord;
     uint inTextureLayer;
+    // Vertex binding 1, advancing once per draw: the columns of the draw's model matrix.
+    float4 inModelColumn0;
+    float4 inModelColumn1;
+    float4 inModelColumn2;
+    float4 inModelColumn3;
 };
 
 // Set 0: per-frame globals, shared by every draw in the frame.
@@ -13,13 +19,6 @@ struct GlobalUniforms
     float4x4 proj;
 };
 [[vk::binding(0, 0)]] ConstantBuffer<GlobalUniforms> globals;
-
-// Per-draw data, pushed right before each draw call.
-struct PushConstants
-{
-    float4x4 model;
-};
-[[vk::push_constant]] ConstantBuffer<PushConstants> push;
 
 // Set 1: per-material texture array (a plain texture is an array with one layer).
 [[vk::binding(0, 1)]] Sampler2DArray albedo;
@@ -35,8 +34,13 @@ struct VSOutput
 [shader("vertex")]
 VSOutput vertMain(VSInput input)
 {
+    // model * (position, 1), written out column by column so it doesn't depend on matrix layout rules.
+    float3 p = input.inPosition;
+    float4 world = input.inModelColumn0 * p.x + input.inModelColumn1 * p.y + input.inModelColumn2 * p.z +
+                   input.inModelColumn3;
+
     VSOutput output;
-    output.pos = mul(globals.proj, mul(globals.view, mul(push.model, float4(input.inPosition, 1.0))));
+    output.pos = mul(globals.proj, mul(globals.view, world));
     output.fragColor = input.inColor;
     output.fragTexCoord = input.inTexCoord;
     output.fragTextureLayer = input.inTextureLayer;

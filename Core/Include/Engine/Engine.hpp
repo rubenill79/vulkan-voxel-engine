@@ -123,6 +123,9 @@ private:
   bool cullingEnabled = true;
   SceneCounts lastSceneCounts;
   std::size_t maxChunkMeshesPerFrame = 0;
+  // Rebuilt every frame; kept as a member so its memory is reused (see Renderer::render()).
+  std::vector<DrawItem> drawList;
+  float lastMeshMs = 0.0f;
   float lastBuildMs = 0.0f;
   float lastGuiMs = 0.0f;
 

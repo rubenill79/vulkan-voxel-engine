@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -90,32 +92,64 @@ std::vector<uint8_t> makeBlockTiles() {
   return pixels;
 }
 
-// The world is WORLD_CHUNKS x WORLD_CHUNKS chunks on the ground plane and one chunk tall.
-constexpr int WORLD_CHUNKS = 8;
-constexpr int WORLD_SIZE = WORLD_CHUNKS * CHUNK_SIZE;
+/**
+ * @brief How big a world to build, set from the command line so the engine can be pushed to its limits:
+ * `Game.exe [chunksPerSide [layers [meshesPerFrame]]]`.
+ */
+struct WorldConfig {
+  /** @brief The world is chunksPerSide x chunksPerSide chunks on the ground plane. */
+  int chunksPerSide = 64;
+  /** @brief How many chunks tall it is; the terrain gets taller with it. */
+  int layers = 2;
+  /** @brief How many changed chunks the engine may mesh per frame. */
+  uint32_t meshesPerFrame = 16;
 
-// Rolling hills from a few overlapping sine waves. It takes world coordinates (not chunk-local ones),
-// so the terrain is continuous across chunk borders.
-int terrainHeight(int worldX, int worldY) {
-  double x = worldX;
-  double y = worldY;
-  double height = 8.0 + 3.0 * std::sin(x * 0.07) * std::cos(y * 0.05) + 2.0 * std::sin(x * 0.19 + y * 0.13) +
-                  1.0 * std::cos(x * 0.31 - y * 0.27);
-  return std::clamp(static_cast<int>(std::lround(height)), 1, CHUNK_SIZE);
+  int sizeInBlocks() const { return chunksPerSide * CHUNK_SIZE; }
+  int heightInBlocks() const { return layers * CHUNK_SIZE; }
+};
+
+WorldConfig parseWorldConfig(int argc, char **argv) {
+  auto argument = [&](int index, int fallback, int minimum, int maximum) {
+    return index < argc ? std::clamp(std::atoi(argv[index]), minimum, maximum) : fallback;
+  };
+  WorldConfig config;
+  config.chunksPerSide = argument(1, config.chunksPerSide, 1, 512);
+  config.layers = argument(2, config.layers, 1, 16);
+  config.meshesPerFrame = static_cast<uint32_t>(argument(3, static_cast<int>(config.meshesPerFrame), 1, 4096));
+  return config;
 }
 
-// One chunk of the terrain: stone, then dirt, then a grass top.
-Chunk makeTerrainChunk(glm::ivec2 chunkCoord) {
+// Rolling hills from a few overlapping sine waves, plus bigger ones when the world is taller than one
+// chunk. It takes world coordinates (not chunk-local ones), so the terrain is continuous across chunk
+// borders.
+int terrainHeight(int worldX, int worldY, int maxHeight) {
+  double x = worldX;
+  double y = worldY;
+  double bigHills = 0.3 * (maxHeight - CHUNK_SIZE) * std::sin(x * 0.02 + 1.3) * std::cos(y * 0.017);
+  double height = 0.5 * maxHeight + bigHills + 3.0 * std::sin(x * 0.07) * std::cos(y * 0.05) +
+                  2.0 * std::sin(x * 0.19 + y * 0.13) + 1.0 * std::cos(x * 0.31 - y * 0.27);
+  return std::clamp(static_cast<int>(std::lround(height)), 1, maxHeight);
+}
+
+// One chunk of the terrain: stone, then dirt, then a grass top. Returns nothing for a chunk that is
+// entirely above the ground, so the world doesn't hold empty chunks.
+std::optional<Chunk> makeTerrainChunk(glm::ivec3 chunkCoord, int maxHeight) {
   Chunk chunk;
+  bool hasBlocks = false;
   for (int y = 0; y < CHUNK_SIZE; ++y) {
     for (int x = 0; x < CHUNK_SIZE; ++x) {
-      int height = terrainHeight(chunkCoord.x * CHUNK_SIZE + x, chunkCoord.y * CHUNK_SIZE + y);
-      for (int z = 0; z < height; ++z) {
-        chunk.setBlock(x, y, z, z == height - 1 ? GRASS : z >= height - 3 ? DIRT : STONE);
+      int height = terrainHeight(chunkCoord.x * CHUNK_SIZE + x, chunkCoord.y * CHUNK_SIZE + y, maxHeight);
+      for (int z = 0; z < CHUNK_SIZE; ++z) {
+        int worldZ = chunkCoord.z * CHUNK_SIZE + z;
+        if (worldZ >= height) {
+          break;
+        }
+        chunk.setBlock(x, y, z, worldZ == height - 1 ? GRASS : worldZ >= height - 3 ? DIRT : STONE);
+        hasBlocks = true;
       }
     }
   }
-  return chunk;
+  return hasBlocks ? std::optional<Chunk>(std::move(chunk)) : std::nullopt;
 }
 
 /**
@@ -131,9 +165,10 @@ public:
    * @param input The input state to read.
    * @param focus The initial point on the ground the camera looks at.
    * @param distance The initial distance from the focus point to the camera.
+   * @param maxDistance The furthest the camera can zoom out from the focus point.
    */
-  CameraController(Input const &input, glm::vec3 focus, float distance)
-      : input(input), focus(focus), distance(distance) {}
+  CameraController(Input const &input, glm::vec3 focus, float distance, float maxDistance)
+      : input(input), focus(focus), distance(distance), maxDistance(maxDistance) {}
 
   void initialize() override {
     transform = getOwner()->getComponent<TransformComponent>();
@@ -156,7 +191,7 @@ public:
     focus += glm::vec3(move * speed * deltaTime, 0.0f);
 
     distance = glm::clamp(distance * std::pow(ZOOM_STEP, static_cast<float>(input.getScrollDelta())), MIN_DISTANCE,
-                          MAX_DISTANCE);
+                          maxDistance);
 
     apply();
   }
@@ -167,13 +202,13 @@ private:
   static constexpr float PAN_SPEED = 0.6f;
   static constexpr float ZOOM_STEP = 0.9f;
   static constexpr float MIN_DISTANCE = 4.0f;
-  static constexpr float MAX_DISTANCE = 200.0f;
 
   Input const &input;
   TransformComponent *transform = nullptr;
   CameraComponent *camera = nullptr;
   glm::vec3 focus;
   float distance;
+  float maxDistance;
   float yaw = 0.0f;
 
   float axis(Key positive, Key negative) const {
@@ -190,9 +225,17 @@ private:
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
   try {
-    Engine engine(EngineConfig{});
+    WorldConfig worldConfig = parseWorldConfig(argc, argv);
+    std::cout << "World: " << worldConfig.chunksPerSide << " x " << worldConfig.chunksPerSide << " chunks, "
+              << worldConfig.layers << " tall (" << worldConfig.sizeInBlocks() << " x " << worldConfig.sizeInBlocks()
+              << " x " << worldConfig.heightInBlocks() << " blocks), meshing " << worldConfig.meshesPerFrame
+              << " chunks per frame\n";
+
+    EngineConfig engineConfig;
+    engineConfig.maxChunkMeshesPerFrame = worldConfig.meshesPerFrame;
+    Engine engine(engineConfig);
 
     // Nearest magnification keeps the pixel art crisp when zoomed in; mipmaps smooth it when far away.
     auto tiles = makeBlockTiles();
@@ -208,22 +251,33 @@ int main() {
     });
     world.setMaterial(engine.getRenderer().createMaterial(texture));
     // The world meshes a few chunks per frame, so the terrain fills in over a handful of frames.
-    for (int chunkY = 0; chunkY < WORLD_CHUNKS; ++chunkY) {
-      for (int chunkX = 0; chunkX < WORLD_CHUNKS; ++chunkX) {
-        world.setChunk({chunkX, chunkY, 0}, makeTerrainChunk({chunkX, chunkY}));
+    for (int chunkZ = 0; chunkZ < worldConfig.layers; ++chunkZ) {
+      for (int chunkY = 0; chunkY < worldConfig.chunksPerSide; ++chunkY) {
+        for (int chunkX = 0; chunkX < worldConfig.chunksPerSide; ++chunkX) {
+          glm::ivec3 chunkCoord{chunkX, chunkY, chunkZ};
+          if (auto chunk = makeTerrainChunk(chunkCoord, worldConfig.heightInBlocks())) {
+            world.setChunk(chunkCoord, std::move(*chunk));
+          }
+        }
       }
     }
 
     // Overhead view: starts above and in front of the world, looking down at its centre; the
-    // controller then moves it from keyboard and scroll input.
+    // controller then moves it from keyboard and scroll input. It can zoom out far enough to see the
+    // whole world, and the far plane reaches past that (the near plane grows with it to keep depth
+    // precision).
+    float worldSize = static_cast<float>(worldConfig.sizeInBlocks());
+    float maxDistance = std::max(200.0f, worldSize * 1.2f);
+    float farPlane = maxDistance * 3.0f;
     Entity *cameraEntity = engine.createEntity("Camera");
     cameraEntity->addComponent<TransformComponent>();
     auto *camera = cameraEntity->addComponent<CameraComponent>();
     camera->setUp({0.0f, 0.0f, 1.0f});
-    // A far plane that reaches the whole world even when zoomed all the way out.
-    camera->setClipPlanes(0.5f, 500.0f);
+    camera->setClipPlanes(std::clamp(farPlane / 3000.0f, 0.5f, 2.0f), farPlane);
     cameraEntity->addComponent<CameraController>(
-        engine.getInput(), glm::vec3(WORLD_SIZE / 2.0f, WORLD_SIZE / 2.0f, 6.0f), 90.0f);
+        engine.getInput(),
+        glm::vec3(worldSize / 2.0f, worldSize / 2.0f, static_cast<float>(worldConfig.heightInBlocks()) / 2.0f - 2.0f),
+        std::min(maxDistance, worldSize * 0.7f), maxDistance);
     engine.setActiveCamera(camera);
 
     engine.run();
