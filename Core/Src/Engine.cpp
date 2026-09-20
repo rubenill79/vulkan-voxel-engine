@@ -3,17 +3,21 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <shared_mutex>
 #include <string>
 #include <vector>
 #include <glm/glm.hpp>
 
 #include "Engine/MeshComponent.hpp"
+#include "Engine/SaveFile.hpp"
 #include "Engine/ShadowFit.hpp"
 #include "Engine/TransformComponent.hpp"
 
@@ -26,6 +30,26 @@ Engine::Engine(EngineConfig const &config)
   shadowMapSize = config.shadowMapSize;
   chunkBorderRadius = config.chunkBorderRadius;
   ticksPerSecond = std::max(1u, config.ticksPerSecond);
+  saveDirectory = config.saveDirectory;
+
+  // What the engine itself saves: the world's chunks and the simulation clock.
+  addSaveSection(
+      "CHNK", 1, [this](BinaryWriter &out) { world.save(out); },
+      [this](BinaryReader &in, uint32_t version) {
+        if (version != 1) {
+          throw std::runtime_error("the saved world has an unknown format!");
+        }
+        world.load(in);
+      });
+  addSaveSection(
+      "SIMU", 1, [this](BinaryWriter &out) { out.writeU64(tickCount); },
+      [this](BinaryReader &in, uint32_t version) {
+        if (version != 1) {
+          throw std::runtime_error("the saved clock has an unknown format!");
+        }
+        tickCount = in.readU64();
+        tickAccumulator = 0.0;
+      });
   maxTicksPerFrame = std::max(1u, config.maxTicksPerFrame);
   renderer.setOverlay([this](auto commandBuffer) { gui.render(commandBuffer); });
 
@@ -45,6 +69,12 @@ Engine::Engine(EngineConfig const &config)
     }
     if (pressed && key == static_cast<int>(Key::F7)) {
       paused = !paused;
+    }
+    if (pressed && key == static_cast<int>(Key::F9)) {
+      pendingSave = "quicksave";
+    }
+    if (pressed && key == static_cast<int>(Key::F11)) {
+      pendingLoad = "quicksave";
     }
     if (pressed && key == static_cast<int>(Key::F8)) {
       // Cycle through the speeds; from the fastest, back to the slowest.
@@ -80,6 +110,7 @@ void Engine::run() {
     lastFrameTime = currentFrameTime;
 
     processPendingRemovals();
+    handleSaveRequests();
 
     // The simulation runs first, in fixed steps of simulated time.
     auto tickStart = std::chrono::steady_clock::now();
@@ -160,6 +191,104 @@ std::vector<Entity *> Engine::snapshotEntities() const {
     snapshot.push_back(entity.get());
   }
   return snapshot;
+}
+
+namespace {
+
+// A name that is safe to use as a file name: letters, digits, spaces, dashes and underscores.
+std::string sanitizeSaveName(std::string const &name) {
+  std::string result;
+  for (char c : name) {
+    bool allowed = std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '-' || c == '_';
+    result += allowed ? c : '_';
+  }
+  // No leading or trailing spaces, and not too long.
+  std::size_t first = result.find_first_not_of(' ');
+  std::size_t last = result.find_last_not_of(' ');
+  result = first == std::string::npos ? "" : result.substr(first, last - first + 1);
+  if (result.size() > 64) {
+    result.resize(64);
+  }
+  return result.empty() ? "save" : result;
+}
+
+std::string formatMegabytes(uint64_t bytes) {
+  char text[32];
+  std::snprintf(text, sizeof(text), "%.2f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+  return text;
+}
+
+} // namespace
+
+std::filesystem::path Engine::getSavePath(std::string const &name) const {
+  return saveDirectory / (sanitizeSaveName(name) + ".vxs");
+}
+
+std::vector<SaveInfo> Engine::listSaves() const {
+  std::vector<SaveInfo> saves;
+  std::error_code error;
+  for (auto const &entry : std::filesystem::directory_iterator(saveDirectory, error)) {
+    if (!entry.is_regular_file() || entry.path().extension() != ".vxs") {
+      continue;
+    }
+    SaveInfo info;
+    info.name = entry.path().stem().string();
+    info.sizeBytes = entry.file_size();
+    info.modified = std::chrono::system_clock::to_time_t(
+        std::chrono::clock_cast<std::chrono::system_clock>(entry.last_write_time()));
+    saves.push_back(std::move(info));
+  }
+  std::ranges::sort(saves, [](SaveInfo const &a, SaveInfo const &b) { return a.modified > b.modified; });
+  return saves;
+}
+
+bool Engine::deleteSave(std::string const &name) const {
+  std::error_code error;
+  return std::filesystem::remove(getSavePath(name), error);
+}
+
+void Engine::handleSaveRequests() {
+  if (pendingSave) {
+    std::string name = sanitizeSaveName(*pendingSave);
+    pendingSave.reset();
+    try {
+      auto start = std::chrono::steady_clock::now();
+      SaveWriter writer;
+      for (SaveSection const &section : saveSections) {
+        BinaryWriter payload;
+        section.save(payload);
+        writer.addSection(section.tag, section.version, payload.takeBytes());
+      }
+      std::filesystem::create_directories(saveDirectory);
+      std::filesystem::path path = getSavePath(name);
+      writer.writeToFile(path);
+      float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+      saveStatus = "Saved \"" + name + "\" (" + formatMegabytes(std::filesystem::file_size(path)) + ", " +
+                   std::to_string(static_cast<int>(ms)) + " ms)";
+    } catch (std::exception const &e) {
+      saveStatus = std::string("Saving failed: ") + e.what();
+    }
+  }
+
+  if (pendingLoad) {
+    std::string name = sanitizeSaveName(*pendingLoad);
+    pendingLoad.reset();
+    try {
+      auto start = std::chrono::steady_clock::now();
+      SaveReader reader = SaveReader::fromFile(getSavePath(name));
+      for (SaveSection const &section : saveSections) {
+        if (std::optional<SaveReader::Section> found = reader.findSection(section.tag)) {
+          BinaryReader in(found->data);
+          section.load(in, found->version);
+        }
+      }
+      float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+      saveStatus = "Loaded \"" + name + "\" (" + formatMegabytes(reader.getSize()) + ", " +
+                   std::to_string(static_cast<int>(ms)) + " ms)";
+    } catch (std::exception const &e) {
+      saveStatus = std::string("Loading failed: ") + e.what();
+    }
+  }
 }
 
 uint32_t Engine::runTicks(float deltaTime) {

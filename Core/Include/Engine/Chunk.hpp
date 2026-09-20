@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <glm/glm.hpp>
 
@@ -10,6 +12,11 @@
  * @brief The number of blocks along each edge of a chunk.
  */
 constexpr int CHUNK_SIZE = 16;
+
+/**
+ * @brief The number of blocks in a chunk.
+ */
+constexpr std::size_t CHUNK_VOLUME = static_cast<std::size_t>(CHUNK_SIZE) * CHUNK_SIZE * CHUNK_SIZE;
 
 /**
  * @brief Identifies a block type. The engine only knows BLOCK_AIR; everything else is defined by
@@ -107,6 +114,24 @@ public:
   void setBlock(glm::ivec3 const &position, BlockId id) { setBlock(position.x, position.y, position.z, id); }
 
   /**
+   * @brief Get all the blocks, x fastest, then y, then z.
+   * @return The CHUNK_VOLUME blocks.
+   */
+  std::span<BlockId const> getBlocks() const { return blocks; }
+
+  /**
+   * @brief Replace all the blocks.
+   * @param newBlocks CHUNK_VOLUME blocks, in the order getBlocks() returns them.
+   * @throws std::invalid_argument If there aren't exactly CHUNK_VOLUME of them.
+   */
+  void setBlocks(std::span<BlockId const> newBlocks) {
+    if (newBlocks.size() != blocks.size()) {
+      throw std::invalid_argument("a chunk needs exactly CHUNK_VOLUME blocks!");
+    }
+    std::copy(newBlocks.begin(), newBlocks.end(), blocks.begin());
+  }
+
+  /**
    * @brief Set every block in the chunk.
    * @param id The block to fill the chunk with.
    */
@@ -127,7 +152,7 @@ public:
   }
 
 private:
-  std::array<BlockId, CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE> blocks{};
+  std::array<BlockId, CHUNK_VOLUME> blocks{};
 
   static bool inBounds(int x, int y, int z) {
     return x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE;

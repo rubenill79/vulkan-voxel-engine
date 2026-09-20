@@ -13,6 +13,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/hash.hpp>
 
+#include "Engine/BinaryIO.hpp"
 #include "Engine/Chunk.hpp"
 #include "Engine/ChunkMesher.hpp"
 #include "Engine/Frustum.hpp"
@@ -114,6 +115,26 @@ public:
    * @param chunk The chunk's blocks.
    */
   void setChunk(glm::ivec3 const &coord, Chunk chunk);
+
+  /**
+   * @brief Remove every chunk (and mesh), leaving an empty world. Meshes still being built are thrown away
+   * when they arrive.
+   */
+  void clear();
+
+  /**
+   * @brief Write every chunk that has any blocks in it: its position and its blocks, run-length compressed.
+   * @param out Where to write.
+   */
+  void save(BinaryWriter &out) const;
+
+  /**
+   * @brief Replace the world's chunks with the ones written by save(). The data is read and checked first,
+   * so if it is damaged the world is left as it was.
+   * @param in The saved data.
+   * @throws std::runtime_error If the data is damaged.
+   */
+  void load(BinaryReader &in);
 
   /**
    * @brief Start meshing chunks that were added or changed (edited ones first, then oldest first), and take
@@ -238,6 +259,7 @@ private:
   struct MeshResult {
     glm::ivec3 coord;
     uint32_t version;
+    uint32_t epoch;
     ChunkMeshes meshes;
   };
 
@@ -276,6 +298,8 @@ private:
   std::deque<MeshResult> ready;
   std::size_t inFlight = 0;
   std::size_t maxInFlight;
+  // Counts the times the world was cleared: a mesh started before that belongs to chunks that are gone.
+  uint32_t epoch = 0;
 
   // Declared last, so that it is destroyed first: the workers must be gone before anything they use is.
   ThreadPool workers;

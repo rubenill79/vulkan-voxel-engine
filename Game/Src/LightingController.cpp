@@ -20,6 +20,71 @@ void LightingController::update(float) {
   apply();
 }
 
+namespace {
+
+void writeColor(BinaryWriter &out, glm::vec3 const &color) {
+  out.writeF32(color.r);
+  out.writeF32(color.g);
+  out.writeF32(color.b);
+}
+
+glm::vec3 readColor(BinaryReader &in) {
+  glm::vec3 color;
+  color.r = in.readF32();
+  color.g = in.readF32();
+  color.b = in.readF32();
+  return color;
+}
+
+} // namespace
+
+void LightingController::writeState(BinaryWriter &out) const {
+  out.writeF32(timeOfDay);
+  out.writeBool(cycle);
+  out.writeF32(dayLength);
+  out.writeF32(maxElevation);
+  out.writeF32(azimuth);
+  writeColor(out, sunColor);
+  out.writeF32(sunIntensity);
+  writeColor(out, ambientColor);
+  out.writeF32(ambientIntensity);
+  writeColor(out, nightAmbientColor);
+  out.writeF32(nightAmbientIntensity);
+  writeColor(out, skyColor);
+  writeColor(out, nightSkyColor);
+}
+
+void LightingController::readState(BinaryReader &in) {
+  float newTimeOfDay = in.readF32();
+  bool newCycle = in.readBool();
+  float newDayLength = in.readF32();
+  float newMaxElevation = in.readF32();
+  float newAzimuth = in.readF32();
+  glm::vec3 newSunColor = readColor(in);
+  float newSunIntensity = in.readF32();
+  glm::vec3 newAmbientColor = readColor(in);
+  float newAmbientIntensity = in.readF32();
+  glm::vec3 newNightAmbientColor = readColor(in);
+  float newNightAmbientIntensity = in.readF32();
+  glm::vec3 newSkyColor = readColor(in);
+  glm::vec3 newNightSkyColor = readColor(in);
+
+  timeOfDay = std::fmod(std::max(newTimeOfDay, 0.0f), 24.0f);
+  cycle = newCycle;
+  dayLength = std::max(newDayLength, 1.0f);
+  maxElevation = newMaxElevation;
+  azimuth = newAzimuth;
+  sunColor = newSunColor;
+  sunIntensity = newSunIntensity;
+  ambientColor = newAmbientColor;
+  ambientIntensity = newAmbientIntensity;
+  nightAmbientColor = newNightAmbientColor;
+  nightAmbientIntensity = newNightAmbientIntensity;
+  skyColor = newSkyColor;
+  nightSkyColor = newNightSkyColor;
+  apply();
+}
+
 void LightingController::apply() {
   // The sun's angle along its path: 0 at sunrise (6:00), a quarter turn at noon, half a turn at sunset.
   float angle = glm::two_pi<float>() * (timeOfDay - 6.0f) / 24.0f;

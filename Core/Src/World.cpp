@@ -1,9 +1,13 @@
 #include "Engine/World.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <memory>
+#include <span>
+#include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -43,6 +47,61 @@ unsigned chooseWorkerThreads(unsigned requested) {
   return std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 8u);
 }
 
+// Save format of a chunk's blocks: either raw, or as runs of one block (a 16-bit length and the block).
+constexpr uint8_t ENCODING_RAW = 0;
+constexpr uint8_t ENCODING_RUNS = 1;
+
+bool isEmpty(std::span<BlockId const> blocks) {
+  return std::ranges::all_of(blocks, [](BlockId id) { return id == BLOCK_AIR; });
+}
+
+std::vector<uint8_t> encodeRuns(std::span<BlockId const> blocks) {
+  std::vector<uint8_t> runs;
+  std::size_t i = 0;
+  while (i < blocks.size()) {
+    std::size_t length = 1;
+    while (i + length < blocks.size() && blocks[i + length] == blocks[i] && length < 0xFFFF) {
+      ++length;
+    }
+    runs.push_back(static_cast<uint8_t>(length));
+    runs.push_back(static_cast<uint8_t>(length >> 8));
+    runs.push_back(blocks[i]);
+    i += length;
+  }
+  return runs;
+}
+
+Chunk decodeChunk(uint8_t encoding, std::span<uint8_t const> data) {
+  std::array<BlockId, CHUNK_VOLUME> blocks;
+  if (encoding == ENCODING_RAW) {
+    if (data.size() != blocks.size()) {
+      throw std::runtime_error("a saved chunk has the wrong size!");
+    }
+    std::copy(data.begin(), data.end(), blocks.begin());
+  } else if (encoding == ENCODING_RUNS) {
+    if (data.size() % 3 != 0) {
+      throw std::runtime_error("a saved chunk is damaged!");
+    }
+    std::size_t position = 0;
+    for (std::size_t i = 0; i < data.size(); i += 3) {
+      std::size_t length = std::size_t{data[i]} | (std::size_t{data[i + 1]} << 8);
+      if (position + length > blocks.size()) {
+        throw std::runtime_error("a saved chunk is damaged!");
+      }
+      std::fill_n(blocks.begin() + static_cast<std::ptrdiff_t>(position), length, data[i + 2]);
+      position += length;
+    }
+    if (position != blocks.size()) {
+      throw std::runtime_error("a saved chunk is damaged!");
+    }
+  } else {
+    throw std::runtime_error("a saved chunk uses an unknown encoding!");
+  }
+  Chunk chunk;
+  chunk.setBlocks(blocks);
+  return chunk;
+}
+
 } // namespace
 
 World::World(MeshPool &meshPool, unsigned workerThreads)
@@ -76,6 +135,83 @@ std::optional<std::pair<glm::vec3, glm::vec3>> World::getBounds() const {
     return std::nullopt;
   }
   return std::make_pair(glm::vec3(minChunk * CHUNK_SIZE), glm::vec3((maxChunk + 1) * CHUNK_SIZE));
+}
+
+void World::clear() {
+  // Results that arrived but weren't applied are dropped; jobs still running will hand back a result of the old
+  // epoch, which is dropped when it comes.
+  {
+    std::lock_guard lock(resultsMutex);
+    inFlight -= finished.size();
+    finished.clear();
+  }
+  inFlight -= ready.size();
+  ready.clear();
+  ++epoch;
+
+  chunks.clear();
+  renderables.clear();
+  dirtyQueue.clear();
+  urgentQueue.clear();
+  pendingCount = 0;
+  meshVertices = 0;
+  meshIndices = 0;
+  minChunk = glm::ivec3(std::numeric_limits<int>::max());
+  maxChunk = glm::ivec3(std::numeric_limits<int>::min());
+}
+
+void World::save(BinaryWriter &out) const {
+  // Chunks with nothing in them are the same as missing ones, so they aren't written. In a fixed order, so that
+  // saving the same world twice gives the same bytes.
+  std::vector<glm::ivec3> coords;
+  for (auto const &[coord, entry] : chunks) {
+    if (!isEmpty(entry.chunk.getBlocks())) {
+      coords.push_back(coord);
+    }
+  }
+  std::ranges::sort(coords, [](glm::ivec3 const &a, glm::ivec3 const &b) {
+    return std::tie(a.z, a.y, a.x) < std::tie(b.z, b.y, b.x);
+  });
+
+  out.writeU32(static_cast<uint32_t>(coords.size()));
+  for (glm::ivec3 const &coord : coords) {
+    std::span<BlockId const> blocks = chunks.at(coord).chunk.getBlocks();
+    out.writeI32(coord.x);
+    out.writeI32(coord.y);
+    out.writeI32(coord.z);
+
+    std::vector<uint8_t> runs = encodeRuns(blocks);
+    if (runs.size() < blocks.size()) {
+      out.writeU8(ENCODING_RUNS);
+      out.writeU32(static_cast<uint32_t>(runs.size()));
+      out.writeBytes(runs);
+    } else {
+      out.writeU8(ENCODING_RAW);
+      out.writeU32(static_cast<uint32_t>(blocks.size()));
+      out.writeBytes(blocks);
+    }
+  }
+}
+
+void World::load(BinaryReader &in) {
+  // Decode everything before touching the world, so damaged data can't leave it half replaced.
+  uint32_t count = in.readU32();
+  std::vector<std::pair<glm::ivec3, Chunk>> loaded;
+  loaded.reserve(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    glm::ivec3 coord;
+    coord.x = in.readI32();
+    coord.y = in.readI32();
+    coord.z = in.readI32();
+    uint8_t encoding = in.readU8();
+    uint32_t size = in.readU32();
+    loaded.emplace_back(coord, decodeChunk(encoding, in.readBytes(size)));
+  }
+
+  clear();
+  for (auto &[coord, chunk] : loaded) {
+    setChunk(coord, std::move(chunk));
+  }
 }
 
 void World::setEntryState(ChunkEntry &entry, bool dirty, bool meshing) {
@@ -251,15 +387,18 @@ void World::dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry) {
   // The worker gets its own copy of everything it reads, so the chunk (and its neighbours) can keep changing.
   setEntryState(entry, false, true);
   ++inFlight;
-  workers.submit([this, coord, version = entry.version, blocks = PaddedBlocks(entry.chunk, neighbours),
+  workers.submit([this, coord, version = entry.version, epoch = epoch, blocks = PaddedBlocks(entry.chunk, neighbours),
                   types = blockTypes] {
     ChunkMeshes meshes = meshPadded(blocks, *types);
     std::lock_guard lock(resultsMutex);
-    finished.push_back(MeshResult{coord, version, std::move(meshes)});
+    finished.push_back(MeshResult{coord, version, epoch, std::move(meshes)});
   });
 }
 
 void World::applyMeshResult(MeshResult &result) {
+  if (result.epoch != epoch) {
+    return; // the world was cleared since: these chunks are gone, and any at the same place are new ones
+  }
   auto it = chunks.find(result.coord);
   if (it == chunks.end()) {
     return;

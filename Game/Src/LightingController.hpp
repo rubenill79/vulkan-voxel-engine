@@ -2,6 +2,7 @@
 
 #include <glm/glm.hpp>
 
+#include "Engine/BinaryIO.hpp"
 #include "Engine/Entity.hpp"
 #include "Engine/Renderer.hpp"
 
@@ -30,6 +31,18 @@ public:
    * @brief Add the "Lighting" window to the current ImGui frame.
    */
   void drawGui();
+
+  /**
+   * @brief Write the time of day and all the lighting settings so that readState() can put them back.
+   * @param out Where to write.
+   */
+  void writeState(BinaryWriter &out) const;
+
+  /**
+   * @brief Restore the time of day and the lighting settings.
+   * @param in The saved state. All of it is read before anything changes.
+   */
+  void readState(BinaryReader &in);
 
 private:
   Renderer &renderer;

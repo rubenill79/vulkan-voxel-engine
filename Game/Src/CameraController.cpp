@@ -36,14 +36,58 @@ std::optional<glm::vec3> intersectPlane(Ray const &ray, float height) {
 
 } // namespace
 
-CameraController::CameraController(Engine &engine, glm::vec3 focus, float distance, float maxDistance, float reach)
-    : engine(engine), maxDistance(maxDistance), reach(reach), targetFocus(focus), targetDistance(distance),
-      targetPitch(DEFAULT_PITCH), focus(focus), distance(distance), pitch(DEFAULT_PITCH) {}
+CameraController::CameraController(Engine &engine, glm::vec3 focus, float worldExtent)
+    : engine(engine), targetFocus(focus), targetDistance(worldExtent * 0.7f), targetPitch(DEFAULT_PITCH), focus(focus),
+      distance(worldExtent * 0.7f), pitch(DEFAULT_PITCH) {
+  setWorldExtent(worldExtent);
+}
 
 void CameraController::initialize() {
   transform = getOwner()->getComponent<TransformComponent>();
   camera = getOwner()->getComponent<CameraComponent>();
+  applyClipPlanes();
   apply();
+}
+
+void CameraController::setWorldExtent(float worldExtent) {
+  // Far enough out to see the whole world, and a far plane that reaches past that.
+  maxDistance = std::max(200.0f, worldExtent * 1.2f);
+  reach = maxDistance * 3.0f;
+  targetDistance = std::min(targetDistance, maxDistance);
+  distance = std::min(distance, maxDistance);
+  applyClipPlanes();
+}
+
+void CameraController::applyClipPlanes() {
+  // The near plane grows with the far plane to keep depth precision.
+  if (camera) {
+    camera->setClipPlanes(std::clamp(reach / 3000.0f, 0.5f, 2.0f), reach);
+  }
+}
+
+void CameraController::writeState(BinaryWriter &out) const {
+  out.writeF32(targetFocus.x);
+  out.writeF32(targetFocus.y);
+  out.writeF32(targetFocus.z);
+  out.writeF32(targetDistance);
+  out.writeF32(targetYaw);
+  out.writeF32(targetPitch);
+}
+
+void CameraController::readState(BinaryReader &in) {
+  glm::vec3 newFocus;
+  newFocus.x = in.readF32();
+  newFocus.y = in.readF32();
+  newFocus.z = in.readF32();
+  float newDistance = std::clamp(in.readF32(), MIN_DISTANCE, maxDistance);
+  float newYaw = in.readF32();
+  float newPitch = std::clamp(in.readF32(), MIN_PITCH, MAX_PITCH);
+
+  targetFocus = focus = newFocus;
+  targetDistance = distance = newDistance;
+  targetYaw = yaw = newYaw;
+  targetPitch = pitch = newPitch;
+  dragAnchor.reset();
 }
 
 float CameraController::axis(Key positive, Key negative) const {

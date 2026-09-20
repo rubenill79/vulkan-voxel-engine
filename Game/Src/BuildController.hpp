@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/BinaryIO.hpp"
 #include "Engine/Chunk.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Entity.hpp"
@@ -56,6 +57,27 @@ public:
    * @brief Add the "Build" window (chosen block, targeted block, controls) to the current ImGui frame.
    */
   void drawGui();
+
+  /**
+   * @brief Set how far from the camera blocks can be targeted.
+   * @param newReach The distance, in blocks.
+   */
+  void setReach(float newReach) { reach = newReach; }
+
+  /**
+   * @brief Write which block is chosen to place.
+   * @param out Where to write.
+   */
+  void writeState(BinaryWriter &out) const { out.writeU32(static_cast<uint32_t>(chosen)); }
+
+  /**
+   * @brief Restore which block is chosen to place.
+   * @param in The saved state.
+   */
+  void readState(BinaryReader &in) {
+    std::size_t saved = in.readU32();
+    chosen = saved < choices.size() ? saved : 0;
+  }
 
 private:
   Engine &engine;

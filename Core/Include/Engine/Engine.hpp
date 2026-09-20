@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 
+#include "Engine/BinaryIO.hpp"
 #include "Engine/CameraComponent.hpp"
 #include "Engine/Context.hpp"
 #include "Engine/DebugOverlay.hpp"
@@ -49,11 +51,25 @@ struct EngineConfig {
   uint32_t shadowMapSize = 4096;
   /** @brief How many chunks around the camera's focus the debug chunk borders (F6) are drawn for. */
   int chunkBorderRadius = 3;
+  /** @brief Where saves are kept (created when the first one is written), relative to the working directory. */
+  std::filesystem::path saveDirectory = "Saves";
 #ifdef NDEBUG
   bool enableValidation = false;
 #else
   bool enableValidation = true;
 #endif
+};
+
+/**
+ * @brief A save file found in the saves directory.
+ */
+struct SaveInfo {
+  /** @brief The name to load it by (the file name without its extension). */
+  std::string name;
+  /** @brief The file's size, in bytes. */
+  uint64_t sizeBytes = 0;
+  /** @brief When it was last written. */
+  std::time_t modified = 0;
 };
 
 /**
@@ -193,6 +209,64 @@ public:
    * @return The speed factor.
    */
   float getTimeScale() const { return timeScale; }
+
+  /**
+   * @brief Writes a part of the game into a save file.
+   */
+  using SaveFunction = std::function<void(BinaryWriter &out)>;
+
+  /**
+   * @brief Restores a part of the game from a save file.
+   *
+   * It gets the version the section was saved with; if it can't read that version it should throw
+   * std::runtime_error. It should read everything before changing anything, so that a damaged section
+   * doesn't leave the game half loaded.
+   */
+  using LoadFunction = std::function<void(BinaryReader &in, uint32_t version)>;
+
+  /**
+   * @brief Add a section to what a save file holds. The engine saves the world's chunks and the simulation
+   * clock itself; the game adds the rest (camera, settings, buildings...).
+   * @param tag Exactly four characters naming the section.
+   * @param version The version of the section's own format; raise it when the format changes.
+   * @param save Writes the section.
+   * @param load Reads it back. A save that has no such section (from before it existed) simply doesn't call it.
+   */
+  void addSaveSection(std::string tag, uint32_t version, SaveFunction save, LoadFunction load) {
+    saveSections.push_back(SaveSection{std::move(tag), version, std::move(save), std::move(load)});
+  }
+
+  /**
+   * @brief Save the game under a name. It happens at the start of the next frame (never in the middle of one),
+   * and replaces a save of the same name. F9 saves as "quicksave".
+   * @param name The save's name; characters that can't be in a file name are replaced.
+   */
+  void requestSave(std::string const &name) { pendingSave = name; }
+
+  /**
+   * @brief Load a save. It happens at the start of the next frame. F11 loads "quicksave".
+   * @param name The save's name.
+   */
+  void requestLoad(std::string const &name) { pendingLoad = name; }
+
+  /**
+   * @brief List the saves, newest first.
+   * @return The saves found in the saves directory.
+   */
+  std::vector<SaveInfo> listSaves() const;
+
+  /**
+   * @brief Delete a save.
+   * @param name The save's name.
+   * @return True if a file was deleted.
+   */
+  bool deleteSave(std::string const &name) const;
+
+  /**
+   * @brief Get a message about the last save or load: what happened, or why it failed.
+   * @return The message; empty before the first one.
+   */
+  std::string const &getSaveStatus() const { return saveStatus; }
 private:
   // Declared in creation order: C++ destroys members in reverse declaration order, so the entities
   // and the world (and the meshes/materials they reference) go before the GUI, the GUI before the
@@ -229,6 +303,18 @@ private:
   uint32_t lastTicksRun = 0;
   float lastTickMs = 0.0f;
   std::vector<TickFunction> tickSystems;
+
+  struct SaveSection {
+    std::string tag;
+    uint32_t version;
+    SaveFunction save;
+    LoadFunction load;
+  };
+  std::vector<SaveSection> saveSections;
+  std::filesystem::path saveDirectory;
+  std::optional<std::string> pendingSave;
+  std::optional<std::string> pendingLoad;
+  std::string saveStatus;
   // Debug chunk borders (F6): 0 off, 1 hidden by the terrain, 2 shown through it.
   int chunkBorderMode = 0;
   int chunkBorderRadius = 0;
@@ -245,6 +331,8 @@ private:
   uint32_t runTicks(float deltaTime);
   void fixedUpdate(float fixedDeltaTime);
   void update(float deltaTime);
+  void handleSaveRequests();
+  std::filesystem::path getSavePath(std::string const &name) const;
   void addChunkBorders();
   void render();
 };

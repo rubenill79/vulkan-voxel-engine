@@ -4,6 +4,7 @@
 
 #include <glm/glm.hpp>
 
+#include "Engine/BinaryIO.hpp"
 #include "Engine/CameraComponent.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Entity.hpp"
@@ -29,14 +30,38 @@ public:
    * @brief Create a controller.
    * @param engine The engine, for the input, the cursor ray and the world (must outlive the controller).
    * @param focus The initial point on the ground the camera looks at.
-   * @param distance The initial distance from the focus point to the camera.
-   * @param maxDistance The furthest the camera can zoom out from the focus point.
-   * @param reach How far from the camera the ground can be found under the cursor (the camera's far plane).
+   * @param worldExtent How wide the world is, in blocks: it sets how far the camera can zoom out and how far it
+   * can see, and the initial distance.
    */
-  CameraController(Engine &engine, glm::vec3 focus, float distance, float maxDistance, float reach);
+  CameraController(Engine &engine, glm::vec3 focus, float worldExtent);
 
   void initialize() override;
   void update(float deltaTime) override;
+
+  /**
+   * @brief Tell the controller how wide the world is now (e.g. after loading a different one). It changes how
+   * far the camera can zoom out and how far it sees.
+   * @param worldExtent The world's width, in blocks.
+   */
+  void setWorldExtent(float worldExtent);
+
+  /**
+   * @brief Get how far from the camera things can be picked and seen (its far plane).
+   * @return The distance, in blocks.
+   */
+  float getReach() const { return reach; }
+
+  /**
+   * @brief Write where the camera is (and looks) so that readState() can put it back.
+   * @param out Where to write.
+   */
+  void writeState(BinaryWriter &out) const;
+
+  /**
+   * @brief Restore where the camera is; it jumps there instead of gliding.
+   * @param in The saved state. All of it is read before anything changes.
+   */
+  void readState(BinaryReader &in);
 
   /**
    * @brief Add the "Camera" window (settings and controls) to the current ImGui frame.
@@ -47,8 +72,8 @@ private:
   Engine &engine;
   TransformComponent *transform = nullptr;
   CameraComponent *camera = nullptr;
-  float maxDistance;
-  float reach;
+  float maxDistance = 0.0f;
+  float reach = 0.0f;
 
   // Where the camera is going (the input moves these) and where it is (they follow the targets).
   glm::vec3 targetFocus;
@@ -72,6 +97,7 @@ private:
   std::optional<glm::vec3> dragAnchor;
   glm::dvec2 lastCursor{0.0};
 
+  void applyClipPlanes();
   float axis(Key positive, Key negative) const;
   std::optional<glm::vec3> pointUnderCursor() const;
   std::optional<glm::vec3> groundUnderCursor(float height) const;

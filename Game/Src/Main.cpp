@@ -7,6 +7,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "Engine/TransformComponent.hpp"
 #include "Engine/World.hpp"
 #include "LightingController.hpp"
+#include "SaveWindow.hpp"
 #include "WorldGenerator.hpp"
 
 namespace {
@@ -127,19 +129,14 @@ int main(int argc, char **argv) {
 
     // Overhead view: starts above and in front of the world, looking down at its centre; the
     // controller then moves it from keyboard and scroll input. It can zoom out far enough to see the
-    // whole world, and the far plane reaches past that (the near plane grows with it to keep depth
-    // precision).
+    // whole world, and sees past that.
     float worldSize = static_cast<float>(worldConfig.sizeInBlocks());
-    float maxDistance = std::max(200.0f, worldSize * 1.2f);
-    float farPlane = maxDistance * 3.0f;
     Entity *cameraEntity = engine.createEntity("Camera");
     cameraEntity->addComponent<TransformComponent>();
     auto *camera = cameraEntity->addComponent<CameraComponent>();
     camera->setUp({0.0f, 0.0f, 1.0f});
-    camera->setClipPlanes(std::clamp(farPlane / 3000.0f, 0.5f, 2.0f), farPlane);
     auto *cameraController = cameraEntity->addComponent<CameraController>(
-        engine, glm::vec3(worldSize / 2.0f, worldSize / 2.0f, static_cast<float>(generator.getSeaLevel())),
-        std::min(maxDistance, worldSize * 0.7f), maxDistance, farPlane);
+        engine, glm::vec3(worldSize / 2.0f, worldSize / 2.0f, static_cast<float>(generator.getSeaLevel())), worldSize);
     engine.setActiveCamera(camera);
 
     // Breaking and placing blocks. The outline is an ordinary entity that the controller shows around the
@@ -155,16 +152,50 @@ int main(int argc, char **argv) {
         engine, outline,
         std::vector<BuildController::Choice>{
             {STONE, "Stone"}, {DIRT, "Dirt"}, {GRASS, "Grass"}, {SAND, "Sand"}, {GLASS, "Glass"}, {WATER, "Water"}},
-        farPlane);
+        cameraController->getReach());
 
     // The sun, ambient light and sky follow a time of day that can be set by hand or left to cycle.
     Entity *sky = engine.createEntity("Lighting");
     auto *lightingController = sky->addComponent<LightingController>(engine.getRenderer());
 
-    engine.setGuiFunction([buildController, lightingController, cameraController] {
+    // Saving and loading: the engine saves the world's chunks and the simulation clock; this is the game's part.
+    // (The world is loaded before this section is read, so its size is known by then.)
+    engine.addSaveSection(
+        "GAME", 1,
+        [&worldConfig, buildController, lightingController, cameraController](BinaryWriter &out) {
+          // The settings the world was made with (only informational: the chunks themselves are saved).
+          out.writeU32(worldConfig.seed);
+          out.writeI32(worldConfig.chunksPerSide);
+          out.writeI32(worldConfig.layers);
+          cameraController->writeState(out);
+          lightingController->writeState(out);
+          buildController->writeState(out);
+        },
+        [&engine, buildController, lightingController, cameraController](BinaryReader &in, uint32_t version) {
+          if (version != 1) {
+            throw std::runtime_error("the saved game data has an unknown format!");
+          }
+          in.readU32();
+          in.readI32();
+          in.readI32();
+          cameraController->readState(in);
+          lightingController->readState(in);
+          buildController->readState(in);
+
+          // The world that was loaded may be a different size than the one this session started with.
+          if (auto bounds = engine.getWorld().getBounds()) {
+            glm::vec3 size = bounds->second - bounds->first;
+            cameraController->setWorldExtent(std::max(size.x, size.y));
+            buildController->setReach(cameraController->getReach());
+          }
+        });
+
+    SaveWindow saveWindow(engine);
+    engine.setGuiFunction([buildController, lightingController, cameraController, &saveWindow] {
       buildController->drawGui();
       lightingController->drawGui();
       cameraController->drawGui();
+      saveWindow.drawGui();
     });
 
     engine.run();
