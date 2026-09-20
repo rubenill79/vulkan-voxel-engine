@@ -1,4 +1,4 @@
-module;
+#include "Engine/Pipeline.hpp"
 
 #include <array>
 #include <cstdint>
@@ -6,15 +6,10 @@ module;
 #include <fstream>
 #include <stdexcept>
 #include <vector>
-
 #include <glm/glm.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
-export module Engine.Pipeline;
-
-import Engine.Device;
-import Engine.Mesh;
-import Engine.Swapchain;
+#include "Engine/Mesh.hpp"
 
 namespace {
 
@@ -37,59 +32,6 @@ vk::raii::ShaderModule createShaderModule(Device const &device, const std::vecto
 }
 
 } // namespace
-
-/**
- * @brief The forward-rendering graphics pipeline and the descriptor set layouts / push constants it
- * expects.
- *
- * Shader interface: set 0 binding 0 is a per-frame uniform buffer (view/proj, vertex stage); set 1
- * binding 0 is a per-material combined image sampler (fragment stage); the per-draw model matrix is
- * a push constant (vertex stage).
- */
-export class Pipeline {
-public:
-  /**
-   * @brief Create the descriptor set layouts, pipeline layout and graphics pipeline.
-   * @param device The device to create them on.
-   * @param swapchain Supplies the color/depth attachment formats the pipeline renders to.
-   * @param shaderPath Path to the compiled SPIR-V shader (entry points vertMain / fragMain).
-   */
-  Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderPath);
-
-  /**
-   * @brief Get the graphics pipeline.
-   * @return The pipeline.
-   */
-  vk::raii::Pipeline const &getPipeline() const { return graphicsPipeline; }
-
-  /**
-   * @brief Get the pipeline layout (both descriptor set layouts plus the model push constant).
-   * @return The pipeline layout.
-   */
-  vk::raii::PipelineLayout const &getPipelineLayout() const { return pipelineLayout; }
-
-  /**
-   * @brief Get the layout of set 0, the per-frame global uniforms.
-   * @return The descriptor set layout.
-   */
-  vk::raii::DescriptorSetLayout const &getGlobalSetLayout() const { return globalSetLayout; }
-
-  /**
-   * @brief Get the layout of set 1, the per-material texture.
-   * @return The descriptor set layout.
-   */
-  vk::raii::DescriptorSetLayout const &getMaterialSetLayout() const { return materialSetLayout; }
-
-private:
-  vk::raii::DescriptorSetLayout globalSetLayout = nullptr;
-  vk::raii::DescriptorSetLayout materialSetLayout = nullptr;
-  vk::raii::PipelineLayout pipelineLayout = nullptr;
-  vk::raii::Pipeline graphicsPipeline = nullptr;
-
-  void createDescriptorSetLayouts(Device const &device);
-  void createGraphicsPipeline(Device const &device, Swapchain const &swapchain,
-                              std::filesystem::path const &shaderPath);
-};
 
 Pipeline::Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderPath) {
   createDescriptorSetLayouts(device);

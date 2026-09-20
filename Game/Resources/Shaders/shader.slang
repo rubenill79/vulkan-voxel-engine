@@ -43,5 +43,5 @@ VSOutput vertMain(VSInput input)
 [shader("fragment")]
 float4 fragMain(VSOutput vertIn) : SV_TARGET
 {
-    return albedo.Sample(vertIn.fragTexCoord);
+    return albedo.Sample(vertIn.fragTexCoord) * float4(vertIn.fragColor, 1.0);
 }

@@ -4,6 +4,9 @@ project(vulkan-voxel-engine)
 
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# The engine uses plain headers + .cpp files, not C++20 modules, so skip CMake's per-source module
+# dependency scan (an extra build step for every C++ source at C++20 and up).
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # Generates compile_commands.json, used by clangd/IDEs for autocompletion and diagnostics.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 

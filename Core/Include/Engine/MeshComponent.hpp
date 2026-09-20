@@ -1,18 +1,16 @@
-module;
+#pragma once
 
 #include <memory>
 #include <utility>
 
-export module Engine.MeshComponent;
-
-import Engine.Entity;
-import Engine.Material;
-import Engine.Mesh;
+#include "Engine/Entity.hpp"
+#include "Engine/Material.hpp"
+#include "Engine/Mesh.hpp"
 
 /**
  * @brief Marks an entity as drawable: a mesh drawn with a material at the entity's transform.
  */
-export class MeshComponent final : public Component {
+class MeshComponent final : public Component {
 public:
   /**
    * @brief Create a mesh component.

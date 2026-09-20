@@ -1,0 +1,128 @@
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <vector>
+#include <glm/glm.hpp>
+
+#include "Engine/CameraComponent.hpp"
+#include "Engine/Context.hpp"
+#include "Engine/DebugOverlay.hpp"
+#include "Engine/Device.hpp"
+#include "Engine/Entity.hpp"
+#include "Engine/Gui.hpp"
+#include "Engine/Input.hpp"
+#include "Engine/Renderer.hpp"
+#include "Engine/Window.hpp"
+#include "Engine/World.hpp"
+
+/**
+ * @brief Everything needed to start the engine.
+ */
+struct EngineConfig {
+  std::string appName = "Vulkan Voxel Engine";
+  uint32_t width = 1280;
+  uint32_t height = 720;
+  std::filesystem::path shaderPath = "Shaders/slang.spv";
+#ifdef NDEBUG
+  bool enableValidation = false;
+#else
+  bool enableValidation = true;
+#endif
+};
+
+/**
+ * @brief Top-level orchestrator: owns the subsystems and the entities, and drives the main loop.
+ */
+class Engine {
+public:
+  /**
+   * @brief Open the window and bring up Vulkan and the renderer.
+   * @param config The engine configuration.
+   */
+  explicit Engine(EngineConfig const &config);
+
+  /**
+   * @brief Run the main loop until the window is closed.
+   */
+  void run();
+
+  /**
+   * @brief Create an entity owned by the engine.
+   * @param name The entity's name.
+   * @return The new entity; valid until destroyEntity() or the engine is destroyed.
+   */
+  Entity *createEntity(std::string const &name);
+
+  /**
+   * @brief Destroy an entity. Deferred to the start of the next frame, so it is safe to call while
+   * entities are being updated.
+   * @param entity The entity to destroy.
+   */
+  void destroyEntity(Entity *entity);
+
+  /**
+   * @brief Set the camera the scene is rendered from.
+   * @param camera The camera component (its entity also needs a TransformComponent).
+   */
+  void setActiveCamera(CameraComponent *camera) { activeCamera = camera; }
+
+  /**
+   * @brief Get the device, e.g. to create meshes and textures.
+   * @return The device.
+   */
+  Device const &getDevice() const { return device; }
+
+  /**
+   * @brief Get the renderer, e.g. to create materials.
+   * @return The renderer.
+   */
+  Renderer &getRenderer() { return renderer; }
+
+  /**
+   * @brief Get the voxel world, e.g. to add chunks.
+   * @return The world.
+   */
+  World &getWorld() { return world; }
+
+  /**
+   * @brief Get the keyboard and mouse state, e.g. for components that react to input.
+   * @return The input state; it lives as long as the engine.
+   */
+  Input const &getInput() const { return input; }
+
+private:
+  // Declared in creation order: C++ destroys members in reverse declaration order, so the entities
+  // and the world (and the meshes/materials they reference) go before the GUI, the GUI before the
+  // renderer, the renderer before the device, the device before the context, and the context
+  // (surface) before the window.
+  Window window;
+  Context context;
+  Device device;
+  Renderer renderer;
+  World world;
+  Input input;
+  Gui gui;
+  DebugOverlay debugOverlay;
+
+  mutable std::shared_mutex entitiesMutex;
+  std::vector<std::unique_ptr<Entity>> entities;
+  std::mutex pendingRemovalsMutex;
+  std::vector<Entity *> pendingRemovals;
+
+  CameraComponent *activeCamera = nullptr;
+  bool showOverlay = true;
+  float lastBuildMs = 0.0f;
+  float lastGuiMs = 0.0f;
+
+  void processPendingRemovals();
+  std::vector<Entity *> snapshotEntities() const;
+  void update(float deltaTime);
+  void render();
+};

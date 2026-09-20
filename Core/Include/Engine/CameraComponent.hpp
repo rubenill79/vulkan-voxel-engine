@@ -1,17 +1,15 @@
-module;
+#pragma once
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
-export module Engine.CameraComponent;
-
-import Engine.Entity;
-import Engine.TransformComponent;
+#include "Engine/Entity.hpp"
+#include "Engine/TransformComponent.hpp"
 
 /**
  * @brief A perspective camera: looks from its entity's position toward a target point.
  */
-export class CameraComponent final : public Component {
+class CameraComponent final : public Component {
 public:
   /**
    * @brief Set the vertical field of view.

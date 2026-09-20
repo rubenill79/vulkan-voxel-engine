@@ -1,0 +1,73 @@
+#pragma once
+
+#include <cstdint>
+#include <vulkan/vulkan_raii.hpp>
+
+#include "Engine/Context.hpp"
+#include "Engine/Device.hpp"
+#include "Engine/Renderer.hpp"
+#include "Engine/Window.hpp"
+
+/**
+ * @brief Owns the Dear ImGui context and its GLFW / Vulkan backends.
+ *
+ * Docking and multi-viewport are enabled: windows can be docked to the edges of the game window
+ * (the empty middle stays see-through, so the scene shows behind it) or dragged out into their own
+ * OS windows. The layout is saved to imgui.ini in the working directory.
+ *
+ * Per frame: beginFrame(), build the UI with ImGui calls, endFrame() (which also renders and
+ * presents any windows dragged out of the game window); the renderer's overlay pass then calls
+ * render() to draw the part inside the game window onto the swap chain image.
+ */
+class Gui {
+public:
+  /**
+   * @brief Initialize ImGui for the window and for drawing into the renderer's swap chain images.
+   * @param window The window to take input from.
+   * @param context The Vulkan instance.
+   * @param device The device ImGui creates its GPU resources on (must outlive the Gui).
+   * @param renderer The renderer whose overlay pass the Gui draws in (supplies the target format).
+   */
+  Gui(Window const &window, Context const &context, Device const &device, Renderer const &renderer);
+
+  /**
+   * @brief Wait for the GPU to go idle, then shut ImGui down.
+   */
+  ~Gui();
+
+  Gui(Gui const &) = delete;
+  Gui &operator=(Gui const &) = delete;
+
+  /**
+   * @brief Start a new ImGui frame; ImGui calls that build windows are valid until endFrame().
+   */
+  void beginFrame();
+
+  /**
+   * @brief Finish the ImGui frame, prepare its draw data, and render + present any extra OS windows.
+   */
+  void endFrame();
+
+  /**
+   * @brief Record the prepared draw data. Call inside an active rendering pass (the renderer's overlay).
+   * @param commandBuffer The command buffer to record into.
+   */
+  void render(vk::CommandBuffer commandBuffer) const;
+
+  /**
+   * @brief Check whether ImGui wants the mouse (the cursor is over one of its windows).
+   * @return True if mouse input should not reach the game.
+   */
+  bool wantsMouse() const;
+
+  /**
+   * @brief Check whether ImGui wants the keyboard (e.g. a text field has focus).
+   * @return True if keyboard input should not reach the game.
+   */
+  bool wantsKeyboard() const;
+
+private:
+  Device const &device;
+  // The pipeline rendering info handed to ImGui points at this, so it must stay put.
+  vk::Format colorFormat;
+};

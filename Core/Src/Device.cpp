@@ -1,107 +1,15 @@
-module;
+#include "Engine/Device.hpp"
 
 #include <algorithm>
-#include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
-
-#include <vulkan/vulkan_raii.hpp>
-
-export module Engine.Device;
-
-import Engine.Context;
 
 namespace {
 
 const std::vector<char const *> requiredDeviceExtension = {vk::KHRSwapchainExtensionName};
 
 } // namespace
-
-/**
- * @brief Wraps the physical/logical Vulkan device, its queue and its command pool.
- *
- * Deliberately holds no scene content (meshes, textures, uniforms): it only exposes what any
- * GPU resource needs to be created and submitted.
- */
-export class Device {
-public:
-  /**
-   * @brief Pick a suitable GPU and create the logical device, queue and command pool on it.
-   * @param context The Vulkan instance/surface the device must be able to present to.
-   */
-  explicit Device(Context const &context);
-
-  /**
-   * @brief Get the selected physical device.
-   * @return The physical device.
-   */
-  vk::raii::PhysicalDevice const &getPhysicalDevice() const { return physicalDevice; }
-
-  /**
-   * @brief Get the logical device.
-   * @return The logical device.
-   */
-  vk::raii::Device const &getDevice() const { return device; }
-
-  /**
-   * @brief Get the queue used for both graphics and presentation.
-   * @return The queue.
-   */
-  vk::raii::Queue const &getQueue() const { return queue; }
-
-  /**
-   * @brief Get the command pool command buffers are allocated from.
-   * @return The command pool.
-   */
-  vk::raii::CommandPool const &getCommandPool() const { return commandPool; }
-
-  /**
-   * @brief Get the highest sample count usable for both color and depth attachments.
-   * @return The MSAA sample count.
-   */
-  vk::SampleCountFlagBits getMsaaSamples() const { return msaaSamples; }
-
-  /**
-   * @brief Find a memory type index matching a type filter and property flags.
-   * @param typeFilter Bitmask of acceptable memory types (from the resource's memory requirements).
-   * @param properties The memory properties the type must have.
-   * @return The memory type index.
-   */
-  uint32_t findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) const;
-
-  /**
-   * @brief Allocate and begin a one-time-submit command buffer.
-   * @return The command buffer, already in the recording state.
-   */
-  [[nodiscard]] vk::raii::CommandBuffer beginSingleTimeCommands() const;
-
-  /**
-   * @brief End, submit and wait for a command buffer from beginSingleTimeCommands().
-   * @param commandBuffer The command buffer to finish.
-   */
-  void endSingleTimeCommands(vk::raii::CommandBuffer &&commandBuffer) const;
-
-  /**
-   * @brief Block until the device has finished all submitted work.
-   */
-  void waitIdle() const { device.waitIdle(); }
-
-private:
-  vk::raii::PhysicalDevice physicalDevice = nullptr;
-  vk::SampleCountFlagBits msaaSamples = vk::SampleCountFlagBits::e1;
-  vk::raii::Device device = nullptr;
-  uint32_t queueIndex = ~0;
-  vk::raii::Queue queue = nullptr;
-  vk::raii::CommandPool commandPool = nullptr;
-
-  void pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface);
-  vk::SampleCountFlagBits getMaxUsableSampleCount() const;
-  void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
-  void createCommandPool();
-
-  static bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice, vk::raii::SurfaceKHR const &surface);
-};
 
 Device::Device(Context const &context) {
   pickPhysicalDevice(context.getInstance(), context.getSurface());

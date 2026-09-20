@@ -1,4 +1,4 @@
-module;
+#pragma once
 
 #include <memory>
 #include <string>
@@ -6,9 +6,7 @@ module;
 #include <utility>
 #include <vector>
 
-export module Engine.Entity;
-
-export class Entity;
+class Entity;
 
 /**
  * @brief Base class for everything that can be attached to an entity.
@@ -16,7 +14,7 @@ export class Entity;
  * Components are data plus per-frame behavior. They never touch the GPU: what to draw is read
  * out of them by whatever builds the renderer's draw list.
  */
-export class Component {
+class Component {
 public:
   virtual ~Component() = default;
 
@@ -63,7 +61,7 @@ protected:
 /**
  * @brief A named container of components; gains all its behavior from what is attached to it.
  */
-export class Entity {
+class Entity {
 public:
   /**
    * @brief Create an entity.

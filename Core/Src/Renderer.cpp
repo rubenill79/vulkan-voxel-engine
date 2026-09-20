@@ -1,30 +1,20 @@
-module;
+#include "Engine/Renderer.hpp"
 
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
-
 #include <glm/glm.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
-export module Engine.Renderer;
-
-import Engine.Buffer;
-import Engine.Context;
-import Engine.Device;
-import Engine.Image;
-import Engine.Material;
-import Engine.Mesh;
-import Engine.Pipeline;
-import Engine.Swapchain;
-import Engine.Texture;
-import Engine.Window;
+#include "Engine/Image.hpp"
 
 namespace {
 
@@ -38,102 +28,6 @@ struct GlobalUniforms {
 
 } // namespace
 
-/**
- * @brief One thing to draw this frame: a mesh, the material to draw it with, and where it is.
- *
- * The renderer keeps the shared pointers alive until the GPU has finished the frame, so whatever
- * built the draw list is free to drop its own references immediately.
- */
-export struct DrawItem {
-  std::shared_ptr<Mesh const> mesh;
-  std::shared_ptr<Material const> material;
-  glm::mat4 model;
-};
-
-/**
- * @brief Renders a flat list of draw items into the swap chain, one frame at a time.
- *
- * Knows nothing about entities or components: whatever owns the scene (entities today, terrain
- * chunks later) builds a DrawItem list and hands it over, already culled.
- */
-export class Renderer {
-public:
-  /**
-   * @brief Create the swap chain, pipeline, descriptor pool and per-frame synchronization objects.
-   * @param window The window to present to (must outlive the renderer).
-   * @param context The Vulkan instance/surface (must outlive the renderer).
-   * @param device The device to render on (must outlive the renderer).
-   * @param shaderPath Path to the compiled SPIR-V shader used by the forward pipeline.
-   */
-  Renderer(Window const &window, Context const &context, Device const &device,
-           std::filesystem::path const &shaderPath);
-
-  /**
-   * @brief Wait for the GPU to finish before any of the renderer's resources are destroyed.
-   */
-  ~Renderer();
-
-  Renderer(Renderer const &) = delete;
-  Renderer &operator=(Renderer const &) = delete;
-
-  /**
-   * @brief Create a material binding a texture to a descriptor set of this renderer's pool.
-   * @param texture The texture to sample.
-   * @return The material. It must not outlive the renderer.
-   */
-  std::shared_ptr<Material> createMaterial(std::shared_ptr<Texture const> texture) const;
-
-  /**
-   * @brief Render and present one frame.
-   * @param drawList What to draw. Moved into the frame so its meshes and materials stay alive until
-   * the GPU is done with them.
-   * @param view The camera's view matrix.
-   * @param proj The camera's projection matrix.
-   */
-  void render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, glm::mat4 const &proj);
-
-  /**
-   * @brief Tell the renderer the framebuffer was resized, so the swap chain is recreated.
-   */
-  void notifyResized() { framebufferResized = true; }
-
-  /**
-   * @brief Get the extent of the swap chain images.
-   * @return The extent, in pixels.
-   */
-  vk::Extent2D const &getExtent() const { return swapchain.getExtent(); }
-
-private:
-  struct FrameData {
-    vk::raii::CommandBuffer commandBuffer = nullptr;
-    vk::raii::Semaphore presentCompleteSemaphore = nullptr;
-    vk::raii::Fence inFlightFence = nullptr;
-    std::vector<DrawItem> drawList;
-  };
-
-  Window const &window;
-  Context const &context;
-  Device const &device;
-
-  // Declared in creation order: C++ destroys members in reverse declaration order, and that reverse
-  // order must match the dependency chain (frames, which keep meshes and materials alive, before the
-  // descriptor pool their descriptor sets were allocated from, before the pipeline and swap chain).
-  Swapchain swapchain;
-  Pipeline pipeline;
-  vk::raii::DescriptorPool descriptorPool = nullptr;
-  std::vector<Buffer> globalUniformBuffers;
-  std::vector<vk::raii::DescriptorSet> globalDescriptorSets;
-  std::vector<vk::raii::Semaphore> renderFinishedSemaphores;
-  std::vector<FrameData> frames;
-  uint32_t frameIndex = 0;
-  bool framebufferResized = false;
-
-  void createDescriptorPool();
-  void createGlobalUniforms();
-  void createSyncObjects();
-  void recordCommandBuffer(FrameData const &frame, uint32_t imageIndex);
-};
-
 Renderer::Renderer(Window const &window, Context const &context, Device const &device,
                    std::filesystem::path const &shaderPath)
     : window(window), context(context), device(device), swapchain(device, context, window),
@@ -141,6 +35,7 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
   createDescriptorPool();
   createGlobalUniforms();
   createSyncObjects();
+  createTimestampQueries();
 }
 
 Renderer::~Renderer() {
@@ -206,23 +101,65 @@ void Renderer::createSyncObjects() {
   }
 }
 
+void Renderer::createTimestampQueries() {
+  vk::PhysicalDeviceProperties properties = device.getPhysicalDevice().getProperties();
+  std::vector<vk::QueueFamilyProperties> queueFamilies = device.getPhysicalDevice().getQueueFamilyProperties();
+  uint32_t validBits = queueFamilies[device.getQueueFamilyIndex()].timestampValidBits;
+  if (validBits == 0) {
+    return;
+  }
+
+  timestampPeriodMs = properties.limits.timestampPeriod * 1e-6f;
+  timestampMask = validBits >= 64 ? ~uint64_t{0} : (uint64_t{1} << validBits) - 1;
+
+  // Two timestamps (start and end of the frame's commands) per frame in flight.
+  vk::QueryPoolCreateInfo queryPoolInfo{.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * MAX_FRAMES_IN_FLIGHT};
+  timestampQueryPool = vk::raii::QueryPool(device.getDevice(), queryPoolInfo);
+  timestampsSupported = true;
+}
+
 std::shared_ptr<Material> Renderer::createMaterial(std::shared_ptr<Texture const> texture) const {
   return std::make_shared<Material>(device, descriptorPool, pipeline.getMaterialSetLayout(), std::move(texture));
 }
 
+void Renderer::readGpuTime(FrameData &frame) {
+  if (!frame.timestampsPending) {
+    return;
+  }
+  frame.timestampsPending = false;
+
+  auto [queryResult, timestamps] = timestampQueryPool.getResults<uint64_t>(
+      frameIndex * 2, 2, 2 * sizeof(uint64_t), sizeof(uint64_t), vk::QueryResultFlagBits::e64);
+  if (queryResult == vk::Result::eSuccess) {
+    stats.gpuMs = static_cast<float>((timestamps[1] - timestamps[0]) & timestampMask) * timestampPeriodMs;
+  }
+}
+
 void Renderer::render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, glm::mat4 const &proj) {
+  using Clock = std::chrono::steady_clock;
+  auto elapsedMs = [](Clock::time_point from, Clock::time_point to) {
+    return std::chrono::duration<float, std::milli>(to - from).count();
+  };
+
   vk::raii::Device const &vulkanDevice = device.getDevice();
   FrameData &frame = frames[frameIndex];
 
   // Note: the fence, present-complete semaphore and command buffer are per frame in flight (indexed by
   // frameIndex), while renderFinishedSemaphores is indexed by imageIndex
+  auto fenceWaitStart = Clock::now();
   auto fenceResult = vulkanDevice.waitForFences(*frame.inFlightFence, vk::True, UINT64_MAX);
   if (fenceResult != vk::Result::eSuccess) {
     throw std::runtime_error("failed to wait for fence!");
   }
+  stats.fenceWaitMs = elapsedMs(fenceWaitStart, Clock::now());
 
+  // The fence is signaled, so the timestamps this slot wrote last time are ready.
+  readGpuTime(frame);
+
+  auto acquireStart = Clock::now();
   auto [result, imageIndex] =
       swapchain.getSwapChain().acquireNextImage(UINT64_MAX, *frame.presentCompleteSemaphore, nullptr);
+  stats.acquireWaitMs = elapsedMs(acquireStart, Clock::now());
 
   // Due to VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS being defined, eErrorOutOfDateKHR can be
   // checked as a result here and does not need to be caught by an exception.
@@ -237,6 +174,8 @@ void Renderer::render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, g
     throw std::runtime_error("failed to acquire swap chain image!");
   }
 
+  auto recordStart = Clock::now();
+
   // The fence wait above means the GPU is done with the previous use of this frame slot, so its old
   // draw list (and the meshes/materials it kept alive) can go now.
   frame.drawList = std::move(drawList);
@@ -249,7 +188,10 @@ void Renderer::render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, g
 
   frame.commandBuffer.reset();
   recordCommandBuffer(frame, imageIndex);
+  // The overlay's share was measured on its own inside recordCommandBuffer(); what is left is the scene.
+  stats.recordMs = elapsedMs(recordStart, Clock::now()) - stats.overlayMs;
 
+  auto presentStart = Clock::now();
   vk::PipelineStageFlags waitDestinationStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput);
   const vk::SubmitInfo submitInfo{.waitSemaphoreCount = 1,
                                   .pWaitSemaphores = &*frame.presentCompleteSemaphore,
@@ -259,6 +201,7 @@ void Renderer::render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, g
                                   .signalSemaphoreCount = 1,
                                   .pSignalSemaphores = &*renderFinishedSemaphores[imageIndex]};
   device.getQueue().submit(submitInfo, *frame.inFlightFence);
+  frame.timestampsPending = timestampsSupported;
 
   const vk::PresentInfoKHR presentInfoKHR{.waitSemaphoreCount = 1,
                                           .pWaitSemaphores = &*renderFinishedSemaphores[imageIndex],
@@ -266,6 +209,8 @@ void Renderer::render(std::vector<DrawItem> &&drawList, glm::mat4 const &view, g
                                           .pSwapchains = &*swapchain.getSwapChain(),
                                           .pImageIndices = &imageIndex};
   result = device.getQueue().presentKHR(presentInfoKHR);
+  stats.presentMs = elapsedMs(presentStart, Clock::now());
+
   // Due to VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS being defined, eErrorOutOfDateKHR can be
   // checked as a result here and does not need to be caught by an exception.
   if ((result == vk::Result::eSuboptimalKHR) || (result == vk::Result::eErrorOutOfDateKHR) || framebufferResized) {
@@ -283,6 +228,11 @@ void Renderer::recordCommandBuffer(FrameData const &frame, uint32_t imageIndex) 
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
 
   commandBuffer.begin({});
+
+  if (timestampsSupported) {
+    commandBuffer.resetQueryPool(*timestampQueryPool, frameIndex * 2, 2);
+    commandBuffer.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, *timestampQueryPool, frameIndex * 2);
+  }
 
   // Before starting rendering, transition the swapchain image to vk::ImageLayout::eColorAttachmentOptimal
   transitionImageLayout(commandBuffer, swapchain.getImages()[imageIndex], vk::ImageLayout::eUndefined,
@@ -344,6 +294,9 @@ void Renderer::recordCommandBuffer(FrameData const &frame, uint32_t imageIndex) 
   commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 0,
                                    *globalDescriptorSets[frameIndex], nullptr);
 
+  stats.drawCalls = 0;
+  stats.triangles = 0;
+  stats.overlayMs = 0.0f;
   Material const *boundMaterial = nullptr;
   for (DrawItem const &item : frame.drawList) {
     if (!item.mesh || !item.material) {
@@ -359,8 +312,36 @@ void Renderer::recordCommandBuffer(FrameData const &frame, uint32_t imageIndex) 
     commandBuffer.bindVertexBuffers(0, item.mesh->getVertexBuffer().getBuffer(), {0});
     commandBuffer.bindIndexBuffer(item.mesh->getIndexBuffer().getBuffer(), 0, vk::IndexType::eUint32);
     commandBuffer.drawIndexed(item.mesh->getIndexCount(), 1, 0, 0, 0);
+    stats.drawCalls++;
+    stats.triangles += item.mesh->getIndexCount() / 3;
   }
   commandBuffer.endRendering();
+
+  if (overlay) {
+    auto overlayStart = std::chrono::steady_clock::now();
+
+    // The scene pass resolved into the swapchain image; the overlay pass loads it, so the resolve's
+    // writes must be visible to the overlay's attachment reads and writes.
+    transitionImageLayout(commandBuffer, swapchain.getImages()[imageIndex], vk::ImageLayout::eColorAttachmentOptimal,
+                          vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite,
+                          vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite,
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
+
+    vk::RenderingAttachmentInfo overlayColorAttachmentInfo = {.imageView = swapchain.getImageViews()[imageIndex],
+                                                              .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                                                              .loadOp = vk::AttachmentLoadOp::eLoad,
+                                                              .storeOp = vk::AttachmentStoreOp::eStore};
+    vk::RenderingInfo overlayRenderingInfo = {.renderArea = {.offset = {0, 0}, .extent = swapchain.getExtent()},
+                                              .layerCount = 1,
+                                              .colorAttachmentCount = 1,
+                                              .pColorAttachments = &overlayColorAttachmentInfo};
+    commandBuffer.beginRendering(overlayRenderingInfo);
+    overlay(*commandBuffer);
+    commandBuffer.endRendering();
+
+    stats.overlayMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - overlayStart).count();
+  }
 
   // After rendering, transition the swapchain image to vk::ImageLayout::ePresentSrcKHR
   transitionImageLayout(commandBuffer, swapchain.getImages()[imageIndex], vk::ImageLayout::eColorAttachmentOptimal,
@@ -370,5 +351,9 @@ void Renderer::recordCommandBuffer(FrameData const &frame, uint32_t imageIndex) 
                         vk::PipelineStageFlagBits2::eColorAttachmentOutput, // srcStage
                         vk::PipelineStageFlagBits2::eBottomOfPipe,          // dstStage
                         vk::ImageAspectFlagBits::eColor);
+
+  if (timestampsSupported) {
+    commandBuffer.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *timestampQueryPool, frameIndex * 2 + 1);
+  }
   commandBuffer.end();
 }

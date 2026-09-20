@@ -1,8 +1,7 @@
-module;
+#include "Engine/ModelLoader.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -13,10 +12,6 @@ module;
 
 #define TINYOBJLOADER_IMPLEMENTATION
 #include <tiny_obj_loader.h>
-
-export module Engine.ModelLoader;
-
-import Engine.Mesh;
 
 namespace {
 
@@ -29,12 +24,7 @@ struct VertexHash {
 
 } // namespace
 
-/**
- * @brief Load a Wavefront OBJ model into CPU-side mesh geometry, deduplicating identical vertices.
- * @param file Path to the .obj file.
- * @return The mesh geometry.
- */
-export MeshData loadObj(std::filesystem::path const &file) {
+MeshData loadObj(std::filesystem::path const &file) {
   tinyobj::attrib_t attrib;
   std::vector<tinyobj::shape_t> shapes;
   std::vector<tinyobj::material_t> materials;

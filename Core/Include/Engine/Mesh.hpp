@@ -1,4 +1,4 @@
-module;
+#pragma once
 
 #include <array>
 #include <cstddef>
@@ -9,15 +9,13 @@ module;
 #include <glm/glm.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
-export module Engine.Mesh;
-
-import Engine.Buffer;
-import Engine.Device;
+#include "Engine/Buffer.hpp"
+#include "Engine/Device.hpp"
 
 /**
  * @brief A single mesh vertex.
  */
-export struct Vertex {
+struct Vertex {
   glm::vec3 pos;
   glm::vec3 color;
   glm::vec2 texCoord;
@@ -57,7 +55,7 @@ export struct Vertex {
 /**
  * @brief CPU-side mesh geometry, as produced by a model loader or a mesher.
  */
-export struct MeshData {
+struct MeshData {
   std::vector<Vertex> vertices;
   std::vector<uint32_t> indices;
 };
@@ -68,7 +66,7 @@ export struct MeshData {
  * Owns its buffers, so it can be shared (shared_ptr) between whatever draws it and the renderer's
  * in-flight frames without any lookup table.
  */
-export class Mesh {
+class Mesh {
 public:
   /**
    * @brief Upload vertices and indices to device-local buffers.
@@ -108,8 +106,3 @@ private:
   Buffer indexBuffer;
   uint32_t indexCount = 0;
 };
-
-Mesh::Mesh(Device const &device, std::span<Vertex const> vertices, std::span<uint32_t const> indices)
-    : vertexBuffer(Buffer::createDeviceLocal(device, vertices, vk::BufferUsageFlagBits::eVertexBuffer)),
-      indexBuffer(Buffer::createDeviceLocal(device, indices, vk::BufferUsageFlagBits::eIndexBuffer)),
-      indexCount(static_cast<uint32_t>(indices.size())) {}

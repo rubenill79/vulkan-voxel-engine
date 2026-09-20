@@ -1,22 +1,16 @@
-module;
+#include "Engine/Texture.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <cstdint>
-#include <filesystem>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
-#include <vulkan/vulkan_raii.hpp>
+#include "Engine/Buffer.hpp"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
-
-export module Engine.Texture;
-
-import Engine.Buffer;
-import Engine.Device;
-import Engine.Image;
 
 namespace {
 
@@ -90,49 +84,32 @@ void generateMipmaps(Device const &device, vk::raii::CommandBuffer &commandBuffe
 
 } // namespace
 
-/**
- * @brief A sampled 2D texture loaded from an image file, with a full mip chain and a sampler.
- */
-export class Texture {
-public:
-  /**
-   * @brief Load an image file, upload it to the GPU and generate its mipmaps.
-   * @param device The device to create the texture on.
-   * @param file Path to the image file (anything stb_image can read).
-   */
-  Texture(Device const &device, std::filesystem::path const &file);
-
-  /**
-   * @brief Get the view covering all of the texture's mip levels.
-   * @return The image view handle.
-   */
-  vk::ImageView getImageView() const { return image.getImageView(); }
-
-  /**
-   * @brief Get the sampler to sample the texture with.
-   * @return The sampler handle.
-   */
-  vk::Sampler getSampler() const { return *sampler; }
-
-private:
-  Image image;
-  vk::raii::Sampler sampler = nullptr;
-};
-
 Texture::Texture(Device const &device, std::filesystem::path const &file) {
   int texWidth, texHeight, texChannels;
-  stbi_uc *pixels = stbi_load(file.string().c_str(), &texWidth, &texHeight, &texChannels, STBI_rgb_alpha);
+  std::unique_ptr<stbi_uc, void (*)(void *)> pixels(
+      stbi_load(file.string().c_str(), &texWidth, &texHeight, &texChannels, STBI_rgb_alpha), stbi_image_free);
   if (!pixels) {
     throw std::runtime_error("failed to load texture image: " + file.string());
   }
-  vk::DeviceSize imageSize = texWidth * texHeight * 4;
+  create(device, static_cast<uint32_t>(texWidth), static_cast<uint32_t>(texHeight), pixels.get());
+}
+
+Texture::Texture(Device const &device, uint32_t width, uint32_t height, std::span<uint8_t const> rgbaPixels) {
+  if (rgbaPixels.size() != size_t{width} * height * 4) {
+    throw std::runtime_error("texture pixel data does not match its dimensions!");
+  }
+  create(device, width, height, rgbaPixels.data());
+}
+
+void Texture::create(Device const &device, uint32_t width, uint32_t height, void const *rgba) {
+  int texWidth = static_cast<int>(width);
+  int texHeight = static_cast<int>(height);
+  vk::DeviceSize imageSize = vk::DeviceSize{width} * height * 4;
   uint32_t mipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(texWidth, texHeight)))) + 1;
 
   Buffer stagingBuffer(device, imageSize, vk::BufferUsageFlagBits::eTransferSrc,
                        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-  stagingBuffer.write(pixels, imageSize);
-
-  stbi_image_free(pixels);
+  stagingBuffer.write(rgba, imageSize);
 
   image = Image(device, texWidth, texHeight, mipLevels, vk::SampleCountFlagBits::e1, vk::Format::eR8G8B8A8Srgb,
                 vk::ImageTiling::eOptimal,

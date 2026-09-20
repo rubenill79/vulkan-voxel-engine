@@ -33,13 +33,14 @@ voxel engine, rather than transcribing an example. Work from the chapter prose i
 the tutorial's own `attachments/simple_engine/` example codebase or Bistro test assets unless we get
 stuck on something specific and need to see how they solved it.
 
-**C++20 modules:** new engine code uses C++20 modules (`import`/`export module`), matching the
-tutorial's own code — a deliberate change from the classic-tutorial code on `tutorial`, which used
-plain headers/`.cpp` files throughout. This needs real CMake support (module `FILE_SET`s, and
-compiler/CMake/Ninja version requirements) and a rethink of `.clangd`'s current
-`-fmodules-ts`/`-fmodule-mapper=*`/`-fdeps-format=*` stripping — that was added specifically because
-the project didn't use modules at all, and that reasoning no longer holds once it does. Set this up
-when implementing the first module-based file, not speculatively before then.
+**Plain headers + `.cpp` files, not C++20 modules.** The engine was first written as C++20 modules
+(matching the tutorial's own code) and then converted back to headers (`Core/Include/Engine/*.hpp`,
+`Core/Src/*.cpp`) after measuring it on this toolchain (Windows, clang 22 + libstdc++, Ninja): a clean
+build took 75 s vs 10 s with headers + a precompiled header; editing one low-level module rebuilt 17
+files (69 s) vs ~6 s for the equivalent header edit; every module that touched Vulkan embedded its
+own ~60 MB copy of Vulkan-Hpp (839 MB of `.pcm` in total, since `import std` isn't available with
+libstdc++ and the SDK's `vulkan` module needs it); and clangd memory-maps the build's `.pcm` files,
+which on Windows blocks ninja from rewriting them. Don't reintroduce modules without re-measuring.
 
 **Still true from the classic-tutorial phase:**
 - User says "code it" / "write it" to trigger implementation, "commit it" to trigger a git commit —
@@ -90,14 +91,15 @@ VS Code's `cppdbg` launch configs — see below), `-lldb`. CMake itself is insta
 (not an MSYS2 package).
 
 ```sh
-# Configure (first time / after adding source files or CMake changes to dependencies)
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+# Configure (first time / after adding source files or CMake changes to dependencies). The compiler
+# must be given explicitly: on this MSYS2 setup the default cc/c++ resolve to GCC, not clang.
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 
 # Build
 cmake --build build
 
-# Run (working directory must be the build dir — shaders are loaded via a relative path)
-cd build && ./Game.exe   # ./Game on Linux
+# Run (working directory must be build/Game — shaders/textures/models are loaded via relative paths)
+cd build/Game && ./Game.exe   # ./Game on Linux
 ```
 
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches
@@ -114,13 +116,15 @@ There are no tests or linters configured in this repo yet.
 
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are
   globbed from `Core/Src/*.cpp` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure).
-  Public include dir is `Core/Include`. Links `glfw`, `glm`, `imgui`, `stb`, `tinyobjloader`,
-  `Vulkan::Vulkan` `PUBLIC`, so anything linking `Core` gets these transitively.
+  Public headers live in `Core/Include/Engine/` (include dir `Core/Include`, so they're included as
+  `"Engine/Window.hpp"`). Links `glfw`, `glm`, `imgui`, `stb`, `tinyobjloader`, `Vulkan::Vulkan`
+  `PUBLIC`, so anything linking `Core` gets these transitively.
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from
   `Game/Src/*.cpp`. Owns `Game/Resources/` (assets, shaders, textures). The Slang shader
   (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at build time via `slangc`
-  (found via `VULKAN_SDK`), output to `<build-dir>/Shaders/slang.spv`. Textures
-  (`Game/Resources/Textures/`) get a plain copy step (no compilation) to `<build-dir>/textures/`.
+  (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. Textures and models
+  (`Game/Resources/Textures/`, `Game/Resources/Models/`) get a plain copy step (no compilation) to
+  `<build-dir>/Game/textures/` and `<build-dir>/Game/models/`.
 - **`Core/Dependencies/`**: git submodules, wired up in `Core/Dependencies.cmake` — `glfw`
   (windowing/input), `glm` (math), `imgui-docking/imgui` (Dear ImGui, docking branch), `stb/stb`
   (`nothings/stb`, only `stb_image.h` is actually used), `tinyobjloader/tinyobjloader`
@@ -144,11 +148,15 @@ There are no tests or linters configured in this repo yet.
   them. Build order is root → `Core` (→ its own dependencies) → `Game`.
 - Single-config generator (Ninja) is assumed throughout; there's no `$<CONFIG>`-subdirectory
   handling for multi-config generators (Visual Studio / Ninja Multi-Config) since they aren't used.
-- `#define STB_IMAGE_IMPLEMENTATION` and `#define TINYOBJLOADER_IMPLEMENTATION` (which pull in
-  `stb_image.h`'s/`tiny_obj_loader.h`'s actual function bodies, not just declarations) both live at
-  the top of `Core/Src/Device.cpp` — the one `.cpp` that calls into either library
-  (`Device::createTextureImage()`, `Device::loadModel()`). Only one TU in the whole program may
-  define each of these, so don't add them anywhere else.
+- `#define STB_IMAGE_IMPLEMENTATION` lives in `Core/Src/Texture.cpp` and
+  `#define TINYOBJLOADER_IMPLEMENTATION` in `Core/Src/ModelLoader.cpp` (which pull in
+  `stb_image.h`'s/`tiny_obj_loader.h`'s actual function bodies, not just declarations) — each is the
+  one `.cpp` that calls into its library. Only one TU in the whole program may define each of these,
+  so don't add them anywhere else.
+- `Core` uses a precompiled header (`target_precompile_headers`): `vulkan_raii.hpp` alone costs ~3 s
+  per translation unit. `GLFW_INCLUDE_VULKAN` is a `Core` compile definition (not a `#define` in a
+  header) so every include of `<GLFW/glfw3.h>` gets the Vulkan C header and never the OpenGL one.
+  `CMAKE_CXX_SCAN_FOR_MODULES` is `OFF` (root `CMakeLists.txt`) since nothing uses modules.
 
 ## VS Code
 

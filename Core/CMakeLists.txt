@@ -1,7 +1,6 @@
-# CONFIGURE_DEPENDS re-runs these globs on reconfigure, so new .cpp/.cppm files are picked up
-# automatically (just re-run cmake / rebuild) without editing the lists by hand.
+# CONFIGURE_DEPENDS re-runs this glob on reconfigure, so new .cpp files under Src/ are picked up
+# automatically (just re-run cmake / rebuild) without editing the list by hand.
 file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Src/*.cpp")
-file(GLOB_RECURSE CORE_MODULES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Modules/*.cppm")
 
 # Vulkan::Vulkan already resolved by the root CMakeLists.txt's find_package(Vulkan REQUIRED),
 # which runs before add_subdirectory(Core), so no need to find_package() it again here.
@@ -17,18 +16,26 @@ add_library(Core STATIC)
 
 target_sources(Core PRIVATE ${CORE_SOURCES})
 
-# C++20 module interface units. PUBLIC so Game (anything linking Core) can `import` them; BASE_DIRS
-# is Modules/ so each unit's path is relative to it.
-target_sources(Core
-    PUBLIC
-        FILE_SET CXX_MODULES
-        BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/Modules"
-        FILES ${CORE_MODULES}
-)
-
-# PUBLIC: Game (and anything else linking Core) also gets this include path.
+# PUBLIC: Game (and anything else linking Core) also gets this include path. Public headers live in
+# Include/Engine/, so they are included as "Engine/Window.hpp" etc.
 target_include_directories(Core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/Include"
+)
+
+# Precompiled header: Vulkan-Hpp's vulkan_raii.hpp alone takes ~3 s to parse per translation unit
+# (measured; std headers alone are ~1.3 s) and nearly every Core source includes it, so parse it once
+# and reuse it. Only for Core; Game has a single source file.
+target_precompile_headers(Core PRIVATE
+    <vulkan/vulkan_raii.hpp>
+    <glm/glm.hpp>
+    <algorithm>
+    <array>
+    <filesystem>
+    <functional>
+    <memory>
+    <string>
+    <unordered_map>
+    <vector>
 )
 
 # vulkan.hpp (Vulkan-Hpp) configuration:
@@ -46,7 +53,10 @@ target_include_directories(Core PUBLIC
 # GLM_ENABLE_EXPERIMENTAL: needed for <glm/gtx/hash.hpp> (glm's "experimental" extensions aren't
 # API-stable, but gtx/hash.hpp - std::hash specializations for glm's vector types, used to key an
 # unordered_map<Vertex, ...> while deduplicating loaded model vertices - is what we need).
+# GLFW_INCLUDE_VULKAN: makes <GLFW/glfw3.h> include the Vulkan C header (needed for
+# glfwCreateWindowSurface) instead of the OpenGL one, however many headers include GLFW first.
 target_compile_definitions(Core PUBLIC
+    GLFW_INCLUDE_VULKAN
     VULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1
     VULKAN_HPP_NO_STRUCT_CONSTRUCTORS=1
     VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS

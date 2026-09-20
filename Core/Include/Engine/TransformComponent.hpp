@@ -1,17 +1,15 @@
-module;
+#pragma once
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
-export module Engine.TransformComponent;
-
-import Engine.Entity;
+#include "Engine/Entity.hpp"
 
 /**
  * @brief Position, rotation and scale of an entity in the world.
  */
-export class TransformComponent final : public Component {
+class TransformComponent final : public Component {
 public:
   /**
    * @brief Set the position.
