@@ -1,0 +1,70 @@
+#include "LightingController.hpp"
+
+#include <cmath>
+
+#include <glm/glm.hpp>
+#include <glm/gtc/constants.hpp>
+#include <imgui.h>
+
+#include "Engine/Lighting.hpp"
+
+LightingController::LightingController(Renderer &renderer) : renderer(renderer) {}
+
+void LightingController::update(float deltaTime) {
+  if (cycle) {
+    timeOfDay = std::fmod(timeOfDay + deltaTime * 24.0f / dayLength, 24.0f);
+  }
+  apply();
+}
+
+void LightingController::apply() {
+  // The sun's angle along its path: 0 at sunrise (6:00), a quarter turn at noon, half a turn at sunset.
+  float angle = glm::two_pi<float>() * (timeOfDay - 6.0f) / 24.0f;
+  float tilt = glm::radians(90.0f - maxElevation);
+  float turn = glm::radians(azimuth);
+
+  // A path from east to west over the top, leaned over toward +Y by the tilt, then turned about the vertical.
+  glm::vec3 path{std::cos(angle), std::sin(angle) * std::sin(tilt), std::sin(angle) * std::cos(tilt)};
+  glm::vec3 direction{path.x * std::cos(turn) - path.y * std::sin(turn),
+                      path.x * std::sin(turn) + path.y * std::cos(turn), path.z};
+
+  // 0 at night, 1 by day, easing through dawn and dusk while the sun is near the horizon.
+  float daylight = glm::smoothstep(-0.05f, 0.3f, direction.z);
+
+  Lighting lighting;
+  lighting.sunDirection = direction;
+  lighting.sunColor = sunColor * (sunIntensity * daylight);
+  lighting.ambientColor =
+      glm::mix(nightAmbientColor * nightAmbientIntensity, ambientColor * ambientIntensity, daylight);
+  lighting.skyColor = glm::mix(nightSkyColor, skyColor, daylight);
+  renderer.setLighting(lighting);
+}
+
+void LightingController::drawGui() {
+  ImGui::SetNextWindowPos(ImVec2(10.0f, 600.0f), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowBgAlpha(0.65f);
+  if (ImGui::Begin("Lighting")) {
+    ImGui::SliderFloat("Time of day", &timeOfDay, 0.0f, 24.0f, "%.1f h");
+    ImGui::Checkbox("Day/night cycle", &cycle);
+    if (cycle) {
+      ImGui::SliderFloat("Day length", &dayLength, 10.0f, 600.0f, "%.0f s");
+    }
+
+    ImGui::SeparatorText("Sun");
+    ImGui::SliderFloat("Height at noon", &maxElevation, 10.0f, 90.0f, "%.0f deg");
+    ImGui::SliderFloat("Direction", &azimuth, -180.0f, 180.0f, "%.0f deg");
+    ImGui::ColorEdit3("Sun color", &sunColor.x);
+    ImGui::SliderFloat("Sun intensity", &sunIntensity, 0.0f, 2.0f);
+
+    ImGui::SeparatorText("Ambient");
+    ImGui::ColorEdit3("Day color", &ambientColor.x);
+    ImGui::SliderFloat("Day intensity", &ambientIntensity, 0.0f, 1.5f);
+    ImGui::ColorEdit3("Night color", &nightAmbientColor.x);
+    ImGui::SliderFloat("Night intensity", &nightAmbientIntensity, 0.0f, 1.0f);
+
+    ImGui::SeparatorText("Sky");
+    ImGui::ColorEdit3("Day sky", &skyColor.x);
+    ImGui::ColorEdit3("Night sky", &nightSkyColor.x);
+  }
+  ImGui::End();
+}

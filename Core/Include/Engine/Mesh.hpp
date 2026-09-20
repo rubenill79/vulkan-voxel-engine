@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -18,6 +19,23 @@ struct Vertex {
   glm::vec2 texCoord;
   /** @brief Which layer of the material's texture array to sample; 0 for an ordinary single-layer texture. */
   uint32_t textureLayer = 0;
+  /**
+   * @brief The surface normal (xyz) and ambient occlusion factor (w, 1 = fully lit) as four signed
+   * normalized bytes; see packLighting(). All zero, the default, means the vertex is unlit: it is drawn at
+   * full brightness, as outlines and other things that shouldn't be shaded are.
+   */
+  std::array<int8_t, 4> lighting = {0, 0, 0, 0};
+
+  /**
+   * @brief Pack a surface normal and an ambient occlusion factor into a vertex's lighting attribute.
+   * @param normal The unit surface normal, in the mesh's own space (it is rotated with the mesh).
+   * @param occlusion How much light reaches the vertex, from 0 (none) to 1 (all).
+   * @return The packed value.
+   */
+  static std::array<int8_t, 4> packLighting(glm::vec3 const &normal, float occlusion) {
+    auto toByte = [](float value) { return static_cast<int8_t>(std::lround(glm::clamp(value, -1.0f, 1.0f) * 127.0f)); };
+    return {toByte(normal.x), toByte(normal.y), toByte(normal.z), toByte(occlusion)};
+  }
 
   /**
    * @brief Describe how the vertex buffer is laid out for the pipeline's vertex input state.
@@ -31,7 +49,7 @@ struct Vertex {
    * @brief Describe the vertex attributes for the pipeline's vertex input state.
    * @return The attribute descriptions.
    */
-  static std::array<vk::VertexInputAttributeDescription, 4> getAttributeDescriptions() {
+  static std::array<vk::VertexInputAttributeDescription, 5> getAttributeDescriptions() {
     return {{{.location = 0,
               .binding = 0,
               .format = vk::Format::eR32G32B32Sfloat,
@@ -47,12 +65,16 @@ struct Vertex {
              {.location = 3,
               .binding = 0,
               .format = vk::Format::eR32Uint,
-              .offset = offsetof(Vertex, textureLayer)}}};
+              .offset = offsetof(Vertex, textureLayer)},
+             {.location = 4,
+              .binding = 0,
+              .format = vk::Format::eR8G8B8A8Snorm,
+              .offset = offsetof(Vertex, lighting)}}};
   }
 
   bool operator==(const Vertex &other) const {
     return pos == other.pos && color == other.color && texCoord == other.texCoord &&
-           textureLayer == other.textureLayer;
+           textureLayer == other.textureLayer && lighting == other.lighting;
   }
 };
 

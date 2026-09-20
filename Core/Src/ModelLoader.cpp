@@ -49,6 +49,13 @@ MeshData loadObj(std::filesystem::path const &file) {
 
       vertex.color = {1.0f, 1.0f, 1.0f};
 
+      // Models without normals are left unlit.
+      if (index.normal_index >= 0) {
+        glm::vec3 normal{attrib.normals[3 * index.normal_index + 0], attrib.normals[3 * index.normal_index + 1],
+                         attrib.normals[3 * index.normal_index + 2]};
+        vertex.lighting = Vertex::packLighting(normal, 1.0f);
+      }
+
       auto [it, inserted] = uniqueVertices.insert({vertex, static_cast<uint32_t>(data.vertices.size())});
       if (inserted) {
         data.vertices.push_back(vertex);

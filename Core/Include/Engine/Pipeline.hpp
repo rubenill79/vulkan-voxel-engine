@@ -32,13 +32,14 @@ struct InstanceData {
   }
 
   /**
-   * @brief Describe the instance attributes: the four columns of the model matrix, at locations 4 to 7.
+   * @brief Describe the instance attributes: the four columns of the model matrix, at locations 5 to 8
+   * (after the five vertex attributes).
    * @return The attribute descriptions.
    */
   static std::array<vk::VertexInputAttributeDescription, 4> getAttributeDescriptions() {
     std::array<vk::VertexInputAttributeDescription, 4> attributes;
     for (uint32_t column = 0; column < attributes.size(); ++column) {
-      attributes[column] = {.location = 4 + column,
+      attributes[column] = {.location = 5 + column,
                             .binding = 1,
                             .format = vk::Format::eR32G32B32A32Sfloat,
                             .offset = static_cast<uint32_t>(offsetof(InstanceData, model) + column * sizeof(glm::vec4))};

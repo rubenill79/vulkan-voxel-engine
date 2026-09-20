@@ -18,6 +18,7 @@
 #include "Engine/Context.hpp"
 #include "Engine/Device.hpp"
 #include "Engine/Image.hpp"
+#include "Engine/Lighting.hpp"
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/MeshPool.hpp"
@@ -111,6 +112,18 @@ public:
   MeshPool &getMeshPool() { return meshPool; }
 
   /**
+   * @brief Set how the scene is lit; takes effect from the next frame.
+   * @param newLighting The sun, ambient light and sky color.
+   */
+  void setLighting(Lighting const &newLighting);
+
+  /**
+   * @brief Get how the scene is currently lit.
+   * @return The lighting.
+   */
+  Lighting const &getLighting() const { return lighting; }
+
+  /**
    * @brief Render and present one frame.
    * @param drawList What to draw. Its items move into the frame so its meshes and materials stay alive
    * until the GPU is done with them. On return it is empty but keeps its memory (it is swapped with a
@@ -193,6 +206,8 @@ private:
   float timestampPeriodMs = 0.0f;
   uint64_t timestampMask = 0;
   uint32_t maxDrawIndirectCount = 1;
+  Lighting lighting;
+  glm::vec3 sunDirection = glm::normalize(Lighting{}.sunDirection); // lighting.sunDirection, normalized
   // The draw items of a frame that share a material and pool page are drawn with one indirect draw call.
   struct Batch {
     Material const *material;

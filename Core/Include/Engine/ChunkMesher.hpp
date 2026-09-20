@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <span>
 #include <glm/glm.hpp>
 
@@ -8,26 +9,51 @@
 #include "Engine/Mesh.hpp"
 
 /**
- * @brief The chunk-coordinate offsets of the six chunks touching a chunk's faces, in the order +X, -X,
- * +Y, -Y, +Z, -Z. Also the index order of ChunkNeighbours.
+ * @brief The chunk-coordinate offsets of the 26 chunks around a chunk: every offset from (-1, -1, -1) to
+ * (1, 1, 1) except (0, 0, 0).
  */
-inline const std::array<glm::ivec3, 6> CHUNK_NEIGHBOUR_OFFSETS = {
-    {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}};
+inline const std::array<glm::ivec3, 26> CHUNK_NEIGHBOUR_OFFSETS = [] {
+  std::array<glm::ivec3, 26> offsets;
+  std::size_t count = 0;
+  for (int z = -1; z <= 1; ++z) {
+    for (int y = -1; y <= 1; ++y) {
+      for (int x = -1; x <= 1; ++x) {
+        if (x != 0 || y != 0 || z != 0) {
+          offsets[count++] = {x, y, z};
+        }
+      }
+    }
+  }
+  return offsets;
+}();
 
 /**
- * @brief The six chunks touching a chunk's faces, indexed like CHUNK_NEIGHBOUR_OFFSETS; null where
- * there is no chunk.
+ * @brief Get where a neighbouring chunk is in ChunkNeighbours.
+ * @param offset The neighbour's chunk coordinate minus the chunk's own, each component -1, 0 or 1.
+ * @return The index.
  */
-using ChunkNeighbours = std::array<Chunk const *, 6>;
+inline std::size_t chunkNeighbourIndex(glm::ivec3 const &offset) {
+  return static_cast<std::size_t>((offset.x + 1) + 3 * (offset.y + 1) + 9 * (offset.z + 1));
+}
+
+/**
+ * @brief The chunks around a chunk, as a 3x3x3 block indexed by chunkNeighbourIndex(); null where there is
+ * no chunk. The slot in the middle (the chunk itself) is not used.
+ */
+using ChunkNeighbours = std::array<Chunk const *, 27>;
 
 /**
  * @brief Build a chunk's mesh, emitting a quad only for block faces next to air.
  *
  * Positions are in chunk-local block coordinates. A face on the chunk's border is hidden by a solid
  * block in the neighbouring chunk; a missing neighbour counts as air, so that face is emitted.
+ *
+ * Every vertex carries its face normal and a baked ambient occlusion factor (corners and creases between
+ * blocks are darker), which the shader uses for lighting. The occlusion of a corner on the chunk's edge
+ * depends on blocks in the chunks diagonally around it, so all 26 neighbours matter.
  * @param chunk The chunk to mesh.
  * @param blockTypes How each BlockId looks, indexed by BlockId. Unknown ids are drawn magenta.
- * @param neighbours The chunks touching this chunk's faces, if loaded.
+ * @param neighbours The chunks around this chunk, if loaded.
  * @return The mesh geometry; empty if the chunk has no visible faces.
  */
 MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours = {});

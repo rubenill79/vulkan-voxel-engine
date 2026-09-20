@@ -20,6 +20,7 @@
 #include "Engine/Texture.hpp"
 #include "Engine/TransformComponent.hpp"
 #include "Engine/World.hpp"
+#include "LightingController.hpp"
 
 namespace {
 
@@ -297,7 +298,15 @@ int main(int argc, char **argv) {
     auto *buildController = builder->addComponent<BuildController>(
         engine, outline,
         std::vector<BuildController::Choice>{{STONE, "Stone"}, {DIRT, "Dirt"}, {GRASS, "Grass"}}, farPlane);
-    engine.setGuiFunction([buildController] { buildController->drawGui(); });
+
+    // The sun, ambient light and sky follow a time of day that can be set by hand or left to cycle.
+    Entity *sky = engine.createEntity("Lighting");
+    auto *lightingController = sky->addComponent<LightingController>(engine.getRenderer());
+
+    engine.setGuiFunction([buildController, lightingController] {
+      buildController->drawGui();
+      lightingController->drawGui();
+    });
 
     engine.run();
   } catch (std::exception const &e) {

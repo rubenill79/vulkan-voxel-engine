@@ -14,11 +14,10 @@
 namespace {
 
 // The lowest layer of chunks (chunk z == 0) rests on solid ground: nothing under the world is ever
-// visible, so faces pointing down at it are never worth meshing. The mesher gets this full chunk as
-// the missing -Z neighbour of that layer.
+// visible, so faces pointing down at it are never worth meshing, and the ground shades the blocks
+// above it. The mesher gets this full chunk in place of every missing chunk below that layer.
 constexpr int FLOOR_CHUNK_Z = 0;
-constexpr std::size_t NEGATIVE_Z_NEIGHBOUR = 5; // index into CHUNK_NEIGHBOUR_OFFSETS / ChunkNeighbours
-constexpr BlockId BEDROCK = 1;                  // any block that isn't BLOCK_AIR
+constexpr BlockId BEDROCK = 1; // any block that isn't BLOCK_AIR
 
 Chunk const &bedrockChunk() {
   static Chunk const chunk = [] {
@@ -105,16 +104,17 @@ bool World::setBlock(glm::ivec3 const &position, BlockId id) {
   }
   it->second.chunk.setBlock(local, id);
 
-  // The chunk's own mesh changes, and so do the faces of a neighbour that touch a block on the border.
+  // The chunk's own mesh changes. So do the neighbours' whose blocks touch this one, even diagonally (their
+  // faces' ambient occlusion depends on it): those the block borders on.
   markDirty(coord, true);
-  for (int axis = 0; axis < 3; ++axis) {
-    glm::ivec3 unit(0);
-    unit[axis] = 1;
-    if (local[axis] == 0) {
-      markDirty(coord - unit, true);
+  for (glm::ivec3 const &offset : CHUNK_NEIGHBOUR_OFFSETS) {
+    bool touches = true;
+    for (int axis = 0; axis < 3; ++axis) {
+      int edge = offset[axis] < 0 ? 0 : CHUNK_SIZE - 1;
+      touches = touches && (offset[axis] == 0 || local[axis] == edge);
     }
-    if (local[axis] == CHUNK_SIZE - 1) {
-      markDirty(coord + unit, true);
+    if (touches) {
+      markDirty(coord + offset, true);
     }
   }
   return true;
@@ -175,11 +175,12 @@ std::optional<BlockHit> World::raycast(Ray const &ray, float maxDistance) const 
 
 void World::rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry) {
   ChunkNeighbours neighbours{};
-  for (std::size_t i = 0; i < neighbours.size(); ++i) {
-    neighbours[i] = getChunk(coord + CHUNK_NEIGHBOUR_OFFSETS[i]);
-  }
-  if (coord.z == FLOOR_CHUNK_Z && !neighbours[NEGATIVE_Z_NEIGHBOUR]) {
-    neighbours[NEGATIVE_Z_NEIGHBOUR] = &bedrockChunk();
+  for (glm::ivec3 const &offset : CHUNK_NEIGHBOUR_OFFSETS) {
+    Chunk const *neighbour = getChunk(coord + offset);
+    if (!neighbour && coord.z == FLOOR_CHUNK_Z && offset.z < 0) {
+      neighbour = &bedrockChunk();
+    }
+    neighbours[chunkNeighbourIndex(offset)] = neighbour;
   }
 
   MeshData meshData = meshChunk(entry.chunk, blockTypes, neighbours);

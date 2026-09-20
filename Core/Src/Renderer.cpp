@@ -25,9 +25,14 @@ constexpr uint32_t MAX_MATERIALS = 1024;
 constexpr uint32_t MIN_DRAW_CAPACITY = 1024;
 constexpr uint32_t SKIPPED_ITEM = UINT32_MAX;
 
+// Matches GlobalUniforms in the shader. The lights are vec4s (w unused) so that the layout is the same under
+// every packing rule.
 struct GlobalUniforms {
   alignas(16) glm::mat4 view;
   alignas(16) glm::mat4 proj;
+  alignas(16) glm::vec4 sunDirection;
+  alignas(16) glm::vec4 sunColor;
+  alignas(16) glm::vec4 ambientColor;
 };
 
 } // namespace
@@ -131,6 +136,13 @@ std::shared_ptr<Mesh> Renderer::createMesh(MeshData const &data) {
   return std::make_shared<Mesh>(meshPool, data);
 }
 
+void Renderer::setLighting(Lighting const &newLighting) {
+  lighting = newLighting;
+  // A zero-length direction would turn every normalized dot product into NaN; keep the sun overhead instead.
+  float length = glm::length(lighting.sunDirection);
+  sunDirection = length > 1e-6f ? lighting.sunDirection / length : glm::vec3(0.0f, 0.0f, 1.0f);
+}
+
 void Renderer::readGpuTime(FrameData &frame) {
   if (!frame.timestampsPending) {
     return;
@@ -191,7 +203,11 @@ void Renderer::render(std::vector<DrawItem> &drawList, glm::mat4 const &view, gl
   frame.drawList.clear();
   std::swap(frame.drawList, drawList);
 
-  GlobalUniforms uniforms{.view = view, .proj = proj};
+  GlobalUniforms uniforms{.view = view,
+                          .proj = proj,
+                          .sunDirection = glm::vec4(sunDirection, 0.0f),
+                          .sunColor = glm::vec4(lighting.sunColor, 0.0f),
+                          .ambientColor = glm::vec4(lighting.ambientColor, 0.0f)};
   std::memcpy(globalUniformBuffers[frameIndex].map(), &uniforms, sizeof(uniforms));
 
   // Only reset the fence if we are submitting work
@@ -353,7 +369,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
                         vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
                         vk::ImageAspectFlagBits::eDepth);
 
-  vk::ClearValue clearColor = vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f);
+  vk::ClearValue clearColor = vk::ClearColorValue(lighting.skyColor.r, lighting.skyColor.g, lighting.skyColor.b, 1.0f);
   vk::ClearValue clearDepth = vk::ClearDepthStencilValue(1.0f, 0);
 
   // Color attachment (multisampled) with resolve attachment

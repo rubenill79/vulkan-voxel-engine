@@ -5,6 +5,8 @@ struct VSInput
     float3 inColor;
     float2 inTexCoord;
     uint inTextureLayer;
+    // Surface normal (xyz) and ambient occlusion (w, 1 = fully lit). A zero normal means "unlit".
+    float4 inLighting;
     // Vertex binding 1, advancing once per draw: the columns of the draw's model matrix.
     float4 inModelColumn0;
     float4 inModelColumn1;
@@ -17,6 +19,9 @@ struct GlobalUniforms
 {
     float4x4 view;
     float4x4 proj;
+    float4 sunDirection;  // xyz: unit vector from the scene toward the sun
+    float4 sunColor;      // rgb: linear color with the intensity multiplied in
+    float4 ambientColor;  // rgb
 };
 [[vk::binding(0, 0)]] ConstantBuffer<GlobalUniforms> globals;
 
@@ -39,9 +44,21 @@ VSOutput vertMain(VSInput input)
     float4 world = input.inModelColumn0 * p.x + input.inModelColumn1 * p.y + input.inModelColumn2 * p.z +
                    input.inModelColumn3;
 
+    // Lighting, per vertex: ambient plus the sun's diffuse light, both dimmed by the baked occlusion. The
+    // normal is rotated by the model matrix (fine for the rotations and translations used here).
+    float3 light = float3(1.0, 1.0, 1.0);
+    float3 normal = input.inLighting.xyz;
+    if (dot(normal, normal) > 0.01)
+    {
+        float3 worldNormal = normalize(input.inModelColumn0.xyz * normal.x + input.inModelColumn1.xyz * normal.y +
+                                       input.inModelColumn2.xyz * normal.z);
+        float sun = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
+        light = (globals.ambientColor.rgb + globals.sunColor.rgb * sun) * input.inLighting.w;
+    }
+
     VSOutput output;
     output.pos = mul(globals.proj, mul(globals.view, world));
-    output.fragColor = input.inColor;
+    output.fragColor = input.inColor * light;
     output.fragTexCoord = input.inTexCoord;
     output.fragTextureLayer = input.inTextureLayer;
     return output;
