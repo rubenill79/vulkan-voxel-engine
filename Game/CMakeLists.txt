@@ -31,7 +31,7 @@ if(EXISTS ${SLANG_SHADER_SOURCE})
         COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_OUTPUT_DIR}/Shaders"
         COMMAND ${SLANGC_EXECUTABLE} ${SLANG_SHADER_SOURCE}
                 -target spirv -profile spirv_1_4+spvRayQueryKHR -emit-spirv-directly
-                -fvk-use-entrypoint-name -entry vertMain -entry fragMain -entry shadowVertMain
+                -fvk-use-entrypoint-name -entry vertMain -entry fragMain -entry shadowVertMain -entry lineVertMain -entry lineFragMain
                 -o ${SLANG_SHADER_OUTPUT}
         DEPENDS ${SLANG_SHADER_SOURCE}
         COMMENT "Compiling Slang shaders"

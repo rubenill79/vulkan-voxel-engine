@@ -64,6 +64,9 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
                 stats.shadowTriangles);
     ImGui::Text("Frustum culling: %s (F4)   Sun shadows: %s (F5)", scene.culling ? "on" : "off",
                 scene.shadows ? "on" : "off");
+    ImGui::Text("Chunk borders: %s (F6)", scene.chunkBorderMode == 0   ? "off"
+                                          : scene.chunkBorderMode == 1 ? "on"
+                                                                       : "see-through");
 
     WorldStats const &world = scene.world;
     ImGui::SeparatorText("World");

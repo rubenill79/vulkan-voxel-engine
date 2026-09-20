@@ -208,6 +208,7 @@ void Renderer::render(std::vector<DrawItem> &drawList, glm::mat4 const &view, gl
   // Due to VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS being defined, eErrorOutOfDateKHR can be
   // checked as a result here and does not need to be caught by an exception.
   if (result == vk::Result::eErrorOutOfDateKHR) {
+    debugVertices.clear();
     swapchain.recreate(device, context, window);
     return;
   }
@@ -283,6 +284,7 @@ void Renderer::render(std::vector<DrawItem> &drawList, glm::mat4 const &view, gl
 
 void Renderer::buildDraws(FrameData &frame) {
   batches.clear();
+  translucentBatches.clear();
   shadowBatches.clear();
   placements.clear();
   placements.reserve(frame.drawList.size());
@@ -305,12 +307,14 @@ void Renderer::buildDraws(FrameData &frame) {
   };
 
   size_t lastMainBatch = 0;
+  size_t lastTranslucentBatch = 0;
   size_t lastShadowBatch = 0;
   uint32_t slotCount = 0;
   uint32_t mainCount = 0;
+  uint32_t translucentCount = 0;
   uint32_t shadowCount = 0;
   for (DrawItem const &item : frame.drawList) {
-    ItemPlacement placement{NO_BATCH, NO_BATCH, NO_BATCH};
+    ItemPlacement placement{NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH};
     if (item.mesh) {
       uint32_t page = item.mesh->getPage();
       if ((item.passes & DRAW_MAIN) && item.material) {
@@ -318,12 +322,18 @@ void Renderer::buildDraws(FrameData &frame) {
         ++batches[placement.mainBatch].commandCount;
         ++mainCount;
       }
+      if ((item.passes & DRAW_TRANSLUCENT) && item.material) {
+        placement.translucentBatch = findBatch(translucentBatches, lastTranslucentBatch, item.material.get(), page);
+        ++translucentBatches[placement.translucentBatch].commandCount;
+        ++translucentCount;
+      }
       if ((item.passes & DRAW_SHADOW) && sunShadow.enabled) {
         placement.shadowBatch = findBatch(shadowBatches, lastShadowBatch, nullptr, page);
         ++shadowBatches[placement.shadowBatch].commandCount;
         ++shadowCount;
       }
-      if (placement.mainBatch != NO_BATCH || placement.shadowBatch != NO_BATCH) {
+      if (placement.mainBatch != NO_BATCH || placement.translucentBatch != NO_BATCH ||
+          placement.shadowBatch != NO_BATCH) {
         placement.slot = slotCount++;
       }
     }
@@ -331,7 +341,7 @@ void Renderer::buildDraws(FrameData &frame) {
   }
 
   stats.drawCalls = 0;
-  stats.meshesDrawn = mainCount;
+  stats.meshesDrawn = mainCount + translucentCount;
   stats.triangles = 0;
   stats.shadowDrawCalls = 0;
   stats.shadowMeshes = shadowCount;
@@ -340,10 +350,11 @@ void Renderer::buildDraws(FrameData &frame) {
     return;
   }
 
-  // Every batch gets a contiguous run of the frame's draw commands: the main pass's first, then the shadow
-  // pass's. commandCount is reused as the running fill position below, and ends up as the batch's size again.
+  // Every batch gets a contiguous run of the frame's draw commands: the opaque ones first, then the
+  // translucent, then the shadow pass's. commandCount is reused as the running fill position below, and ends
+  // up as the batch's size again.
   uint32_t nextCommand = 0;
-  for (auto *list : {&batches, &shadowBatches}) {
+  for (auto *list : {&batches, &translucentBatches, &shadowBatches}) {
     for (Batch &batch : *list) {
       batch.firstCommand = nextCommand;
       nextCommand += batch.commandCount;
@@ -353,7 +364,7 @@ void Renderer::buildDraws(FrameData &frame) {
 
   // The fence wait means the GPU is done with this frame slot's buffers, so they can be replaced. There are
   // never more instance slots than draw commands.
-  uint32_t commandCount = mainCount + shadowCount;
+  uint32_t commandCount = mainCount + translucentCount + shadowCount;
   if (commandCount > frame.drawCapacity) {
     uint32_t capacity = std::max({commandCount, frame.drawCapacity * 2, MIN_DRAW_CAPACITY});
     constexpr auto hostVisible = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
@@ -388,11 +399,32 @@ void Renderer::buildDraws(FrameData &frame) {
       writeCommand(batches[placement.mainBatch]);
       stats.triangles += item.mesh->getIndexCount() / 3;
     }
+    if (placement.translucentBatch != NO_BATCH) {
+      writeCommand(translucentBatches[placement.translucentBatch]);
+      stats.triangles += item.mesh->getIndexCount() / 3;
+    }
     if (placement.shadowBatch != NO_BATCH) {
       writeCommand(shadowBatches[placement.shadowBatch]);
       stats.shadowTriangles += item.mesh->getIndexCount() / 3;
     }
   }
+}
+
+void Renderer::uploadDebugLines(FrameData &frame) {
+  frame.debugVertexCount = static_cast<uint32_t>(debugVertices.size());
+  if (debugVertices.empty()) {
+    return;
+  }
+  // The fence wait means the GPU is done with this frame slot's buffer, so it can be replaced.
+  if (frame.debugVertexCount > frame.debugCapacity) {
+    uint32_t capacity = std::max(frame.debugVertexCount, frame.debugCapacity * 2);
+    frame.debugBuffer = Buffer(device, vk::DeviceSize{capacity} * sizeof(DebugLineVertex),
+                               vk::BufferUsageFlagBits::eVertexBuffer,
+                               vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+    frame.debugCapacity = capacity;
+  }
+  std::memcpy(frame.debugBuffer.map(), debugVertices.data(), debugVertices.size() * sizeof(DebugLineVertex));
+  debugVertices.clear();
 }
 
 void Renderer::recordShadowPass(FrameData const &frame) {
@@ -455,10 +487,37 @@ void Renderer::recordShadowPass(FrameData const &frame) {
                         vk::ImageAspectFlagBits::eDepth);
 }
 
+void Renderer::recordBatches(FrameData const &frame, std::vector<Batch> const &list) {
+  vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+  Material const *boundMaterial = nullptr;
+  for (Batch const &batch : list) {
+    if (batch.material != boundMaterial) {
+      commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 1,
+                                       batch.material->getDescriptorSet(), nullptr);
+      boundMaterial = batch.material;
+    }
+    // The page's vertices at binding 0, this frame's per-draw data at binding 1.
+    std::array<vk::Buffer, 2> vertexBuffers = {meshPool.getVertexBuffer(batch.page), frame.instanceBuffer.getBuffer()};
+    std::array<vk::DeviceSize, 2> vertexOffsets = {0, 0};
+    commandBuffer.bindVertexBuffers(0, vertexBuffers, vertexOffsets);
+    commandBuffer.bindIndexBuffer(meshPool.getIndexBuffer(batch.page), 0, vk::IndexType::eUint32);
+
+    // One indirect draw call draws the batch's meshes (more only if the device limits how many one call may draw).
+    for (uint32_t drawn = 0; drawn < batch.commandCount; drawn += maxDrawIndirectCount) {
+      uint32_t count = std::min(batch.commandCount - drawn, maxDrawIndirectCount);
+      commandBuffer.drawIndexedIndirect(frame.indirectBuffer.getBuffer(),
+                                        vk::DeviceSize{batch.firstCommand + drawn} * sizeof(vk::DrawIndexedIndirectCommand),
+                                        count, sizeof(vk::DrawIndexedIndirectCommand));
+      stats.drawCalls++;
+    }
+  }
+}
+
 void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
 
   buildDraws(frame);
+  uploadDebugLines(frame);
 
   commandBuffer.begin({});
 
@@ -530,27 +589,19 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
                                    *globalDescriptorSets[frameIndex], nullptr);
 
   stats.overlayMs = 0.0f;
-  Material const *boundMaterial = nullptr;
-  for (Batch const &batch : batches) {
-    if (batch.material != boundMaterial) {
-      commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 1,
-                                       batch.material->getDescriptorSet(), nullptr);
-      boundMaterial = batch.material;
-    }
-    // The page's vertices at binding 0, this frame's per-draw data at binding 1.
-    std::array<vk::Buffer, 2> vertexBuffers = {meshPool.getVertexBuffer(batch.page), frame.instanceBuffer.getBuffer()};
-    std::array<vk::DeviceSize, 2> vertexOffsets = {0, 0};
-    commandBuffer.bindVertexBuffers(0, vertexBuffers, vertexOffsets);
-    commandBuffer.bindIndexBuffer(meshPool.getIndexBuffer(batch.page), 0, vk::IndexType::eUint32);
-
-    // One indirect draw call draws the batch's meshes (more only if the device limits how many one call may draw).
-    for (uint32_t drawn = 0; drawn < batch.commandCount; drawn += maxDrawIndirectCount) {
-      uint32_t count = std::min(batch.commandCount - drawn, maxDrawIndirectCount);
-      commandBuffer.drawIndexedIndirect(frame.indirectBuffer.getBuffer(),
-                                        vk::DeviceSize{batch.firstCommand + drawn} * sizeof(vk::DrawIndexedIndirectCommand),
-                                        count, sizeof(vk::DrawIndexedIndirectCommand));
-      stats.drawCalls++;
-    }
+  recordBatches(frame, batches);
+  if (!translucentBatches.empty()) {
+    // See-through surfaces go on top of everything opaque. The dynamic viewport and scissor and the bound
+    // descriptor sets carry over: the layouts are the same.
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline());
+    recordBatches(frame, translucentBatches);
+  }
+  if (frame.debugVertexCount > 0) {
+    // Debug lines go on top of everything. The bound descriptor set 0 (the camera) carries over.
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getLinePipeline());
+    commandBuffer.setDepthTestEnable(debugLineDepthTest ? vk::True : vk::False);
+    commandBuffer.bindVertexBuffers(0, frame.debugBuffer.getBuffer(), vk::DeviceSize{0});
+    commandBuffer.draw(frame.debugVertexCount, 1, 0, 0);
   }
   commandBuffer.endRendering();
 

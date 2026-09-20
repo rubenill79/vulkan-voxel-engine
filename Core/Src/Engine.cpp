@@ -22,6 +22,7 @@ Engine::Engine(EngineConfig const &config)
       gui(window, context, device, renderer) {
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
   shadowMapSize = config.shadowMapSize;
+  chunkBorderRadius = config.chunkBorderRadius;
   renderer.setOverlay([this](auto commandBuffer) { gui.render(commandBuffer); });
 
   window.setResizeCallback([this](int, int) { renderer.notifyResized(); });
@@ -34,6 +35,9 @@ Engine::Engine(EngineConfig const &config)
     }
     if (pressed && key == static_cast<int>(Key::F5)) {
       shadowsEnabled = !shadowsEnabled;
+    }
+    if (pressed && key == static_cast<int>(Key::F6)) {
+      chunkBorderMode = (chunkBorderMode + 1) % 3;
     }
     input.onKey(key, pressed);
   });
@@ -150,6 +154,57 @@ void Engine::update(float deltaTime) {
   lastMeshMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - meshStart).count();
 }
 
+namespace {
+
+// The twelve edges of a box.
+void addWireBox(Renderer &renderer, glm::vec3 const &min, glm::vec3 const &max, glm::vec3 const &color) {
+  auto corner = [&](int i) {
+    return glm::vec3(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z);
+  };
+  // Two corners are joined by an edge if they differ in exactly one of the three bits.
+  for (int i = 0; i < 8; ++i) {
+    for (int bit = 1; bit < 8; bit <<= 1) {
+      if (!(i & bit)) {
+        renderer.addDebugLine(corner(i), corner(i | bit), color);
+      }
+    }
+  }
+}
+
+} // namespace
+
+void Engine::addChunkBorders() {
+  auto bounds = world.getBounds();
+  if (!bounds || !activeCamera) {
+    return;
+  }
+
+  // Colors are linear RGB. The chunks in the column under the camera's focus are yellow (as the chunk you
+  // stand in is in Minecraft's), chunks waiting to be re-meshed are orange, the rest blue.
+  constexpr glm::vec3 FOCUS_COLOR{1.0f, 0.85f, 0.1f};
+  constexpr glm::vec3 PENDING_COLOR{1.0f, 0.3f, 0.02f};
+  constexpr glm::vec3 OTHER_COLOR{0.03f, 0.2f, 1.0f};
+
+  glm::ivec3 focus = chunkCoordOf(glm::ivec3(glm::floor(activeCamera->getTarget())));
+  glm::ivec3 lowest = glm::ivec3(bounds->first) / CHUNK_SIZE;
+  glm::ivec3 highest = glm::ivec3(bounds->second) / CHUNK_SIZE - 1;
+  for (int z = lowest.z; z <= highest.z; ++z) {
+    for (int y = focus.y - chunkBorderRadius; y <= focus.y + chunkBorderRadius; ++y) {
+      for (int x = focus.x - chunkBorderRadius; x <= focus.x + chunkBorderRadius; ++x) {
+        glm::ivec3 coord{x, y, z};
+        if (!world.getChunk(coord)) {
+          continue;
+        }
+        glm::vec3 color = world.isPending(coord)              ? PENDING_COLOR
+                          : (x == focus.x && y == focus.y) ? FOCUS_COLOR
+                                                           : OTHER_COLOR;
+        glm::vec3 origin = glm::vec3(coord * CHUNK_SIZE);
+        addWireBox(renderer, origin, origin + glm::vec3(CHUNK_SIZE), color);
+      }
+    }
+  }
+}
+
 void Engine::render() {
   if (!activeCamera) {
     return;
@@ -199,9 +254,15 @@ void Engine::render() {
                                 .chunksDrawn = static_cast<uint32_t>(chunkCounts.seen),
                                 .chunksCastingShadows = static_cast<uint32_t>(chunkCounts.shadowCasters),
                                 .shadows = shadow.enabled,
+                                .chunkBorderMode = chunkBorderMode,
                                 .pool = renderer.getMeshPool().getStats(),
                                 .culling = cullingEnabled};
   lastBuildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
+
+  renderer.setDebugLineDepthTest(chunkBorderMode != 2);
+  if (chunkBorderMode != 0) {
+    addChunkBorders();
+  }
 
   renderer.render(drawList, view, projection, shadow);
 }

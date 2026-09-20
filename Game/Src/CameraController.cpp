@@ -61,15 +61,15 @@ std::optional<glm::vec3> CameraController::pointUnderCursor() const {
   if (!ray) {
     return std::nullopt;
   }
-  if (std::optional<BlockHit> hit = engine.getWorld().raycast(*ray, reach)) {
+  if (std::optional<BlockHit> hit = engine.getWorld().raycast(*ray, reach, true)) {
     return ray->origin + ray->direction * hit->distance;
   }
   return intersectPlane(*ray, focus.z);
 }
 
 void CameraController::followGround() {
-  // Stand on the ground: the focus's height follows the terrain below it (the top of the highest block), so
-  // the camera rises over hills and sinks into valleys as it moves.
+  // Stand on the ground: the focus's height follows the terrain below it (the top of the highest block, or
+  // the water surface), so the camera rises over hills and sinks into valleys as it moves.
   if (!followTerrain) {
     return;
   }
@@ -79,7 +79,7 @@ void CameraController::followGround() {
   }
   float top = bounds->second.z + 1.0f;
   Ray down{{targetFocus.x, targetFocus.y, top}, {0.0f, 0.0f, -1.0f}};
-  if (std::optional<BlockHit> hit = engine.getWorld().raycast(down, top - bounds->first.z + 1.0f)) {
+  if (std::optional<BlockHit> hit = engine.getWorld().raycast(down, top - bounds->first.z + 1.0f, true)) {
     targetFocus.z = top - hit->distance;
   }
 }

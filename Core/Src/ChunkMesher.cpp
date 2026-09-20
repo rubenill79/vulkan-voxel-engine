@@ -69,9 +69,17 @@ private:
 
 } // namespace
 
-MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours) {
+ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours) {
   PaddedBlocks blocks(chunk, neighbours);
-  MeshData mesh;
+  ChunkMeshes meshes;
+
+  // What each block id is: opaque blocks hide whatever is behind them, translucent ones let it show.
+  std::array<bool, 256> translucent{};
+  std::array<bool, 256> opaque{};
+  for (std::size_t id = 1; id < 256; ++id) {
+    translucent[id] = id < blockTypes.size() && blockTypes[id].translucent;
+    opaque[id] = !translucent[id];
+  }
 
   for (int z = 0; z < CHUNK_SIZE; ++z) {
     for (int y = 0; y < CHUNK_SIZE; ++y) {
@@ -82,15 +90,19 @@ MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, Ch
           continue;
         }
         BlockType const &type = id < blockTypes.size() ? blockTypes[id] : UNKNOWN_BLOCK;
+        MeshData &mesh = translucent[id] ? meshes.translucent : meshes.opaque;
 
         for (Face const &face : FACES) {
           glm::ivec3 front = position + face.normal;
-          if (blocks.at(front) != BLOCK_AIR) {
+          BlockId neighbour = blocks.at(front);
+          bool visible = translucent[id] ? neighbour == BLOCK_AIR || (translucent[neighbour] && neighbour != id)
+                                         : !opaque[neighbour];
+          if (!visible) {
             continue;
           }
 
           // Ambient occlusion: how many of the three blocks touching each corner of the face, in the layer
-          // in front of it, are solid.
+          // in front of it, are opaque.
           int axis = face.normal.x != 0 ? 0 : face.normal.y != 0 ? 1 : 2;
           int u = (axis + 1) % 3;
           int v = (axis + 2) % 3;
@@ -100,9 +112,9 @@ MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, Ch
             glm::ivec3 stepV(0);
             stepU[u] = face.corners[corner][u] > 0.5f ? 1 : -1;
             stepV[v] = face.corners[corner][v] > 0.5f ? 1 : -1;
-            bool sideU = blocks.at(front + stepU) != BLOCK_AIR;
-            bool sideV = blocks.at(front + stepV) != BLOCK_AIR;
-            bool diagonal = blocks.at(front + stepU + stepV) != BLOCK_AIR;
+            bool sideU = opaque[blocks.at(front + stepU)];
+            bool sideV = opaque[blocks.at(front + stepV)];
+            bool diagonal = opaque[blocks.at(front + stepU + stepV)];
             occlusion[corner] = sideU && sideV ? 0 : 3 - (sideU + sideV + diagonal);
           }
 
@@ -133,5 +145,5 @@ MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, Ch
     }
   }
 
-  return mesh;
+  return meshes;
 }

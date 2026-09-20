@@ -41,6 +41,12 @@ public:
   void setTarget(glm::vec3 const &newTarget) { target = newTarget; }
 
   /**
+   * @brief Get the point the camera looks at.
+   * @return The world-space target.
+   */
+  glm::vec3 const &getTarget() const { return target; }
+
+  /**
    * @brief Set the camera's up vector.
    * @param newUp The world-space up direction.
    */

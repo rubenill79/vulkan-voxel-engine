@@ -37,6 +37,8 @@ struct EngineConfig {
   uint32_t maxChunkMeshesPerFrame = 8;
   /** @brief The width and height of the sun's shadow maps, in texels; bigger maps give sharper shadows. */
   uint32_t shadowMapSize = 4096;
+  /** @brief How many chunks around the camera's focus the debug chunk borders (F6) are drawn for. */
+  int chunkBorderRadius = 3;
 #ifdef NDEBUG
   bool enableValidation = false;
 #else
@@ -156,6 +158,9 @@ private:
   bool cullingEnabled = true;
   bool shadowsEnabled = true;
   uint32_t shadowMapSize = 0;
+  // Debug chunk borders (F6): 0 off, 1 hidden by the terrain, 2 shown through it.
+  int chunkBorderMode = 0;
+  int chunkBorderRadius = 0;
   SceneCounts lastSceneCounts;
   std::size_t maxChunkMeshesPerFrame = 0;
   // Rebuilt every frame; kept as a member so its memory is reused (see Renderer::render()).
@@ -167,5 +172,6 @@ private:
   void processPendingRemovals();
   std::vector<Entity *> snapshotEntities() const;
   void update(float deltaTime);
+  void addChunkBorders();
   void render();
 };

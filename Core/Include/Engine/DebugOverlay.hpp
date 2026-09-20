@@ -37,6 +37,8 @@ struct SceneCounts {
   uint32_t chunksCastingShadows = 0;
   /** @brief Whether the sun is casting shadows (they can be switched off, and the sun sets at night). */
   bool shadows = false;
+  /** @brief The debug chunk borders' mode: 0 off, 1 hidden by the terrain, 2 shown through it. */
+  int chunkBorderMode = 0;
   /** @brief How much GPU memory the meshes are in. */
   MeshPoolStats pool;
   /** @brief Whether chunks outside the camera's view are being skipped. */

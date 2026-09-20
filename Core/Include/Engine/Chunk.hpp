@@ -36,6 +36,17 @@ struct BlockType {
   uint32_t sideTile = 0;
   /** @brief The tile on the faces that point down (-Z). */
   uint32_t bottomTile = 0;
+  /**
+   * @brief The block is see-through (water, glass): its faces are blended over what is behind them, they
+   * don't hide the faces of the blocks next to them, and it casts no shadow. The tile's alpha says how
+   * see-through it is.
+   */
+  bool translucent = false;
+  /**
+   * @brief The block is a liquid: picking rays pass through it (unless they ask to hit fluids), and blocks
+   * can be placed into its space.
+   */
+  bool fluid = false;
 };
 
 /**

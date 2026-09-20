@@ -36,6 +36,11 @@ enum DrawPass : uint8_t {
   DRAW_MAIN = 1,
   /** @brief The sun's shadow map: the item casts shadows. */
   DRAW_SHADOW = 2,
+  /**
+   * @brief The scene as the camera sees it, but blended over what is behind it (water, glass) instead of
+   * replacing it. Drawn after all the opaque items, and doesn't hide anything drawn after it.
+   */
+  DRAW_TRANSLUCENT = 4,
 };
 
 /**
@@ -71,7 +76,7 @@ struct RenderStats {
   float gpuMs = -1.0f;
   /** @brief Draw calls recorded in the frame; one draw call draws many meshes that share a material and pool page. */
   uint32_t drawCalls = 0;
-  /** @brief Meshes drawn in the frame. */
+  /** @brief Meshes drawn in the frame (opaque and translucent ones). */
   uint32_t meshesDrawn = 0;
   /** @brief Triangles submitted in the frame. */
   uint32_t triangles = 0;
@@ -145,6 +150,24 @@ public:
   Lighting const &getLighting() const { return lighting; }
 
   /**
+   * @brief Add a line to draw in the next frame (immediate mode: lines are forgotten once that frame is
+   * rendered, so submit them again every frame). One pixel wide, unlit, drawn on top of the scene.
+   * @param from One end, in world coordinates.
+   * @param to The other end.
+   * @param color The color, in linear RGB.
+   */
+  void addDebugLine(glm::vec3 const &from, glm::vec3 const &to, glm::vec3 const &color) {
+    debugVertices.push_back({from, color});
+    debugVertices.push_back({to, color});
+  }
+
+  /**
+   * @brief Choose whether debug lines are hidden by the scene in front of them (the default) or always drawn.
+   * @param depthTested True to hide them behind what is nearer to the camera.
+   */
+  void setDebugLineDepthTest(bool depthTested) { debugLineDepthTest = depthTested; }
+
+  /**
    * @brief Render and present one frame.
    * @param drawList What to draw. Its items move into the frame so its meshes and materials stay alive
    * until the GPU is done with them. On return it is empty but keeps its memory (it is swapped with a
@@ -205,6 +228,10 @@ private:
     Buffer indirectBuffer;
     Buffer instanceBuffer;
     uint32_t drawCapacity = 0;
+    // This frame's debug line vertices (two per line), and how many the buffer has room for.
+    Buffer debugBuffer;
+    uint32_t debugCapacity = 0;
+    uint32_t debugVertexCount = 0;
     // True while this slot has submitted timestamp queries whose results have not been read yet.
     bool timestampsPending = false;
   };
@@ -244,14 +271,19 @@ private:
   std::vector<Batch> batches;
   // The same for the shadow pass, where the material doesn't matter: its batches are per page only.
   std::vector<Batch> shadowBatches;
+  // And for the translucent items, which are drawn after the opaque ones with the translucent pipeline.
+  std::vector<Batch> translucentBatches;
   // Where each draw item of the frame went: its slot in the instance buffer, and its batch in each pass.
   struct ItemPlacement {
     uint32_t slot;
     uint32_t mainBatch;
+    uint32_t translucentBatch;
     uint32_t shadowBatch;
   };
   std::vector<ItemPlacement> placements; // scratch, reused every frame
   SunShadow sunShadow;
+  std::vector<DebugLineVertex> debugVertices; // lines added since the last frame was rendered
+  bool debugLineDepthTest = true;
   RenderStats stats;
   std::function<void(vk::CommandBuffer)> overlay;
   uint32_t frameIndex = 0;
@@ -263,6 +295,8 @@ private:
   void createTimestampQueries();
   void readGpuTime(FrameData &frame);
   void buildDraws(FrameData &frame);
+  void uploadDebugLines(FrameData &frame);
   void recordShadowPass(FrameData const &frame);
+  void recordBatches(FrameData const &frame, std::vector<Batch> const &list);
   void recordCommandBuffer(FrameData &frame, uint32_t imageIndex);
 };

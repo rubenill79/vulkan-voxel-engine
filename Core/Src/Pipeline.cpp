@@ -145,6 +145,42 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   graphicsPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                         pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 
+  // The translucent pipeline: the same, except that the fragment color is blended over what is already there
+  // and depth is tested but not written.
+  vk::PipelineColorBlendAttachmentState translucentBlendAttachment{
+      .blendEnable = vk::True,
+      .srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+      .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+      .colorBlendOp = vk::BlendOp::eAdd,
+      .srcAlphaBlendFactor = vk::BlendFactor::eOne,
+      .dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+      .alphaBlendOp = vk::BlendOp::eAdd,
+      .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                        vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
+  vk::PipelineColorBlendStateCreateInfo translucentColorBlending{
+      .logicOpEnable = vk::False, .attachmentCount = 1, .pAttachments = &translucentBlendAttachment};
+  vk::PipelineDepthStencilStateCreateInfo translucentDepthStencil{.depthTestEnable = vk::True,
+                                                                  .depthWriteEnable = vk::False,
+                                                                  .depthCompareOp = vk::CompareOp::eLess,
+                                                                  .depthBoundsTestEnable = vk::False,
+                                                                  .stencilTestEnable = vk::False};
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> translucentCreateInfoChain = {
+      {.stageCount = 2,
+       .pStages = shaderStages,
+       .pVertexInputState = &vertexInputInfo,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &rasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &translucentDepthStencil,
+       .pColorBlendState = &translucentColorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  translucentPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
+                                           translucentCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
   // The shadow pipeline: only depth is written (no fragment shader, no color attachment), single sampled, and
   // both faces are drawn. The slope-scaled depth bias keeps surfaces from shadowing themselves at steep angles.
   vk::PipelineShaderStageCreateInfo shadowStageInfo{
@@ -179,4 +215,52 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
       {.colorAttachmentCount = 0, .depthAttachmentFormat = shadowDepthFormat}};
   shadowPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                       shadowCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // The line pipeline: a list of line segments with their own vertex format. Depth is tested against the scene
+  // but never written, and whether it is tested at all is set while recording, so the same pipeline draws lines
+  // that are hidden by the terrain and lines that show through it.
+  vk::PipelineShaderStageCreateInfo lineStages[] = {
+      {.stage = vk::ShaderStageFlagBits::eVertex, .module = shaderModule, .pName = "lineVertMain"},
+      {.stage = vk::ShaderStageFlagBits::eFragment, .module = shaderModule, .pName = "lineFragMain"}};
+  auto lineBinding = DebugLineVertex::getBindingDescription();
+  auto lineAttributes = DebugLineVertex::getAttributeDescriptions();
+  vk::PipelineVertexInputStateCreateInfo lineVertexInput{
+      .vertexBindingDescriptionCount = 1,
+      .pVertexBindingDescriptions = &lineBinding,
+      .vertexAttributeDescriptionCount = static_cast<uint32_t>(lineAttributes.size()),
+      .pVertexAttributeDescriptions = lineAttributes.data()};
+  vk::PipelineInputAssemblyStateCreateInfo lineInputAssembly{.topology = vk::PrimitiveTopology::eLineList};
+  vk::PipelineRasterizationStateCreateInfo lineRasterizer{.depthClampEnable = vk::False,
+                                                          .rasterizerDiscardEnable = vk::False,
+                                                          .polygonMode = vk::PolygonMode::eFill,
+                                                          .cullMode = vk::CullModeFlagBits::eNone,
+                                                          .frontFace = vk::FrontFace::eCounterClockwise,
+                                                          .depthBiasEnable = vk::False,
+                                                          .lineWidth = 1.0f};
+  vk::PipelineDepthStencilStateCreateInfo lineDepthStencil{.depthTestEnable = vk::True,
+                                                           .depthWriteEnable = vk::False,
+                                                           .depthCompareOp = vk::CompareOp::eLessOrEqual,
+                                                           .depthBoundsTestEnable = vk::False,
+                                                           .stencilTestEnable = vk::False};
+  std::vector<vk::DynamicState> lineDynamicStates = {vk::DynamicState::eViewport, vk::DynamicState::eScissor,
+                                                     vk::DynamicState::eDepthTestEnable};
+  vk::PipelineDynamicStateCreateInfo lineDynamicState{
+      .dynamicStateCount = static_cast<uint32_t>(lineDynamicStates.size()),
+      .pDynamicStates = lineDynamicStates.data()};
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> lineCreateInfoChain = {
+      {.stageCount = 2,
+       .pStages = lineStages,
+       .pVertexInputState = &lineVertexInput,
+       .pInputAssemblyState = &lineInputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &lineRasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &lineDepthStencil,
+       .pColorBlendState = &colorBlending,
+       .pDynamicState = &lineDynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  linePipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
+                                    lineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 }

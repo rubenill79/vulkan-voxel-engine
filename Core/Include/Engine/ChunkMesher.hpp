@@ -43,10 +43,22 @@ inline std::size_t chunkNeighbourIndex(glm::ivec3 const &offset) {
 using ChunkNeighbours = std::array<Chunk const *, 27>;
 
 /**
- * @brief Build a chunk's mesh, emitting a quad only for block faces next to air.
+ * @brief A chunk's geometry, split by how it is drawn.
+ */
+struct ChunkMeshes {
+  /** @brief The faces of opaque blocks. */
+  MeshData opaque;
+  /** @brief The faces of translucent blocks (water, glass), which are drawn blended after the opaque ones. */
+  MeshData translucent;
+};
+
+/**
+ * @brief Build a chunk's meshes, emitting a quad only for block faces that can be seen.
  *
- * Positions are in chunk-local block coordinates. A face on the chunk's border is hidden by a solid
- * block in the neighbouring chunk; a missing neighbour counts as air, so that face is emitted.
+ * Positions are in chunk-local block coordinates. An opaque block's face is hidden by an opaque block next
+ * to it; a translucent block's face is hidden by an opaque block or by a block of the same kind (so a lake is
+ * one surface, not a stack of cubes). A face on the chunk's border is hidden by a block in the neighbouring
+ * chunk the same way; a missing neighbour counts as air, so that face is emitted.
  *
  * Every vertex carries its face normal and a baked ambient occlusion factor (corners and creases between
  * blocks are darker), which the shader uses for lighting. The occlusion of a corner on the chunk's edge
@@ -54,6 +66,6 @@ using ChunkNeighbours = std::array<Chunk const *, 27>;
  * @param chunk The chunk to mesh.
  * @param blockTypes How each BlockId looks, indexed by BlockId. Unknown ids are drawn magenta.
  * @param neighbours The chunks around this chunk, if loaded.
- * @return The mesh geometry; empty if the chunk has no visible faces.
+ * @return The mesh geometry; each part is empty if the chunk has no visible faces of that kind.
  */
-MeshData meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours = {});
+ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours = {});

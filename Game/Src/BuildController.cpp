@@ -109,7 +109,8 @@ void BuildController::update(float) {
   } else if (input.wasMouseButtonPressed(MouseButton::Right) && !choices.empty()) {
     // The cell in front of the face that was hit; a zero normal means the ray started inside the block.
     glm::ivec3 place = target->block + target->normal;
-    if (target->normal != glm::ivec3(0) && world.getBlock(place) == BLOCK_AIR) {
+    BlockId existing = world.getBlock(place);
+    if (target->normal != glm::ivec3(0) && (existing == BLOCK_AIR || world.isFluid(existing))) {
       world.setBlock(place, choices[chosen].block);
     }
   }

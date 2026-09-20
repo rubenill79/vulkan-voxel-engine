@@ -32,6 +32,7 @@ enum class Key : int {
   F3 = GLFW_KEY_F3,
   F4 = GLFW_KEY_F4,
   F5 = GLFW_KEY_F5,
+  F6 = GLFW_KEY_F6,
   Right = GLFW_KEY_RIGHT,
   Left = GLFW_KEY_LEFT,
   Down = GLFW_KEY_DOWN,

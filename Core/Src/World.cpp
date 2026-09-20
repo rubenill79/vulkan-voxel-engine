@@ -134,7 +134,7 @@ bool World::setBlock(glm::ivec3 const &position, BlockId id) {
   return true;
 }
 
-std::optional<BlockHit> World::raycast(Ray const &ray, float maxDistance) const {
+std::optional<BlockHit> World::raycast(Ray const &ray, float maxDistance, bool hitFluids) const {
   // Amanatides & Woo: step from cell to cell along the ray, always crossing the nearest cell boundary.
   constexpr float INFINITE = std::numeric_limits<float>::infinity();
   glm::ivec3 cell(glm::floor(ray.origin));
@@ -163,7 +163,8 @@ std::optional<BlockHit> World::raycast(Ray const &ray, float maxDistance) const 
       cachedCoord = coord;
       cachedChunk = getChunk(coord);
     }
-    return cachedChunk ? cachedChunk->getBlock(position - coord * CHUNK_SIZE) : BLOCK_AIR;
+    BlockId id = cachedChunk ? cachedChunk->getBlock(position - coord * CHUNK_SIZE) : BLOCK_AIR;
+    return !hitFluids && isFluid(id) ? BLOCK_AIR : id;
   };
 
   glm::ivec3 normal(0);
@@ -197,23 +198,36 @@ void World::rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry) {
     neighbours[chunkNeighbourIndex(offset)] = neighbour;
   }
 
-  MeshData meshData = meshChunk(entry.chunk, blockTypes, neighbours);
-  std::shared_ptr<Mesh const> mesh;
-  if (!meshData.indices.empty()) {
-    mesh = std::make_shared<Mesh const>(meshPool, meshData);
+  ChunkMeshes meshData = meshChunk(entry.chunk, blockTypes, neighbours);
+  std::shared_ptr<Mesh const> opaque;
+  if (!meshData.opaque.indices.empty()) {
+    opaque = std::make_shared<Mesh const>(meshPool, meshData.opaque);
+  }
+  std::shared_ptr<Mesh const> translucent;
+  if (!meshData.translucent.indices.empty()) {
+    translucent = std::make_shared<Mesh const>(meshPool, meshData.translucent);
   }
 
-  setMesh(coord, entry, std::move(mesh));
+  setMeshes(coord, entry, std::move(opaque), std::move(translucent));
 }
 
-void World::setMesh(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> mesh) {
-  if (entry.renderable != NO_RENDERABLE) {
-    Mesh const &old = *renderables[entry.renderable].mesh;
-    --meshCount;
-    meshVertices -= old.getVertexCount();
-    meshIndices -= old.getIndexCount();
+void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> opaque,
+                      std::shared_ptr<Mesh const> translucent) {
+  auto count = [this](Renderable const &renderable, bool add) {
+    for (std::shared_ptr<Mesh const> const &mesh : {renderable.mesh, renderable.translucentMesh}) {
+      if (mesh) {
+        std::size_t vertices = mesh->getVertexCount();
+        std::size_t indices = mesh->getIndexCount();
+        meshVertices = add ? meshVertices + vertices : meshVertices - vertices;
+        meshIndices = add ? meshIndices + indices : meshIndices - indices;
+      }
+    }
+  };
 
-    if (!mesh) {
+  if (entry.renderable != NO_RENDERABLE) {
+    count(renderables[entry.renderable], false);
+
+    if (!opaque && !translucent) {
       // Remove it by moving the last renderable into its place, and tell that renderable's chunk.
       uint32_t index = entry.renderable;
       entry.renderable = NO_RENDERABLE;
@@ -224,23 +238,21 @@ void World::setMesh(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<
       renderables.pop_back();
       return;
     }
-    renderables[entry.renderable].mesh = std::move(mesh);
-  } else if (mesh) {
+    renderables[entry.renderable].mesh = std::move(opaque);
+    renderables[entry.renderable].translucentMesh = std::move(translucent);
+  } else if (opaque || translucent) {
     entry.renderable = static_cast<uint32_t>(renderables.size());
-    renderables.push_back(Renderable{coord, glm::vec3(coord * CHUNK_SIZE), std::move(mesh)});
+    renderables.push_back(Renderable{coord, glm::vec3(coord * CHUNK_SIZE), std::move(opaque), std::move(translucent)});
   } else {
     return;
   }
 
-  Mesh const &added = *renderables[entry.renderable].mesh;
-  ++meshCount;
-  meshVertices += added.getVertexCount();
-  meshIndices += added.getIndexCount();
+  count(renderables[entry.renderable], true);
 }
 
 WorldStats World::getStats() const {
   return WorldStats{.chunks = chunks.size(),
-                    .meshedChunks = meshCount,
+                    .meshedChunks = renderables.size(),
                     .pendingChunks = pendingCount,
                     .vertices = meshVertices,
                     .indices = meshIndices,
@@ -271,10 +283,16 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
     // A translation by the chunk's origin, built directly rather than through glm::translate.
     glm::mat4 model(1.0f);
     model[3] = glm::vec4(renderable.origin, 1.0f);
-    drawList.push_back(DrawItem{renderable.mesh, material, model,
-                                static_cast<uint8_t>((seen ? DRAW_MAIN : 0) | (casts ? DRAW_SHADOW : 0))});
+    if (renderable.mesh) {
+      drawList.push_back(DrawItem{renderable.mesh, material, model,
+                                  static_cast<uint8_t>((seen ? DRAW_MAIN : 0) | (casts ? DRAW_SHADOW : 0))});
+      counts.shadowCasters += casts;
+    }
+    // Water and glass are seen, but cast no shadow.
+    if (renderable.translucentMesh && seen) {
+      drawList.push_back(DrawItem{renderable.translucentMesh, material, model, DRAW_TRANSLUCENT});
+    }
     counts.seen += seen;
-    counts.shadowCasters += casts;
   }
   return counts;
 }

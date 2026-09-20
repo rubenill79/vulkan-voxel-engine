@@ -139,9 +139,40 @@ public:
    * @brief Find the first solid block along a ray.
    * @param ray Where to look from and in which direction.
    * @param maxDistance How far along the ray to look.
+   * @param hitFluids Whether fluid blocks (water) count. Left out they are like air: the ray passes through
+   * them and hits what is under the water.
    * @return What the ray hit, or nothing if it reached maxDistance first.
    */
-  std::optional<BlockHit> raycast(Ray const &ray, float maxDistance) const;
+  std::optional<BlockHit> raycast(Ray const &ray, float maxDistance, bool hitFluids = false) const;
+
+  /**
+   * @brief Get how a kind of block is defined.
+   * @param id The block.
+   * @return Its entry in the block type table, or nullptr for BLOCK_AIR and ids that have none.
+   */
+  BlockType const *getBlockType(BlockId id) const {
+    return id != BLOCK_AIR && id < blockTypes.size() ? &blockTypes[id] : nullptr;
+  }
+
+  /**
+   * @brief Check whether a kind of block is a fluid (see BlockType::fluid).
+   * @param id The block.
+   * @return True for fluids; false for air, solids and unknown ids.
+   */
+  bool isFluid(BlockId id) const {
+    BlockType const *type = getBlockType(id);
+    return type && type->fluid;
+  }
+
+  /**
+   * @brief Check whether a chunk is waiting to have its mesh (re)built.
+   * @param coord The chunk coordinate.
+   * @return True if the chunk exists and its mesh is out of date.
+   */
+  bool isPending(glm::ivec3 const &coord) const {
+    auto it = chunks.find(coord);
+    return it != chunks.end() && it->second.dirty;
+  }
 
   /**
    * @brief Get how many chunks the world holds.
@@ -191,7 +222,9 @@ private:
   struct Renderable {
     glm::ivec3 coord;
     glm::vec3 origin;
+    // The faces of opaque blocks and of translucent blocks; either can be null, but not both.
     std::shared_ptr<Mesh const> mesh;
+    std::shared_ptr<Mesh const> translucentMesh;
   };
 
   MeshPool &meshPool;
@@ -208,12 +241,12 @@ private:
   glm::ivec3 minChunk{std::numeric_limits<int>::max()};
   glm::ivec3 maxChunk{std::numeric_limits<int>::min()};
   // Running totals over all chunk meshes, for getStats().
-  std::size_t meshCount = 0;
   std::size_t meshVertices = 0;
   std::size_t meshIndices = 0;
 
   void markDirty(glm::ivec3 const &coord, bool urgent = false);
   void addToBounds(glm::ivec3 const &coord);
   void rebuildMesh(glm::ivec3 const &coord, ChunkEntry &entry);
-  void setMesh(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> mesh);
+  void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> opaque,
+                 std::shared_ptr<Mesh const> translucent);
 };

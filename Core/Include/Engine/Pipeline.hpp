@@ -49,6 +49,37 @@ struct InstanceData {
 };
 
 /**
+ * @brief One end of a debug line: where it is and what color it is drawn in (linear RGB, unlit).
+ */
+struct DebugLineVertex {
+  glm::vec3 position;
+  glm::vec3 color;
+
+  /**
+   * @brief Describe how the debug line vertex buffer is laid out for the pipeline's vertex input state.
+   * @return The binding description.
+   */
+  static vk::VertexInputBindingDescription getBindingDescription() {
+    return {.binding = 0, .stride = sizeof(DebugLineVertex), .inputRate = vk::VertexInputRate::eVertex};
+  }
+
+  /**
+   * @brief Describe the vertex attributes: the position at location 0 and the color at location 1.
+   * @return The attribute descriptions.
+   */
+  static std::array<vk::VertexInputAttributeDescription, 2> getAttributeDescriptions() {
+    return {{{.location = 0,
+              .binding = 0,
+              .format = vk::Format::eR32G32B32Sfloat,
+              .offset = offsetof(DebugLineVertex, position)},
+             {.location = 1,
+              .binding = 0,
+              .format = vk::Format::eR32G32B32Sfloat,
+              .offset = offsetof(DebugLineVertex, color)}}};
+  }
+};
+
+/**
  * @brief The forward-rendering graphics pipeline and the descriptor set layouts it expects.
  *
  * Shader interface: set 0 binding 0 is a per-frame uniform buffer (camera, lights; vertex and fragment
@@ -57,7 +88,8 @@ struct InstanceData {
  * binding 1 is the per-draw InstanceData. There are no push constants.
  *
  * Besides the forward pipeline there is a depth-only pipeline (vertex shader only) for rendering the
- * shadow map; it uses the same layout and vertex input.
+ * shadow map, a translucent variant of the forward pipeline, and a line pipeline for debug lines; they use
+ * the same layout, and all but the line pipeline the same vertex input.
  */
 class Pipeline {
 public:
@@ -74,6 +106,21 @@ public:
    * @return The pipeline.
    */
   vk::raii::Pipeline const &getPipeline() const { return graphicsPipeline; }
+
+  /**
+   * @brief Get the pipeline for see-through surfaces (water, glass): like the forward pipeline, but the
+   * fragment's alpha blends it with what is behind it, and it doesn't write depth (so it never hides anything
+   * drawn after it). Draw it after everything opaque.
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getTranslucentPipeline() const { return translucentPipeline; }
+
+  /**
+   * @brief Get the pipeline that draws debug lines (a list of DebugLineVertex pairs, one pixel wide, unlit).
+   * Whether they are hidden by what is in front of them is a dynamic state: set it with setDepthTestEnable().
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getLinePipeline() const { return linePipeline; }
 
   /**
    * @brief Get the depth-only pipeline that renders the scene into a shadow map (see ShadowMap).
@@ -104,6 +151,8 @@ private:
   vk::raii::DescriptorSetLayout materialSetLayout = nullptr;
   vk::raii::PipelineLayout pipelineLayout = nullptr;
   vk::raii::Pipeline graphicsPipeline = nullptr;
+  vk::raii::Pipeline translucentPipeline = nullptr;
+  vk::raii::Pipeline linePipeline = nullptr;
   vk::raii::Pipeline shadowPipeline = nullptr;
 
   void createDescriptorSetLayouts(Device const &device);
