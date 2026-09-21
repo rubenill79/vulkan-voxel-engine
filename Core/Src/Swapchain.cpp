@@ -49,13 +49,15 @@ vk::SurfaceFormatKHR chooseSwapSurfaceFormat(std::vector<vk::SurfaceFormatKHR> c
   return formatIt != availableFormats.end() ? *formatIt : availableFormats[0];
 }
 
-vk::PresentModeKHR chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const &availablePresentModes) {
+vk::PresentModeKHR chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const &availablePresentModes,
+                                         vk::PresentModeKHR preferred) {
   assert(std::ranges::any_of(availablePresentModes,
                              [](auto presentMode) { return presentMode == vk::PresentModeKHR::eFifo; }));
-  return std::ranges::any_of(availablePresentModes,
-                             [](const vk::PresentModeKHR value) { return vk::PresentModeKHR::eMailbox == value; })
-             ? vk::PresentModeKHR::eMailbox
-             : vk::PresentModeKHR::eFifo;
+  auto supported = [&](vk::PresentModeKHR mode) { return std::ranges::contains(availablePresentModes, mode); };
+  if (supported(preferred)) {
+    return preferred;
+  }
+  return supported(vk::PresentModeKHR::eMailbox) ? vk::PresentModeKHR::eMailbox : vk::PresentModeKHR::eFifo;
 }
 
 vk::Extent2D chooseSwapExtent(vk::SurfaceCapabilitiesKHR const &capabilities, Window const &window) {
@@ -107,8 +109,8 @@ void Swapchain::createSwapChain(Device const &device, Context const &context, Wi
   std::vector<vk::SurfaceFormatKHR> availableFormats = physicalDevice.getSurfaceFormatsKHR(*surface);
   swapChainSurfaceFormat = chooseSwapSurfaceFormat(availableFormats);
 
-  std::vector<vk::PresentModeKHR> availablePresentModes = physicalDevice.getSurfacePresentModesKHR(*surface);
-  vk::PresentModeKHR presentMode = chooseSwapPresentMode(availablePresentModes);
+  availablePresentModes = physicalDevice.getSurfacePresentModesKHR(*surface);
+  presentMode = chooseSwapPresentMode(availablePresentModes, preferredPresentMode);
 
   vk::SwapchainCreateInfoKHR swapChainCreateInfo{.surface = *surface,
                                                  .minImageCount = minImageCount,

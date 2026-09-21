@@ -19,10 +19,12 @@
 #include "Engine/ChunkStreamer.hpp"
 #include "Engine/Context.hpp"
 #include "Engine/DebugOverlay.hpp"
+#include "Engine/FarTerrain.hpp"
 #include "Engine/Device.hpp"
 #include "Engine/Entity.hpp"
 #include "Engine/Gui.hpp"
 #include "Engine/Input.hpp"
+#include "Engine/PerformanceLog.hpp"
 #include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
 #include "Engine/Window.hpp"
@@ -42,10 +44,17 @@ struct EngineConfig {
    * the GPU (spreads out big changes; meshing itself happens on the workers).
    */
   uint32_t maxChunkMeshesPerFrame = 32;
-  /** @brief How many threads mesh chunks; 0 picks a number from the machine's core count. */
-  uint32_t meshWorkerThreads = 0;
-  /** @brief How many threads generate terrain for the chunk streamer; 0 picks a number from the core count. */
-  uint32_t generationWorkerThreads = 0;
+  /**
+   * @brief How many worker threads generate terrain and mesh chunks (one pool for both, so that between them they
+   * never take more cores than this); 0 picks a number from the machine's core count. The workers run at a
+   * slightly lower priority than the main thread.
+   */
+  uint32_t workerThreads = 0;
+  /**
+   * @brief About how many milliseconds of each frame the main thread may spend adding generated chunks and
+   * finished meshes to the world (see Engine::setStreamingBudget()).
+   */
+  float streamingBudgetMs = 2.0f;
   /** @brief How many simulation ticks make up a second of simulated time (see Component::fixedUpdate()). */
   uint32_t ticksPerSecond = 60;
   /** @brief The most ticks run in one frame; if the frame took longer than that, the simulation falls behind. */
@@ -56,6 +65,8 @@ struct EngineConfig {
   int chunkBorderRadius = 3;
   /** @brief Where saves are kept (created when the first one is written), relative to the working directory. */
   std::filesystem::path saveDirectory = "Saves";
+  /** @brief Where performance logs (F2) are written, relative to the working directory. */
+  std::filesystem::path logDirectory = "Logs";
 #ifdef NDEBUG
   bool enableValidation = false;
 #else
@@ -85,6 +96,14 @@ public:
    * @param config The engine configuration.
    */
   explicit Engine(EngineConfig const &config);
+
+  /**
+   * @brief Stop the worker threads, then take everything down.
+   */
+  ~Engine();
+
+  Engine(Engine const &) = delete;
+  Engine &operator=(Engine const &) = delete;
 
   /**
    * @brief Run the main loop until the window is closed.
@@ -135,6 +154,28 @@ public:
    * @return The streamer.
    */
   ChunkStreamer &getStreamer() { return streamer; }
+
+  /**
+   * @brief Get the far terrain, the coarse tiles that cover the land beyond the chunks. Give it a sampler
+   * (FarTerrain::setSampler()) and a material to see it; the engine keeps it centered on what the camera looks at,
+   * starting where the streamed chunks end.
+   * @return The far terrain.
+   */
+  FarTerrain &getFarTerrain() { return farTerrain; }
+
+  /**
+   * @brief Set how much of each frame the main thread may spend adding generated chunks and finished meshes to
+   * the world. A low budget keeps frames even while chunks load (they just appear more slowly); a high one loads
+   * faster but can make frames longer. The generating and meshing themselves happen on worker threads either way.
+   * @param milliseconds The budget per frame, from 0.25 to 20.
+   */
+  void setStreamingBudget(float milliseconds) { streamingBudgetMs = std::clamp(milliseconds, 0.25f, 20.0f); }
+
+  /**
+   * @brief Get how much of each frame may be spent adding chunks and meshes to the world.
+   * @return The budget, in milliseconds.
+   */
+  float getStreamingBudget() const { return streamingBudgetMs; }
 
   /**
    * @brief Get the keyboard and mouse state, e.g. for components that react to input.
@@ -286,11 +327,21 @@ private:
   Context context;
   Device device;
   Renderer renderer;
+  // The world's and the streamer's jobs run here. Created before them, but stopped first (in ~Engine()), while
+  // they still exist, since the jobs use them.
+  std::unique_ptr<ThreadPool> workers;
   World world;
   ChunkStreamer streamer;
+  FarTerrain farTerrain;
   Input input;
   Gui gui;
   DebugOverlay debugOverlay;
+  ThreadMonitor threadMonitor;
+  PerformanceLog performanceLog;
+  std::filesystem::path logDirectory;
+  bool logToggleRequested = false;
+  SystemReport systemReport; // refreshed a few times a second while the overlay is shown
+  std::chrono::steady_clock::time_point lastSystemReport;
 
   mutable std::shared_mutex entitiesMutex;
   std::vector<std::unique_ptr<Entity>> entities;
@@ -331,12 +382,28 @@ private:
   int chunkBorderRadius = 0;
   SceneCounts lastSceneCounts;
   std::size_t maxChunkMeshesPerFrame = 0;
-  // Rebuilt every frame; kept as a member so its memory is reused (see Renderer::render()).
+  float streamingBudgetMs = 2.0f;
+  // Rebuilt every frame; kept as a member so its memory is reused.
   std::vector<DrawItem> drawList;
   float lastMeshMs = 0.0f;
+  float lastStreamMs = 0.0f;
+  // The parts of lastGuiMs: starting the ImGui frame, the thread report, the log's line, the overlay's windows, the
+  // game's windows, and finishing the GUI frame.
+  float lastGuiBeginMs = 0.0f;
+  float lastSystemReportMs = 0.0f;
+  float lastLogMs = 0.0f;
+  float lastOverlayGuiMs = 0.0f;
+  float lastGameGuiMs = 0.0f;
+  float lastGuiEndMs = 0.0f;
   float lastBuildMs = 0.0f;
+  // The parts of lastBuildMs: the entities' items, fitting the sun's shadow map, and culling the chunks.
+  float lastEntityItemsMs = 0.0f;
+  float lastShadowFitMs = 0.0f;
+  float lastCullMs = 0.0f;
   float lastGuiMs = 0.0f;
 
+  void refreshSystemReport();
+  void togglePerformanceLog();
   void processPendingRemovals();
   std::vector<Entity *> snapshotEntities() const;
   uint32_t runTicks(float deltaTime);

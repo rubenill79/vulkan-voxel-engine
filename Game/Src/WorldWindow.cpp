@@ -25,8 +25,28 @@ void WorldWindow::drawGui() {
     }
     ImGui::Text("= %d blocks in every direction", radius * CHUNK_SIZE);
 
+    // The coarse tiles that cover the land beyond the chunks, out to about 4 km.
+    FarTerrain &farTerrain = engine.getFarTerrain();
+    bool farEnabled = farTerrain.isEnabled();
+    if (ImGui::Checkbox("Far terrain (beyond the chunks)", &farEnabled)) {
+      farTerrain.setEnabled(farEnabled);
+    }
+    if (farEnabled) {
+      FarTerrainStats farStats = farTerrain.getStats();
+      ImGui::Text("%zu tiles, %zu being built, out to %.0f blocks", farStats.tiles, farStats.building,
+                  static_cast<double>(FarTerrain::REACH));
+    }
+
     StreamingStats stats = streamer.getStats();
     ImGui::Text("%zu columns loaded, %zu being generated", stats.loadedColumns, stats.generatingColumns);
+
+    // How much of each frame may go to adding what the worker threads made: less is smoother while moving, more
+    // loads faster.
+    float budget = engine.getStreamingBudget();
+    if (ImGui::SliderFloat("Streaming budget", &budget, 0.5f, 10.0f, "%.1f ms/frame")) {
+      engine.setStreamingBudget(budget);
+    }
+    ImGui::TextDisabled("Lower = smoother frames while chunks load, higher = loads faster");
   }
   ImGui::End();
 }

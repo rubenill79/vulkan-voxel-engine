@@ -37,6 +37,13 @@ struct GlobalUniforms {
   // y: the size of a shadow map texel in texture coordinates, z: a depth bias (in the map's 0 to 1 depth
   // units), w: 1 if the sun casts shadows.
   alignas(16) glm::vec4 shadowParams;
+  // See common.slang for what these hold.
+  alignas(16) glm::vec4 cameraPosition;
+  alignas(16) glm::vec4 fogColor;
+  alignas(16) glm::vec4 fogParams;
+  alignas(16) glm::vec4 cloudParams;
+  alignas(16) glm::vec4 cloudLayout;
+  alignas(16) glm::vec4 cloudMore;
 };
 
 // How far along its normal, in shadow map texels, a surface is moved before the shadow lookup, and how much
@@ -44,6 +51,15 @@ struct GlobalUniforms {
 constexpr float SHADOW_NORMAL_OFFSET_TEXELS = 1.5f;
 constexpr float SHADOW_DEPTH_BIAS_TEXELS = 1.0f;
 constexpr uint32_t NO_BATCH = UINT32_MAX;
+
+// The GPU clock is read at these points of a frame's commands, in this order.
+constexpr uint32_t TIMESTAMPS_PER_FRAME = 6;
+constexpr uint32_t STAMP_START = 0;
+constexpr uint32_t STAMP_UPLOADS_DONE = 1;
+constexpr uint32_t STAMP_SHADOW_DONE = 2;
+constexpr uint32_t STAMP_IMAGE_READY = 3; // written at the stage that waits for the swap chain image
+constexpr uint32_t STAMP_SCENE_DONE = 4;
+constexpr uint32_t STAMP_END = 5;
 
 } // namespace
 
@@ -56,6 +72,30 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
   createGlobalUniforms();
   createSyncObjects();
   createTimestampQueries();
+  createClouds();
+}
+
+void Renderer::createClouds() {
+  // Each sheet is a quad with corners from -1 to 1 whose z says which sheet it is (the shader turns that into a
+  // height); the indices are in threes of triangles per sheet so that a sheet can be drawn by itself, in the order
+  // that puts the farthest first.
+  std::array<glm::vec3, 4 * Clouds::LAYERS> corners;
+  std::array<uint32_t, 6 * Clouds::LAYERS> indices;
+  for (uint32_t sheet = 0; sheet < Clouds::LAYERS; ++sheet) {
+    float z = static_cast<float>(sheet);
+    corners[sheet * 4 + 0] = {-1.0f, -1.0f, z};
+    corners[sheet * 4 + 1] = {1.0f, -1.0f, z};
+    corners[sheet * 4 + 2] = {1.0f, 1.0f, z};
+    corners[sheet * 4 + 3] = {-1.0f, 1.0f, z};
+    uint32_t first = sheet * 4;
+    uint32_t order[6] = {first, first + 1, first + 2, first, first + 2, first + 3};
+    std::copy(std::begin(order), std::end(order), indices.begin() + sheet * 6);
+  }
+  constexpr auto hostVisible = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+  cloudVertexBuffer = Buffer(device, sizeof(corners), vk::BufferUsageFlagBits::eVertexBuffer, hostVisible);
+  cloudVertexBuffer.write(corners.data(), sizeof(corners));
+  cloudIndexBuffer = Buffer(device, sizeof(indices), vk::BufferUsageFlagBits::eIndexBuffer, hostVisible);
+  cloudIndexBuffer.write(indices.data(), sizeof(indices));
 }
 
 Renderer::~Renderer() {
@@ -144,18 +184,26 @@ void Renderer::createTimestampQueries() {
   timestampPeriodMs = properties.limits.timestampPeriod * 1e-6f;
   timestampMask = validBits >= 64 ? ~uint64_t{0} : (uint64_t{1} << validBits) - 1;
 
-  // Two timestamps (start and end of the frame's commands) per frame in flight.
-  vk::QueryPoolCreateInfo queryPoolInfo{.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * MAX_FRAMES_IN_FLIGHT};
+  // A handful of timestamps through the frame's commands, for each frame in flight.
+  vk::QueryPoolCreateInfo queryPoolInfo{.queryType = vk::QueryType::eTimestamp,
+                                        .queryCount = TIMESTAMPS_PER_FRAME * MAX_FRAMES_IN_FLIGHT};
   timestampQueryPool = vk::raii::QueryPool(device.getDevice(), queryPoolInfo);
   timestampsSupported = true;
 }
 
-std::shared_ptr<Material> Renderer::createMaterial(std::shared_ptr<Texture const> texture) const {
-  return std::make_shared<Material>(device, descriptorPool, pipeline.getMaterialSetLayout(), std::move(texture));
+std::shared_ptr<Material> Renderer::createMaterial(std::shared_ptr<Texture const> texture) {
+  auto material =
+      std::make_shared<Material>(device, descriptorPool, pipeline.getMaterialSetLayout(), std::move(texture));
+  materials.push_back(material);
+  return material;
 }
 
 std::shared_ptr<Mesh> Renderer::createMesh(MeshData const &data) {
   return std::make_shared<Mesh>(meshPool, data);
+}
+
+uint32_t Renderer::getFramesInFlight() const {
+  return MAX_FRAMES_IN_FLIGHT;
 }
 
 void Renderer::setLighting(Lighting const &newLighting) {
@@ -172,13 +220,32 @@ void Renderer::readGpuTime(FrameData &frame) {
   frame.timestampsPending = false;
 
   auto [queryResult, timestamps] = timestampQueryPool.getResults<uint64_t>(
-      frameIndex * 2, 2, 2 * sizeof(uint64_t), sizeof(uint64_t), vk::QueryResultFlagBits::e64);
-  if (queryResult == vk::Result::eSuccess) {
-    stats.gpuMs = static_cast<float>((timestamps[1] - timestamps[0]) & timestampMask) * timestampPeriodMs;
+      frameIndex * TIMESTAMPS_PER_FRAME, TIMESTAMPS_PER_FRAME, TIMESTAMPS_PER_FRAME * sizeof(uint64_t),
+      sizeof(uint64_t), vk::QueryResultFlagBits::e64);
+  if (queryResult != vk::Result::eSuccess) {
+    return;
   }
+  auto between = [&](uint32_t from, uint32_t to) {
+    return static_cast<float>((timestamps[to] - timestamps[from]) & timestampMask) * timestampPeriodMs;
+  };
+  stats.gpuMs = between(STAMP_START, STAMP_END);
+  stats.gpuUploadsMs = between(STAMP_START, STAMP_UPLOADS_DONE);
+  stats.gpuShadowMs = between(STAMP_UPLOADS_DONE, STAMP_SHADOW_DONE);
+  stats.gpuImageWaitMs = between(STAMP_SHADOW_DONE, STAMP_IMAGE_READY);
+  stats.gpuSceneMs = between(STAMP_IMAGE_READY, STAMP_SCENE_DONE);
+  stats.gpuOverlayMs = between(STAMP_SCENE_DONE, STAMP_END);
+
+  // The time between the previous frame ending and this one starting. A frame can start before the one before it
+  // has quite finished (the start is the top of the pipeline), which counts as no gap.
+  if (haveGpuEnd) {
+    uint64_t gap = (timestamps[STAMP_START] - lastGpuEnd) & timestampMask;
+    stats.gpuIdleGapMs = gap > (timestampMask >> 1) ? 0.0f : static_cast<float>(gap) * timestampPeriodMs;
+  }
+  lastGpuEnd = timestamps[STAMP_END];
+  haveGpuEnd = true;
 }
 
-void Renderer::render(std::vector<DrawItem> &drawList, glm::mat4 const &view, glm::mat4 const &proj,
+void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &view, glm::mat4 const &proj,
                       SunShadow const &shadow) {
   using Clock = std::chrono::steady_clock;
   auto elapsedMs = [](Clock::time_point from, Clock::time_point to) {
@@ -221,13 +288,8 @@ void Renderer::render(std::vector<DrawItem> &drawList, glm::mat4 const &view, gl
 
   auto recordStart = Clock::now();
 
-  // The fence wait above means the GPU is done with the previous use of this frame slot, so its old
-  // draw list (and the meshes/materials it kept alive) can go now. The swap hands the caller the old
-  // list's memory back, and this frame's items take its place.
-  frame.drawList.clear();
-  std::swap(frame.drawList, drawList);
-
   sunShadow = shadow;
+  eyePosition = glm::vec3(glm::inverse(view)[3]);
   GlobalUniforms uniforms{
       .view = view,
       .proj = proj,
@@ -238,16 +300,24 @@ void Renderer::render(std::vector<DrawItem> &drawList, glm::mat4 const &view, gl
       .shadowParams = glm::vec4(shadow.texelSize * SHADOW_NORMAL_OFFSET_TEXELS,
                                 1.0f / static_cast<float>(shadowMapSize),
                                 shadow.texelSize * SHADOW_DEPTH_BIAS_TEXELS / shadow.depthRange,
-                                shadow.enabled ? 1.0f : 0.0f)};
+                                shadow.enabled ? 1.0f : 0.0f),
+      .cameraPosition = glm::vec4(eyePosition, 1.0f),
+      .fogColor = glm::vec4(lighting.skyColor, 0.0f),
+      .fogParams = glm::vec4(fog.center, fog.fadeStart, fog.fadeEnd),
+      .cloudParams = glm::vec4(clouds.time, clouds.coverage, clouds.blocky ? 1.0f : 0.0f,
+                               clouds.enabled ? clouds.opacity : 0.0f),
+      .cloudLayout = glm::vec4(clouds.altitude, clouds.layerSpacing, clouds.wind.x, clouds.wind.y),
+      .cloudMore = glm::vec4(clouds.scale, clouds.fadeStart, clouds.fadeEnd, clouds.shadowStrength)};
   std::memcpy(globalUniformBuffers[frameIndex].map(), &uniforms, sizeof(uniforms));
 
   // Only reset the fence if we are submitting work
   vulkanDevice.resetFences(*frame.inFlightFence);
 
   frame.commandBuffer.reset();
-  recordCommandBuffer(frame, imageIndex);
-  // The overlay's share was measured on its own inside recordCommandBuffer(); what is left is the scene.
-  stats.recordMs = elapsedMs(recordStart, Clock::now()) - stats.overlayMs;
+  recordCommandBuffer(frame, imageIndex, drawList);
+  // The overlay's and the draw commands' shares were measured on their own inside recordCommandBuffer(); what is
+  // left is recording the scene.
+  stats.recordMs = elapsedMs(recordStart, Clock::now()) - stats.overlayMs - stats.buildDrawsMs;
 
   auto presentStart = Clock::now();
   vk::PipelineStageFlags waitDestinationStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput);
@@ -283,24 +353,28 @@ void Renderer::render(std::vector<DrawItem> &drawList, glm::mat4 const &view, gl
   frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
 }
 
-void Renderer::buildDraws(FrameData &frame) {
+void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawList) {
   batches.clear();
   translucentBatches.clear();
   shadowBatches.clear();
+  backdropBatches.clear();
   placements.clear();
-  placements.reserve(frame.drawList.size());
+  placements.reserve(drawList.size());
 
   // Group the draw items into batches that share a material and a pool page (in the shadow pass: only a
   // page), and count each batch's items. Consecutive items almost always share a batch, so the previous
   // one is tried first.
-  auto findBatch = [](std::vector<Batch> &list, size_t &last, Material const *material, uint32_t page) {
-    auto matches = [&](Batch const &batch) { return batch.material == material && batch.page == page; };
+  auto findBatch = [](std::vector<Batch> &list, size_t &last, Material const *material, uint32_t page,
+                      uint32_t layer = 0) {
+    auto matches = [&](Batch const &batch) {
+      return batch.material == material && batch.page == page && batch.layer == layer;
+    };
     if (!list.empty() && matches(list[last])) {
       return static_cast<uint32_t>(last);
     }
     auto found = std::ranges::find_if(list, matches);
     if (found == list.end()) {
-      list.push_back(Batch{.material = material, .page = page, .firstCommand = 0, .commandCount = 0});
+      list.push_back(Batch{.material = material, .page = page, .firstCommand = 0, .commandCount = 0, .layer = layer});
       found = list.end() - 1;
     }
     last = static_cast<size_t>(found - list.begin());
@@ -310,21 +384,23 @@ void Renderer::buildDraws(FrameData &frame) {
   size_t lastMainBatch = 0;
   size_t lastTranslucentBatch = 0;
   size_t lastShadowBatch = 0;
+  size_t lastBackdropBatch = 0;
   uint32_t slotCount = 0;
   uint32_t mainCount = 0;
   uint32_t translucentCount = 0;
   uint32_t shadowCount = 0;
-  for (DrawItem const &item : frame.drawList) {
-    ItemPlacement placement{NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH};
-    if (item.mesh) {
-      uint32_t page = item.mesh->getPage();
+  uint32_t backdropCount = 0;
+  for (DrawItem const &item : drawList) {
+    ItemPlacement placement{NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH};
+    if (item.mesh.indexCount > 0) {
+      uint32_t page = item.mesh.page;
       if ((item.passes & DRAW_MAIN) && item.material) {
-        placement.mainBatch = findBatch(batches, lastMainBatch, item.material.get(), page);
+        placement.mainBatch = findBatch(batches, lastMainBatch, item.material, page);
         ++batches[placement.mainBatch].commandCount;
         ++mainCount;
       }
       if ((item.passes & DRAW_TRANSLUCENT) && item.material) {
-        placement.translucentBatch = findBatch(translucentBatches, lastTranslucentBatch, item.material.get(), page);
+        placement.translucentBatch = findBatch(translucentBatches, lastTranslucentBatch, item.material, page);
         ++translucentBatches[placement.translucentBatch].commandCount;
         ++translucentCount;
       }
@@ -333,8 +409,13 @@ void Renderer::buildDraws(FrameData &frame) {
         ++shadowBatches[placement.shadowBatch].commandCount;
         ++shadowCount;
       }
+      if ((item.passes & DRAW_BACKDROP) && item.material) {
+        placement.backdropBatch = findBatch(backdropBatches, lastBackdropBatch, item.material, page, item.layer);
+        ++backdropBatches[placement.backdropBatch].commandCount;
+        ++backdropCount;
+      }
       if (placement.mainBatch != NO_BATCH || placement.translucentBatch != NO_BATCH ||
-          placement.shadowBatch != NO_BATCH) {
+          placement.shadowBatch != NO_BATCH || placement.backdropBatch != NO_BATCH) {
         placement.slot = slotCount++;
       }
     }
@@ -342,7 +423,7 @@ void Renderer::buildDraws(FrameData &frame) {
   }
 
   stats.drawCalls = 0;
-  stats.meshesDrawn = mainCount + translucentCount;
+  stats.meshesDrawn = mainCount + translucentCount + backdropCount;
   stats.triangles = 0;
   stats.shadowDrawCalls = 0;
   stats.shadowMeshes = shadowCount;
@@ -355,7 +436,7 @@ void Renderer::buildDraws(FrameData &frame) {
   // translucent, then the shadow pass's. commandCount is reused as the running fill position below, and ends
   // up as the batch's size again.
   uint32_t nextCommand = 0;
-  for (auto *list : {&batches, &translucentBatches, &shadowBatches}) {
+  for (auto *list : {&batches, &translucentBatches, &shadowBatches, &backdropBatches}) {
     for (Batch &batch : *list) {
       batch.firstCommand = nextCommand;
       nextCommand += batch.commandCount;
@@ -365,7 +446,7 @@ void Renderer::buildDraws(FrameData &frame) {
 
   // The fence wait means the GPU is done with this frame slot's buffers, so they can be replaced. There are
   // never more instance slots than draw commands.
-  uint32_t commandCount = mainCount + translucentCount + shadowCount;
+  uint32_t commandCount = mainCount + translucentCount + shadowCount + backdropCount;
   if (commandCount > frame.drawCapacity) {
     uint32_t capacity = std::max({commandCount, frame.drawCapacity * 2, MIN_DRAW_CAPACITY});
     constexpr auto hostVisible = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
@@ -378,35 +459,39 @@ void Renderer::buildDraws(FrameData &frame) {
 
   auto *commands = static_cast<vk::DrawIndexedIndirectCommand *>(frame.indirectBuffer.map());
   auto *instances = static_cast<InstanceData *>(frame.instanceBuffer.map());
-  for (size_t i = 0; i < frame.drawList.size(); ++i) {
+  for (size_t i = 0; i < drawList.size(); ++i) {
     ItemPlacement const &placement = placements[i];
     if (placement.slot == NO_BATCH) {
       continue;
     }
-    DrawItem const &item = frame.drawList[i];
+    DrawItem const &item = drawList[i];
     instances[placement.slot].model = item.model;
 
     // A draw's firstInstance picks its element of the instance buffer, so both passes' commands for an item
     // name the same slot.
     auto writeCommand = [&](Batch &batch) {
       commands[batch.firstCommand + batch.commandCount++] =
-          vk::DrawIndexedIndirectCommand{.indexCount = item.mesh->getIndexCount(),
+          vk::DrawIndexedIndirectCommand{.indexCount = item.mesh.indexCount,
                                          .instanceCount = 1,
-                                         .firstIndex = item.mesh->getFirstIndex(),
-                                         .vertexOffset = static_cast<int32_t>(item.mesh->getFirstVertex()),
+                                         .firstIndex = item.mesh.firstIndex,
+                                         .vertexOffset = item.mesh.vertexOffset,
                                          .firstInstance = placement.slot};
     };
     if (placement.mainBatch != NO_BATCH) {
       writeCommand(batches[placement.mainBatch]);
-      stats.triangles += item.mesh->getIndexCount() / 3;
+      stats.triangles += item.mesh.indexCount / 3;
     }
     if (placement.translucentBatch != NO_BATCH) {
       writeCommand(translucentBatches[placement.translucentBatch]);
-      stats.triangles += item.mesh->getIndexCount() / 3;
+      stats.triangles += item.mesh.indexCount / 3;
     }
     if (placement.shadowBatch != NO_BATCH) {
       writeCommand(shadowBatches[placement.shadowBatch]);
-      stats.shadowTriangles += item.mesh->getIndexCount() / 3;
+      stats.shadowTriangles += item.mesh.indexCount / 3;
+    }
+    if (placement.backdropBatch != NO_BATCH) {
+      writeCommand(backdropBatches[placement.backdropBatch]);
+      stats.triangles += item.mesh.indexCount / 3;
     }
   }
 }
@@ -488,49 +573,121 @@ void Renderer::recordShadowPass(FrameData const &frame) {
                         vk::ImageAspectFlagBits::eDepth);
 }
 
-void Renderer::recordBatches(FrameData const &frame, std::vector<Batch> const &list) {
+void Renderer::recordBatch(FrameData const &frame, Batch const &batch, Material const *&boundMaterial) {
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+  if (batch.material != boundMaterial) {
+    commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 1,
+                                     batch.material->getDescriptorSet(), nullptr);
+    boundMaterial = batch.material;
+  }
+  // The page's vertices at binding 0, this frame's per-draw data at binding 1.
+  std::array<vk::Buffer, 2> vertexBuffers = {meshPool.getVertexBuffer(batch.page), frame.instanceBuffer.getBuffer()};
+  std::array<vk::DeviceSize, 2> vertexOffsets = {0, 0};
+  commandBuffer.bindVertexBuffers(0, vertexBuffers, vertexOffsets);
+  commandBuffer.bindIndexBuffer(meshPool.getIndexBuffer(batch.page), 0, vk::IndexType::eUint32);
+
+  // One indirect draw call draws the batch's meshes (more only if the device limits how many one call may draw).
+  for (uint32_t drawn = 0; drawn < batch.commandCount; drawn += maxDrawIndirectCount) {
+    uint32_t count = std::min(batch.commandCount - drawn, maxDrawIndirectCount);
+    commandBuffer.drawIndexedIndirect(frame.indirectBuffer.getBuffer(),
+                                      vk::DeviceSize{batch.firstCommand + drawn} * sizeof(vk::DrawIndexedIndirectCommand),
+                                      count, sizeof(vk::DrawIndexedIndirectCommand));
+    stats.drawCalls++;
+  }
+}
+
+void Renderer::recordBatches(FrameData const &frame, std::vector<Batch> const &list) {
   Material const *boundMaterial = nullptr;
   for (Batch const &batch : list) {
-    if (batch.material != boundMaterial) {
-      commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 1,
-                                       batch.material->getDescriptorSet(), nullptr);
-      boundMaterial = batch.material;
-    }
-    // The page's vertices at binding 0, this frame's per-draw data at binding 1.
-    std::array<vk::Buffer, 2> vertexBuffers = {meshPool.getVertexBuffer(batch.page), frame.instanceBuffer.getBuffer()};
-    std::array<vk::DeviceSize, 2> vertexOffsets = {0, 0};
-    commandBuffer.bindVertexBuffers(0, vertexBuffers, vertexOffsets);
-    commandBuffer.bindIndexBuffer(meshPool.getIndexBuffer(batch.page), 0, vk::IndexType::eUint32);
+    recordBatch(frame, batch, boundMaterial);
+  }
+}
 
-    // One indirect draw call draws the batch's meshes (more only if the device limits how many one call may draw).
-    for (uint32_t drawn = 0; drawn < batch.commandCount; drawn += maxDrawIndirectCount) {
-      uint32_t count = std::min(batch.commandCount - drawn, maxDrawIndirectCount);
-      commandBuffer.drawIndexedIndirect(frame.indirectBuffer.getBuffer(),
-                                        vk::DeviceSize{batch.firstCommand + drawn} * sizeof(vk::DrawIndexedIndirectCommand),
-                                        count, sizeof(vk::DrawIndexedIndirectCommand));
-      stats.drawCalls++;
+void Renderer::recordClouds(FrameData const &frame) {
+  if (!clouds.enabled || clouds.opacity <= 0.0f) {
+    return;
+  }
+  vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getCloudPipeline());
+  commandBuffer.bindVertexBuffers(0, cloudVertexBuffer.getBuffer(), vk::DeviceSize{0});
+  commandBuffer.bindIndexBuffer(cloudIndexBuffer.getBuffer(), 0, vk::IndexType::eUint32);
+
+  // Blending needs the farthest sheet first. Whether that is the lowest or the highest depends on which side of
+  // them the camera is on.
+  std::array<uint32_t, Clouds::LAYERS> order;
+  for (uint32_t sheet = 0; sheet < order.size(); ++sheet) {
+    order[sheet] = sheet;
+  }
+  auto distanceFromCamera = [&](uint32_t sheet) {
+    return std::abs(clouds.altitude + static_cast<float>(sheet) * clouds.layerSpacing - eyePosition.z);
+  };
+  std::ranges::sort(order, [&](uint32_t a, uint32_t b) { return distanceFromCamera(a) > distanceFromCamera(b); });
+  for (uint32_t sheet : order) {
+    commandBuffer.drawIndexed(6, 1, sheet * 6, 0, 0);
+    stats.drawCalls++;
+  }
+}
+
+void Renderer::recordBackdrop(FrameData const &frame) {
+  if (backdropBatches.empty()) {
+    return;
+  }
+  vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+  uint32_t highest = 0;
+  for (Batch const &batch : backdropBatches) {
+    highest = std::max(highest, batch.layer);
+  }
+
+  // The highest layer first. After each, the depth buffer is cleared: what comes next paints over this layer wherever
+  // it has anything to paint (the layers are nested, the finer one nearer to the camera), so the layers can overlap
+  // without their surfaces fighting for depth.
+  Material const *boundMaterial = nullptr;
+  for (uint32_t layer = highest + 1; layer-- > 0;) {
+    bool drawn = false;
+    for (Batch const &batch : backdropBatches) {
+      if (batch.layer == layer) {
+        recordBatch(frame, batch, boundMaterial);
+        drawn = true;
+      }
+    }
+    if (drawn) {
+      vk::ClearAttachment clear{.aspectMask = vk::ImageAspectFlagBits::eDepth,
+                                .clearValue = vk::ClearDepthStencilValue(1.0f, 0)};
+      vk::ClearRect area{.rect = {.offset = {0, 0}, .extent = swapchain.getExtent()}, .baseArrayLayer = 0, .layerCount = 1};
+      commandBuffer.clearAttachments(clear, area);
     }
   }
 }
 
-void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
+void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::vector<DrawItem> const &drawList) {
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
 
-  buildDraws(frame);
+  auto buildStart = std::chrono::steady_clock::now();
+  buildDraws(frame, drawList);
+  stats.buildDrawsMs =
+      std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
   uploadDebugLines(frame);
 
   commandBuffer.begin({});
 
+  // Read the GPU's clock at the start of a stretch of work; the difference between two of these is how long the GPU
+  // took for what was recorded between them.
+  auto stamp = [&](uint32_t which, vk::PipelineStageFlagBits stage) {
+    if (timestampsSupported) {
+      commandBuffer.writeTimestamp(stage, *timestampQueryPool, frameIndex * TIMESTAMPS_PER_FRAME + which);
+    }
+  };
   if (timestampsSupported) {
-    commandBuffer.resetQueryPool(*timestampQueryPool, frameIndex * 2, 2);
-    commandBuffer.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, *timestampQueryPool, frameIndex * 2);
+    commandBuffer.resetQueryPool(*timestampQueryPool, frameIndex * TIMESTAMPS_PER_FRAME, TIMESTAMPS_PER_FRAME);
   }
+  stamp(STAMP_START, vk::PipelineStageFlagBits::eTopOfPipe);
 
   // Copy the meshes created since the last frame into the pool before anything draws them.
   meshPool.recordUploads(commandBuffer);
+  stamp(STAMP_UPLOADS_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
   recordShadowPass(frame);
+  stamp(STAMP_SHADOW_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
   // Before starting rendering, transition the swapchain image to vk::ImageLayout::eColorAttachmentOptimal
   transitionImageLayout(commandBuffer, swapchain.getImages()[imageIndex], vk::ImageLayout::eUndefined,
@@ -555,6 +712,10 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
                         vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
                         vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
                         vk::ImageAspectFlagBits::eDepth);
+
+  // The submission waits for the swap chain image at the color attachment output stage, and a timestamp written at
+  // that stage waits with it: so the time since the shadow pass ended is the GPU waiting for the display.
+  stamp(STAMP_IMAGE_READY, vk::PipelineStageFlagBits::eColorAttachmentOutput);
 
   vk::ClearValue clearColor = vk::ClearColorValue(lighting.skyColor.r, lighting.skyColor.g, lighting.skyColor.b, 1.0f);
   vk::ClearValue clearDepth = vk::ClearDepthStencilValue(1.0f, 0);
@@ -593,6 +754,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
                                    *globalDescriptorSets[frameIndex], nullptr);
 
   stats.overlayMs = 0.0f;
+  recordBackdrop(frame);
   recordBatches(frame, batches);
   if (!translucentBatches.empty()) {
     // See-through surfaces go on top of everything opaque. The dynamic viewport and scissor and the bound
@@ -600,6 +762,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline());
     recordBatches(frame, translucentBatches);
   }
+  recordClouds(frame);
   if (frame.debugVertexCount > 0) {
     // Debug lines go on top of everything. The bound descriptor set 0 (the camera) carries over.
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getLinePipeline());
@@ -608,6 +771,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
     commandBuffer.draw(frame.debugVertexCount, 1, 0, 0);
   }
   commandBuffer.endRendering();
+  stamp(STAMP_SCENE_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
   if (overlay) {
     auto overlayStart = std::chrono::steady_clock::now();
@@ -644,8 +808,6 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex) {
                         vk::PipelineStageFlagBits2::eBottomOfPipe,          // dstStage
                         vk::ImageAspectFlagBits::eColor);
 
-  if (timestampsSupported) {
-    commandBuffer.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *timestampQueryPool, frameIndex * 2 + 1);
-  }
+  stamp(STAMP_END, vk::PipelineStageFlagBits::eBottomOfPipe);
   commandBuffer.end();
 }

@@ -40,7 +40,7 @@ struct WorldConfig {
   /** @brief How many chunks around the camera are loaded, meshed and drawn. */
   int viewRadius = 24;
   /** @brief How many chunks tall the terrain is (the world is endless sideways). */
-  int layers = 2;
+  int layers = 4;
   /** @brief How many finished chunk meshes the engine may pick up per frame. */
   uint32_t meshesPerFrame = 64;
   /** @brief Which world to generate. */
@@ -81,6 +81,7 @@ int main(int argc, char **argv) {
     world.setBlockTypes(makeBlockTypes());
     auto material = engine.getRenderer().createMaterial(texture);
     world.setMaterial(material);
+    engine.getFarTerrain().setMaterial(material);
 
     // The terrain is never generated as a whole: the engine's chunk streamer asks this generator, on worker
     // threads, for the columns of chunks around the camera as it moves. Loading a save can change the seed.
@@ -92,6 +93,10 @@ int main(int argc, char **argv) {
       engine.getStreamer().setGenerator(
           [generator = generator, layers](glm::ivec2 column) { return generator->generateColumn(column, layers); },
           layers);
+      // Beyond the chunks the terrain is coarse tiles, made from the same noise; they are painted with the plain
+      // white tile, so that their color is the vertex color.
+      engine.getFarTerrain().setSampler(
+          [generator = generator](int x, int y) { return generator->sampleFar(x, y); }, TILE_OUTLINE);
     };
     useGenerator(worldConfig.seed, worldConfig.layers);
     engine.getStreamer().setViewRadius(worldConfig.viewRadius);
@@ -106,6 +111,13 @@ int main(int argc, char **argv) {
         engine, glm::vec3(0.0f, 0.0f, static_cast<float>(generator->getSeaLevel())),
         static_cast<float>(engine.getStreamer().getViewRadius() * CHUNK_SIZE));
     engine.setActiveCamera(camera);
+    // With the far terrain beyond the chunks there is something to see from further out than the chunks reach; the
+    // camera's far plane (three times how far it can zoom out) has to reach past the far terrain's edge.
+    auto worldExtent = [&] {
+      return std::max(static_cast<float>(engine.getStreamer().getViewRadius() * CHUNK_SIZE),
+                      FarTerrain::REACH * 0.35f);
+    };
+    cameraController->setWorldExtent(worldExtent());
 
     // Breaking and placing blocks. The outline is an ordinary entity that the controller shows around the
     // block under the cursor.
@@ -119,7 +131,18 @@ int main(int argc, char **argv) {
     auto *buildController = builder->addComponent<BuildController>(
         engine, outline,
         std::vector<BuildController::Choice>{
-            {STONE, "Stone"}, {DIRT, "Dirt"}, {GRASS, "Grass"}, {SAND, "Sand"}, {GLASS, "Glass"}, {WATER, "Water"}},
+            {STONE, "Stone"},
+            {DIRT, "Dirt"},
+            {GRASS, "Grass"},
+            {SAND, "Sand"},
+            {GLASS, "Glass"},
+            {WATER, "Water"},
+            {SNOW, "Snow"},
+            {LOG, "Log"},
+            {LEAVES, "Leaves"},
+            {IRON_ORE, "Iron ore"},
+            {COPPER_ORE, "Copper ore"},
+            {COAL_ORE, "Coal"}},
         cameraController->getReach());
 
     // The sun, ambient light and sky follow a time of day that can be set by hand or left to cycle.
@@ -129,7 +152,7 @@ int main(int argc, char **argv) {
     // How far the world is loaded around the camera also decides how far the camera can zoom out and see.
     auto setViewDistance = [&](int chunks) {
       engine.getStreamer().setViewRadius(chunks);
-      cameraController->setWorldExtent(static_cast<float>(engine.getStreamer().getViewRadius() * CHUNK_SIZE));
+      cameraController->setWorldExtent(worldExtent());
       buildController->setReach(cameraController->getReach());
     };
 
@@ -153,18 +176,26 @@ int main(int argc, char **argv) {
           uint32_t seed = in.readU32();
           int layers = 0;
           int viewRadius = 0;
+          uint32_t generatorVersion = 0;
           if (version == 1) {
             in.readI32(); // the size of the fixed-size world of the time
             layers = in.readI32();
           } else {
             layers = in.readI32();
-            in.readU32(); // the generator version (not used yet: there is only one terrain to make so far)
+            generatorVersion = in.readU32();
             viewRadius = in.readI32();
           }
           cameraController->readState(in);
           lightingController->readState(in);
           buildController->readState(in);
 
+          // The chunks in the save are only the ones that were changed; the terrain around them is generated again,
+          // so if the generator makes a different terrain now, the two won't fit together.
+          if (generatorVersion != WORLD_GENERATOR_VERSION) {
+            std::cerr << "Warning: this save was made with an older world generator (version " << generatorVersion
+                      << ", now " << WORLD_GENERATOR_VERSION
+                      << "): the terrain around your changes will not match" << std::endl;
+          }
           useGenerator(seed, std::clamp(layers, 1, 16));
           if (viewRadius > 0) {
             setViewDistance(viewRadius);

@@ -23,5 +23,9 @@ target_sources(imgui PRIVATE
 # PUBLIC: consumers linking imgui get "imgui.h" etc. on their include path automatically.
 target_include_directories(imgui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/imgui")
 
+# Debug builds compile everything at -O0, which makes ImGui (all the text, tables and plots of the debug windows) a
+# large part of every frame; it is not code we step through, so it is optimized even there.
+target_compile_options(imgui PRIVATE $<$<CONFIG:Debug>:-O2>)
+
 # glfw/Vulkan are needed by the backend .cpp files above (imgui_impl_glfw / imgui_impl_vulkan).
 target_link_libraries(imgui PUBLIC glfw Vulkan::Vulkan)

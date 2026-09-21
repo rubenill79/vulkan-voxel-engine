@@ -94,9 +94,10 @@ public:
   /**
    * @brief Create an empty world.
    * @param meshPool The pool chunk meshes are created in (must outlive the world).
-   * @param workerThreads How many threads mesh chunks; 0 picks a number from the machine's core count.
+   * @param workers The threads that mesh chunks (must outlive the world, or at least be stopped before it is
+   * destroyed, since the jobs they run use the world).
    */
-  explicit World(MeshPool &meshPool, unsigned workerThreads = 0);
+  World(MeshPool &meshPool, ThreadPool &workers);
 
   /**
    * @brief Set how each BlockId looks. Set before update() first meshes any chunk.
@@ -191,8 +192,11 @@ public:
    * the meshes the workers have finished and queue them for upload to the GPU.
    * @param maxChunksToApply The most finished meshes to take in this call, so that adding many chunks at
    * once spreads the copying over several frames.
+   * @param budgetMs About how long this call may take, in milliseconds: it stops taking meshes when that is
+   * used up (but always takes one, so it never stalls), and starting new meshing jobs gets half as much. What is
+   * left waits for the next frame, so a burst of chunks can't make one long frame.
    */
-  void update(std::size_t maxChunksToApply);
+  void update(std::size_t maxChunksToApply, float budgetMs);
 
   /**
    * @brief Get a chunk.
@@ -326,6 +330,10 @@ private:
     // The faces of opaque blocks and of translucent blocks; either can be null, but not both.
     std::shared_ptr<Mesh const> mesh;
     std::shared_ptr<Mesh const> translucentMesh;
+    // Where those meshes are, kept here so that a draw list can be built without touching the meshes (an
+    // indexCount of zero means there is none).
+    MeshRange meshRange;
+    MeshRange translucentRange;
   };
 
   MeshPool &meshPool;
@@ -366,8 +374,8 @@ private:
   // Counts the times the world was cleared: a mesh started before that belongs to chunks that are gone.
   uint32_t epoch = 0;
 
-  // Declared last, so that it is destroyed first: the workers must be gone before anything they use is.
-  ThreadPool workers;
+  // The jobs on these threads use this world, so the threads must be stopped before the world is destroyed.
+  ThreadPool &workers;
 
   void markDirty(glm::ivec3 const &coord, bool urgent = false);
   void setEntryState(ChunkEntry &entry, bool dirty, bool meshing);

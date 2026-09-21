@@ -106,6 +106,11 @@ void LightingController::apply() {
       glm::mix(nightAmbientColor * nightAmbientIntensity, ambientColor * ambientIntensity, daylight);
   lighting.skyColor = glm::mix(nightSkyColor, skyColor, daylight);
   renderer.setLighting(lighting);
+
+  // (The engine sets the clouds' clock itself, every frame.)
+  float windDirection = glm::radians(windAngle);
+  clouds.wind = glm::vec2(std::cos(windDirection), std::sin(windDirection)) * windSpeed;
+  renderer.setClouds(clouds);
 }
 
 void LightingController::drawGui() {
@@ -133,6 +138,23 @@ void LightingController::drawGui() {
     ImGui::SeparatorText("Sky");
     ImGui::ColorEdit3("Day sky", &skyColor.x);
     ImGui::ColorEdit3("Night sky", &nightSkyColor.x);
+
+    ImGui::SeparatorText("Clouds");
+    ImGui::Checkbox("Clouds", &clouds.enabled);
+    if (clouds.enabled) {
+      int style = clouds.blocky ? 1 : 0;
+      if (ImGui::Combo("Style", &style, "Soft\0Blocky\0")) {
+        clouds.blocky = style == 1;
+      }
+      ImGui::SliderFloat("Coverage", &clouds.coverage, 0.0f, 1.0f);
+      ImGui::SliderFloat("Opacity", &clouds.opacity, 0.0f, 1.0f);
+      ImGui::SliderFloat("Shadow strength", &clouds.shadowStrength, 0.0f, 1.0f);
+      ImGui::SliderFloat("Height", &clouds.altitude, 40.0f, 800.0f, "%.0f blocks");
+      ImGui::SliderFloat("Layer spacing", &clouds.layerSpacing, 10.0f, 200.0f, "%.0f blocks");
+      ImGui::SliderFloat("Size", &clouds.scale, 100.0f, 2000.0f, "%.0f blocks");
+      ImGui::SliderFloat("Wind speed", &windSpeed, 0.0f, 80.0f, "%.0f blocks/s");
+      ImGui::SliderFloat("Wind direction", &windAngle, -180.0f, 180.0f, "%.0f deg");
+    }
   }
   ImGui::End();
 }

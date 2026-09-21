@@ -16,6 +16,7 @@ struct VSOutput
     float2 fragTexCoord;
     nointerpolation uint fragTextureLayer;
     float3 fragShadowCoord; // xy: texture coordinates in the shadow map, z: depth in it
+    float fragFog;          // 0 up close, 1 where the terrain has faded into the sky
 };
 
 [shader("vertex")]
@@ -37,7 +38,9 @@ VSOutput vertMain(VSInput input)
                                        input.inModelColumn2.xyz * normal.z);
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
         ambient = input.inColor * globals.ambientColor.rgb * input.inLighting.w;
-        sun = input.inColor * globals.sunColor.rgb * (diffuse * input.inLighting.w);
+        // The clouds between the surface and the sun take their share of its light (their shadows).
+        float clouds = cloudSunTransmittance(world.xyz, globals.sunDirection.xyz);
+        sun = input.inColor * globals.sunColor.rgb * (diffuse * input.inLighting.w * clouds);
         // Moving the point a little out of the surface before looking it up keeps it from shadowing itself.
         shadowPosition += worldNormal * globals.shadowParams.x;
     }
@@ -51,6 +54,12 @@ VSOutput vertMain(VSInput input)
     output.fragTexCoord = input.inTexCoord;
     output.fragTextureLayer = input.inTextureLayer;
     output.fragShadowCoord = float3(shadowClip.xy * 0.5 + 0.5, shadowClip.z - globals.shadowParams.z);
+
+    // Far terrain fades into the sky towards its edge, so that it never shows as a cut-off line. It depends on how far
+    // the point is from the fog's center on the ground, not on how far from the camera it is.
+    float fadeSpan = max(globals.fogParams.w - globals.fogParams.z, 1.0);
+    float fade = saturate((distance(world.xy, globals.fogParams.xy) - globals.fogParams.z) / fadeSpan);
+    output.fragFog = fade * fade * (3.0 - 2.0 * fade);
     return output;
 }
 
@@ -62,7 +71,15 @@ float sunVisibility(float3 shadowCoord)
     {
         return 1.0;
     }
+    // Outside the shadow map nothing is known, and nothing is shadowed: terrain far away, past where the map reaches,
+    // is lit. (The margin keeps the blur below from reading past the edge.)
     float texel = globals.shadowParams.y;
+    float margin = 2.0 * texel;
+    if (shadowCoord.x < margin || shadowCoord.y < margin || shadowCoord.x > 1.0 - margin ||
+        shadowCoord.y > 1.0 - margin || shadowCoord.z < 0.0 || shadowCoord.z > 1.0)
+    {
+        return 1.0;
+    }
     float visibility = 0.0;
     for (int y = -1; y <= 1; ++y)
     {
@@ -79,5 +96,7 @@ float4 fragMain(VSOutput vertIn) : SV_TARGET
 {
     float3 texCoord = float3(vertIn.fragTexCoord, float(vertIn.fragTextureLayer));
     float3 light = vertIn.fragAmbient + vertIn.fragSun * sunVisibility(vertIn.fragShadowCoord);
-    return albedo.Sample(texCoord) * float4(light, 1.0);
+    float4 color = albedo.Sample(texCoord) * float4(light, 1.0);
+    color.rgb = lerp(color.rgb, globals.fogColor.rgb, vertIn.fragFog);
+    return color;
 }

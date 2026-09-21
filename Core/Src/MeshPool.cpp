@@ -23,19 +23,18 @@ std::optional<uint32_t> RangeAllocator::allocate(uint32_t count) {
   if (count == 0) {
     return 0;
   }
-  for (auto it = freeRanges.begin(); it != freeRanges.end(); ++it) {
-    auto [first, size] = *it;
-    if (size < count) {
-      continue;
-    }
-    freeRanges.erase(it);
-    if (size > count) {
-      freeRanges.emplace(first + count, size - count);
-    }
-    used += count;
-    return first;
+  auto best = freeBySize.lower_bound({count, 0});
+  if (best == freeBySize.end()) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  auto [size, first] = *best;
+  freeBySize.erase(best);
+  freeRanges.erase(first);
+  if (size > count) {
+    addFree(first + count, size - count);
+  }
+  used += count;
+  return first;
 }
 
 void RangeAllocator::free(uint32_t first, uint32_t count) {
@@ -48,16 +47,19 @@ void RangeAllocator::free(uint32_t first, uint32_t count) {
   auto next = freeRanges.lower_bound(first);
   if (next != freeRanges.end() && first + count == next->first) {
     count += next->second;
+    freeBySize.erase({next->second, next->first});
     next = freeRanges.erase(next);
   }
   if (next != freeRanges.begin()) {
     auto previous = std::prev(next);
     if (previous->first + previous->second == first) {
-      previous->second += count;
-      return;
+      freeBySize.erase({previous->second, previous->first});
+      first = previous->first;
+      count += previous->second;
+      freeRanges.erase(previous);
     }
   }
-  freeRanges.emplace_hint(next, first, count);
+  addFree(first, count);
 }
 
 MeshPool::MeshPool(Device const &device, uint32_t stagingRegions)
@@ -107,13 +109,17 @@ MeshPool::Allocation MeshPool::create(std::span<Vertex const> vertices, std::spa
   try {
     upload(*pages[allocation->page], *allocation, vertices, indices);
   } catch (...) {
-    destroy(*allocation, vertexCount, indexCount);
+    release(*allocation, vertexCount, indexCount); // nothing has seen it yet
     throw;
   }
   return *allocation;
 }
 
 void MeshPool::destroy(Allocation const &allocation, uint32_t vertexCount, uint32_t indexCount) {
+  deferred.push_back({allocation, vertexCount, indexCount, frameCount});
+}
+
+void MeshPool::release(Allocation const &allocation, uint32_t vertexCount, uint32_t indexCount) {
   Page &page = *pages[allocation.page];
   page.vertices.free(allocation.firstVertex, vertexCount);
   page.indices.free(allocation.firstIndex, indexCount);
@@ -218,6 +224,15 @@ void MeshPool::recordUploads(vk::raii::CommandBuffer const &commandBuffer) {
 void MeshPool::endFrame() {
   region = (region + 1) % regionCount;
   regionUsed = 0;
+  ++frameCount;
+
+  // A mesh destroyed in frame N may still be in a draw list of frame N - 1 (or earlier), which the GPU can be
+  // drawing for as long as the frames in flight last; regionCount is that number plus one.
+  while (!deferred.empty() && deferred.front().frame + regionCount <= frameCount) {
+    DeferredFree const &free = deferred.front();
+    release(free.allocation, free.vertexCount, free.indexCount);
+    deferred.pop_front();
+  }
 }
 
 void MeshPool::flushPending() {

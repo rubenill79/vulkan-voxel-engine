@@ -98,7 +98,7 @@ public:
    * @param device The device to create them on.
    * @param swapchain Supplies the color/depth attachment formats the pipeline renders to.
    * @param shaderDirectory Where the compiled SPIR-V shaders are: scene.spv (vertMain / fragMain), shadow.spv
-   * (shadowVertMain) and lines.spv (lineVertMain / lineFragMain).
+   * (shadowVertMain), lines.spv (lineVertMain / lineFragMain) and cloud.spv (cloudVertMain / cloudFragMain).
    */
   Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory);
 
@@ -122,6 +122,14 @@ public:
    * @return The pipeline.
    */
   vk::raii::Pipeline const &getLinePipeline() const { return linePipeline; }
+
+  /**
+   * @brief Get the pipeline that draws the clouds: big translucent sheets whose vertices are (x, y, sheet) with x and y
+   * from -1 to 1 (see cloud.slang). Depth is tested but not written, and both faces are drawn. Draw it after
+   * everything else in the scene.
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getCloudPipeline() const { return cloudPipeline; }
 
   /**
    * @brief Get the depth-only pipeline that renders the scene into a shadow map (see ShadowMap).
@@ -154,6 +162,7 @@ private:
   vk::raii::Pipeline graphicsPipeline = nullptr;
   vk::raii::Pipeline translucentPipeline = nullptr;
   vk::raii::Pipeline linePipeline = nullptr;
+  vk::raii::Pipeline cloudPipeline = nullptr;
   vk::raii::Pipeline shadowPipeline = nullptr;
 
   void createDescriptorSetLayouts(Device const &device);

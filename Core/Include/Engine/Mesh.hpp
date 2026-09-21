@@ -89,11 +89,29 @@ struct MeshData {
 class MeshPool;
 
 /**
+ * @brief Where a mesh is in its pool, as plain data: everything a draw needs, copied around without touching
+ * the Mesh (and without reference counting).
+ *
+ * It stays valid while the Mesh it came from exists, and for the few frames the pool keeps a destroyed mesh's
+ * memory afterwards (see MeshPool), so a frame that was built with it can still be drawn.
+ */
+struct MeshRange {
+  /** @brief Which page of the pool the mesh is in. */
+  uint32_t page = 0;
+  /** @brief The index of the mesh's first vertex in the page; the draw's vertex offset. */
+  int32_t vertexOffset = 0;
+  /** @brief The index of the mesh's first index in the page. */
+  uint32_t firstIndex = 0;
+  /** @brief How many indices to draw; zero means there is no mesh. */
+  uint32_t indexCount = 0;
+};
+
+/**
  * @brief A mesh on the GPU: a range of vertices and a range of indices inside a MeshPool page.
  *
- * Owns its ranges and gives them back to the pool when destroyed, so it can be shared (shared_ptr)
- * between whatever draws it and the renderer's in-flight frames without any lookup table. It must not
- * outlive the pool it was created in.
+ * Owns its ranges and gives them back to the pool when destroyed (a few frames later, so a frame the GPU is
+ * still drawing can't have them overwritten), so it can be shared (shared_ptr) between whatever holds it
+ * without any lookup table. It must not outlive the pool it was created in.
  */
 class Mesh {
 public:
@@ -146,6 +164,12 @@ public:
    * @return The vertex count.
    */
   uint32_t getVertexCount() const { return vertexCount; }
+
+  /**
+   * @brief Get where the mesh is, as plain data for a draw item.
+   * @return The range.
+   */
+  MeshRange getRange() const { return {page, static_cast<int32_t>(firstVertex), firstIndex, indexCount}; }
 
 private:
   MeshPool &pool;

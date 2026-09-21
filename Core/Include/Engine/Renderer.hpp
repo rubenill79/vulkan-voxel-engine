@@ -41,21 +41,32 @@ enum DrawPass : uint8_t {
    * replacing it. Drawn after all the opaque items, and doesn't hide anything drawn after it.
    */
   DRAW_TRANSLUCENT = 4,
+  /**
+   * @brief Scenery drawn before everything else, in layers: the highest layer first, and after each layer the depth
+   * buffer is cleared, so that whatever is drawn later (the next layer, then the main pass) paints over it wherever
+   * it has anything to paint, and never fights it for depth. It casts no shadow. For terrain far away (see
+   * FarTerrain), which the chunks and the finer terrain overlap.
+   */
+  DRAW_BACKDROP = 8,
 };
 
 /**
- * @brief One thing to draw this frame: a mesh, the material to draw it with, and where it is.
+ * @brief One thing to draw this frame: where its mesh is, the material to draw it with, and where it is.
  *
- * The renderer keeps the shared pointers alive until the GPU has finished the frame, so whatever
- * built the draw list is free to drop its own references immediately. An item can be in the main pass (it is
- * seen by the camera), in the shadow pass (it may cast a shadow into what the camera sees, even from off
- * screen), or both; the shadow pass ignores the material.
+ * Plain data, so that building and consuming thousands of them a frame costs no reference counting. Their
+ * lifetimes are the builder's business instead: the pool gives a destroyed mesh's memory back only a few frames
+ * later (see MeshPool), so a frame the GPU is still drawing is safe, and a material made by
+ * Renderer::createMaterial() lives as long as the renderer. An item can be in the main pass (it is seen by the
+ * camera), in the shadow pass (it may cast a shadow into what the camera sees, even from off screen), or both; the
+ * shadow pass ignores the material.
  */
 struct DrawItem {
-  std::shared_ptr<Mesh const> mesh;
-  std::shared_ptr<Material const> material;
   glm::mat4 model;
+  Material const *material;
+  MeshRange mesh;
   uint8_t passes = DRAW_MAIN | DRAW_SHADOW;
+  /** @brief For DRAW_BACKDROP items: which layer of the backdrop it is in (higher layers are drawn first). */
+  uint8_t layer = 0;
 };
 
 /**
@@ -66,6 +77,8 @@ struct RenderStats {
   float fenceWaitMs = 0.0f;
   /** @brief CPU time blocked waiting for a swap chain image to become available, in milliseconds. */
   float acquireWaitMs = 0.0f;
+  /** @brief CPU time turning the draw list into indirect draw commands and instance data, in milliseconds. */
+  float buildDrawsMs = 0.0f;
   /** @brief CPU time recording the scene's commands (and resetting the fence and command buffer), in milliseconds. */
   float recordMs = 0.0f;
   /** @brief CPU time recording the overlay pass (e.g. the GUI), in milliseconds. */
@@ -74,6 +87,25 @@ struct RenderStats {
   float presentMs = 0.0f;
   /** @brief GPU time the last completed frame took, in milliseconds; negative if unsupported or not yet known. */
   float gpuMs = -1.0f;
+  /** @brief The part of gpuMs spent copying new meshes into the mesh pool. */
+  float gpuUploadsMs = 0.0f;
+  /** @brief The part of gpuMs spent drawing the sun's shadow map. */
+  float gpuShadowMs = 0.0f;
+  /**
+   * @brief The part of gpuMs spent waiting for the swap chain image to be free to draw into. The GPU has work
+   * ready and nothing to do until the display lets go of the image, which is how vsync and the window system show
+   * up on the GPU's side.
+   */
+  float gpuImageWaitMs = 0.0f;
+  /** @brief The part of gpuMs spent drawing the scene (chunks, water, debug lines). */
+  float gpuSceneMs = 0.0f;
+  /** @brief The part of gpuMs spent drawing the overlay (the GUI). */
+  float gpuOverlayMs = 0.0f;
+  /**
+   * @brief How long the GPU sat with nothing to do between finishing the frame before and starting the last
+   * completed one, in milliseconds; negative if not known yet.
+   */
+  float gpuIdleGapMs = -1.0f;
   /** @brief Draw calls recorded in the frame; one draw call draws many meshes that share a material and pool page. */
   uint32_t drawCalls = 0;
   /** @brief Meshes drawn in the frame (opaque and translucent ones). */
@@ -120,9 +152,10 @@ public:
   /**
    * @brief Create a material binding a texture to a descriptor set of this renderer's pool.
    * @param texture The texture to sample.
-   * @return The material. It must not outlive the renderer.
+   * @return The material. The renderer keeps it alive until it is destroyed itself (draw items point at materials
+   * without owning them), so it is never freed early.
    */
-  std::shared_ptr<Material> createMaterial(std::shared_ptr<Texture const> texture) const;
+  std::shared_ptr<Material> createMaterial(std::shared_ptr<Texture const> texture);
 
   /**
    * @brief Create a mesh in this renderer's mesh pool, uploading its geometry to the GPU.
@@ -150,6 +183,31 @@ public:
   Lighting const &getLighting() const { return lighting; }
 
   /**
+   * @brief Set how the far edge of the world fades into the sky (the sky color is the lighting's); takes effect from
+   * the next frame.
+   * @param newFog The fade.
+   */
+  void setFog(Fog const &newFog) { fog = newFog; }
+
+  /**
+   * @brief Get how the far edge fades.
+   * @return The fog.
+   */
+  Fog const &getFog() const { return fog; }
+
+  /**
+   * @brief Set the clouds; takes effect from the next frame.
+   * @param newClouds The clouds.
+   */
+  void setClouds(Clouds const &newClouds) { clouds = newClouds; }
+
+  /**
+   * @brief Get the clouds as they are set.
+   * @return The clouds.
+   */
+  Clouds const &getClouds() const { return clouds; }
+
+  /**
    * @brief Add a line to draw in the next frame (immediate mode: lines are forgotten once that frame is
    * rendered, so submit them again every frame). One pixel wide, unlit, drawn on top of the scene.
    * @param from One end, in world coordinates.
@@ -169,16 +227,45 @@ public:
 
   /**
    * @brief Render and present one frame.
-   * @param drawList What to draw. Its items move into the frame so its meshes and materials stay alive
-   * until the GPU is done with them. On return it is empty but keeps its memory (it is swapped with a
-   * list the renderer is finished with), so reusing the same vector every frame allocates nothing.
-   * If the frame is skipped (e.g. the swap chain had to be recreated) it is left as it was.
+   * @param drawList What to draw. It is only read during the call (the GPU's copy of it is the indirect and
+   * instance buffers built from it), so the caller can clear and refill the same vector every frame.
    * @param view The camera's view matrix.
    * @param proj The camera's projection matrix.
    * @param shadow How the sun's shadow map is set up. If it isn't enabled, the shadow pass draws nothing and
    * nothing is in shadow.
    */
-  void render(std::vector<DrawItem> &drawList, glm::mat4 const &view, glm::mat4 const &proj, SunShadow const &shadow);
+  void render(std::vector<DrawItem> const &drawList, glm::mat4 const &view, glm::mat4 const &proj,
+              SunShadow const &shadow);
+
+  /**
+   * @brief Choose how finished frames are shown; the swap chain is recreated at the end of the frame.
+   * @param mode The present mode (see Swapchain::setPreferredPresentMode()); one the surface doesn't support is
+   * replaced by mailbox or FIFO.
+   */
+  void setPresentMode(vk::PresentModeKHR mode) {
+    swapchain.setPreferredPresentMode(mode);
+    framebufferResized = true;
+  }
+
+  /**
+   * @brief Get the present mode in use.
+   * @return The mode.
+   */
+  vk::PresentModeKHR getPresentMode() const { return swapchain.getPresentMode(); }
+
+  /**
+   * @brief Get the present modes the display surface supports.
+   * @return The modes.
+   */
+  std::vector<vk::PresentModeKHR> const &getSupportedPresentModes() const {
+    return swapchain.getAvailablePresentModes();
+  }
+
+  /**
+   * @brief Get how many frames can be in flight (recorded and waiting for or being drawn by the GPU) at once.
+   * @return The number of frames.
+   */
+  uint32_t getFramesInFlight() const;
 
   /**
    * @brief Set a function that records 2D drawing (e.g. a debug GUI) on top of the finished scene.
@@ -223,7 +310,6 @@ private:
     vk::raii::CommandBuffer commandBuffer = nullptr;
     vk::raii::Semaphore presentCompleteSemaphore = nullptr;
     vk::raii::Fence inFlightFence = nullptr;
-    std::vector<DrawItem> drawList;
     // This frame's draw commands and per-draw data, written by the CPU each frame; they grow on demand.
     Buffer indirectBuffer;
     Buffer instanceBuffer;
@@ -242,23 +328,31 @@ private:
   uint32_t shadowMapSize;
 
   // Declared in creation order: C++ destroys members in reverse declaration order, and that reverse
-  // order must match the dependency chain (frames, which keep meshes and materials alive, before the
-  // descriptor pool their descriptor sets were allocated from, before the pipeline and swap chain).
+  // order must match the dependency chain (the materials, whose descriptor sets were allocated from the
+  // descriptor pool, before that pool, before the pipeline and swap chain).
   Swapchain swapchain;
   Pipeline pipeline;
   MeshPool meshPool;
   vk::raii::DescriptorPool descriptorPool = nullptr;
+  std::vector<std::shared_ptr<Material const>> materials; // every material made, so that draw items can point at them
   std::vector<ShadowMap> shadowMaps; // one per frame in flight, so frames never share one
   std::vector<Buffer> globalUniformBuffers;
   std::vector<vk::raii::DescriptorSet> globalDescriptorSets;
   std::vector<vk::raii::Semaphore> renderFinishedSemaphores;
   std::vector<FrameData> frames;
   vk::raii::QueryPool timestampQueryPool = nullptr;
+  uint64_t lastGpuEnd = 0; // the timestamp at which the last frame read back finished on the GPU
+  bool haveGpuEnd = false;
   bool timestampsSupported = false;
   float timestampPeriodMs = 0.0f;
   uint64_t timestampMask = 0;
   uint32_t maxDrawIndirectCount = 1;
   Lighting lighting;
+  Fog fog;
+  Clouds clouds;
+  glm::vec3 eyePosition{0.0f}; // where the camera was in the frame being drawn
+  Buffer cloudVertexBuffer;    // the cloud sheets' corners, and the indices to draw each sheet on its own
+  Buffer cloudIndexBuffer;
   glm::vec3 sunDirection = glm::normalize(Lighting{}.sunDirection); // lighting.sunDirection, normalized
   // The draw items of a frame that share a material and pool page are drawn with one indirect draw call.
   struct Batch {
@@ -267,18 +361,23 @@ private:
     // Where the batch's draw commands start in the frame's indirect buffer, and how many there are.
     uint32_t firstCommand;
     uint32_t commandCount;
+    // The backdrop layer, for batches of the backdrop.
+    uint32_t layer = 0;
   };
   std::vector<Batch> batches;
   // The same for the shadow pass, where the material doesn't matter: its batches are per page only.
   std::vector<Batch> shadowBatches;
   // And for the translucent items, which are drawn after the opaque ones with the translucent pipeline.
   std::vector<Batch> translucentBatches;
+  // And for the backdrop, which is drawn before everything, a layer at a time.
+  std::vector<Batch> backdropBatches;
   // Where each draw item of the frame went: its slot in the instance buffer, and its batch in each pass.
   struct ItemPlacement {
     uint32_t slot;
     uint32_t mainBatch;
     uint32_t translucentBatch;
     uint32_t shadowBatch;
+    uint32_t backdropBatch;
   };
   std::vector<ItemPlacement> placements; // scratch, reused every frame
   SunShadow sunShadow;
@@ -294,9 +393,13 @@ private:
   void createSyncObjects();
   void createTimestampQueries();
   void readGpuTime(FrameData &frame);
-  void buildDraws(FrameData &frame);
+  void buildDraws(FrameData &frame, std::vector<DrawItem> const &drawList);
   void uploadDebugLines(FrameData &frame);
   void recordShadowPass(FrameData const &frame);
+  void recordBatch(FrameData const &frame, Batch const &batch, Material const *&boundMaterial);
   void recordBatches(FrameData const &frame, std::vector<Batch> const &list);
-  void recordCommandBuffer(FrameData &frame, uint32_t imageIndex);
+  void recordBackdrop(FrameData const &frame);
+  void recordClouds(FrameData const &frame);
+  void createClouds();
+  void recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::vector<DrawItem> const &drawList);
 };

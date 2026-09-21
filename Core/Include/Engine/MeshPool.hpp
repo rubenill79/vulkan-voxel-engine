@@ -2,9 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <vector>
 
@@ -17,7 +19,8 @@
 /**
  * @brief Hands out ranges of a numbered space (e.g. the vertices of a big buffer) and takes them back.
  *
- * First fit: a request takes the lowest-addressed free range that is large enough. Freed ranges are
+ * Best fit: a request takes the smallest free range that is large enough (the lowest-addressed one of those), which
+ * keeps big ranges whole, and finding it takes logarithmic time however fragmented the space is. Freed ranges are
  * merged with their free neighbours, so the space doesn't fragment into unusable slivers as long as
  * blocks are given back.
  */
@@ -29,7 +32,7 @@ public:
    */
   explicit RangeAllocator(uint32_t capacity = 0) : capacity(capacity) {
     if (capacity > 0) {
-      freeRanges.emplace(0, capacity);
+      addFree(0, capacity);
     }
   }
 
@@ -62,8 +65,15 @@ public:
 private:
   // Free ranges, keyed by their first element, holding their size.
   std::map<uint32_t, uint32_t> freeRanges;
+  // The same ranges as (size, first element), to find the best fit.
+  std::set<std::pair<uint32_t, uint32_t>> freeBySize;
   uint32_t capacity;
   uint32_t used = 0;
+
+  void addFree(uint32_t first, uint32_t size) {
+    freeRanges.emplace(first, size);
+    freeBySize.emplace(size, first);
+  }
 };
 
 /**
@@ -91,6 +101,10 @@ struct MeshPoolStats {
  * copy into the page is recorded into the next frame's command buffer (see recordUploads()), ahead of
  * everything that draws. The staging buffer is split into a region for each frame that can be in flight at
  * once, plus one for the frame being built, so a region is never overwritten while the GPU still reads it.
+ *
+ * Destroying a mesh doesn't give its memory back at once: a frame that is still being drawn may use it. The
+ * ranges are held for as many frames as there are staging regions (see endFrame()), which is longer than any
+ * frame stays in flight, so what a draw list points at is never reused under the GPU.
  *
  * Not thread safe: create and destroy meshes from one thread.
  * A pool must outlive every mesh created in it.
@@ -130,7 +144,8 @@ public:
   void recordUploads(vk::raii::CommandBuffer const &commandBuffer);
 
   /**
-   * @brief Move on to the next staging region. Call it once a frame, after that frame was submitted.
+   * @brief Move on to the next staging region, and give back the memory of meshes destroyed long enough ago.
+   * Call it once a frame, after that frame was submitted.
    */
   void endFrame();
 
@@ -159,6 +174,14 @@ private:
     RangeAllocator indices;
   };
 
+  // Memory of a destroyed mesh that isn't given back yet, and the frame it was destroyed in.
+  struct DeferredFree {
+    Allocation allocation;
+    uint32_t vertexCount;
+    uint32_t indexCount;
+    uint64_t frame;
+  };
+
   // A copy from the staging buffer into a page's buffer that hasn't been recorded yet.
   struct PendingCopy {
     vk::Buffer destination;
@@ -174,11 +197,15 @@ private:
   uint32_t region = 0;           // the region being filled
   vk::DeviceSize regionUsed = 0; // how much of it
   std::vector<PendingCopy> pending;
+  uint64_t frameCount = 0; // frames ended so far
+  std::deque<DeferredFree> deferred;
 
   // Reserve room for a mesh, queue its data for upload and return where it went.
   Allocation create(std::span<Vertex const> vertices, std::span<uint32_t const> indices);
-  // Give back what create() reserved.
+  // Give back what create() reserved, once no frame in flight can be using it.
   void destroy(Allocation const &allocation, uint32_t vertexCount, uint32_t indexCount);
+  // Give it back now.
+  void release(Allocation const &allocation, uint32_t vertexCount, uint32_t indexCount);
 
   std::optional<Allocation> tryAllocate(uint32_t page, uint32_t vertexCount, uint32_t indexCount);
   void upload(Page &page, Allocation const &allocation, std::span<Vertex const> vertices,

@@ -52,9 +52,10 @@ public:
   /**
    * @brief Create a streamer; it does nothing until a generator is set.
    * @param world The world to fill (must outlive the streamer).
-   * @param workerThreads How many threads generate columns; 0 picks a number from the machine's core count.
+   * @param workers The threads that generate columns, as background jobs (must outlive the streamer, or at least
+   * be stopped before it is destroyed, since the jobs they run use the streamer).
    */
-  explicit ChunkStreamer(World &world, unsigned workerThreads = 0);
+  ChunkStreamer(World &world, ThreadPool &workers);
 
   ChunkStreamer(ChunkStreamer const &) = delete;
   ChunkStreamer &operator=(ChunkStreamer const &) = delete;
@@ -82,9 +83,14 @@ public:
 
   /**
    * @brief Load and unload columns around a point: call once a frame.
+   *
+   * The work is spread over frames: it stops when the budget is used up (after at least one column), and picks
+   * up again next frame. While the focus stays in one column and nothing is left over, a call does next to
+   * nothing.
    * @param focus The point in world coordinates, e.g. what the camera looks at.
+   * @param budgetMs About how long the call may take, in milliseconds.
    */
-  void update(glm::vec3 const &focus);
+  void update(glm::vec3 const &focus, float budgetMs);
 
   /**
    * @brief Get what the streamer is doing.
@@ -114,6 +120,16 @@ private:
   std::vector<glm::ivec2> offsets;
   std::vector<int> offsetDistancesSquared;
 
+  // What the last scans covered, so that the columns aren't walked again each frame for nothing: a scan for
+  // missing columns resumes at requestCursor (into `offsets`) while requestBacklog says it was cut short, and
+  // a scan for columns to unload repeats while unloadBacklog says it was. Moving to another column or changing
+  // the view distance starts both over.
+  glm::ivec2 scannedFocus{0};
+  int scannedRadius = -1;
+  std::size_t requestCursor = 0;
+  bool requestBacklog = true;
+  bool unloadBacklog = true;
+
   // Generation jobs that were started but whose result hasn't been added or dropped yet.
   std::size_t inFlight = 0;
   std::size_t maxInFlight;
@@ -126,8 +142,8 @@ private:
   std::vector<Result> finished;
   std::deque<Result> ready;
 
-  // Declared last, so that it is destroyed first: the workers must be gone before anything they use is.
-  ThreadPool workers;
+  // The jobs on these threads use this streamer, so the threads must be stopped before it is destroyed.
+  ThreadPool &workers;
 
   void reset();
 };

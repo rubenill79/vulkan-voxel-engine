@@ -3,11 +3,18 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "Engine/ChunkStreamer.hpp"
+#include "Engine/FarTerrain.hpp"
 #include "Engine/Renderer.hpp"
+#include "Engine/ThreadInfo.hpp"
+#include "Engine/ThreadPool.hpp"
 #include "Engine/World.hpp"
 
 /**
@@ -26,6 +33,26 @@ struct FrameTimings {
   float buildMs;
   /** @brief Time spent in the GUI: building it, and rendering + presenting any extra OS windows. */
   float guiMs;
+  /** @brief The part of updateMs spent loading and unloading chunk columns (see ChunkStreamer::update()). */
+  float streamMs = 0.0f;
+  /** @brief The part of guiMs spent starting the ImGui frame (its new-frame work and the dockspace). */
+  float guiBeginMs = 0.0f;
+  /** @brief The part of guiMs spent refreshing the report on the threads and the display. */
+  float systemReportMs = 0.0f;
+  /** @brief The part of guiMs spent writing the performance log's line for the frame before. */
+  float logMs = 0.0f;
+  /** @brief The part of guiMs spent building the overlay's own windows (performance, threads). */
+  float overlayGuiMs = 0.0f;
+  /** @brief The part of guiMs spent building the game's windows. */
+  float gameGuiMs = 0.0f;
+  /** @brief The part of guiMs spent finishing the frame's GUI (ImGui::Render, and any extra OS windows). */
+  float guiEndMs = 0.0f;
+  /** @brief The part of buildMs spent making draw items for the entities. */
+  float entityItemsMs = 0.0f;
+  /** @brief The part of buildMs spent fitting the sun's shadow map to what the camera sees. */
+  float shadowFitMs = 0.0f;
+  /** @brief The part of buildMs spent culling the chunks and making draw items for them. */
+  float cullMs = 0.0f;
 };
 
 /**
@@ -66,6 +93,60 @@ struct SceneCounts {
   MeshPoolStats pool;
   /** @brief Whether chunks outside the camera's view are being skipped. */
   bool culling = true;
+  /** @brief What the far terrain (the coarse tiles beyond the chunks) is doing. */
+  FarTerrainStats farTerrain;
+};
+
+/**
+ * @brief What the engine knows about the machine's threads and the display, for the overlay's thread window and
+ * present mode picker. Refreshed a few times a second.
+ */
+struct SystemReport {
+  /** @brief Changes each time the report is refreshed; the overlay works out rates from the new numbers then. */
+  uint64_t sequence = 0;
+  /** @brief When the worker pool's statistics were read. */
+  std::chrono::steady_clock::time_point sampledAt;
+  /** @brief What the worker threads have been doing. */
+  ThreadPoolStats pool;
+  /** @brief Every thread of the program (the workers, the main thread, the driver's threads, ...), busiest first. */
+  std::vector<ThreadSample> threads;
+  /** @brief How much processor time the whole program used lately, in percent of one core. */
+  float processCpuPercent = 0.0f;
+  /** @brief How many hardware threads the machine has. */
+  unsigned logicalCores = 1;
+  /** @brief How finished frames are shown. */
+  vk::PresentModeKHR presentMode = vk::PresentModeKHR::eFifo;
+  /** @brief The present modes the display surface supports. */
+  std::vector<vk::PresentModeKHR> presentModes;
+  /** @brief How many images the swap chain has. */
+  uint32_t swapchainImages = 0;
+  /** @brief How many frames can be in flight at once. */
+  uint32_t framesInFlight = 0;
+  /** @brief How much of each frame the main thread may spend adding generated chunks and meshes to the world. */
+  float streamingBudgetMs = 0.0f;
+  /**
+   * @brief Whether a debugger is attached. On Windows that makes every memory allocation much slower (a debug heap),
+   * which the timings then show.
+   */
+  bool debuggerAttached = false;
+  /** @brief Whether the performance log is recording. */
+  bool logRecording = false;
+  /** @brief How many frames it has recorded. */
+  uint64_t logFrames = 0;
+  /** @brief How long it has been recording, in seconds. */
+  double logSeconds = 0.0;
+  /** @brief Where the log is (the frames file of the current or the last recording); empty if none yet. */
+  std::string logPath;
+};
+
+/**
+ * @brief What the person using the overlay asked for; the engine acts on it.
+ */
+struct OverlayRequests {
+  /** @brief A present mode chosen in the overlay's picker. */
+  std::optional<vk::PresentModeKHR> presentMode;
+  /** @brief The performance log's start/stop button was pressed. */
+  bool toggleRecording = false;
 };
 
 // An exponential moving average, so the numbers on screen are readable instead of flickering.
@@ -80,36 +161,89 @@ struct SmoothedValue {
 };
 
 /**
- * @brief A small ImGui window with frame rate, CPU wait times, GPU time and scene counts.
+ * @brief Two ImGui windows: performance (frame rate, where the CPU and the GPU spend a frame, scene counts, the
+ * present mode) and threads (the worker pool, what the program's other threads are doing).
  *
  * Call draw() between Gui::beginFrame() and Gui::endFrame().
  */
 class DebugOverlay {
 public:
   /**
-   * @brief Add the performance window to the current ImGui frame.
+   * @brief Add the performance and threads windows to the current ImGui frame.
    * @param timings The engine's CPU-side timings for this frame.
    * @param stats What the renderer measured about the previous frame.
    * @param scene What the world contributed to the frame.
+   * @param system What the engine knows about threads and the display.
+   * @return What the user asked for in the windows.
    */
-  void draw(FrameTimings const &timings, RenderStats const &stats, SceneCounts const &scene);
+  OverlayRequests draw(FrameTimings const &timings, RenderStats const &stats, SceneCounts const &scene,
+                       SystemReport const &system);
 
 private:
   static constexpr size_t HISTORY_SIZE = 120;
 
   std::array<float, HISTORY_SIZE> frameHistory{};
+  std::array<float, HISTORY_SIZE> cpuWorkHistory{};
+  std::array<float, HISTORY_SIZE> gpuBusyHistory{};
   size_t historyOffset = 0;
+
+  // What the threads window shows, worked out from two reports at least half a second apart.
+  struct WorkerRow {
+    std::string name;
+    float busyPercent = 0.0f; // of the time, running jobs
+    float cpuPercent = 0.0f;  // of the time, actually on a core
+    std::string job;          // what it is running now
+    uint64_t jobsFinished = 0;
+  };
+  struct JobKindRow {
+    std::string label;
+    float perSecond = 0.0f;
+    float averageMs = 0.0f;
+    float longestMs = 0.0f;
+  };
+  std::vector<WorkerRow> workerRows;
+  std::vector<JobKindRow> kindRows;
+  uint64_t seenSequence = 0;
+  bool havePreviousReport = false;
+  ThreadPoolStats previousPool;
+  std::chrono::steady_clock::time_point previousSampledAt;
+
+  // The main thread's share of a core, measured over the same kind of interval.
+  uint64_t mainCpuBefore = 0;
+  std::chrono::steady_clock::time_point mainCpuTime;
+  bool haveMainCpu = false;
+  float mainCpuPercent = 0.0f;
+
+  void updateThreadRows(SystemReport const &system);
+  void drawThreadsWindow(SystemReport const &system, float frameMs, float cpuWorkMs);
 
   SmoothedValue frameMs;
   SmoothedValue updateMs;
   SmoothedValue meshMs;
+  SmoothedValue streamMs;
   SmoothedValue tickMs;
   SmoothedValue buildMs;
   SmoothedValue guiMs;
+  SmoothedValue guiBeginMs;
+  SmoothedValue systemReportMs;
+  SmoothedValue logMs;
+  SmoothedValue overlayGuiMs;
+  SmoothedValue gameGuiMs;
+  SmoothedValue guiEndMs;
+  SmoothedValue entityItemsMs;
+  SmoothedValue shadowFitMs;
+  SmoothedValue cullMs;
+  SmoothedValue buildDrawsMs;
   SmoothedValue recordMs;
   SmoothedValue overlayMs;
   SmoothedValue fenceWaitMs;
   SmoothedValue acquireWaitMs;
   SmoothedValue presentMs;
   SmoothedValue gpuMs;
+  SmoothedValue gpuUploadsMs;
+  SmoothedValue gpuShadowMs;
+  SmoothedValue gpuImageWaitMs;
+  SmoothedValue gpuSceneMs;
+  SmoothedValue gpuOverlayMs;
+  SmoothedValue gpuIdleGapMs;
 };

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -24,13 +25,18 @@
 Engine::Engine(EngineConfig const &config)
     : window(config.appName, config.width, config.height), context(window, config.appName, config.enableValidation),
       device(context), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
-      world(renderer.getMeshPool(), config.meshWorkerThreads), streamer(world, config.generationWorkerThreads),
+      workers(std::make_unique<ThreadPool>(config.workerThreads > 0 ? config.workerThreads
+                                                                    : ThreadPool::recommendedThreadCount())),
+      world(renderer.getMeshPool(), *workers), streamer(world, *workers), farTerrain(renderer.getMeshPool(), *workers),
       gui(window, context, device, renderer) {
+  setCurrentThreadName("Main");
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
+  setStreamingBudget(config.streamingBudgetMs);
   shadowMapSize = config.shadowMapSize;
   chunkBorderRadius = config.chunkBorderRadius;
   ticksPerSecond = std::max(1u, config.ticksPerSecond);
   saveDirectory = config.saveDirectory;
+  logDirectory = config.logDirectory;
 
   // What the engine itself saves: the world's chunks and the simulation clock.
   // Version 1 held every chunk of a fixed-size world, version 2 only the modified ones (the terrain around them is
@@ -79,6 +85,9 @@ Engine::Engine(EngineConfig const &config)
     if (pressed && key == static_cast<int>(Key::F11)) {
       pendingLoad = "quicksave";
     }
+    if (pressed && key == static_cast<int>(Key::F2)) {
+      logToggleRequested = true; // not F12: on Windows that key belongs to the debugger and breaks into it
+    }
     if (pressed && key == static_cast<int>(Key::F8)) {
       // Cycle through the speeds; from the fastest, back to the slowest.
       constexpr std::array<float, 5> SPEEDS = {0.5f, 1.0f, 2.0f, 4.0f, 8.0f};
@@ -100,6 +109,72 @@ Engine::Engine(EngineConfig const &config)
       input.onScroll(xOffset, yOffset);
     }
   });
+}
+
+void Engine::refreshSystemReport() {
+  using Clock = std::chrono::steady_clock;
+  auto now = Clock::now();
+  // The present mode changes when the user picks one, so it is always current; the rest a few times a second.
+  systemReport.presentMode = renderer.getPresentMode();
+  systemReport.debuggerAttached = isDebuggerAttached();
+  systemReport.streamingBudgetMs = streamingBudgetMs;
+  systemReport.logRecording = performanceLog.isRecording();
+  systemReport.logFrames = performanceLog.getFrameCount();
+  systemReport.logSeconds = performanceLog.getSeconds();
+  if (systemReport.sequence != 0 && now - lastSystemReport < std::chrono::milliseconds(250)) {
+    return;
+  }
+  lastSystemReport = now;
+  threadMonitor.update();
+  ++systemReport.sequence;
+  systemReport.sampledAt = now;
+  systemReport.pool = workers->sampleStats();
+  systemReport.threads = threadMonitor.getThreads();
+  systemReport.processCpuPercent = threadMonitor.getProcessCpuPercent();
+  systemReport.logicalCores = ThreadMonitor::getLogicalCores();
+  systemReport.presentModes = renderer.getSupportedPresentModes();
+  systemReport.swapchainImages = renderer.getImageCount();
+  systemReport.framesInFlight = renderer.getFramesInFlight();
+}
+
+void Engine::togglePerformanceLog() {
+  if (performanceLog.isRecording()) {
+    performanceLog.stop();
+    return;
+  }
+
+  // What the summary says about the setup, so that its numbers can be read in context.
+  auto [width, height] = window.getSize();
+  std::string context = "Build: ";
+#ifdef NDEBUG
+  context += "Release";
+#else
+  context += "Debug (much slower than Release; validation layers on)";
+#endif
+  context += std::format("\nDebugger: {}\n", isDebuggerAttached()
+                                             ? "ATTACHED (on Windows this slows every memory allocation a lot: the "
+                                               "timings are pessimistic; use Run Without Debugging)"
+                                             : "not attached");
+  context += std::format("Machine: {} logical cores; {} worker threads (below normal priority)\n",
+                         ThreadMonitor::getLogicalCores(), workers->getThreadCount());
+  context += std::format("World: view distance {} chunks, streaming budget {:.1f} ms per frame, at most {} meshes "
+                         "applied per frame\n",
+                         streamer.getViewRadius(), static_cast<double>(streamingBudgetMs), maxChunkMeshesPerFrame);
+  context += std::format("Display: {}x{} window, present mode {}, {} swap chain images, {} frames in flight, sun "
+                         "shadows {}\n",
+                         width, height, vk::to_string(renderer.getPresentMode()), renderer.getImageCount(),
+                         renderer.getFramesInFlight(), shadowsEnabled ? "on" : "off");
+  if (performanceLog.start(logDirectory, context)) {
+    systemReport.logPath = performanceLog.getPath();
+  } else {
+    systemReport.logPath = "(could not create the log files in " + logDirectory.string() + ")";
+  }
+}
+
+Engine::~Engine() {
+  // The workers' jobs use the world and the streamer, which are destroyed before the pool would be (it was made
+  // before them): stop it while they are alive.
+  workers.reset();
 }
 
 void Engine::run() {
@@ -127,17 +202,64 @@ void Engine::run() {
 
     // The GUI's time includes rendering and presenting any windows dragged out of the game window, so
     // the overlay shows the previous frame's value, like the renderer's stats.
-    auto guiStart = std::chrono::steady_clock::now();
+    using Clock = std::chrono::steady_clock;
+    auto millisecondsBetween = [](Clock::time_point from, Clock::time_point to) {
+      return std::chrono::duration<float, std::milli>(to - from).count();
+    };
+    auto guiStart = Clock::now();
     gui.beginFrame();
-    if (showOverlay) {
-      debugOverlay.draw(FrameTimings{deltaTime * 1000.0f, updateMs, lastMeshMs, lastTickMs, lastBuildMs, lastGuiMs},
-                        renderer.getStats(), lastSceneCounts);
+    auto beginDone = Clock::now();
+    FrameTimings frameTimings{.frameMs = deltaTime * 1000.0f,
+                              .updateMs = updateMs,
+                              .meshMs = lastMeshMs,
+                              .tickMs = lastTickMs,
+                              .buildMs = lastBuildMs,
+                              .guiMs = lastGuiMs,
+                              .streamMs = lastStreamMs,
+                              .guiBeginMs = lastGuiBeginMs,
+                              .systemReportMs = lastSystemReportMs,
+                              .logMs = lastLogMs,
+                              .overlayGuiMs = lastOverlayGuiMs,
+                              .gameGuiMs = lastGameGuiMs,
+                              .guiEndMs = lastGuiEndMs,
+                              .entityItemsMs = lastEntityItemsMs,
+                              .shadowFitMs = lastShadowFitMs,
+                              .cullMs = lastCullMs};
+    bool recording = performanceLog.isRecording();
+    threadMonitor.setEnabled(showOverlay || recording);
+    if (showOverlay || recording) {
+      refreshSystemReport();
     }
+    auto overlayStart = Clock::now();
+    if (showOverlay) {
+      OverlayRequests requests = debugOverlay.draw(frameTimings, renderer.getStats(), lastSceneCounts, systemReport);
+      if (requests.presentMode) {
+        renderer.setPresentMode(*requests.presentMode);
+      }
+      if (requests.toggleRecording) {
+        logToggleRequested = true;
+      }
+    }
+    if (logToggleRequested) {
+      logToggleRequested = false;
+      togglePerformanceLog();
+    }
+    auto overlayDone = Clock::now();
+    performanceLog.recordFrame(frameTimings, renderer.getStats(), lastSceneCounts, systemReport);
+    auto gameGuiStart = Clock::now();
     if (guiFunction) {
       guiFunction();
     }
+    auto guiEndStart = Clock::now();
     gui.endFrame();
-    lastGuiMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - guiStart).count();
+    auto guiDone = Clock::now();
+    lastGuiBeginMs = millisecondsBetween(guiStart, beginDone);
+    lastSystemReportMs = millisecondsBetween(beginDone, overlayStart);
+    lastOverlayGuiMs = millisecondsBetween(overlayStart, overlayDone);
+    lastLogMs = millisecondsBetween(overlayDone, gameGuiStart);
+    lastGameGuiMs = millisecondsBetween(gameGuiStart, guiEndStart);
+    lastGuiEndMs = millisecondsBetween(guiEndStart, guiDone);
+    lastGuiMs = millisecondsBetween(guiStart, guiDone);
 
     render();
   }
@@ -333,14 +455,25 @@ void Engine::update(float deltaTime) {
     entity->update(deltaTime);
   }
 
-  // Load and unload the chunks around where the camera looks, then mesh what arrived.
+  // Load and unload the chunks around where the camera looks, then mesh what arrived. Both only get a slice of the
+  // frame (see setStreamingBudget()): the generating and meshing are on the workers, this is adding their results.
+  using Clock = std::chrono::steady_clock;
+  auto millisecondsSince = [](Clock::time_point since) {
+    return std::chrono::duration<float, std::milli>(Clock::now() - since).count();
+  };
+  auto streamStart = Clock::now();
   if (activeCamera) {
-    streamer.update(activeCamera->getTarget());
+    streamer.update(activeCamera->getTarget(), 0.3f * streamingBudgetMs);
+    // The far terrain starts where the chunks end (a little inside that, so that they overlap).
+    farTerrain.setInnerRadius(
+        std::max(0.0f, static_cast<float>((streamer.getViewRadius() - 2) * CHUNK_SIZE)));
+    farTerrain.update(activeCamera->getTarget(), 0.2f * streamingBudgetMs);
   }
+  lastStreamMs = millisecondsSince(streamStart);
 
-  auto meshStart = std::chrono::steady_clock::now();
-  world.update(maxChunkMeshesPerFrame);
-  lastMeshMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - meshStart).count();
+  auto meshStart = Clock::now();
+  world.update(maxChunkMeshesPerFrame, streamingBudgetMs);
+  lastMeshMs = millisecondsSince(meshStart);
 }
 
 namespace {
@@ -405,8 +538,13 @@ void Engine::render() {
   }
   activeCamera->setAspectRatio(static_cast<float>(extent.width) / static_cast<float>(extent.height));
 
-  auto buildStart = std::chrono::steady_clock::now();
-  // The same vector every frame: the renderer hands back its memory, so nothing is allocated here.
+  using Clock = std::chrono::steady_clock;
+  auto elapsedMs = [](Clock::time_point from, Clock::time_point to) {
+    return std::chrono::duration<float, std::milli>(to - from).count();
+  };
+
+  auto buildStart = Clock::now();
+  // The same vector every frame, so nothing is allocated here once it has grown.
   drawList.clear();
   for (Entity *entity : snapshotEntities()) {
     if (!entity->isActive()) {
@@ -417,9 +555,12 @@ void Engine::render() {
     if (!meshComponent || !transform || !meshComponent->getMesh() || !meshComponent->getMaterial()) {
       continue;
     }
-    drawList.push_back(DrawItem{meshComponent->getMesh(), meshComponent->getMaterial(), transform->getModelMatrix(),
+    drawList.push_back(DrawItem{transform->getModelMatrix(), meshComponent->getMaterial().get(),
+                                meshComponent->getMesh()->getRange(),
                                 static_cast<uint8_t>(DRAW_MAIN | (meshComponent->getCastsShadow() ? DRAW_SHADOW : 0))});
   }
+  auto entitiesDone = Clock::now();
+  lastEntityItemsMs = elapsedMs(buildStart, entitiesDone);
 
   glm::mat4 view = activeCamera->getViewMatrix();
   glm::mat4 projection = activeCamera->getProjectionMatrix();
@@ -436,9 +577,13 @@ void Engine::render() {
     shadow = fitSunShadow(projection * view, lighting.sunDirection, bounds->first, bounds->second, shadowMapSize);
     sunFrustum.emplace(shadow.viewProjection);
   }
+  auto shadowFitDone = Clock::now();
+  lastShadowFitMs = elapsedMs(entitiesDone, shadowFitDone);
 
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
                                                       sunFrustum ? &*sunFrustum : nullptr);
+  farTerrain.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr);
+  lastCullMs = elapsedMs(shadowFitDone, Clock::now());
   lastSceneCounts = SceneCounts{.simulation = {.tickCount = tickCount,
                                                .ticksPerSecond = ticksPerSecond,
                                                .ticksThisFrame = lastTicksRun,
@@ -451,8 +596,23 @@ void Engine::render() {
                                 .shadows = shadow.enabled,
                                 .chunkBorderMode = chunkBorderMode,
                                 .pool = renderer.getMeshPool().getStats(),
-                                .culling = cullingEnabled};
-  lastBuildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
+                                .culling = cullingEnabled,
+                                .farTerrain = farTerrain.getStats()};
+  lastBuildMs = elapsedMs(buildStart, Clock::now());
+
+  // The far terrain fades into the sky towards its edge, measured from where the camera looks; the clouds drift with
+  // simulated time (so they pause and speed up with the simulation).
+  Fog fog;
+  fog.center = glm::vec2(activeCamera->getTarget().x, activeCamera->getTarget().y);
+  if (farTerrain.isEnabled()) {
+    fog.fadeStart = FarTerrain::REACH * 0.62f;
+    fog.fadeEnd = FarTerrain::REACH * 0.97f;
+  }
+  renderer.setFog(fog);
+  Clouds clouds = renderer.getClouds();
+  clouds.time = static_cast<float>((static_cast<double>(tickCount) + static_cast<double>(tickAlpha)) /
+                                   static_cast<double>(ticksPerSecond));
+  renderer.setClouds(clouds);
 
   renderer.setDebugLineDepthTest(chunkBorderMode != 2);
   if (chunkBorderMode != 0) {

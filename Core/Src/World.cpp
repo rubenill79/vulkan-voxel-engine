@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <limits>
 #include <memory>
 #include <span>
@@ -37,22 +38,8 @@ Chunk const &bedrockChunk() {
 
 } // namespace
 
-namespace {
-
-unsigned chooseWorkerThreads(unsigned requested) {
-  if (requested > 0) {
-    return requested;
-  }
-  // Leave a couple of cores for the main thread and the driver.
-  unsigned cores = std::thread::hardware_concurrency();
-  return std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 8u);
-}
-
-} // namespace
-
-World::World(MeshPool &meshPool, unsigned workerThreads)
-    : meshPool(meshPool), maxInFlight(std::max(16u, chooseWorkerThreads(workerThreads) * 8u)),
-      workers(chooseWorkerThreads(workerThreads)) {}
+World::World(MeshPool &meshPool, ThreadPool &workers)
+    : meshPool(meshPool), maxInFlight(std::max(16u, workers.getThreadCount() * 8u)), workers(workers) {}
 
 void World::setChunk(glm::ivec3 const &coord, Chunk chunk, bool modified) {
   insertChunk(coord, std::move(chunk), modified);
@@ -268,8 +255,13 @@ void World::markDirty(glm::ivec3 const &coord, bool urgent) {
   }
 }
 
-void World::update(std::size_t maxChunksToApply) {
-  // Take the meshes the workers have finished, and apply a few of them.
+void World::update(std::size_t maxChunksToApply, float budgetMs) {
+  using Clock = std::chrono::steady_clock;
+  auto elapsedMs = [](Clock::time_point since) {
+    return std::chrono::duration<float, std::milli>(Clock::now() - since).count();
+  };
+
+  // Take the meshes the workers have finished, and apply some of them.
   {
     std::lock_guard lock(resultsMutex);
     for (MeshResult &result : finished) {
@@ -277,8 +269,10 @@ void World::update(std::size_t maxChunksToApply) {
     }
     finished.clear();
   }
+  auto applyStart = Clock::now();
   std::size_t applied = 0;
-  while (!ready.empty() && applied < maxChunksToApply) {
+  // At least one is applied per call, whatever the budget, so that what is waiting always gets through.
+  while (!ready.empty() && applied < maxChunksToApply && (applied == 0 || elapsedMs(applyStart) < budgetMs)) {
     MeshResult result = std::move(ready.front());
     ready.pop_front();
     --inFlight;
@@ -287,9 +281,15 @@ void World::update(std::size_t maxChunksToApply) {
   }
 
   // Start meshing more chunks: edited ones first, keeping the workers busy but not far ahead of the main thread.
+  // Starting one copies the chunk and its neighbours' edges, which costs main thread time, so it has a budget too
+  // (though a few are always started, to keep the workers fed).
+  constexpr std::size_t MIN_STARTED = 4;
+  auto dispatchStart = Clock::now();
+  std::size_t started = 0;
   for (std::deque<glm::ivec3> *queue : {&urgentQueue, &dirtyQueue}) {
     std::size_t entries = queue->size(); // look at each queued chunk at most once per call
-    while (entries-- > 0 && inFlight < maxInFlight) {
+    while (entries-- > 0 && inFlight < maxInFlight &&
+           (started < MIN_STARTED || elapsedMs(dispatchStart) < 0.5f * budgetMs)) {
       glm::ivec3 coord = queue->front();
       queue->pop_front();
 
@@ -308,6 +308,7 @@ void World::update(std::size_t maxChunksToApply) {
         continue;
       }
       dispatchMeshing(coord, it->second);
+      ++started;
     }
   }
 }
@@ -425,7 +426,7 @@ void World::dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry) {
     ChunkMeshes meshes = meshPadded(blocks, *types);
     std::lock_guard lock(resultsMutex);
     finished.push_back(MeshResult{coord, version, epoch, std::move(meshes)});
-  });
+  }, JobPriority::Normal, "mesh chunk");
 }
 
 void World::applyMeshResult(MeshResult &result) {
@@ -486,12 +487,18 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_pt
       boundsDirty = true;
       return;
     }
-    renderables[entry.renderable].mesh = std::move(opaque);
-    renderables[entry.renderable].translucentMesh = std::move(translucent);
+    Renderable &renderable = renderables[entry.renderable];
+    renderable.meshRange = opaque ? opaque->getRange() : MeshRange{};
+    renderable.translucentRange = translucent ? translucent->getRange() : MeshRange{};
+    renderable.mesh = std::move(opaque);
+    renderable.translucentMesh = std::move(translucent);
   } else if (opaque || translucent) {
     boundsDirty = true;
     entry.renderable = static_cast<uint32_t>(renderables.size());
-    renderables.push_back(Renderable{coord, glm::vec3(coord * CHUNK_SIZE), std::move(opaque), std::move(translucent)});
+    MeshRange opaqueRange = opaque ? opaque->getRange() : MeshRange{};
+    MeshRange translucentRange = translucent ? translucent->getRange() : MeshRange{};
+    renderables.push_back(Renderable{coord, glm::vec3(coord * CHUNK_SIZE), std::move(opaque), std::move(translucent),
+                                     opaqueRange, translucentRange});
   } else {
     return;
   }
@@ -523,6 +530,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   }
   drawList.reserve(drawList.size() + renderables.size());
 
+  Material const *drawMaterial = material.get();
   ChunkDrawCounts counts;
   glm::vec3 const chunkSize(CHUNK_SIZE);
   for (Renderable const &renderable : renderables) {
@@ -535,14 +543,14 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
     // A translation by the chunk's origin, built directly rather than through glm::translate.
     glm::mat4 model(1.0f);
     model[3] = glm::vec4(renderable.origin, 1.0f);
-    if (renderable.mesh) {
-      drawList.push_back(DrawItem{renderable.mesh, material, model,
+    if (renderable.meshRange.indexCount > 0) {
+      drawList.push_back(DrawItem{model, drawMaterial, renderable.meshRange,
                                   static_cast<uint8_t>((seen ? DRAW_MAIN : 0) | (casts ? DRAW_SHADOW : 0))});
       counts.shadowCasters += casts;
     }
     // Water and glass are seen, but cast no shadow.
-    if (renderable.translucentMesh && seen) {
-      drawList.push_back(DrawItem{renderable.translucentMesh, material, model, DRAW_TRANSLUCENT});
+    if (renderable.translucentRange.indexCount > 0 && seen) {
+      drawList.push_back(DrawItem{model, drawMaterial, renderable.translucentRange, DRAW_TRANSLUCENT});
     }
     counts.seen += seen;
   }

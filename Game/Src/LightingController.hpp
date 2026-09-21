@@ -12,7 +12,8 @@
  * The sun rises in the east at 6:00, is highest at 12:00 and sets in the west at 18:00; its path can be
  * tilted (how high it climbs) and turned (which way the shadows-to-be point). It can be moved by hand with
  * a slider or left to run as a day/night cycle. At night the sun goes out and the ambient light and the sky
- * dim to their night colors. All the colors can be edited.
+ * dim to their night colors. All the colors can be edited. The clouds' settings live here too, since they are part of
+ * the sky.
  */
 class LightingController final : public Component {
 public:
@@ -66,6 +67,11 @@ private:
   float nightAmbientIntensity = 0.10f;
   glm::vec3 skyColor{0.25f, 0.45f, 0.80f};
   glm::vec3 nightSkyColor{0.005f, 0.01f, 0.03f};
+
+  // The clouds (see Clouds), and their wind as a speed and a direction to edit it by. They are not part of a save.
+  Clouds clouds;
+  float windSpeed = 8.5f;
+  float windAngle = 20.0f;
 
   void apply();
 };

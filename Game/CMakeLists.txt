@@ -49,6 +49,7 @@ endfunction()
 add_slang_shader(scene vertMain fragMain)          # the lit, textured, shadowed scene (opaque and translucent)
 add_slang_shader(shadow shadowVertMain)            # the sun's shadow map
 add_slang_shader(lines lineVertMain lineFragMain)  # debug lines
+add_slang_shader(cloud cloudVertMain cloudFragMain) # the clouds
 
 add_custom_target(GameShaders DEPENDS ${GAME_SHADER_OUTPUTS})
 add_dependencies(Game GameShaders)

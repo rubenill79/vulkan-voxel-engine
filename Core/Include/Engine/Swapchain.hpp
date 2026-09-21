@@ -42,6 +42,26 @@ public:
   void recreate(Device const &device, Context const &context, Window const &window);
 
   /**
+   * @brief Choose the present mode for the next time the swap chain is created (see recreate()). If the surface
+   * doesn't support it, mailbox is used when there is one, else FIFO (which every surface supports).
+   * @param mode The mode: FIFO waits for the display's refresh (vsync), mailbox shows the newest finished frame
+   * at each refresh, immediate shows frames at once (and can tear).
+   */
+  void setPreferredPresentMode(vk::PresentModeKHR mode) { preferredPresentMode = mode; }
+
+  /**
+   * @brief Get the present mode the swap chain was created with.
+   * @return The mode.
+   */
+  vk::PresentModeKHR getPresentMode() const { return presentMode; }
+
+  /**
+   * @brief Get the present modes the surface supports.
+   * @return The modes.
+   */
+  std::vector<vk::PresentModeKHR> const &getAvailablePresentModes() const { return availablePresentModes; }
+
+  /**
    * @brief Get the swap chain surface format (format and color space).
    * @return The surface format.
    */
@@ -90,6 +110,9 @@ public:
   Image const &getDepthImage() const { return depthImage; }
 
 private:
+  vk::PresentModeKHR preferredPresentMode = vk::PresentModeKHR::eMailbox;
+  vk::PresentModeKHR presentMode = vk::PresentModeKHR::eFifo;
+  std::vector<vk::PresentModeKHR> availablePresentModes;
   vk::raii::SwapchainKHR swapChain = nullptr;
   std::vector<vk::Image> swapChainImages;
   vk::SurfaceFormatKHR swapChainSurfaceFormat;

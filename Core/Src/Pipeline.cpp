@@ -67,6 +67,7 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   vk::raii::ShaderModule sceneModule = createShaderModule(device, readFile(shaderDirectory / "scene.spv"));
   vk::raii::ShaderModule shadowModule = createShaderModule(device, readFile(shaderDirectory / "shadow.spv"));
   vk::raii::ShaderModule lineModule = createShaderModule(device, readFile(shaderDirectory / "lines.spv"));
+  vk::raii::ShaderModule cloudModule = createShaderModule(device, readFile(shaderDirectory / "cloud.spv"));
 
   vk::PipelineShaderStageCreateInfo vertShaderStageInfo{
       .stage = vk::ShaderStageFlagBits::eVertex, .module = sceneModule, .pName = "vertMain"};
@@ -279,4 +280,36 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
       {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
   linePipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                     lineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // The cloud pipeline: sheets of triangles with just a position (x, y, sheet) each, blended over what is there,
+  // depth tested but not written, and both faces drawn (the camera can be above or below a sheet).
+  vk::PipelineShaderStageCreateInfo cloudStages[] = {
+      {.stage = vk::ShaderStageFlagBits::eVertex, .module = cloudModule, .pName = "cloudVertMain"},
+      {.stage = vk::ShaderStageFlagBits::eFragment, .module = cloudModule, .pName = "cloudFragMain"}};
+  vk::VertexInputBindingDescription cloudBinding{
+      .binding = 0, .stride = sizeof(glm::vec3), .inputRate = vk::VertexInputRate::eVertex};
+  vk::VertexInputAttributeDescription cloudAttribute{
+      .location = 0, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = 0};
+  vk::PipelineVertexInputStateCreateInfo cloudVertexInput{.vertexBindingDescriptionCount = 1,
+                                                          .pVertexBindingDescriptions = &cloudBinding,
+                                                          .vertexAttributeDescriptionCount = 1,
+                                                          .pVertexAttributeDescriptions = &cloudAttribute};
+  vk::PipelineRasterizationStateCreateInfo cloudRasterizer = rasterizer;
+  cloudRasterizer.cullMode = vk::CullModeFlagBits::eNone;
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> cloudCreateInfoChain = {
+      {.stageCount = 2,
+       .pStages = cloudStages,
+       .pVertexInputState = &cloudVertexInput,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &cloudRasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &translucentDepthStencil,
+       .pColorBlendState = &translucentColorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  cloudPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
+                                     cloudCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 }

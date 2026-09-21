@@ -12,6 +12,12 @@ constexpr BlockId GRASS = 3;
 constexpr BlockId SAND = 4;
 constexpr BlockId WATER = 5;
 constexpr BlockId GLASS = 6;
+constexpr BlockId SNOW = 7;
+constexpr BlockId IRON_ORE = 8;
+constexpr BlockId COPPER_ORE = 9;
+constexpr BlockId COAL_ORE = 10;
+constexpr BlockId LOG = 11;
+constexpr BlockId LEAVES = 12;
 
 // The block tiles are the layers of one texture array; block types refer to them by these indices.
 constexpr uint32_t TILE_SIZE = 16;
@@ -23,7 +29,15 @@ constexpr uint32_t TILE_OUTLINE = 4; // plain white, for the outline around the 
 constexpr uint32_t TILE_SAND = 5;
 constexpr uint32_t TILE_WATER = 6;
 constexpr uint32_t TILE_GLASS = 7;
-constexpr uint32_t TILE_COUNT = 8;
+constexpr uint32_t TILE_SNOW = 8;
+constexpr uint32_t TILE_SNOW_SIDE = 9;
+constexpr uint32_t TILE_IRON_ORE = 10;
+constexpr uint32_t TILE_COPPER_ORE = 11;
+constexpr uint32_t TILE_COAL_ORE = 12;
+constexpr uint32_t TILE_LOG_END = 13;
+constexpr uint32_t TILE_LOG_BARK = 14;
+constexpr uint32_t TILE_LEAVES = 15;
+constexpr uint32_t TILE_COUNT = 16;
 
 /**
  * @brief Describe every block: which tiles it shows, and whether it is see-through or a fluid.

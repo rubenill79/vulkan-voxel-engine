@@ -1,5 +1,7 @@
 #include "Blocks.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <glm/glm.hpp>
 
@@ -17,6 +19,16 @@ uint32_t hashPixel(uint32_t x, uint32_t y, uint32_t seed) {
 // The hash as a number in [0, 1).
 float noise(uint32_t x, uint32_t y, uint32_t seed) {
   return static_cast<float>(hashPixel(x, y, seed) & 0xFFFF) / 65536.0f;
+}
+
+glm::vec4 tilePixel(uint32_t tile, uint32_t x, uint32_t y);
+
+// Stone with chunky flecks of an ore in it.
+glm::vec4 orePixel(uint32_t tile, uint32_t x, uint32_t y, glm::vec3 fleck) {
+  if (noise(x >> 1, y >> 1, 200 + tile) > 0.68f) {
+    return glm::vec4(fleck * (0.85f + 0.3f * noise(x, y, 300 + tile)), 1.0f);
+  }
+  return tilePixel(TILE_STONE, x, y);
 }
 
 // The color and opacity (alpha) of one pixel of a tile: a base color with some grain, plus a few details per
@@ -61,6 +73,37 @@ glm::vec4 tilePixel(uint32_t tile, uint32_t x, uint32_t y) {
     }
     return glint ? glm::vec4(0.95f, 1.0f, 1.0f, 0.45f) : glm::vec4(0.80f, 0.92f, 0.98f, 0.12f);
   }
+  case TILE_SNOW:
+    return glm::vec4(glm::vec3(0.93f, 0.95f, 0.99f) * (0.94f + 0.08f * noise(x, y, 107)), 1.0f);
+  case TILE_SNOW_SIDE: {
+    // Dirt with a ragged cap of snow along the top edge.
+    uint32_t snowDepth = 4 + hashPixel(x, 0, 108) % 3;
+    return y < snowDepth ? tilePixel(TILE_SNOW, x, y) : tilePixel(TILE_DIRT, x, y);
+  }
+  case TILE_IRON_ORE:
+    return orePixel(tile, x, y, {0.86f, 0.74f, 0.62f}); // pale, rusty beige
+  case TILE_COPPER_ORE:
+    return orePixel(tile, x, y, {0.88f, 0.48f, 0.24f}); // orange
+  case TILE_COAL_ORE:
+    return orePixel(tile, x, y, {0.09f, 0.09f, 0.10f}); // near black
+  case TILE_LOG_END: {
+    // Growth rings inside a rim of bark.
+    float distance = std::max(std::abs(static_cast<float>(x) - 7.5f), std::abs(static_cast<float>(y) - 7.5f));
+    if (distance > 6.0f) {
+      return tilePixel(TILE_LOG_BARK, x, y);
+    }
+    bool ring = static_cast<int>(distance) % 2 == 0;
+    glm::vec3 wood = ring ? glm::vec3(0.66f, 0.50f, 0.30f) : glm::vec3(0.55f, 0.40f, 0.22f);
+    return glm::vec4(wood * (0.95f + 0.1f * noise(x, y, 112)), 1.0f);
+  }
+  case TILE_LOG_BARK:
+    // Dark, with streaks running up the trunk.
+    return glm::vec4(glm::vec3(0.40f, 0.28f, 0.16f) * (0.7f + 0.6f * noise(x, y >> 2, 111)), 1.0f);
+  case TILE_LEAVES: {
+    // Dark green, in chunky clumps of darker and lighter leaves.
+    glm::vec3 color = glm::vec3(0.17f, 0.46f, 0.15f) * (0.75f + 0.5f * noise(x, y, 109));
+    return glm::vec4(noise(x >> 1, y >> 1, 110) > 0.8f ? color * 0.6f : color, 1.0f);
+  }
   }
   return {1.0f, 0.0f, 1.0f, 1.0f};
 }
@@ -76,6 +119,12 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_SAND, .sideTile = TILE_SAND, .bottomTile = TILE_SAND},            // SAND
       {.topTile = TILE_WATER, .sideTile = TILE_WATER, .bottomTile = TILE_WATER, .translucent = true, .fluid = true},
       {.topTile = TILE_GLASS, .sideTile = TILE_GLASS, .bottomTile = TILE_GLASS, .translucent = true}, // GLASS
+      {.topTile = TILE_SNOW, .sideTile = TILE_SNOW_SIDE, .bottomTile = TILE_DIRT},                    // SNOW
+      {.topTile = TILE_IRON_ORE, .sideTile = TILE_IRON_ORE, .bottomTile = TILE_IRON_ORE},             // IRON_ORE
+      {.topTile = TILE_COPPER_ORE, .sideTile = TILE_COPPER_ORE, .bottomTile = TILE_COPPER_ORE},       // COPPER_ORE
+      {.topTile = TILE_COAL_ORE, .sideTile = TILE_COAL_ORE, .bottomTile = TILE_COAL_ORE},             // COAL_ORE
+      {.topTile = TILE_LOG_END, .sideTile = TILE_LOG_BARK, .bottomTile = TILE_LOG_END},               // LOG
+      {.topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES},                   // LEAVES
   };
 }
 

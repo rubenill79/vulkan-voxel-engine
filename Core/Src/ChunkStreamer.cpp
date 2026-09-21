@@ -1,21 +1,12 @@
 #include "Engine/ChunkStreamer.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <numeric>
-#include <thread>
 #include <utility>
 
 namespace {
-
-unsigned chooseWorkerThreads(unsigned requested) {
-  if (requested > 0) {
-    return requested;
-  }
-  // Leave a couple of cores for the main thread and the driver.
-  unsigned cores = std::thread::hardware_concurrency();
-  return std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 8u);
-}
 
 // How far beyond the view distance columns are loaded, and how far beyond it they are unloaded. The gap between
 // the two keeps a column from being loaded and unloaded over and over while the focus hovers at a boundary.
@@ -33,9 +24,8 @@ int distanceSquared(glm::ivec2 const &a, glm::ivec2 const &b) {
 
 } // namespace
 
-ChunkStreamer::ChunkStreamer(World &world, unsigned workerThreads)
-    : world(world), maxInFlight(std::max(8u, chooseWorkerThreads(workerThreads) * 4u)),
-      workers(chooseWorkerThreads(workerThreads)) {
+ChunkStreamer::ChunkStreamer(World &world, ThreadPool &workers)
+    : world(world), maxInFlight(std::max(8u, workers.getThreadCount() * 4u)), workers(workers) {
   // Every offset within the largest radius (plus the load margin), nearest first.
   constexpr int LIMIT = MAX_VIEW_RADIUS + LOAD_MARGIN;
   for (int y = -LIMIT; y <= LIMIT; ++y) {
@@ -79,6 +69,8 @@ void ChunkStreamer::reset() {
   inFlight -= ready.size();
   ready.clear();
   ++epoch;
+
+  scannedRadius = -1; // so that the next update scans everything
 }
 
 StreamingStats ChunkStreamer::getStats() const {
@@ -86,10 +78,14 @@ StreamingStats ChunkStreamer::getStats() const {
                         .viewRadius = viewRadius};
 }
 
-void ChunkStreamer::update(glm::vec3 const &focus) {
+void ChunkStreamer::update(glm::vec3 const &focus, float budgetMs) {
   if (!generator) {
     return;
   }
+  using Clock = std::chrono::steady_clock;
+  auto start = Clock::now();
+  auto overBudget = [&] { return std::chrono::duration<float, std::milli>(Clock::now() - start).count() >= budgetMs; };
+
   if (world.getEpoch() != seenWorldEpoch) {
     // The world was cleared (a save was loaded): nothing that was loaded is there any more.
     reset();
@@ -99,8 +95,16 @@ void ChunkStreamer::update(glm::vec3 const &focus) {
   glm::ivec2 focusColumn(static_cast<int>(std::floor(focus.x / CHUNK_SIZE)),
                          static_cast<int>(std::floor(focus.y / CHUNK_SIZE)));
   int unloadRadius = viewRadius + UNLOAD_MARGIN;
+  if (focusColumn != scannedFocus || viewRadius != scannedRadius) {
+    scannedFocus = focusColumn;
+    scannedRadius = viewRadius;
+    requestCursor = 0;
+    requestBacklog = true;
+    unloadBacklog = true;
+  }
 
-  // Take what the workers finished, and add some of it to the world (unless it is out of range by now).
+  // Take what the workers finished, and add some of it to the world (unless it is out of range by now). Adding a
+  // column costs main thread time, so it stops when the budget is used up (after the first, so that it can't stall).
   {
     std::lock_guard lock(resultsMutex);
     for (Result &result : finished) {
@@ -109,7 +113,7 @@ void ChunkStreamer::update(glm::vec3 const &focus) {
     finished.clear();
   }
   std::size_t installed = 0;
-  while (!ready.empty() && installed < MAX_INSTALLS_PER_FRAME) {
+  while (!ready.empty() && installed < MAX_INSTALLS_PER_FRAME && (installed == 0 || !overBudget())) {
     Result result = std::move(ready.front());
     ready.pop_front();
     --inFlight;
@@ -130,36 +134,54 @@ void ChunkStreamer::update(glm::vec3 const &focus) {
     ++installed;
   }
 
-  // Ask for the missing columns, nearest first, as long as the workers aren't already backed up.
-  int loadRadius = viewRadius + LOAD_MARGIN;
-  int loadRadiusSquared = loadRadius * loadRadius;
-  for (std::size_t i = 0; i < offsets.size() && offsetDistancesSquared[i] <= loadRadiusSquared; ++i) {
-    if (inFlight >= maxInFlight) {
-      break;
+  // Ask for the missing columns, nearest first, as long as the workers aren't already backed up. Nearer offsets
+  // that were already asked for are skipped by starting at the cursor.
+  if (requestBacklog) {
+    int loadRadius = viewRadius + LOAD_MARGIN;
+    int loadRadiusSquared = loadRadius * loadRadius;
+    bool complete = true;
+    std::size_t i = requestCursor;
+    for (; i < offsets.size() && offsetDistancesSquared[i] <= loadRadiusSquared; ++i) {
+      if (inFlight >= maxInFlight) {
+        complete = false;
+        break;
+      }
+      glm::ivec2 column = focusColumn + offsets[i];
+      if (columns.contains(column)) {
+        continue;
+      }
+      columns.emplace(column, State::Requested);
+      ++requestedColumns;
+      ++inFlight;
+      workers.submit(
+          [this, column, epoch = epoch, generate = generator] {
+            std::vector<std::optional<Chunk>> chunks = generate(column);
+            std::lock_guard lock(resultsMutex);
+            finished.push_back(Result{column, epoch, std::move(chunks)});
+          },
+          JobPriority::Background, "generate column");
     }
-    glm::ivec2 column = focusColumn + offsets[i];
-    if (columns.contains(column)) {
-      continue;
-    }
-    columns.emplace(column, State::Requested);
-    ++requestedColumns;
-    ++inFlight;
-    workers.submit([this, column, epoch = epoch, generate = generator] {
-      std::vector<std::optional<Chunk>> chunks = generate(column);
-      std::lock_guard lock(resultsMutex);
-      finished.push_back(Result{column, epoch, std::move(chunks)});
-    });
+    requestCursor = i;
+    requestBacklog = !complete;
   }
 
   // Drop the columns that are far behind. Ones still being generated stay listed until their result comes.
-  std::size_t removed = 0;
-  for (auto it = columns.begin(); it != columns.end() && removed < MAX_REMOVALS_PER_FRAME;) {
-    if (it->second == State::Loaded && distanceSquared(it->first, focusColumn) > unloadRadius * unloadRadius) {
-      world.removeColumn(it->first);
-      it = columns.erase(it);
-      ++removed;
-    } else {
-      ++it;
+  if (unloadBacklog) {
+    bool complete = true;
+    std::size_t removed = 0;
+    for (auto it = columns.begin(); it != columns.end();) {
+      if (it->second == State::Loaded && distanceSquared(it->first, focusColumn) > unloadRadius * unloadRadius) {
+        if (removed >= MAX_REMOVALS_PER_FRAME || (removed > 0 && overBudget())) {
+          complete = false;
+          break;
+        }
+        world.removeColumn(it->first);
+        it = columns.erase(it);
+        ++removed;
+      } else {
+        ++it;
+      }
     }
+    unloadBacklog = !complete;
   }
 }
