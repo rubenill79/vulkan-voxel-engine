@@ -132,7 +132,9 @@ public:
   vk::raii::Pipeline const &getCloudPipeline() const { return cloudPipeline; }
 
   /**
-   * @brief Get the depth-only pipeline that renders the scene into a shadow map (see ShadowMap).
+   * @brief Get the depth-only pipeline that renders the scene into a shadow map (see ShadowMap). Which faces it
+   * skips (none, the front ones or the back ones) is a dynamic state, set with the command buffer's setCullMode() while
+   * recording.
    * @return The pipeline.
    */
   vk::raii::Pipeline const &getShadowPipeline() const { return shadowPipeline; }

@@ -38,8 +38,9 @@ VSOutput vertMain(VSInput input)
                                        input.inModelColumn2.xyz * normal.z);
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
         ambient = input.inColor * globals.ambientColor.rgb * input.inLighting.w;
-        // The clouds between the surface and the sun take their share of its light (their shadows).
-        float clouds = cloudSunTransmittance(world.xyz, globals.sunDirection.xyz);
+        // The clouds between the surface and the sun take their share of its light (their shadows). A surface turned
+        // away from the sun gets none of it anyway, so there is nothing to work out for it.
+        float clouds = diffuse > 0.0 ? cloudSunTransmittance(world.xyz, globals.sunDirection.xyz) : 1.0;
         sun = input.inColor * globals.sunColor.rgb * (diffuse * input.inLighting.w * clouds);
         // Moving the point a little out of the surface before looking it up keeps it from shadowing itself.
         shadowPosition += worldNormal * globals.shadowParams.x;

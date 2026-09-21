@@ -214,6 +214,12 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   vk::PipelineMultisampleStateCreateInfo shadowMultisampling{.rasterizationSamples = vk::SampleCountFlagBits::e1,
                                                              .sampleShadingEnable = vk::False};
   vk::PipelineColorBlendStateCreateInfo shadowColorBlending{.logicOpEnable = vk::False, .attachmentCount = 0};
+  // Which faces are skipped is set while recording, so that it can be changed while the game runs.
+  std::vector<vk::DynamicState> shadowDynamicStates = {vk::DynamicState::eViewport, vk::DynamicState::eScissor,
+                                                       vk::DynamicState::eCullMode};
+  vk::PipelineDynamicStateCreateInfo shadowDynamicState{
+      .dynamicStateCount = static_cast<uint32_t>(shadowDynamicStates.size()),
+      .pDynamicStates = shadowDynamicStates.data()};
   vk::Format shadowDepthFormat = ShadowMap::getFormat();
 
   vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> shadowCreateInfoChain = {
@@ -226,7 +232,7 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
        .pMultisampleState = &shadowMultisampling,
        .pDepthStencilState = &depthStencil,
        .pColorBlendState = &shadowColorBlending,
-       .pDynamicState = &dynamicState,
+       .pDynamicState = &shadowDynamicState,
        .layout = pipelineLayout,
        .renderPass = nullptr},
       {.colorAttachmentCount = 0, .depthAttachmentFormat = shadowDepthFormat}};

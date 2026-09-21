@@ -122,6 +122,10 @@ struct SystemReport {
   uint32_t swapchainImages = 0;
   /** @brief How many frames can be in flight at once. */
   uint32_t framesInFlight = 0;
+  /** @brief Which faces the shadow pass skips. */
+  vk::CullModeFlagBits shadowCullMode = vk::CullModeFlagBits::eFront;
+  /** @brief How many samples per pixel the scene is anti-aliased with. */
+  uint32_t msaaSamples = 1;
   /** @brief How much of each frame the main thread may spend adding generated chunks and meshes to the world. */
   float streamingBudgetMs = 0.0f;
   /**
@@ -147,6 +151,8 @@ struct OverlayRequests {
   std::optional<vk::PresentModeKHR> presentMode;
   /** @brief The performance log's start/stop button was pressed. */
   bool toggleRecording = false;
+  /** @brief Which faces the shadow pass should skip, chosen in the overlay's picker. */
+  std::optional<vk::CullModeFlagBits> shadowCullMode;
 };
 
 // An exponential moving average, so the numbers on screen are readable instead of flickering.

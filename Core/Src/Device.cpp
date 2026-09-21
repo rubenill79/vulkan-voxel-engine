@@ -11,13 +11,14 @@ const std::vector<char const *> requiredDeviceExtension = {vk::KHRSwapchainExten
 
 } // namespace
 
-Device::Device(Context const &context) {
-  pickPhysicalDevice(context.getInstance(), context.getSurface());
+Device::Device(Context const &context, uint32_t maxMsaaSamples) {
+  pickPhysicalDevice(context.getInstance(), context.getSurface(), maxMsaaSamples);
   createLogicalDevice(context.getSurface());
   createCommandPool();
 }
 
-void Device::pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface) {
+void Device::pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface,
+                                uint32_t maxMsaaSamples) {
   std::vector<vk::raii::PhysicalDevice> physicalDevices = instance.enumeratePhysicalDevices();
   auto const devIter = std::ranges::find_if(
       physicalDevices, [&](auto const &physicalDevice) { return isDeviceSuitable(physicalDevice, surface); });
@@ -25,33 +26,23 @@ void Device::pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::Su
     throw std::runtime_error("failed to find a suitable GPU!");
   }
   physicalDevice = *devIter;
-  msaaSamples = getMaxUsableSampleCount();
+  msaaSamples = getMaxUsableSampleCount(maxMsaaSamples);
 }
 
-vk::SampleCountFlagBits Device::getMaxUsableSampleCount() const {
+vk::SampleCountFlagBits Device::getMaxUsableSampleCount(uint32_t limit) const {
   vk::PhysicalDeviceProperties physicalDeviceProperties = physicalDevice.getProperties();
 
   vk::SampleCountFlags counts = physicalDeviceProperties.limits.framebufferColorSampleCounts &
                                 physicalDeviceProperties.limits.framebufferDepthSampleCounts;
-  if (counts & vk::SampleCountFlagBits::e64) {
-    return vk::SampleCountFlagBits::e64;
+  // The scene is drawn into multisampled images and resolved, which needs at least two samples, so a limit of one
+  // (or less) still gives two when the GPU has them.
+  for (auto candidate : {vk::SampleCountFlagBits::e64, vk::SampleCountFlagBits::e32, vk::SampleCountFlagBits::e16,
+                         vk::SampleCountFlagBits::e8, vk::SampleCountFlagBits::e4, vk::SampleCountFlagBits::e2}) {
+    bool withinLimit = limit == 0 || static_cast<uint32_t>(candidate) <= std::max(limit, 2u);
+    if ((counts & candidate) && withinLimit) {
+      return candidate;
+    }
   }
-  if (counts & vk::SampleCountFlagBits::e32) {
-    return vk::SampleCountFlagBits::e32;
-  }
-  if (counts & vk::SampleCountFlagBits::e16) {
-    return vk::SampleCountFlagBits::e16;
-  }
-  if (counts & vk::SampleCountFlagBits::e8) {
-    return vk::SampleCountFlagBits::e8;
-  }
-  if (counts & vk::SampleCountFlagBits::e4) {
-    return vk::SampleCountFlagBits::e4;
-  }
-  if (counts & vk::SampleCountFlagBits::e2) {
-    return vk::SampleCountFlagBits::e2;
-  }
-
   return vk::SampleCountFlagBits::e1;
 }
 

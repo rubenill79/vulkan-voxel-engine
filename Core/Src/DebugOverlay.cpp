@@ -168,7 +168,26 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
       }
       ImGui::EndCombo();
     }
-    ImGui::Text("%u swap chain images, %u frames in flight", system.swapchainImages, system.framesInFlight);
+    ImGui::Text("%u swap chain images, %u frames in flight, %ux MSAA", system.swapchainImages, system.framesInFlight,
+                system.msaaSamples);
+
+    // The shadow pass draws every chunk that could cast a shadow; skipping the faces turned away from the sun halves
+    // its triangles without changing the shadow. If the shadows look wrong with one mode, try the other.
+    auto cullLabel = [](vk::CullModeFlagBits mode) {
+      return mode == vk::CullModeFlagBits::eFront  ? "Front (skip faces turned away from the sun)"
+             : mode == vk::CullModeFlagBits::eBack ? "Back (skip faces turned toward the sun)"
+                                                   : "None (draw every face)";
+    };
+    if (ImGui::BeginCombo("Shadow pass culling", cullLabel(system.shadowCullMode))) {
+      for (vk::CullModeFlagBits mode :
+           {vk::CullModeFlagBits::eFront, vk::CullModeFlagBits::eBack, vk::CullModeFlagBits::eNone}) {
+        bool selected = mode == system.shadowCullMode;
+        if (ImGui::Selectable(cullLabel(mode), selected) && !selected) {
+          requests.shadowCullMode = mode;
+        }
+      }
+      ImGui::EndCombo();
+    }
     ImGui::TextDisabled("Immediate shows the real speed: no waiting for the display.");
 
     // Writes the numbers on this window to files, frame by frame, so that they can be read afterwards.

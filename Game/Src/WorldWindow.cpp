@@ -25,6 +25,13 @@ void WorldWindow::drawGui() {
     }
     ImGui::Text("= %d blocks in every direction", radius * CHUNK_SIZE);
 
+    // The sun only casts shadows this far from what the camera looks at: closer means sharper shadows and much less
+    // GPU work when a lot of world is loaded.
+    float shadowDistance = engine.getShadowDistance();
+    if (ImGui::SliderFloat("Shadow distance", &shadowDistance, 0.0f, 2048.0f, shadowDistance > 0.0f ? "%.0f blocks" : "unlimited")) {
+      engine.setShadowDistance(shadowDistance);
+    }
+
     // The coarse tiles that cover the land beyond the chunks, out to about 4 km.
     FarTerrain &farTerrain = engine.getFarTerrain();
     bool farEnabled = farTerrain.isEnabled();

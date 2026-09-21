@@ -61,6 +61,16 @@ struct EngineConfig {
   uint32_t maxTicksPerFrame = 5;
   /** @brief The width and height of the sun's shadow maps, in texels; bigger maps give sharper shadows. */
   uint32_t shadowMapSize = 4096;
+  /**
+   * @brief How far from what the camera looks at, in blocks, the sun casts shadows (see
+   * Engine::setShadowDistance()); 0 means without limit.
+   */
+  float shadowDistance = 768.0f;
+  /**
+   * @brief The most anti-aliasing samples per pixel (2, 4, 8, ...); 0 means as many as the GPU supports. Fewer
+   * samples are cheaper for the GPU and use less memory, but edges are less smooth.
+   */
+  uint32_t msaaSamples = 0;
   /** @brief How many chunks around the camera's focus the debug chunk borders (F6) are drawn for. */
   int chunkBorderRadius = 3;
   /** @brief Where saves are kept (created when the first one is written), relative to the working directory. */
@@ -176,6 +186,20 @@ public:
    * @return The budget, in milliseconds.
    */
   float getStreamingBudget() const { return streamingBudgetMs; }
+
+  /**
+   * @brief Set how far from what the camera looks at the sun casts shadows. The sun's shadow map only covers what
+   * is within this distance, so it is sharper, and the chunks beyond it are not drawn into it at all, which is most
+   * of the GPU's shadow work when a lot of world is loaded. Terrain beyond the distance is lit as if in full sun.
+   * @param blocks The distance, in blocks; 0 means without limit.
+   */
+  void setShadowDistance(float blocks) { shadowDistance = std::max(blocks, 0.0f); }
+
+  /**
+   * @brief Get how far from what the camera looks at the sun casts shadows.
+   * @return The distance in blocks, or 0 for without limit.
+   */
+  float getShadowDistance() const { return shadowDistance; }
 
   /**
    * @brief Get the keyboard and mouse state, e.g. for components that react to input.
@@ -354,6 +378,7 @@ private:
   bool cullingEnabled = true;
   bool shadowsEnabled = true;
   uint32_t shadowMapSize = 0;
+  float shadowDistance = 0.0f;
   // The fixed-rate simulation: it runs as many ticks per frame as the real time that passed calls for.
   uint32_t ticksPerSecond = 60;
   uint32_t maxTicksPerFrame = 5;

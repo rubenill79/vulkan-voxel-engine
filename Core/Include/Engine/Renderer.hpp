@@ -262,6 +262,21 @@ public:
   }
 
   /**
+   * @brief Choose which faces the shadow pass skips. A face turned away from the sun can't be what the shadow map's
+   * nearest depth comes from (the face in front of it is), so skipping those halves the shadow pass's triangles and
+   * leaves the shadows as they were. Which of front and back that is depends on how the shadow map is drawn (it is
+   * not flipped like the scene), so it can be switched to see the difference.
+   * @param mode None (every face is drawn), Front (faces turned away from the sun are skipped: the default) or Back.
+   */
+  void setShadowCullMode(vk::CullModeFlagBits mode) { shadowCullMode = mode; }
+
+  /**
+   * @brief Get which faces the shadow pass skips.
+   * @return The mode.
+   */
+  vk::CullModeFlagBits getShadowCullMode() const { return shadowCullMode; }
+
+  /**
    * @brief Get how many frames can be in flight (recorded and waiting for or being drawn by the GPU) at once.
    * @return The number of frames.
    */
@@ -348,6 +363,7 @@ private:
   uint64_t timestampMask = 0;
   uint32_t maxDrawIndirectCount = 1;
   Lighting lighting;
+  vk::CullModeFlagBits shadowCullMode = vk::CullModeFlagBits::eFront;
   Fog fog;
   Clouds clouds;
   glm::vec3 eyePosition{0.0f}; // where the camera was in the frame being drawn

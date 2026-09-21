@@ -34,7 +34,7 @@ namespace {
 
 /**
  * @brief How to set up the world, from the command line so the engine can be pushed to its limits:
- * `Game.exe [viewRadius [layers [meshesPerFrame [seed]]]]`.
+ * `Game.exe [viewRadius [layers [meshesPerFrame [seed [msaaSamples]]]]]`.
  */
 struct WorldConfig {
   /** @brief How many chunks around the camera are loaded, meshed and drawn. */
@@ -45,6 +45,8 @@ struct WorldConfig {
   uint32_t meshesPerFrame = 64;
   /** @brief Which world to generate. */
   uint32_t seed = 1337;
+  /** @brief The most anti-aliasing samples per pixel (0: as many as the GPU has). */
+  uint32_t msaaSamples = 0;
 };
 
 WorldConfig parseWorldConfig(int argc, char **argv) {
@@ -56,6 +58,7 @@ WorldConfig parseWorldConfig(int argc, char **argv) {
   config.layers = argument(2, config.layers, 1, 16);
   config.meshesPerFrame = static_cast<uint32_t>(argument(3, static_cast<int>(config.meshesPerFrame), 1, 4096));
   config.seed = static_cast<uint32_t>(argument(4, static_cast<int>(config.seed), 0, INT_MAX));
+  config.msaaSamples = static_cast<uint32_t>(argument(5, static_cast<int>(config.msaaSamples), 0, 64));
   return config;
 }
 
@@ -70,6 +73,7 @@ int main(int argc, char **argv) {
 
     EngineConfig engineConfig;
     engineConfig.maxChunkMeshesPerFrame = worldConfig.meshesPerFrame;
+    engineConfig.msaaSamples = worldConfig.msaaSamples;
     Engine engine(engineConfig);
 
     // Nearest magnification keeps the pixel art crisp when zoomed in; mipmaps smooth it when far away.

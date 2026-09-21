@@ -544,6 +544,7 @@ void Renderer::recordShadowPass(FrameData const &frame) {
     commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, static_cast<float>(extent.width),
                                               static_cast<float>(extent.height), 0.0f, 1.0f));
     commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), extent));
+    commandBuffer.setCullMode(shadowCullMode);
     commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 0,
                                      *globalDescriptorSets[frameIndex], nullptr);
 
@@ -727,7 +728,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
                                                      .resolveImageView = swapchain.getImageViews()[imageIndex],
                                                      .resolveImageLayout = vk::ImageLayout::eColorAttachmentOptimal,
                                                      .loadOp = vk::AttachmentLoadOp::eClear,
-                                                     .storeOp = vk::AttachmentStoreOp::eStore,
+                                                     // Only the resolved image is used afterwards (the overlay draws
+                                                     // onto that), so the multisampled one needn't be written out.
+                                                     .storeOp = vk::AttachmentStoreOp::eDontCare,
                                                      .clearValue = clearColor};
 
   // Depth attachment

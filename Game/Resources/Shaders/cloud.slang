@@ -42,6 +42,16 @@ float4 cloudFragMain(CloudVertexOutput input) : SV_TARGET
     float density = cloudDensityAt(input.world.xy, sheet);
     float alpha = cloudAlphaFromDensity(density);
 
+    // Far away the clouds thin out into the sky rather than ending at a line. Where there is no cloud there is
+    // nothing more to work out, which is much of the sky.
+    float distanceFromCamera = length(input.world.xy - globals.cameraPosition.xy);
+    alpha *= 1.0 - smoothstep(globals.cloudMore.y, globals.cloudMore.z, distanceFromCamera);
+    alpha *= cloudSheetOpacity(sheet);
+    if (alpha < 0.003)
+    {
+        discard;
+    }
+
     // Which way is the sun, along the ground: the side of a cloud that faces it is brighter.
     float2 sunAlong = globals.sunDirection.xy;
     float sunAlongLength = length(sunAlong);
@@ -71,13 +81,5 @@ float4 cloudFragMain(CloudVertexOutput input) : SV_TARGET
         color *= 0.8; // seen from below, the underside
     }
 
-    // Far away the clouds thin out into the sky rather than ending at a line.
-    float distanceFromCamera = length(input.world.xy - globals.cameraPosition.xy);
-    alpha *= 1.0 - smoothstep(globals.cloudMore.y, globals.cloudMore.z, distanceFromCamera);
-    alpha *= cloudSheetOpacity(sheet);
-    if (alpha < 0.003)
-    {
-        discard;
-    }
     return float4(color, alpha);
 }

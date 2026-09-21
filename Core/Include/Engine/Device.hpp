@@ -17,8 +17,11 @@ public:
   /**
    * @brief Pick a suitable GPU and create the logical device, queue and command pool on it.
    * @param context The Vulkan instance/surface the device must be able to present to.
+   * @param maxMsaaSamples The most samples per pixel to use for anti-aliasing (2, 4, 8, ...): the highest count
+   * the GPU supports that is not more than this. 0 means as many as the GPU supports. Fewer samples cost the GPU
+   * less time and memory (a multisampled color and depth image are each the window's size times the count).
    */
-  explicit Device(Context const &context);
+  explicit Device(Context const &context, uint32_t maxMsaaSamples = 0);
 
   /**
    * @brief Get the selected physical device.
@@ -51,7 +54,8 @@ public:
   vk::raii::CommandPool const &getCommandPool() const { return commandPool; }
 
   /**
-   * @brief Get the highest sample count usable for both color and depth attachments.
+   * @brief Get the sample count used for the scene's color and depth attachments: the highest the GPU supports for
+   * both, up to the limit given to the constructor.
    * @return The MSAA sample count.
    */
   vk::SampleCountFlagBits getMsaaSamples() const { return msaaSamples; }
@@ -89,8 +93,9 @@ private:
   vk::raii::Queue queue = nullptr;
   vk::raii::CommandPool commandPool = nullptr;
 
-  void pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface);
-  vk::SampleCountFlagBits getMaxUsableSampleCount() const;
+  void pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface,
+                          uint32_t maxMsaaSamples);
+  vk::SampleCountFlagBits getMaxUsableSampleCount(uint32_t limit) const;
   void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
   void createCommandPool();
 

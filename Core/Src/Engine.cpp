@@ -24,7 +24,7 @@
 
 Engine::Engine(EngineConfig const &config)
     : window(config.appName, config.width, config.height), context(window, config.appName, config.enableValidation),
-      device(context), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
+      device(context, config.msaaSamples), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
       workers(std::make_unique<ThreadPool>(config.workerThreads > 0 ? config.workerThreads
                                                                     : ThreadPool::recommendedThreadCount())),
       world(renderer.getMeshPool(), *workers), streamer(world, *workers), farTerrain(renderer.getMeshPool(), *workers),
@@ -33,6 +33,7 @@ Engine::Engine(EngineConfig const &config)
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
   setStreamingBudget(config.streamingBudgetMs);
   shadowMapSize = config.shadowMapSize;
+  setShadowDistance(config.shadowDistance);
   chunkBorderRadius = config.chunkBorderRadius;
   ticksPerSecond = std::max(1u, config.ticksPerSecond);
   saveDirectory = config.saveDirectory;
@@ -116,6 +117,8 @@ void Engine::refreshSystemReport() {
   auto now = Clock::now();
   // The present mode changes when the user picks one, so it is always current; the rest a few times a second.
   systemReport.presentMode = renderer.getPresentMode();
+  systemReport.shadowCullMode = renderer.getShadowCullMode();
+  systemReport.msaaSamples = static_cast<uint32_t>(device.getMsaaSamples());
   systemReport.debuggerAttached = isDebuggerAttached();
   systemReport.streamingBudgetMs = streamingBudgetMs;
   systemReport.logRecording = performanceLog.isRecording();
@@ -160,10 +163,12 @@ void Engine::togglePerformanceLog() {
   context += std::format("World: view distance {} chunks, streaming budget {:.1f} ms per frame, at most {} meshes "
                          "applied per frame\n",
                          streamer.getViewRadius(), static_cast<double>(streamingBudgetMs), maxChunkMeshesPerFrame);
-  context += std::format("Display: {}x{} window, present mode {}, {} swap chain images, {} frames in flight, sun "
-                         "shadows {}\n",
+  context += std::format("Display: {}x{} window, present mode {}, {} swap chain images, {} frames in flight, {}x MSAA\n",
                          width, height, vk::to_string(renderer.getPresentMode()), renderer.getImageCount(),
-                         renderer.getFramesInFlight(), shadowsEnabled ? "on" : "off");
+                         renderer.getFramesInFlight(), static_cast<uint32_t>(device.getMsaaSamples()));
+  context += std::format("Shadows: {}, map {}x{}, distance {} blocks, pass culling {}\n", shadowsEnabled ? "on" : "off",
+                         shadowMapSize, shadowMapSize, shadowDistance > 0.0f ? std::to_string(static_cast<int>(shadowDistance)) : "unlimited",
+                         vk::to_string(renderer.getShadowCullMode()));
   if (performanceLog.start(logDirectory, context)) {
     systemReport.logPath = performanceLog.getPath();
   } else {
@@ -235,6 +240,9 @@ void Engine::run() {
       OverlayRequests requests = debugOverlay.draw(frameTimings, renderer.getStats(), lastSceneCounts, systemReport);
       if (requests.presentMode) {
         renderer.setPresentMode(*requests.presentMode);
+      }
+      if (requests.shadowCullMode) {
+        renderer.setShadowCullMode(*requests.shadowCullMode);
       }
       if (requests.toggleRecording) {
         logToggleRequested = true;
@@ -574,7 +582,20 @@ void Engine::render() {
   auto bounds = world.getBounds();
   bool sunIsUp = lighting.sunDirection.z > 0.02f && glm::dot(lighting.sunColor, glm::vec3(1.0f)) > 0.001f;
   if (shadowsEnabled && sunIsUp && bounds) {
-    shadow = fitSunShadow(projection * view, lighting.sunDirection, bounds->first, bounds->second, shadowMapSize);
+    // Shadows are only made within the shadow distance of what the camera looks at: the map covers less, so it is
+    // sharper, and far fewer chunks have to be drawn into it.
+    glm::vec3 low = bounds->first;
+    glm::vec3 high = bounds->second;
+    if (shadowDistance > 0.0f) {
+      glm::vec3 target = activeCamera->getTarget();
+      glm::vec3 limitedLow = glm::max(low, glm::vec3(target.x - shadowDistance, target.y - shadowDistance, low.z));
+      glm::vec3 limitedHigh = glm::min(high, glm::vec3(target.x + shadowDistance, target.y + shadowDistance, high.z));
+      if (limitedLow.x < limitedHigh.x && limitedLow.y < limitedHigh.y) {
+        low = limitedLow;
+        high = limitedHigh;
+      }
+    }
+    shadow = fitSunShadow(projection * view, lighting.sunDirection, low, high, shadowMapSize);
     sunFrustum.emplace(shadow.viewProjection);
   }
   auto shadowFitDone = Clock::now();
