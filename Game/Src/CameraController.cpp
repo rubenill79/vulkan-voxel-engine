@@ -88,6 +88,7 @@ void CameraController::readState(BinaryReader &in) {
   targetYaw = yaw = newYaw;
   targetPitch = pitch = newPitch;
   dragAnchor.reset();
+  groundKnown = true; // the saved height was on the ground
 }
 
 float CameraController::axis(Key positive, Key negative) const {
@@ -111,21 +112,23 @@ std::optional<glm::vec3> CameraController::pointUnderCursor() const {
   return intersectPlane(*ray, focus.z);
 }
 
-void CameraController::followGround() {
+bool CameraController::followGround() {
   // Stand on the ground: the focus's height follows the terrain below it (the top of the highest block, or
   // the water surface), so the camera rises over hills and sinks into valleys as it moves.
   if (!followTerrain) {
-    return;
+    return false;
   }
   auto bounds = engine.getWorld().getBounds();
   if (!bounds) {
-    return;
+    return false;
   }
   float top = bounds->second.z + 1.0f;
   Ray down{{targetFocus.x, targetFocus.y, top}, {0.0f, 0.0f, -1.0f}};
   if (std::optional<BlockHit> hit = engine.getWorld().raycast(down, top - bounds->first.z + 1.0f, true)) {
     targetFocus.z = top - hit->distance;
+    return true;
   }
+  return false;
 }
 
 void CameraController::moveFocus(glm::vec2 groundMove) {
@@ -153,6 +156,13 @@ void CameraController::zoom(double scroll) {
 
 void CameraController::update(float deltaTime) {
   Input const &input = engine.getInput();
+
+  // The world streams in around the camera, so at first there is no ground under it: look for it until it shows
+  // up, and then stand on it at once.
+  if (!groundKnown && followGround()) {
+    groundKnown = true;
+    focus.z = targetFocus.z;
+  }
   glm::dvec2 cursor = input.getCursorPosition();
 
   // Turning and tilting from the keyboard.

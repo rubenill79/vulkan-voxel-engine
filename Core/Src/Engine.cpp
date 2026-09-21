@@ -24,7 +24,7 @@
 Engine::Engine(EngineConfig const &config)
     : window(config.appName, config.width, config.height), context(window, config.appName, config.enableValidation),
       device(context), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
-      world(renderer.getMeshPool(), config.meshWorkerThreads),
+      world(renderer.getMeshPool(), config.meshWorkerThreads), streamer(world, config.generationWorkerThreads),
       gui(window, context, device, renderer) {
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
   shadowMapSize = config.shadowMapSize;
@@ -33,10 +33,13 @@ Engine::Engine(EngineConfig const &config)
   saveDirectory = config.saveDirectory;
 
   // What the engine itself saves: the world's chunks and the simulation clock.
+  // Version 1 held every chunk of a fixed-size world, version 2 only the modified ones (the terrain around them is
+  // generated again), and version 3 is the same as 2 but may store chunks compressed with zstd; the layout is
+  // the same, and all are read the same way.
   addSaveSection(
-      "CHNK", 1, [this](BinaryWriter &out) { world.save(out); },
+      "CHNK", 3, [this](BinaryWriter &out) { world.save(out); },
       [this](BinaryReader &in, uint32_t version) {
-        if (version != 1) {
+        if (version < 1 || version > 3) {
           throw std::runtime_error("the saved world has an unknown format!");
         }
         world.load(in);
@@ -330,6 +333,11 @@ void Engine::update(float deltaTime) {
     entity->update(deltaTime);
   }
 
+  // Load and unload the chunks around where the camera looks, then mesh what arrived.
+  if (activeCamera) {
+    streamer.update(activeCamera->getTarget());
+  }
+
   auto meshStart = std::chrono::steady_clock::now();
   world.update(maxChunkMeshesPerFrame);
   lastMeshMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - meshStart).count();
@@ -436,6 +444,7 @@ void Engine::render() {
                                                .ticksThisFrame = lastTicksRun,
                                                .timeScale = timeScale,
                                                .paused = paused},
+                                .streaming = streamer.getStats(),
                                 .world = world.getStats(),
                                 .chunksDrawn = static_cast<uint32_t>(chunkCounts.seen),
                                 .chunksCastingShadows = static_cast<uint32_t>(chunkCounts.shadowCasters),

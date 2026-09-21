@@ -15,6 +15,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/hash.hpp>
 
+#include "Engine/ChunkCodec.hpp"
 #include "Engine/ChunkMesher.hpp"
 
 namespace {
@@ -47,76 +48,27 @@ unsigned chooseWorkerThreads(unsigned requested) {
   return std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 8u);
 }
 
-// Save format of a chunk's blocks: either raw, or as runs of one block (a 16-bit length and the block).
-constexpr uint8_t ENCODING_RAW = 0;
-constexpr uint8_t ENCODING_RUNS = 1;
-
-bool isEmpty(std::span<BlockId const> blocks) {
-  return std::ranges::all_of(blocks, [](BlockId id) { return id == BLOCK_AIR; });
-}
-
-std::vector<uint8_t> encodeRuns(std::span<BlockId const> blocks) {
-  std::vector<uint8_t> runs;
-  std::size_t i = 0;
-  while (i < blocks.size()) {
-    std::size_t length = 1;
-    while (i + length < blocks.size() && blocks[i + length] == blocks[i] && length < 0xFFFF) {
-      ++length;
-    }
-    runs.push_back(static_cast<uint8_t>(length));
-    runs.push_back(static_cast<uint8_t>(length >> 8));
-    runs.push_back(blocks[i]);
-    i += length;
-  }
-  return runs;
-}
-
-Chunk decodeChunk(uint8_t encoding, std::span<uint8_t const> data) {
-  std::array<BlockId, CHUNK_VOLUME> blocks;
-  if (encoding == ENCODING_RAW) {
-    if (data.size() != blocks.size()) {
-      throw std::runtime_error("a saved chunk has the wrong size!");
-    }
-    std::copy(data.begin(), data.end(), blocks.begin());
-  } else if (encoding == ENCODING_RUNS) {
-    if (data.size() % 3 != 0) {
-      throw std::runtime_error("a saved chunk is damaged!");
-    }
-    std::size_t position = 0;
-    for (std::size_t i = 0; i < data.size(); i += 3) {
-      std::size_t length = std::size_t{data[i]} | (std::size_t{data[i + 1]} << 8);
-      if (position + length > blocks.size()) {
-        throw std::runtime_error("a saved chunk is damaged!");
-      }
-      std::fill_n(blocks.begin() + static_cast<std::ptrdiff_t>(position), length, data[i + 2]);
-      position += length;
-    }
-    if (position != blocks.size()) {
-      throw std::runtime_error("a saved chunk is damaged!");
-    }
-  } else {
-    throw std::runtime_error("a saved chunk uses an unknown encoding!");
-  }
-  Chunk chunk;
-  chunk.setBlocks(blocks);
-  return chunk;
-}
-
 } // namespace
 
 World::World(MeshPool &meshPool, unsigned workerThreads)
     : meshPool(meshPool), maxInFlight(std::max(16u, chooseWorkerThreads(workerThreads) * 8u)),
       workers(chooseWorkerThreads(workerThreads)) {}
 
-void World::setChunk(glm::ivec3 const &coord, Chunk chunk) {
+void World::setChunk(glm::ivec3 const &coord, Chunk chunk, bool modified) {
+  insertChunk(coord, std::move(chunk), modified);
+}
+
+void World::insertChunk(glm::ivec3 const &coord, Chunk chunk, bool modified) {
   auto it = chunks.find(coord);
   if (it == chunks.end()) {
-    chunks.emplace(coord, ChunkEntry{std::move(chunk)});
-    addToBounds(coord);
+    it = chunks.emplace(coord, ChunkEntry{std::move(chunk)}).first;
   } else {
     // Keep the old mesh, so the chunk doesn't vanish while it waits to be rebuilt.
     it->second.chunk = std::move(chunk);
   }
+  it->second.modified = modified;
+  seenMinZ = std::min(seenMinZ, coord.z);
+  seenMaxZ = std::max(seenMaxZ, coord.z);
 
   // The neighbours' border faces depend on this chunk's blocks, so they need rebuilding too.
   markDirty(coord);
@@ -125,16 +77,88 @@ void World::setChunk(glm::ivec3 const &coord, Chunk chunk) {
   }
 }
 
-void World::addToBounds(glm::ivec3 const &coord) {
-  minChunk = glm::min(minChunk, coord);
-  maxChunk = glm::max(maxChunk, coord);
+void World::removeChunk(glm::ivec3 const &coord) {
+  auto it = chunks.find(coord);
+  if (it == chunks.end()) {
+    return;
+  }
+  ChunkEntry &entry = it->second;
+  if (entry.modified) {
+    // The edits must outlive the chunk being unloaded.
+    editedChunks[coord] = std::move(entry.chunk);
+  }
+  setMeshes(coord, entry, nullptr, nullptr); // drops its meshes and its place in the draw order
+  setEntryState(entry, false, false);
+  chunks.erase(it);
+}
+
+void World::installColumn(glm::ivec2 const &column, int layers, std::vector<std::optional<Chunk>> generated) {
+  // The range of layers includes any that were edited outside the generated terrain (e.g. a tower).
+  int lowest = std::min(0, seenMinZ);
+  int highest = std::max(layers - 1, seenMaxZ);
+  for (int z = lowest; z <= highest; ++z) {
+    glm::ivec3 coord{column.x, column.y, z};
+    auto existing = chunks.find(coord);
+    if (existing != chunks.end() && existing->second.modified) {
+      continue; // an edit made before the terrain arrived wins
+    }
+    auto edited = editedChunks.find(coord);
+    if (edited != editedChunks.end()) {
+      Chunk chunk = std::move(edited->second);
+      editedChunks.erase(edited);
+      insertChunk(coord, std::move(chunk), true);
+    } else if (z >= 0 && z < layers && static_cast<std::size_t>(z) < generated.size() && generated[static_cast<std::size_t>(z)]) {
+      insertChunk(coord, std::move(*generated[static_cast<std::size_t>(z)]), false);
+    }
+  }
+  loadedColumns.insert(column);
+
+  // Chunks next to this column may have been waiting for it (see neighbourColumnsLoaded()), even if it has no
+  // chunks of its own.
+  for (int dy = -1; dy <= 1; ++dy) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      if (dx != 0 || dy != 0) {
+        for (int z = lowest; z <= highest; ++z) {
+          markDirty({column.x + dx, column.y + dy, z});
+        }
+      }
+    }
+  }
+}
+
+void World::removeColumn(glm::ivec2 const &column) {
+  for (int z = seenMinZ; z <= seenMaxZ; ++z) {
+    removeChunk({column.x, column.y, z});
+  }
+  loadedColumns.erase(column);
+}
+
+bool World::neighbourColumnsLoaded(glm::ivec3 const &coord) const {
+  for (int dy = -1; dy <= 1; ++dy) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      if (!loadedColumns.contains(glm::ivec2(coord.x + dx, coord.y + dy))) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 std::optional<std::pair<glm::vec3, glm::vec3>> World::getBounds() const {
-  if (chunks.empty()) {
+  if (renderables.empty()) {
     return std::nullopt;
   }
-  return std::make_pair(glm::vec3(minChunk * CHUNK_SIZE), glm::vec3((maxChunk + 1) * CHUNK_SIZE));
+  if (boundsDirty) {
+    glm::vec3 lowest(std::numeric_limits<float>::max());
+    glm::vec3 highest(std::numeric_limits<float>::lowest());
+    for (Renderable const &renderable : renderables) {
+      lowest = glm::min(lowest, renderable.origin);
+      highest = glm::max(highest, renderable.origin);
+    }
+    cachedBounds = {lowest, highest + glm::vec3(CHUNK_SIZE)};
+    boundsDirty = false;
+  }
+  return cachedBounds;
 }
 
 void World::clear() {
@@ -156,40 +180,36 @@ void World::clear() {
   pendingCount = 0;
   meshVertices = 0;
   meshIndices = 0;
-  minChunk = glm::ivec3(std::numeric_limits<int>::max());
-  maxChunk = glm::ivec3(std::numeric_limits<int>::min());
+  boundsDirty = true;
+  seenMinZ = 0;
+  seenMaxZ = 0;
+  loadedColumns.clear();
+  editedChunks.clear();
 }
 
 void World::save(BinaryWriter &out) const {
-  // Chunks with nothing in them are the same as missing ones, so they aren't written. In a fixed order, so that
+  // The chunks that differ from what the generator makes: edited ones that are loaded, and edited ones that were
+  // kept when their column was unloaded. Even an edit that emptied a chunk counts. In a fixed order, so that
   // saving the same world twice gives the same bytes.
-  std::vector<glm::ivec3> coords;
+  std::vector<std::pair<glm::ivec3, Chunk const *>> modified;
   for (auto const &[coord, entry] : chunks) {
-    if (!isEmpty(entry.chunk.getBlocks())) {
-      coords.push_back(coord);
+    if (entry.modified) {
+      modified.emplace_back(coord, &entry.chunk);
     }
   }
-  std::ranges::sort(coords, [](glm::ivec3 const &a, glm::ivec3 const &b) {
-    return std::tie(a.z, a.y, a.x) < std::tie(b.z, b.y, b.x);
+  for (auto const &[coord, chunk] : editedChunks) {
+    modified.emplace_back(coord, &chunk);
+  }
+  std::ranges::sort(modified, [](auto const &a, auto const &b) {
+    return std::tie(a.first.z, a.first.y, a.first.x) < std::tie(b.first.z, b.first.y, b.first.x);
   });
 
-  out.writeU32(static_cast<uint32_t>(coords.size()));
-  for (glm::ivec3 const &coord : coords) {
-    std::span<BlockId const> blocks = chunks.at(coord).chunk.getBlocks();
+  out.writeU32(static_cast<uint32_t>(modified.size()));
+  for (auto const &[coord, chunk] : modified) {
     out.writeI32(coord.x);
     out.writeI32(coord.y);
     out.writeI32(coord.z);
-
-    std::vector<uint8_t> runs = encodeRuns(blocks);
-    if (runs.size() < blocks.size()) {
-      out.writeU8(ENCODING_RUNS);
-      out.writeU32(static_cast<uint32_t>(runs.size()));
-      out.writeBytes(runs);
-    } else {
-      out.writeU8(ENCODING_RAW);
-      out.writeU32(static_cast<uint32_t>(blocks.size()));
-      out.writeBytes(blocks);
-    }
+    writeChunkBlocks(out, *chunk);
   }
 }
 
@@ -203,14 +223,19 @@ void World::load(BinaryReader &in) {
     coord.x = in.readI32();
     coord.y = in.readI32();
     coord.z = in.readI32();
-    uint8_t encoding = in.readU8();
-    uint32_t size = in.readU32();
-    loaded.emplace_back(coord, decodeChunk(encoding, in.readBytes(size)));
+    loaded.emplace_back(coord, readChunkBlocks(in));
   }
 
   clear();
   for (auto &[coord, chunk] : loaded) {
-    setChunk(coord, std::move(chunk));
+    if (streaming) {
+      // They show up as the columns they are in are installed.
+      seenMinZ = std::min(seenMinZ, coord.z);
+      seenMaxZ = std::max(seenMaxZ, coord.z);
+      editedChunks.emplace(coord, std::move(chunk));
+    } else {
+      insertChunk(coord, std::move(chunk), true);
+    }
   }
 }
 
@@ -232,7 +257,7 @@ void World::markDirty(glm::ivec3 const &coord, bool urgent) {
     return;
   }
   ChunkEntry &entry = it->second;
-  ++entry.version;
+  entry.version = ++versionCounter;
   bool wasDirty = entry.dirty;
   setEntryState(entry, true, entry.meshing);
   if (urgent) {
@@ -277,6 +302,11 @@ void World::update(std::size_t maxChunksToApply) {
         queue->push_back(coord);
         continue;
       }
+      if (streaming && !neighbourColumnsLoaded(coord)) {
+        // Wait for the columns around it. Not dirty any more, so it is queued again when one of them arrives.
+        setEntryState(it->second, false, false);
+        continue;
+      }
       dispatchMeshing(coord, it->second);
     }
   }
@@ -297,12 +327,14 @@ bool World::setBlock(glm::ivec3 const &position, BlockId id) {
       return false;
     }
     it = chunks.emplace(coord, ChunkEntry{}).first;
-    addToBounds(coord);
   }
   if (it->second.chunk.getBlock(local) == id) {
     return false;
   }
   it->second.chunk.setBlock(local, id);
+  it->second.modified = true;
+  seenMinZ = std::min(seenMinZ, coord.z);
+  seenMaxZ = std::max(seenMaxZ, coord.z);
 
   // The chunk's own mesh changes. So do the neighbours' whose blocks touch this one, even diagonally (their
   // faces' ambient occlusion depends on it): those the block borders on.
@@ -385,6 +417,7 @@ void World::dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry) {
   }
 
   // The worker gets its own copy of everything it reads, so the chunk (and its neighbours) can keep changing.
+  entry.jobVersion = entry.version;
   setEntryState(entry, false, true);
   ++inFlight;
   workers.submit([this, coord, version = entry.version, epoch = epoch, blocks = PaddedBlocks(entry.chunk, neighbours),
@@ -404,6 +437,9 @@ void World::applyMeshResult(MeshResult &result) {
     return;
   }
   ChunkEntry &entry = it->second;
+  if (!entry.meshing || entry.jobVersion != result.version) {
+    return; // it is for an earlier chunk at this place (that was removed and loaded again)
+  }
   setEntryState(entry, entry.dirty, false);
   if (entry.version != result.version) {
     // The chunk changed while it was being meshed. It is dirty again and queued, so a new mesh is coming.
@@ -447,11 +483,13 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_pt
         chunks.find(renderables[index].coord)->second.renderable = index;
       }
       renderables.pop_back();
+      boundsDirty = true;
       return;
     }
     renderables[entry.renderable].mesh = std::move(opaque);
     renderables[entry.renderable].translucentMesh = std::move(translucent);
   } else if (opaque || translucent) {
+    boundsDirty = true;
     entry.renderable = static_cast<uint32_t>(renderables.size());
     renderables.push_back(Renderable{coord, glm::vec3(coord * CHUNK_SIZE), std::move(opaque), std::move(translucent)});
   } else {
@@ -466,6 +504,8 @@ WorldStats World::getStats() const {
                     .meshedChunks = renderables.size(),
                     .pendingChunks = pendingCount,
                     .meshesInFlight = inFlight,
+                    .loadedColumns = loadedColumns.size(),
+                    .editedChunksKept = editedChunks.size(),
                     .vertices = meshVertices,
                     .indices = meshIndices,
                     .meshBytes = meshVertices * sizeof(Vertex) + meshIndices * sizeof(uint32_t)};

@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cstdint>
@@ -8,7 +7,6 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -18,6 +16,7 @@
 #include "BuildController.hpp"
 #include "CameraController.hpp"
 #include "Engine/CameraComponent.hpp"
+#include "Engine/ChunkStreamer.hpp"
 #include "Engine/Chunk.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Entity.hpp"
@@ -28,26 +27,24 @@
 #include "Engine/World.hpp"
 #include "LightingController.hpp"
 #include "SaveWindow.hpp"
+#include "WorldWindow.hpp"
 #include "WorldGenerator.hpp"
 
 namespace {
 
 /**
- * @brief How big a world to build, set from the command line so the engine can be pushed to its limits:
- * `Game.exe [chunksPerSide [layers [meshesPerFrame [seed]]]]`.
+ * @brief How to set up the world, from the command line so the engine can be pushed to its limits:
+ * `Game.exe [viewRadius [layers [meshesPerFrame [seed]]]]`.
  */
 struct WorldConfig {
-  /** @brief The world is chunksPerSide x chunksPerSide chunks on the ground plane. */
-  int chunksPerSide = 64;
-  /** @brief How many chunks tall it is; the terrain gets taller with it. */
+  /** @brief How many chunks around the camera are loaded, meshed and drawn. */
+  int viewRadius = 24;
+  /** @brief How many chunks tall the terrain is (the world is endless sideways). */
   int layers = 2;
-  /** @brief How many changed chunks the engine may mesh per frame. */
+  /** @brief How many finished chunk meshes the engine may pick up per frame. */
   uint32_t meshesPerFrame = 64;
   /** @brief Which world to generate. */
   uint32_t seed = 1337;
-
-  int sizeInBlocks() const { return chunksPerSide * CHUNK_SIZE; }
-  int heightInBlocks() const { return layers * CHUNK_SIZE; }
 };
 
 WorldConfig parseWorldConfig(int argc, char **argv) {
@@ -55,30 +52,11 @@ WorldConfig parseWorldConfig(int argc, char **argv) {
     return index < argc ? std::clamp(std::atoi(argv[index]), minimum, maximum) : fallback;
   };
   WorldConfig config;
-  config.chunksPerSide = argument(1, config.chunksPerSide, 1, 512);
+  config.viewRadius = argument(1, config.viewRadius, 4, ChunkStreamer::MAX_VIEW_RADIUS);
   config.layers = argument(2, config.layers, 1, 16);
   config.meshesPerFrame = static_cast<uint32_t>(argument(3, static_cast<int>(config.meshesPerFrame), 1, 4096));
   config.seed = static_cast<uint32_t>(argument(4, static_cast<int>(config.seed), 0, INT_MAX));
   return config;
-}
-
-// Run work(i) for every i from 0 to count - 1, spread over all of the machine's cores.
-template <typename Function> void parallelFor(std::size_t count, Function work) {
-  std::atomic<std::size_t> next{0};
-  auto worker = [&] {
-    for (std::size_t i = next++; i < count; i = next++) {
-      work(i);
-    }
-  };
-  std::vector<std::thread> threads;
-  unsigned threadCount = std::max(1u, std::thread::hardware_concurrency());
-  for (unsigned i = 1; i < threadCount; ++i) {
-    threads.emplace_back(worker);
-  }
-  worker();
-  for (std::thread &thread : threads) {
-    thread.join();
-  }
 }
 
 } // namespace
@@ -86,10 +64,9 @@ template <typename Function> void parallelFor(std::size_t count, Function work) 
 int main(int argc, char **argv) {
   try {
     WorldConfig worldConfig = parseWorldConfig(argc, argv);
-    std::cout << "World: " << worldConfig.chunksPerSide << " x " << worldConfig.chunksPerSide << " chunks, "
-              << worldConfig.layers << " tall (" << worldConfig.sizeInBlocks() << " x " << worldConfig.sizeInBlocks()
-              << " x " << worldConfig.heightInBlocks() << " blocks), seed " << worldConfig.seed << ", meshing "
-              << worldConfig.meshesPerFrame << " chunks per frame\n";
+    std::cout << "World: seed " << worldConfig.seed << ", " << worldConfig.layers << " chunks tall, view distance "
+              << worldConfig.viewRadius << " chunks, picking up " << worldConfig.meshesPerFrame
+              << " meshes per frame\n";
 
     EngineConfig engineConfig;
     engineConfig.maxChunkMeshesPerFrame = worldConfig.meshesPerFrame;
@@ -105,38 +82,29 @@ int main(int argc, char **argv) {
     auto material = engine.getRenderer().createMaterial(texture);
     world.setMaterial(material);
 
-    // Generate the terrain a column of chunks at a time, all the columns at once on every core, then hand the
-    // chunks to the world (which meshes a few per frame, so the terrain fills in over a while).
-    auto generationStart = std::chrono::steady_clock::now();
-    WorldGenerator generator(worldConfig.seed, worldConfig.heightInBlocks());
-    std::size_t side = static_cast<std::size_t>(worldConfig.chunksPerSide);
-    std::vector<std::vector<std::optional<Chunk>>> columns(side * side);
-    parallelFor(columns.size(), [&](std::size_t i) {
-      columns[i] = generator.generateColumn({static_cast<int>(i % side), static_cast<int>(i / side)},
-                                            worldConfig.layers);
-    });
-    for (std::size_t i = 0; i < columns.size(); ++i) {
-      for (int layer = 0; layer < worldConfig.layers; ++layer) {
-        if (columns[i][static_cast<std::size_t>(layer)]) {
-          glm::ivec3 chunkCoord{static_cast<int>(i % side), static_cast<int>(i / side), layer};
-          world.setChunk(chunkCoord, std::move(*columns[i][static_cast<std::size_t>(layer)]));
-        }
-      }
-    }
-    std::cout << "Generated the terrain in "
-              << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - generationStart).count()
-              << " ms\n";
+    // The terrain is never generated as a whole: the engine's chunk streamer asks this generator, on worker
+    // threads, for the columns of chunks around the camera as it moves. Loading a save can change the seed.
+    std::shared_ptr<WorldGenerator const> generator;
+    auto useGenerator = [&](uint32_t seed, int layers) {
+      worldConfig.seed = seed;
+      worldConfig.layers = layers;
+      generator = std::make_shared<WorldGenerator const>(seed, layers * CHUNK_SIZE);
+      engine.getStreamer().setGenerator(
+          [generator = generator, layers](glm::ivec2 column) { return generator->generateColumn(column, layers); },
+          layers);
+    };
+    useGenerator(worldConfig.seed, worldConfig.layers);
+    engine.getStreamer().setViewRadius(worldConfig.viewRadius);
 
-    // Overhead view: starts above and in front of the world, looking down at its centre; the
-    // controller then moves it from keyboard and scroll input. It can zoom out far enough to see the
-    // whole world, and sees past that.
-    float worldSize = static_cast<float>(worldConfig.sizeInBlocks());
+    // Overhead view: starts above and in front of the origin, looking down at it; the controller then moves it
+    // from keyboard and scroll input. It can zoom out as far as the world is loaded around it.
     Entity *cameraEntity = engine.createEntity("Camera");
     cameraEntity->addComponent<TransformComponent>();
     auto *camera = cameraEntity->addComponent<CameraComponent>();
     camera->setUp({0.0f, 0.0f, 1.0f});
     auto *cameraController = cameraEntity->addComponent<CameraController>(
-        engine, glm::vec3(worldSize / 2.0f, worldSize / 2.0f, static_cast<float>(generator.getSeaLevel())), worldSize);
+        engine, glm::vec3(0.0f, 0.0f, static_cast<float>(generator->getSeaLevel())),
+        static_cast<float>(engine.getStreamer().getViewRadius() * CHUNK_SIZE));
     engine.setActiveCamera(camera);
 
     // Breaking and placing blocks. The outline is an ordinary entity that the controller shows around the
@@ -158,44 +126,59 @@ int main(int argc, char **argv) {
     Entity *sky = engine.createEntity("Lighting");
     auto *lightingController = sky->addComponent<LightingController>(engine.getRenderer());
 
-    // Saving and loading: the engine saves the world's chunks and the simulation clock; this is the game's part.
-    // (The world is loaded before this section is read, so its size is known by then.)
+    // How far the world is loaded around the camera also decides how far the camera can zoom out and see.
+    auto setViewDistance = [&](int chunks) {
+      engine.getStreamer().setViewRadius(chunks);
+      cameraController->setWorldExtent(static_cast<float>(engine.getStreamer().getViewRadius() * CHUNK_SIZE));
+      buildController->setReach(cameraController->getReach());
+    };
+
+    // Saving and loading: the engine saves the modified chunks and the simulation clock; this is the game's part.
+    // A save holds the seed rather than the terrain, so loading brings the generator back to what it was.
     engine.addSaveSection(
-        "GAME", 1,
-        [&worldConfig, buildController, lightingController, cameraController](BinaryWriter &out) {
-          // The settings the world was made with (only informational: the chunks themselves are saved).
+        "GAME", 2,
+        [&worldConfig, &engine, buildController, lightingController, cameraController](BinaryWriter &out) {
           out.writeU32(worldConfig.seed);
-          out.writeI32(worldConfig.chunksPerSide);
           out.writeI32(worldConfig.layers);
+          out.writeU32(WORLD_GENERATOR_VERSION);
+          out.writeI32(engine.getStreamer().getViewRadius());
           cameraController->writeState(out);
           lightingController->writeState(out);
           buildController->writeState(out);
         },
-        [&engine, buildController, lightingController, cameraController](BinaryReader &in, uint32_t version) {
-          if (version != 1) {
+        [&](BinaryReader &in, uint32_t version) {
+          if (version != 1 && version != 2) {
             throw std::runtime_error("the saved game data has an unknown format!");
           }
-          in.readU32();
-          in.readI32();
-          in.readI32();
+          uint32_t seed = in.readU32();
+          int layers = 0;
+          int viewRadius = 0;
+          if (version == 1) {
+            in.readI32(); // the size of the fixed-size world of the time
+            layers = in.readI32();
+          } else {
+            layers = in.readI32();
+            in.readU32(); // the generator version (not used yet: there is only one terrain to make so far)
+            viewRadius = in.readI32();
+          }
           cameraController->readState(in);
           lightingController->readState(in);
           buildController->readState(in);
 
-          // The world that was loaded may be a different size than the one this session started with.
-          if (auto bounds = engine.getWorld().getBounds()) {
-            glm::vec3 size = bounds->second - bounds->first;
-            cameraController->setWorldExtent(std::max(size.x, size.y));
-            buildController->setReach(cameraController->getReach());
+          useGenerator(seed, std::clamp(layers, 1, 16));
+          if (viewRadius > 0) {
+            setViewDistance(viewRadius);
           }
         });
 
     SaveWindow saveWindow(engine);
-    engine.setGuiFunction([buildController, lightingController, cameraController, &saveWindow] {
+    WorldWindow worldWindow(engine, worldConfig.seed, setViewDistance);
+    engine.setGuiFunction([buildController, lightingController, cameraController, &saveWindow, &worldWindow] {
       buildController->drawGui();
       lightingController->drawGui();
       cameraController->drawGui();
       saveWindow.drawGui();
+      worldWindow.drawGui();
     });
 
     engine.run();

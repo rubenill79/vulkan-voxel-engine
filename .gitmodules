@@ -13,3 +13,6 @@
 [submodule "Core/Dependencies/tinyobjloader/tinyobjloader"]
 	path = Core/Dependencies/tinyobjloader/tinyobjloader
 	url = https://github.com/tinyobjloader/tinyobjloader.git
+[submodule "Core/Dependencies/zstd/zstd"]
+	path = Core/Dependencies/zstd/zstd
+	url = https://github.com/facebook/zstd.git

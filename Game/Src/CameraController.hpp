@@ -93,6 +93,9 @@ private:
   bool invertTilt = false;
   float fieldOfView = 45.0f;
 
+  // False until the ground under the focus has been found (the world streams in, so it isn't there at first).
+  bool groundKnown = false;
+
   // While the ground is being dragged: the point on it that stays under the cursor.
   std::optional<glm::vec3> dragAnchor;
   glm::dvec2 lastCursor{0.0};
@@ -101,7 +104,7 @@ private:
   float axis(Key positive, Key negative) const;
   std::optional<glm::vec3> pointUnderCursor() const;
   std::optional<glm::vec3> groundUnderCursor(float height) const;
-  void followGround();
+  bool followGround();
   void moveFocus(glm::vec2 groundMove);
   void zoom(double scroll);
   void apply();

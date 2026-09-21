@@ -9,6 +9,12 @@
 #include "Engine/Chunk.hpp"
 
 /**
+ * @brief Which terrain the generator makes, saved with a world: raise it whenever a change to the generator
+ * would make a seed produce different terrain, so that a save made before can be told from one made after.
+ */
+constexpr uint32_t WORLD_GENERATOR_VERSION = 2;
+
+/**
  * @brief Makes the terrain: continents and a sea, hills, mountain ranges, beaches, and the blocks the ground is
  * made of.
  *

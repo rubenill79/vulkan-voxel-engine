@@ -12,9 +12,11 @@ set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
 # hand-write one, while tinyobjloader ships one but it builds a full project (tests, examples,
 # install rules) we don't need, so we hand-write a minimal one instead - either way, both just
 # expose their one header's directory as an include path, nothing to compile. See each file for
-# the details.
+# the details. zstd (compression for saved chunks) is a small C library; upstream's CMake project builds
+# far more than we need, so it also gets a hand-written file that builds just the static library.
 add_subdirectory(Dependencies/glfw)
 add_subdirectory(Dependencies/glm)
 add_subdirectory(Dependencies/imgui-docking)
 add_subdirectory(Dependencies/stb)
 add_subdirectory(Dependencies/tinyobjloader)
+add_subdirectory(Dependencies/zstd)

@@ -117,7 +117,7 @@ There are no tests or linters configured in this repo yet.
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are
   globbed from `Core/Src/*.cpp` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure).
   Public headers live in `Core/Include/Engine/` (include dir `Core/Include`, so they're included as
-  `"Engine/Window.hpp"`). Links `glfw`, `glm`, `imgui`, `stb`, `tinyobjloader`, `Vulkan::Vulkan`
+  `"Engine/Window.hpp"`). Links `glfw`, `glm`, `imgui`, `stb`, `tinyobjloader`, `zstd`, `Vulkan::Vulkan`
   `PUBLIC`, so anything linking `Core` gets these transitively.
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from
   `Game/Src/*.cpp`. Owns `Game/Resources/` (assets, shaders, textures). The Slang shader
@@ -129,14 +129,18 @@ There are no tests or linters configured in this repo yet.
 - **`Core/Dependencies/`**: git submodules, wired up in `Core/Dependencies.cmake` — `glfw`
   (windowing/input), `glm` (math), `imgui-docking/imgui` (Dear ImGui, docking branch), `stb/stb`
   (`nothings/stb`, only `stb_image.h` is actually used), `tinyobjloader/tinyobjloader`
-  (`tinyobjloader/tinyobjloader`, OBJ model loading). Lives under `Core/` (not the repo root)
-  because `Core` is what links them. `imgui-docking/CMakeLists.txt`, `stb/CMakeLists.txt`, and
-  `tinyobjloader/CMakeLists.txt` are all hand-written by us — imgui-docking's because upstream
-  ships none at all, the latter two because upstream's own build (stb: none exists; tinyobjloader:
-  a full project with tests/examples/install rules) isn't what we want. imgui-docking's builds core
-  ImGui + the GLFW/Vulkan backends; stb's and tinyobjloader's are each just an `INTERFACE` include
-  path (nothing to compile — the one `.cpp` that needs the actual `stb_image`/`tinyobj` function
-  bodies defines `STB_IMAGE_IMPLEMENTATION`/`TINYOBJLOADER_IMPLEMENTATION` itself, see below).
+  (`tinyobjloader/tinyobjloader`, OBJ model loading), `zstd/zstd` (Zstandard v1.5.7, compresses
+  saved chunks). Lives under `Core/` (not the repo root)
+  because `Core` is what links them. `imgui-docking/CMakeLists.txt`, `stb/CMakeLists.txt`,
+  `tinyobjloader/CMakeLists.txt`, and `zstd/CMakeLists.txt` are all hand-written by us —
+  imgui-docking's because upstream ships none at all, the others because upstream's own build (stb:
+  none exists; tinyobjloader: a full project with tests/examples/install rules; zstd: the CMake
+  project lives in `build/cmake` and builds the CLI, tests and shared library too) isn't what we
+  want. imgui-docking's builds core ImGui + the GLFW/Vulkan backends; stb's and tinyobjloader's are
+  each just an `INTERFACE` include path (nothing to compile — the one `.cpp` that needs the actual
+  `stb_image`/`tinyobj` function bodies defines `STB_IMAGE_IMPLEMENTATION`/`TINYOBJLOADER_IMPLEMENTATION`
+  itself, see below); zstd's is a static library of just `lib/common`, `lib/compress` and
+  `lib/decompress` (no dictionary builder, legacy formats or assembly: `ZSTD_DISABLE_ASM=1`).
 
 ## CMake wiring notes
 
@@ -145,7 +149,7 @@ There are no tests or linters configured in this repo yet.
   subdirectory added afterwards (`Core`, `Core/Dependencies/imgui-docking`, ...) without repeating
   the call — don't re-add it there.
 - `Core/CMakeLists.txt` does `include(Dependencies.cmake)` before defining the `Core` target, so
-  the `glfw`/`glm`/`imgui`/`stb`/`tinyobjloader` targets exist by the time `Core` links against
+  the `glfw`/`glm`/`imgui`/`stb`/`tinyobjloader`/`zstd` targets exist by the time `Core` links against
   them. Build order is root → `Core` (→ its own dependencies) → `Game`.
 - Single-config generator (Ninja) is assumed throughout; there's no `$<CONFIG>`-subdirectory
   handling for multi-config generators (Visual Studio / Ninja Multi-Config) since they aren't used.

@@ -78,6 +78,11 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
                 simulation.paused ? "  PAUSED" : "");
 
     ImGui::SeparatorText("World");
+    ImGui::Text("Streaming: %zu columns loaded, %zu generating, view distance %d chunks", scene.streaming.loadedColumns,
+                scene.streaming.generatingColumns, scene.streaming.viewRadius);
+    if (scene.world.editedChunksKept > 0) {
+      ImGui::Text("Edited chunks kept while unloaded: %zu", scene.world.editedChunksKept);
+    }
     ImGui::Text("Chunks: %zu drawn / %zu meshed / %zu loaded", static_cast<size_t>(scene.chunksDrawn),
                 world.meshedChunks, world.chunks);
     ImGui::Text("Waiting to be meshed: %zu (%zu in progress)", world.pendingChunks, world.meshesInFlight);

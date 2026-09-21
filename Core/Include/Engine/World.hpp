@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include <glm/glm.hpp>
@@ -36,6 +37,10 @@ struct WorldStats {
   std::size_t pendingChunks = 0;
   /** @brief Chunks being meshed on the worker threads, or meshed but not yet handed to the GPU. */
   std::size_t meshesInFlight = 0;
+  /** @brief Columns of chunks that are loaded (see installColumn()). */
+  std::size_t loadedColumns = 0;
+  /** @brief Edited chunks kept in memory although their column is not loaded, to come back with it. */
+  std::size_t editedChunksKept = 0;
   /** @brief Vertices in all the chunk meshes. */
   std::size_t vertices = 0;
   /** @brief Indices in all the chunk meshes (three per triangle). */
@@ -113,8 +118,49 @@ public:
    * replaced chunk keeps drawing its old mesh until then.
    * @param coord The chunk coordinate.
    * @param chunk The chunk's blocks.
+   * @param modified Whether the chunk differs from what a generator would make, so it must be saved and kept
+   * when it is unloaded. Chunks set by hand are; see installColumn() for generated ones.
    */
-  void setChunk(glm::ivec3 const &coord, Chunk chunk);
+  void setChunk(glm::ivec3 const &coord, Chunk chunk, bool modified = true);
+
+  /**
+   * @brief Turn on streaming mode: a chunk is only meshed once the columns all around it are loaded (with
+   * installColumn()), so that it isn't meshed again and again as its neighbours arrive one by one. Also, load()
+   * keeps a saved world's chunks aside for installColumn() instead of adding them right away.
+   * @param enabled True for streaming mode.
+   */
+  void setStreaming(bool enabled) { streaming = enabled; }
+
+  /**
+   * @brief Add the chunks a generator made for one column (a chunk position on the ground plane, all layers).
+   * An edited chunk that was kept when the column was unloaded takes the place of the generated one, and so
+   * does any edit made before the generated chunks arrived.
+   * @param column The column's coordinate.
+   * @param layers How many chunks tall the generator's terrain is.
+   * @param generated The generated chunks from the bottom; empty entries are chunks with no blocks.
+   */
+  void installColumn(glm::ivec2 const &column, int layers, std::vector<std::optional<Chunk>> generated);
+
+  /**
+   * @brief Unload a column: remove its chunks and meshes. Edited chunks are kept in memory (and in saves) and come
+   * back with the column; the rest can be generated again.
+   * @param column The column's coordinate.
+   */
+  void removeColumn(glm::ivec2 const &column);
+
+  /**
+   * @brief Check whether a column was installed and not removed.
+   * @param column The column's coordinate.
+   * @return True if it is loaded (even if it has no chunks in it).
+   */
+  bool isColumnLoaded(glm::ivec2 const &column) const { return loadedColumns.contains(column); }
+
+  /**
+   * @brief Get how many times the world has been cleared, so that whatever tracks what is loaded can tell when
+   * that is no longer true.
+   * @return The count.
+   */
+  uint32_t getEpoch() const { return epoch; }
 
   /**
    * @brief Remove every chunk (and mesh), leaving an empty world. Meshes still being built are thrown away
@@ -123,14 +169,18 @@ public:
   void clear();
 
   /**
-   * @brief Write every chunk that has any blocks in it: its position and its blocks, run-length compressed.
+   * @brief Write the chunks that were modified (edited, or set by hand), loaded or not, even if the edit emptied
+   * them: their position and blocks, run-length compressed. Chunks that a generator made and nobody changed
+   * are left out, since the generator makes them again.
    * @param out Where to write.
    */
   void save(BinaryWriter &out) const;
 
   /**
-   * @brief Replace the world's chunks with the ones written by save(). The data is read and checked first,
-   * so if it is damaged the world is left as it was.
+   * @brief Replace the world with the chunks written by save() (or by an older version that wrote every
+   * chunk). The data is read and checked first, so if it is damaged the world is left as it was.
+   *
+   * In streaming mode the chunks are kept aside and appear as their columns are installed.
    * @param in The saved data.
    * @throws std::runtime_error If the data is damaged.
    */
@@ -233,8 +283,8 @@ public:
                                   Frustum const *sunFrustum) const;
 
   /**
-   * @brief Get the box around all the chunks.
-   * @return The box's minimum and maximum corner in world coordinates, or nothing if there are no chunks.
+   * @brief Get the box around all the chunks that have a mesh (the ones that can be drawn or cast shadows).
+   * @return The box's minimum and maximum corner in world coordinates, or nothing if there are none.
    */
   std::optional<std::pair<glm::vec3, glm::vec3>> getBounds() const;
 
@@ -250,9 +300,14 @@ private:
     bool dirty = false;
     // True while a worker is building its mesh from a copy of its blocks.
     bool meshing = false;
-    // Counts the changes that matter to the mesh; a finished mesh is only used if it was started at the
-    // chunk's current version.
+    // Changes with every change that matters to the mesh (numbers are never reused, not even by a chunk that
+    // is unloaded and loaded again); a finished mesh is only used if it was started at the chunk's current
+    // version.
     uint32_t version = 0;
+    // The version the mesh being built (see meshing) was started at.
+    uint32_t jobVersion = 0;
+    // True if the chunk differs from what a generator would make: it is saved, and kept when unloaded.
+    bool modified = false;
   };
 
   // A mesh a worker has finished, on its way back to the main thread.
@@ -284,9 +339,19 @@ private:
   std::deque<glm::ivec3> dirtyQueue;
   std::deque<glm::ivec3> urgentQueue;
   std::size_t pendingCount = 0;
-  // The lowest and highest chunk coordinate on each axis (only meaningful while there are chunks).
-  glm::ivec3 minChunk{std::numeric_limits<int>::max()};
-  glm::ivec3 maxChunk{std::numeric_limits<int>::min()};
+  // The box around the drawable chunks, worked out from `renderables` (a small contiguous array) the next time
+  // it is needed after chunks were added or removed.
+  mutable std::pair<glm::vec3, glm::vec3> cachedBounds;
+  mutable bool boundsDirty = true;
+  // The lowest and highest layer any chunk was ever put in, so that a whole column can be found or removed.
+  int seenMinZ = 0;
+  int seenMaxZ = 0;
+
+  // Streaming: see setStreaming(). The loaded columns, and the modified chunks of columns that were unloaded.
+  bool streaming = false;
+  std::unordered_set<glm::ivec2> loadedColumns;
+  std::unordered_map<glm::ivec3, Chunk> editedChunks;
+  uint32_t versionCounter = 0;
   // Running totals over all chunk meshes, for getStats().
   std::size_t meshVertices = 0;
   std::size_t meshIndices = 0;
@@ -306,7 +371,9 @@ private:
 
   void markDirty(glm::ivec3 const &coord, bool urgent = false);
   void setEntryState(ChunkEntry &entry, bool dirty, bool meshing);
-  void addToBounds(glm::ivec3 const &coord);
+  void insertChunk(glm::ivec3 const &coord, Chunk chunk, bool modified);
+  void removeChunk(glm::ivec3 const &coord);
+  bool neighbourColumnsLoaded(glm::ivec3 const &coord) const;
   void dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry);
   void applyMeshResult(MeshResult &result);
   void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> opaque,

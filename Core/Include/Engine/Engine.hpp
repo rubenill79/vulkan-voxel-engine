@@ -16,6 +16,7 @@
 
 #include "Engine/BinaryIO.hpp"
 #include "Engine/CameraComponent.hpp"
+#include "Engine/ChunkStreamer.hpp"
 #include "Engine/Context.hpp"
 #include "Engine/DebugOverlay.hpp"
 #include "Engine/Device.hpp"
@@ -43,6 +44,8 @@ struct EngineConfig {
   uint32_t maxChunkMeshesPerFrame = 32;
   /** @brief How many threads mesh chunks; 0 picks a number from the machine's core count. */
   uint32_t meshWorkerThreads = 0;
+  /** @brief How many threads generate terrain for the chunk streamer; 0 picks a number from the core count. */
+  uint32_t generationWorkerThreads = 0;
   /** @brief How many simulation ticks make up a second of simulated time (see Component::fixedUpdate()). */
   uint32_t ticksPerSecond = 60;
   /** @brief The most ticks run in one frame; if the frame took longer than that, the simulation falls behind. */
@@ -125,6 +128,13 @@ public:
    * @return The world.
    */
   World &getWorld() { return world; }
+
+  /**
+   * @brief Get the chunk streamer, which keeps the chunks around the camera loaded from a terrain generator.
+   * Give it a generator (ChunkStreamer::setGenerator()) to make the world as big as you like.
+   * @return The streamer.
+   */
+  ChunkStreamer &getStreamer() { return streamer; }
 
   /**
    * @brief Get the keyboard and mouse state, e.g. for components that react to input.
@@ -277,6 +287,7 @@ private:
   Device device;
   Renderer renderer;
   World world;
+  ChunkStreamer streamer;
   Input input;
   Gui gui;
   DebugOverlay debugOverlay;

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "Engine/ChunkStreamer.hpp"
 #include "Engine/Renderer.hpp"
 #include "Engine/World.hpp"
 
@@ -49,6 +50,8 @@ struct SimulationInfo {
 struct SceneCounts {
   /** @brief The simulation clock. */
   SimulationInfo simulation;
+  /** @brief What the chunk streamer is doing. */
+  StreamingStats streaming;
   /** @brief What the world holds. */
   WorldStats world;
   /** @brief How many chunks were handed to the renderer (the rest were culled or have nothing to draw). */

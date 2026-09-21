@@ -12,19 +12,26 @@
 
 namespace {
 
+// A convex polygon with room for the most vertices clipping a quad by six planes can give (each clip adds at most
+// one), so that no memory has to be allocated.
+struct Polygon {
+  std::array<glm::vec3, 10> points;
+  std::size_t count = 0;
+};
+
 // Keep the part of a convex polygon on the inner side of a plane (a*x + b*y + c*z + d >= 0).
-std::vector<glm::vec3> clipPolygon(std::vector<glm::vec3> const &polygon, glm::vec4 const &plane) {
-  std::vector<glm::vec3> result;
-  for (std::size_t i = 0; i < polygon.size(); ++i) {
-    glm::vec3 const &from = polygon[i];
-    glm::vec3 const &to = polygon[(i + 1) % polygon.size()];
+Polygon clipPolygon(Polygon const &polygon, glm::vec4 const &plane) {
+  Polygon result;
+  for (std::size_t i = 0; i < polygon.count; ++i) {
+    glm::vec3 const &from = polygon.points[i];
+    glm::vec3 const &to = polygon.points[(i + 1) % polygon.count];
     float fromDistance = glm::dot(glm::vec3(plane), from) + plane.w;
     float toDistance = glm::dot(glm::vec3(plane), to) + plane.w;
     if (fromDistance >= 0.0f) {
-      result.push_back(from);
+      result.points[result.count++] = from;
     }
     if ((fromDistance >= 0.0f) != (toDistance >= 0.0f)) {
-      result.push_back(from + (to - from) * (fromDistance / (fromDistance - toDistance)));
+      result.points[result.count++] = from + (to - from) * (fromDistance / (fromDistance - toDistance));
     }
   }
   return result;
@@ -32,8 +39,13 @@ std::vector<glm::vec3> clipPolygon(std::vector<glm::vec3> const &polygon, glm::v
 
 // The corners of the box that the camera can see: the corners of the box's faces after clipping them to the
 // view frustum, plus the frustum's own corners that lie inside the box.
-std::vector<glm::vec3> visibleCorners(glm::mat4 const &cameraViewProjection, glm::vec3 const &boxMin,
-                                      glm::vec3 const &boxMax) {
+struct VisibleCorners {
+  std::array<glm::vec3, 6 * 10 + 8> points;
+  std::size_t count = 0;
+};
+
+VisibleCorners visibleCorners(glm::mat4 const &cameraViewProjection, glm::vec3 const &boxMin,
+                              glm::vec3 const &boxMax) {
   Frustum frustum(cameraViewProjection);
 
   // Box corner i has its x at the maximum if bit 0 is set, y if bit 1 is, z if bit 2 is.
@@ -44,13 +56,18 @@ std::vector<glm::vec3> visibleCorners(glm::mat4 const &cameraViewProjection, glm
   constexpr std::array<std::array<int, 4>, 6> FACES = {{{0, 2, 6, 4}, {1, 3, 7, 5}, {0, 1, 5, 4},
                                                         {2, 3, 7, 6}, {0, 1, 3, 2}, {4, 5, 7, 6}}};
 
-  std::vector<glm::vec3> corners;
+  VisibleCorners corners;
   for (auto const &face : FACES) {
-    std::vector<glm::vec3> polygon = {box[face[0]], box[face[1]], box[face[2]], box[face[3]]};
+    Polygon polygon;
+    for (int corner : face) {
+      polygon.points[polygon.count++] = box[corner];
+    }
     for (glm::vec4 const &plane : frustum.getPlanes()) {
       polygon = clipPolygon(polygon, plane);
     }
-    corners.insert(corners.end(), polygon.begin(), polygon.end());
+    for (std::size_t i = 0; i < polygon.count; ++i) {
+      corners.points[corners.count++] = polygon.points[i];
+    }
   }
 
   glm::mat4 inverse = glm::inverse(cameraViewProjection);
@@ -60,7 +77,7 @@ std::vector<glm::vec3> visibleCorners(glm::mat4 const &cameraViewProjection, glm
         glm::vec4 point = inverse * glm::vec4(x, y, z, 1.0f);
         glm::vec3 position = glm::vec3(point) / point.w;
         if (glm::all(glm::greaterThanEqual(position, boxMin)) && glm::all(glm::lessThanEqual(position, boxMax))) {
-          corners.push_back(position);
+          corners.points[corners.count++] = position;
         }
       }
     }
@@ -78,18 +95,18 @@ SunShadow fitSunShadow(glm::mat4 const &cameraViewProjection, glm::vec3 const &s
   // The sphere around what the camera sees of the world; if it sees none of it, around the whole world.
   glm::vec3 center = worldCenter;
   float radius = worldRadius;
-  std::vector<glm::vec3> corners = visibleCorners(cameraViewProjection, worldMin, worldMax);
-  if (!corners.empty()) {
-    glm::vec3 low = corners[0];
-    glm::vec3 high = corners[0];
-    for (glm::vec3 const &corner : corners) {
-      low = glm::min(low, corner);
-      high = glm::max(high, corner);
+  VisibleCorners corners = visibleCorners(cameraViewProjection, worldMin, worldMax);
+  if (corners.count > 0) {
+    glm::vec3 low = corners.points[0];
+    glm::vec3 high = corners.points[0];
+    for (std::size_t i = 0; i < corners.count; ++i) {
+      low = glm::min(low, corners.points[i]);
+      high = glm::max(high, corners.points[i]);
     }
     center = (low + high) * 0.5f;
     radius = 0.0f;
-    for (glm::vec3 const &corner : corners) {
-      radius = std::max(radius, glm::length(corner - center));
+    for (std::size_t i = 0; i < corners.count; ++i) {
+      radius = std::max(radius, glm::length(corners.points[i] - center));
     }
   }
   // Round the radius up in steps of about 3%, so it only jumps now and then instead of changing every frame
