@@ -63,12 +63,18 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
     throw std::runtime_error("Could not find a queue for graphics and present -> terminating");
   }
 
+  // Drawing triangles as lines is only for the wireframe debug view, so it is used if the GPU has it and not required.
+  wireframeSupported = physicalDevice.getFeatures().fillModeNonSolid == vk::True;
+
   // query for Vulkan 1.3 features
   vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features,
                      vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>
       featureChain = {
           // vk::PhysicalDeviceFeatures2; the indirect draw features let one call draw many meshes
-          {.features = {.multiDrawIndirect = true, .drawIndirectFirstInstance = true, .samplerAnisotropy = true}},
+          {.features = {.multiDrawIndirect = true,
+                        .drawIndirectFirstInstance = true,
+                        .fillModeNonSolid = wireframeSupported ? vk::True : vk::False,
+                        .samplerAnisotropy = true}},
           {.synchronization2 = true, .dynamicRendering = true},              // vk::PhysicalDeviceVulkan13Features
           {.extendedDynamicState = true}                                     // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
       };

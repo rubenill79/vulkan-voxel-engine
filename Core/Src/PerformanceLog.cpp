@@ -196,6 +196,8 @@ void PerformanceLog::recordFrame(FrameTimings const &timings, RenderStats const 
       .add("far_tiles_building", asCount(scene.farTerrain.building))
       .add("far_triangles", asCount(scene.farTerrain.triangles))
       .add("chunks_drawn", asCount(scene.chunksDrawn))
+      .add("chunks_hidden", asCount(scene.chunksHidden))
+      .add("chunks_occluded", asCount(scene.chunksOccluded))
       .add("chunks_loaded", asCount(world.chunks))
       .add("chunks_meshed", asCount(world.meshedChunks))
       .add("meshes_pending", asCount(world.pendingChunks))

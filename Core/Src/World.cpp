@@ -54,6 +54,8 @@ void World::insertChunk(glm::ivec3 const &coord, Chunk chunk, bool modified) {
     it->second.chunk = std::move(chunk);
   }
   it->second.modified = modified;
+  it->second.connectivity = ALL_FACES_CONNECTED;
+  visibility.setChunk(coord, ALL_FACES_CONNECTED);
   seenMinZ = std::min(seenMinZ, coord.z);
   seenMaxZ = std::max(seenMaxZ, coord.z);
 
@@ -77,6 +79,7 @@ void World::removeChunk(glm::ivec3 const &coord) {
   setMeshes(coord, entry, nullptr, nullptr); // drops its meshes and its place in the draw order
   setEntryState(entry, false, false);
   chunks.erase(it);
+  visibility.remove(coord);
 }
 
 void World::installColumn(glm::ivec2 const &column, int layers, std::vector<std::optional<Chunk>> generated) {
@@ -100,6 +103,17 @@ void World::installColumn(glm::ivec2 const &column, int layers, std::vector<std:
   }
   loadedColumns.insert(column);
 
+  // Where the column has no chunk there is open air, and above its terrain is the sky: the camera's line of sight
+  // passes through both (see setCaveCulling()).
+  if (visibility.getLayers() == layers) {
+    for (int z = 0; z <= layers; ++z) {
+      glm::ivec3 coord{column.x, column.y, z};
+      if (z == layers || !chunks.contains(coord)) {
+        visibility.setOpen(coord);
+      }
+    }
+  }
+
   // Chunks next to this column may have been waiting for it (see neighbourColumnsLoaded()), even if it has no
   // chunks of its own.
   for (int dy = -1; dy <= 1; ++dy) {
@@ -117,7 +131,28 @@ void World::removeColumn(glm::ivec2 const &column) {
   for (int z = seenMinZ; z <= seenMaxZ; ++z) {
     removeChunk({column.x, column.y, z});
   }
+  for (int z = 0; z <= visibility.getLayers(); ++z) {
+    visibility.remove({column.x, column.y, z}); // also the open air that had no chunk
+  }
   loadedColumns.erase(column);
+}
+
+void World::setVisibilityRange(int radius, int layers) {
+  if (!visibility.configure(radius, layers)) {
+    return;
+  }
+  // The grid was rebuilt empty: put back what the world holds.
+  for (auto const &[coord, entry] : chunks) {
+    visibility.setChunk(coord, entry.connectivity);
+  }
+  for (glm::ivec2 const &column : loadedColumns) {
+    for (int z = 0; z <= layers; ++z) {
+      glm::ivec3 coord{column.x, column.y, z};
+      if (z == layers || !chunks.contains(coord)) {
+        visibility.setOpen(coord);
+      }
+    }
+  }
 }
 
 bool World::neighbourColumnsLoaded(glm::ivec3 const &coord) const {
@@ -172,6 +207,7 @@ void World::clear() {
   seenMaxZ = 0;
   loadedColumns.clear();
   editedChunks.clear();
+  visibility.clear();
 }
 
 void World::save(BinaryWriter &out) const {
@@ -334,6 +370,8 @@ bool World::setBlock(glm::ivec3 const &position, BlockId id) {
   }
   it->second.chunk.setBlock(local, id);
   it->second.modified = true;
+  it->second.connectivity = ALL_FACES_CONNECTED; // until it is meshed again, it may have been opened up
+  visibility.setChunk(coord, ALL_FACES_CONNECTED);
   seenMinZ = std::min(seenMinZ, coord.z);
   seenMaxZ = std::max(seenMaxZ, coord.z);
 
@@ -446,6 +484,8 @@ void World::applyMeshResult(MeshResult &result) {
     // The chunk changed while it was being meshed. It is dirty again and queued, so a new mesh is coming.
     return;
   }
+  entry.connectivity = result.meshes.connectivity;
+  visibility.setChunk(result.coord, entry.connectivity);
 
   // Creating a mesh copies its data into the staging buffer; the GPU copy is recorded with the next frame.
   std::shared_ptr<Mesh const> opaque;
@@ -524,11 +564,22 @@ Chunk const *World::getChunk(glm::ivec3 const &coord) const {
 }
 
 ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
-                                       Frustum const *sunFrustum) const {
+                                       Frustum const *sunFrustum, std::optional<glm::vec3> const &eye,
+                                       OcclusionBuffer const *occlusion, int occlusionMargin) const {
   if (!material) {
     return {};
   }
   drawList.reserve(drawList.size() + renderables.size());
+
+  // Which chunks can be seen into from the camera: found by searching outwards from the chunk it is in (or from the
+  // sky layer, if it is above the terrain). If that can't be done (the chunk isn't loaded), nothing is skipped.
+  int const layers = visibility.getLayers();
+  bool cullHidden = false;
+  if (streaming && caveCulling && cameraFrustum && eye && layers > 0) {
+    cullHidden = visibility.search(chunkCoordOf(glm::ivec3(glm::floor(*eye))), *cameraFrustum);
+  }
+
+  bool const testOcclusion = occlusionCulling && cameraFrustum && occlusion && occlusion->isValid();
 
   Material const *drawMaterial = material.get();
   ChunkDrawCounts counts;
@@ -536,6 +587,15 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   for (Renderable const &renderable : renderables) {
     glm::vec3 boxMax = renderable.origin + chunkSize;
     bool seen = !cameraFrustum || cameraFrustum->intersectsBox(renderable.origin, boxMax);
+    if (seen && cullHidden && renderable.coord.z >= 0 && renderable.coord.z < layers &&
+        !visibility.isVisible(renderable.coord)) {
+      seen = false; // in view, but closed off from the camera: it may still cast a shadow
+      ++counts.hidden;
+    }
+    if (seen && testOcclusion && occlusion->isOccluded(renderable.origin, boxMax, occlusionMargin)) {
+      seen = false; // in view, but behind nearer surfaces (the ground over it): it may still cast a shadow
+      ++counts.occluded;
+    }
     bool casts = sunFrustum && sunFrustum->intersectsBox(renderable.origin, boxMax);
     if (!seen && !casts) {
       continue;

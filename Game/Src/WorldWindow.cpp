@@ -32,6 +32,20 @@ void WorldWindow::drawGui() {
       engine.setShadowDistance(shadowDistance);
     }
 
+    // Chunks nothing can be seen into from the camera (closed-off caves, the rock under a hill) are not drawn.
+    World &world = engine.getWorld();
+    bool caveCulling = world.isCaveCullingEnabled();
+    if (ImGui::Checkbox("Skip chunks that can't be seen (cave culling)", &caveCulling)) {
+      world.setCaveCulling(caveCulling);
+    }
+
+    // Chunks that a recent frame showed hidden behind nearer ground are not drawn either (a chunk that comes out from behind
+    // something can take a few frames to appear).
+    bool occlusionCulling = world.isOcclusionCullingEnabled();
+    if (ImGui::Checkbox("Skip chunks hidden behind the ground (occlusion)", &occlusionCulling)) {
+      world.setOcclusionCulling(occlusionCulling);
+    }
+
     // The coarse tiles that cover the land beyond the chunks, out to about 4 km.
     FarTerrain &farTerrain = engine.getFarTerrain();
     bool farEnabled = farTerrain.isEnabled();

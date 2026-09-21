@@ -22,6 +22,8 @@
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/MeshPool.hpp"
+#include "Engine/OcclusionBuffer.hpp"
+#include "Engine/OcclusionReducer.hpp"
 #include "Engine/Pipeline.hpp"
 #include "Engine/ShadowMap.hpp"
 #include "Engine/Swapchain.hpp"
@@ -118,6 +120,24 @@ struct RenderStats {
   uint32_t shadowDrawCalls = 0;
   /** @brief Triangles submitted for the shadow map in the frame. */
   uint32_t shadowTriangles = 0;
+};
+
+/**
+ * @brief How the wireframe debug view shows the triangles the GPU is given (Renderer::setWireframeMode()).
+ */
+enum class WireframeMode : int {
+  /** @brief The scene as usual. */
+  Off,
+  /**
+   * @brief The scene as usual, with the outlines of its triangles drawn over it, each mesh (each chunk) in its own
+   * color. Only what is visible is outlined; the far terrain is not.
+   */
+  Overlay,
+  /**
+   * @brief Only the outlines, on a dark background: every triangle that is drawn, the far terrain too, whichever way it
+   * faces and whatever is in front of it. Shows what the GPU is given to draw, hidden caves and all.
+   */
+  Only,
 };
 
 /**
@@ -277,6 +297,26 @@ public:
   vk::CullModeFlagBits getShadowCullMode() const { return shadowCullMode; }
 
   /**
+   * @brief Choose whether and how the scene is shown as triangle outlines, to see how the meshes are made up: the
+   * triangles the chunk mesher produced (with its merged quads) and everything else that is drawn. Ignored if the GPU
+   * can't draw lines for triangles (see isWireframeSupported()).
+   * @param mode Off, outlines over the scene, or outlines only.
+   */
+  void setWireframeMode(WireframeMode mode) { wireframeMode = mode; }
+
+  /**
+   * @brief Get the wireframe debug view's mode.
+   * @return The mode that was set (which has no effect if the GPU can't do it).
+   */
+  WireframeMode getWireframeMode() const { return wireframeMode; }
+
+  /**
+   * @brief Check whether the wireframe debug view can be used on this GPU.
+   * @return True if it can.
+   */
+  bool isWireframeSupported() const { return pipeline.hasWireframe(); }
+
+  /**
    * @brief Get how many frames can be in flight (recorded and waiting for or being drawn by the GPU) at once.
    * @return The number of frames.
    */
@@ -315,6 +355,14 @@ public:
   uint32_t getImageCount() const { return static_cast<uint32_t>(swapchain.getImages().size()); }
 
   /**
+   * @brief Get what the camera saw a few frames ago, as a coarse picture of how far away the surfaces were, for skipping
+   * what is hidden behind them. It is refreshed each frame as the GPU finishes them.
+   * @return The picture; it has nothing in it (isValid() is false) until a frame has finished, or on a GPU that
+   * can't make it.
+   */
+  OcclusionBuffer const &getOcclusion() const { return occlusion; }
+
+  /**
    * @brief Get what was measured about the most recent frame.
    * @return The statistics.
    */
@@ -348,6 +396,12 @@ private:
   Swapchain swapchain;
   Pipeline pipeline;
   MeshPool meshPool;
+  OcclusionReducer occlusionReducer; // shrinks each frame's depth for occlusion culling; see getOcclusion()
+  OcclusionBuffer occlusion;
+  std::vector<float> occlusionScratch;
+  glm::mat4 occlusionViewProjection{1.0f};
+  glm::mat4 frameViewProjection{1.0f}; // the camera of the frame being drawn
+  glm::mat4 frameProjection{1.0f};
   vk::raii::DescriptorPool descriptorPool = nullptr;
   std::vector<std::shared_ptr<Material const>> materials; // every material made, so that draw items can point at them
   std::vector<ShadowMap> shadowMaps; // one per frame in flight, so frames never share one
@@ -364,6 +418,7 @@ private:
   uint32_t maxDrawIndirectCount = 1;
   Lighting lighting;
   vk::CullModeFlagBits shadowCullMode = vk::CullModeFlagBits::eFront;
+  WireframeMode wireframeMode = WireframeMode::Off;
   Fog fog;
   Clouds clouds;
   glm::vec3 eyePosition{0.0f}; // where the camera was in the frame being drawn

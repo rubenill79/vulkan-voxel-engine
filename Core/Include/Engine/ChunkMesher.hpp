@@ -2,10 +2,12 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <glm/glm.hpp>
 
 #include "Engine/Chunk.hpp"
+#include "Engine/ChunkConnectivity.hpp"
 #include "Engine/Mesh.hpp"
 
 /**
@@ -76,6 +78,13 @@ private:
 };
 
 /**
+ * @brief The most blocks along an edge that one merged quad may span. Neighbouring faces of the same block are merged
+ * into a single quad to save triangles, but the lighting is worked out per vertex, so the longer a quad is the more the
+ * clouds' shadows are smeared over it; this keeps them sharp while still merging flat ground about sixteenfold.
+ */
+constexpr int MAX_QUAD_SPAN = 4;
+
+/**
  * @brief A chunk's geometry, split by how it is drawn.
  */
 struct ChunkMeshes {
@@ -83,6 +92,12 @@ struct ChunkMeshes {
   MeshData opaque;
   /** @brief The faces of translucent blocks (water, glass), which are drawn blended after the opaque ones. */
   MeshData translucent;
+  /**
+   * @brief Which faces of the chunk can be seen through to which others, by paths of see-through blocks (air, water,
+   * glass) inside the chunk; see ALL_FACES_CONNECTED. The world uses it to skip chunks that no line of sight can
+   * reach, such as caves that are closed off.
+   */
+  uint16_t connectivity = ALL_FACES_CONNECTED;
 };
 
 /**
@@ -96,10 +111,16 @@ struct ChunkMeshes {
  * Every vertex carries its face normal and a baked ambient occlusion factor (corners and creases between
  * blocks are darker), which the shader uses for lighting. The occlusion of a corner on the chunk's edge
  * depends on blocks in the chunks diagonally around it, so all 26 neighbours matter.
+ *
+ * Faces that lie side by side in one plane are merged into one quad (up to MAX_QUAD_SPAN blocks along each edge) when
+ * they are the same block and all four of their corners are equally occluded, so that flat ground is a few big quads
+ * rather than one per block. A merged quad's texture coordinates run past 1 so that the tile repeats across it: the
+ * material's sampler has to use repeat addressing.
  * @param chunk The chunk to mesh.
  * @param blockTypes How each BlockId looks, indexed by BlockId. Unknown ids are drawn magenta.
  * @param neighbours The chunks around this chunk, if loaded.
- * @return The mesh geometry; each part is empty if the chunk has no visible faces of that kind.
+ * @return The mesh geometry (each part is empty if the chunk has no visible faces of that kind), and how the chunk's
+ * faces are connected through it.
  */
 ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours = {});
 

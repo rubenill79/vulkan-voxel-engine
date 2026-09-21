@@ -86,6 +86,10 @@ Engine::Engine(EngineConfig const &config)
     if (pressed && key == static_cast<int>(Key::F11)) {
       pendingLoad = "quicksave";
     }
+    if (pressed && key == static_cast<int>(Key::F1) && renderer.isWireframeSupported()) {
+      // Off, outlines over the scene, outlines only, and around again.
+      renderer.setWireframeMode(static_cast<WireframeMode>((static_cast<int>(renderer.getWireframeMode()) + 1) % 3));
+    }
     if (pressed && key == static_cast<int>(Key::F2)) {
       logToggleRequested = true; // not F12: on Windows that key belongs to the debugger and breaks into it
     }
@@ -118,6 +122,9 @@ void Engine::refreshSystemReport() {
   // The present mode changes when the user picks one, so it is always current; the rest a few times a second.
   systemReport.presentMode = renderer.getPresentMode();
   systemReport.shadowCullMode = renderer.getShadowCullMode();
+  systemReport.occlusion = &renderer.getOcclusion();
+  systemReport.wireframeMode = renderer.getWireframeMode();
+  systemReport.wireframeSupported = renderer.isWireframeSupported();
   systemReport.msaaSamples = static_cast<uint32_t>(device.getMsaaSamples());
   systemReport.debuggerAttached = isDebuggerAttached();
   systemReport.streamingBudgetMs = streamingBudgetMs;
@@ -243,6 +250,9 @@ void Engine::run() {
       }
       if (requests.shadowCullMode) {
         renderer.setShadowCullMode(*requests.shadowCullMode);
+      }
+      if (requests.wireframeMode) {
+        renderer.setWireframeMode(*requests.wireframeMode);
       }
       if (requests.toggleRecording) {
         logToggleRequested = true;
@@ -601,8 +611,13 @@ void Engine::render() {
   auto shadowFitDone = Clock::now();
   lastShadowFitMs = elapsedMs(entitiesDone, shadowFitDone);
 
+  glm::vec3 eye(glm::inverse(view)[3]);
+  // What a recent frame showed hidden is only used if the camera hasn't moved too much since (and widened by how much).
+  OcclusionBuffer const &occlusionPicture = renderer.getOcclusion();
+  int occlusionMargin = occlusionPicture.motion(view, projection);
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
-                                                      sunFrustum ? &*sunFrustum : nullptr);
+                                                      sunFrustum ? &*sunFrustum : nullptr, eye,
+                                                      occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin);
   farTerrain.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr);
   lastCullMs = elapsedMs(shadowFitDone, Clock::now());
   lastSceneCounts = SceneCounts{.simulation = {.tickCount = tickCount,
@@ -613,6 +628,8 @@ void Engine::render() {
                                 .streaming = streamer.getStats(),
                                 .world = world.getStats(),
                                 .chunksDrawn = static_cast<uint32_t>(chunkCounts.seen),
+                                .chunksHidden = static_cast<uint32_t>(chunkCounts.hidden),
+                                .chunksOccluded = static_cast<uint32_t>(chunkCounts.occluded),
                                 .chunksCastingShadows = static_cast<uint32_t>(chunkCounts.shadowCasters),
                                 .shadows = shadow.enabled,
                                 .chunkBorderMode = chunkBorderMode,

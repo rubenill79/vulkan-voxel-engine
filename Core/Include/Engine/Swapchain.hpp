@@ -109,6 +109,12 @@ public:
    */
   Image const &getDepthImage() const { return depthImage; }
 
+  /**
+   * @brief Get the single-sample image the multisampled depth attachment is resolved into, which a shader can read.
+   * @return The image (it is also a depth attachment, for the resolve).
+   */
+  Image const &getResolvedDepthImage() const { return resolvedDepthImage; }
+
 private:
   vk::PresentModeKHR preferredPresentMode = vk::PresentModeKHR::eMailbox;
   vk::PresentModeKHR presentMode = vk::PresentModeKHR::eFifo;
@@ -121,6 +127,7 @@ private:
 
   Image colorImage;
   Image depthImage;
+  Image resolvedDepthImage;
   vk::Format depthFormat = vk::Format::eUndefined;
 
   void createSwapChain(Device const &device, Context const &context, Window const &window);

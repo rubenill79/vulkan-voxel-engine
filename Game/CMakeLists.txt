@@ -50,6 +50,8 @@ add_slang_shader(scene vertMain fragMain)          # the lit, textured, shadowed
 add_slang_shader(shadow shadowVertMain)            # the sun's shadow map
 add_slang_shader(lines lineVertMain lineFragMain)  # debug lines
 add_slang_shader(cloud cloudVertMain cloudFragMain) # the clouds
+add_slang_shader(wireframe wireVertMain wireFragMain) # the wireframe debug view
+add_slang_shader(occlusion depthReduceMain)            # shrinks the depth buffer for occlusion culling (compute)
 
 add_custom_target(GameShaders DEPENDS ${GAME_SHADER_OUTPUTS})
 add_dependencies(Game GameShaders)

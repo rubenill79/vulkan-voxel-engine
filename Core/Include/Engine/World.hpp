@@ -17,10 +17,12 @@
 #include "Engine/BinaryIO.hpp"
 #include "Engine/Chunk.hpp"
 #include "Engine/ChunkMesher.hpp"
+#include "Engine/ChunkVisibility.hpp"
 #include "Engine/Frustum.hpp"
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/MeshPool.hpp"
+#include "Engine/OcclusionBuffer.hpp"
 #include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
 #include "Engine/ThreadPool.hpp"
@@ -57,6 +59,16 @@ struct ChunkDrawCounts {
   std::size_t seen = 0;
   /** @brief Chunks that are drawn into the sun's shadow map (they may cast a shadow into view). */
   std::size_t shadowCasters = 0;
+  /**
+   * @brief Chunks inside the camera's view that were skipped because nothing can be seen into them from where the camera
+   * is (closed-off caves, or the ground under a hill); see World::setCaveCulling().
+   */
+  std::size_t hidden = 0;
+  /**
+   * @brief Chunks inside the camera's view that were skipped because they were behind nearer surfaces in a recent frame
+   * (the ground over a cave); see World::setOcclusionCulling().
+   */
+  std::size_t occluded = 0;
 };
 
 /**
@@ -281,10 +293,55 @@ public:
    * draws them all.
    * @param sunFrustum What the sun's shadow map covers; chunks inside it are drawn into the shadow map. Null
    * draws none (no shadows).
+   * @param eye Where the camera is. With it (and a camera frustum, and streaming mode), chunks that no line of sight
+   * from the camera can reach are not drawn in the main pass either; see setCaveCulling(). They still cast shadows.
+   * @param occlusion What the camera saw a few frames ago (see Renderer::getOcclusion()). With it, chunks that were hidden
+   * behind nearer surfaces are not drawn in the main pass either; see setOcclusionCulling(). Null skips nothing.
+   * @param occlusionMargin How much to widen each chunk's box when looking it up in that picture, in parts of the picture,
+   * for the camera's movement since (see OcclusionBuffer::motion()).
    * @return How many chunks are in each pass.
    */
   ChunkDrawCounts appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
-                                  Frustum const *sunFrustum) const;
+                                  Frustum const *sunFrustum, std::optional<glm::vec3> const &eye = std::nullopt,
+                                  OcclusionBuffer const *occlusion = nullptr, int occlusionMargin = 1) const;
+
+  /**
+   * @brief Switch occlusion culling on or off (it starts on). appendDrawItems() skips the chunks that a picture of a recent
+   * frame shows were hidden behind nearer surfaces: the ground over a cave, the far side of a hill. It works from the depth
+   * of frames already drawn, so a chunk that comes into view from behind something can appear a few frames late.
+   * @param enabled True to skip the chunks that were hidden.
+   */
+  void setOcclusionCulling(bool enabled) { occlusionCulling = enabled; }
+
+  /**
+   * @brief Check whether occlusion culling is on.
+   * @return True if it is.
+   */
+  bool isOcclusionCullingEnabled() const { return occlusionCulling; }
+
+  /**
+   * @brief Tell the world how far around the camera chunks can be loaded, and how tall the terrain is, so that it can
+   * keep track of which chunks can be seen into (see setCaveCulling()). The streamer does this; it has to be done
+   * before that works.
+   * @param radius How many chunks around the camera, on the ground plane, can be loaded.
+   * @param layers How many chunks tall the generator's terrain is.
+   */
+  void setVisibilityRange(int radius, int layers);
+
+  /**
+   * @brief Switch cave culling on or off (it starts on). Each chunk knows which of its faces can be seen through to
+   * which others, and appendDrawItems() searches outwards from the camera's chunk through those; a chunk it does not
+   * reach (a cave with no way in, the rock under a hill) has nothing anyone could see, so it is not drawn. Only in
+   * streaming mode, for the terrain's layers.
+   * @param enabled True to skip the chunks that can't be seen into.
+   */
+  void setCaveCulling(bool enabled) { caveCulling = enabled; }
+
+  /**
+   * @brief Check whether cave culling is on.
+   * @return True if it is.
+   */
+  bool isCaveCullingEnabled() const { return caveCulling; }
 
   /**
    * @brief Get the box around all the chunks that have a mesh (the ones that can be drawn or cast shadows).
@@ -312,6 +369,9 @@ private:
     uint32_t jobVersion = 0;
     // True if the chunk differs from what a generator would make: it is saved, and kept when unloaded.
     bool modified = false;
+    // Which faces can be seen through to which others (see ChunkMeshes::connectivity); everything is assumed
+    // see-through until the chunk has been meshed.
+    uint16_t connectivity = ALL_FACES_CONNECTED;
   };
 
   // A mesh a worker has finished, on its way back to the main thread.
@@ -354,6 +414,12 @@ private:
   // The lowest and highest layer any chunk was ever put in, so that a whole column can be found or removed.
   int seenMinZ = 0;
   int seenMaxZ = 0;
+
+  // Cave culling: what the chunks around the camera can be seen through (see setCaveCulling()). Searching changes it,
+  // although drawing only reads the world.
+  mutable ChunkVisibility visibility;
+  bool caveCulling = true;
+  bool occlusionCulling = true;
 
   // Streaming: see setStreaming(). The loaded columns, and the modified chunks of columns that were unloaded.
   bool streaming = false;

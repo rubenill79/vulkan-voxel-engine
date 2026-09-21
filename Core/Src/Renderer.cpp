@@ -66,7 +66,8 @@ constexpr uint32_t STAMP_END = 5;
 Renderer::Renderer(Window const &window, Context const &context, Device const &device,
                    std::filesystem::path const &shaderDirectory, uint32_t shadowMapSize)
     : window(window), context(context), device(device), shadowMapSize(shadowMapSize),
-      swapchain(device, context, window), pipeline(device, swapchain, shaderDirectory), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1) {
+      swapchain(device, context, window), pipeline(device, swapchain, shaderDirectory), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
+      occlusionReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT) {
   maxDrawIndirectCount = device.getPhysicalDevice().getProperties().limits.maxDrawIndirectCount;
   createDescriptorPool();
   createGlobalUniforms();
@@ -264,8 +265,12 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   }
   stats.fenceWaitMs = elapsedMs(fenceWaitStart, Clock::now());
 
-  // The fence is signaled, so the timestamps this slot wrote last time are ready.
+  // The fence is signaled, so the timestamps this slot wrote last time are ready, and so is the picture of the depth it
+  // made (the newest one there is, from a frame or two back).
   readGpuTime(frame);
+  if (occlusionReducer.read(frameIndex, occlusionScratch, occlusionViewProjection)) {
+    occlusion.set(occlusionViewProjection, occlusionScratch);
+  }
 
   auto acquireStart = Clock::now();
   auto [result, imageIndex] =
@@ -289,6 +294,8 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   auto recordStart = Clock::now();
 
   sunShadow = shadow;
+  frameViewProjection = proj * view;
+  frameProjection = proj;
   eyePosition = glm::vec3(glm::inverse(view)[3]);
   GlobalUniforms uniforms{
       .view = view,
@@ -716,9 +723,28 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
 
   // The submission waits for the swap chain image at the color attachment output stage, and a timestamp written at
   // that stage waits with it: so the time since the shadow pass ended is the GPU waiting for the display.
+  // The depth the scene pass resolves into, which the occlusion pass reads afterwards. The last frame's occlusion pass may
+  // still be reading it, so the writes wait for that.
+  bool const occlusionPass = occlusionReducer.isSupported();
+  if (occlusionPass) {
+    transitionImageLayout(commandBuffer, swapchain.getResolvedDepthImage().getImage(), vk::ImageLayout::eUndefined,
+                          vk::ImageLayout::eDepthAttachmentOptimal, {},
+                          vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentWrite,
+                          vk::PipelineStageFlagBits2::eComputeShader,
+                          vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests |
+                              vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::ImageAspectFlagBits::eDepth);
+  }
+
   stamp(STAMP_IMAGE_READY, vk::PipelineStageFlagBits::eColorAttachmentOutput);
 
-  vk::ClearValue clearColor = vk::ClearColorValue(lighting.skyColor.r, lighting.skyColor.g, lighting.skyColor.b, 1.0f);
+  // The wireframe debug view: outlines over the scene, or on their own (over a dark background, so that they show).
+  bool const wireOverlay = wireframeMode == WireframeMode::Overlay && pipeline.hasWireframe();
+  bool const wireOnly = wireframeMode == WireframeMode::Only && pipeline.hasWireframe();
+
+  vk::ClearValue clearColor = wireOnly ? vk::ClearColorValue(0.02f, 0.02f, 0.03f, 1.0f)
+                                       : vk::ClearColorValue(lighting.skyColor.r, lighting.skyColor.g,
+                                                             lighting.skyColor.b, 1.0f);
   vk::ClearValue clearDepth = vk::ClearDepthStencilValue(1.0f, 0);
 
   // Color attachment (multisampled) with resolve attachment
@@ -739,6 +765,11 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
                                                      .loadOp = vk::AttachmentLoadOp::eClear,
                                                      .storeOp = vk::AttachmentStoreOp::eDontCare,
                                                      .clearValue = clearDepth};
+  if (occlusionPass) {
+    depthAttachmentInfo.resolveMode = occlusionReducer.getResolveMode();
+    depthAttachmentInfo.resolveImageView = swapchain.getResolvedDepthImage().getImageView();
+    depthAttachmentInfo.resolveImageLayout = vk::ImageLayout::eDepthAttachmentOptimal;
+  }
 
   vk::RenderingInfo renderingInfo = {.renderArea = {.offset = {0, 0}, .extent = swapchain.getExtent()},
                                      .layerCount = 1,
@@ -747,7 +778,8 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
                                      .pDepthAttachment = &depthAttachmentInfo};
 
   commandBuffer.beginRendering(renderingInfo);
-  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPipeline());
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics,
+                             wireOnly ? *pipeline.getWireframeOnlyPipeline() : *pipeline.getPipeline());
   // Negative height flips Y for Vulkan.
   commandBuffer.setViewport(0, vk::Viewport(0.0f, static_cast<float>(swapchain.getExtent().height),
                                             static_cast<float>(swapchain.getExtent().width),
@@ -761,11 +793,25 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   recordBatches(frame, batches);
   if (!translucentBatches.empty()) {
     // See-through surfaces go on top of everything opaque. The dynamic viewport and scissor and the bound
-    // descriptor sets carry over: the layouts are the same.
-    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline());
+    // descriptor sets carry over: the layouts are the same. (The outlines have nothing to blend.)
+    if (!wireOnly) {
+      commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline());
+    }
     recordBatches(frame, translucentBatches);
   }
-  recordClouds(frame);
+  if (!wireOnly) {
+    recordClouds(frame);
+  }
+  if (wireOverlay) {
+    // The outlines of what was drawn, over it. The far terrain isn't outlined: it is drawn in layers with the depth
+    // cleared between them, so there is no depth to hide the lines by. They are extra draws of the same meshes, not
+    // counted as draw calls of the frame.
+    uint32_t const drawCalls = stats.drawCalls;
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getWireframeOverlayPipeline());
+    recordBatches(frame, batches);
+    recordBatches(frame, translucentBatches);
+    stats.drawCalls = drawCalls;
+  }
   if (frame.debugVertexCount > 0) {
     // Debug lines go on top of everything. The bound descriptor set 0 (the camera) carries over.
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getLinePipeline());
@@ -774,6 +820,11 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     commandBuffer.draw(frame.debugVertexCount, 1, 0, 0);
   }
   commandBuffer.endRendering();
+  if (occlusionPass) {
+    occlusionReducer.record(commandBuffer, frameIndex, swapchain.getResolvedDepthImage().getImage(),
+                            swapchain.getResolvedDepthImage().getImageView(), swapchain.getExtent(), frameViewProjection,
+                            frameProjection);
+  }
   stamp(STAMP_SCENE_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
   if (overlay) {

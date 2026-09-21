@@ -83,6 +83,10 @@ struct SceneCounts {
   WorldStats world;
   /** @brief How many chunks were handed to the renderer (the rest were culled or have nothing to draw). */
   uint32_t chunksDrawn = 0;
+  /** @brief How many chunks in the camera's view were skipped because nothing can be seen into them (cave culling). */
+  uint32_t chunksHidden = 0;
+  /** @brief How many chunks in the camera's view were skipped because a recent frame showed them behind nearer surfaces. */
+  uint32_t chunksOccluded = 0;
   /** @brief How many chunks were drawn into the sun's shadow map. */
   uint32_t chunksCastingShadows = 0;
   /** @brief Whether the sun is casting shadows (they can be switched off, and the sun sets at night). */
@@ -126,6 +130,12 @@ struct SystemReport {
   vk::CullModeFlagBits shadowCullMode = vk::CullModeFlagBits::eFront;
   /** @brief How many samples per pixel the scene is anti-aliased with. */
   uint32_t msaaSamples = 1;
+  /** @brief The picture of a recent frame's depth that occlusion culling uses (owned by the renderer; null if none). */
+  OcclusionBuffer const *occlusion = nullptr;
+  /** @brief How the wireframe debug view shows the scene. */
+  WireframeMode wireframeMode = WireframeMode::Off;
+  /** @brief Whether the GPU can draw the wireframe debug view. */
+  bool wireframeSupported = false;
   /** @brief How much of each frame the main thread may spend adding generated chunks and meshes to the world. */
   float streamingBudgetMs = 0.0f;
   /**
@@ -153,6 +163,8 @@ struct OverlayRequests {
   bool toggleRecording = false;
   /** @brief Which faces the shadow pass should skip, chosen in the overlay's picker. */
   std::optional<vk::CullModeFlagBits> shadowCullMode;
+  /** @brief The wireframe debug view's mode, chosen in the overlay's picker. */
+  std::optional<WireframeMode> wireframeMode;
 };
 
 // An exponential moving average, so the numbers on screen are readable instead of flickering.
@@ -223,6 +235,7 @@ private:
   void updateThreadRows(SystemReport const &system);
   void drawThreadsWindow(SystemReport const &system, float frameMs, float cpuWorkMs);
 
+  bool showOcclusion = false; // draw the picture occlusion culling works from
   SmoothedValue frameMs;
   SmoothedValue updateMs;
   SmoothedValue meshMs;

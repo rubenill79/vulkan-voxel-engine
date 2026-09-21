@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <imgui.h>
@@ -209,6 +210,26 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
                 stats.shadowTriangles);
     ImGui::Text("Frustum culling: %s (F4)   Sun shadows: %s (F5)", scene.culling ? "on" : "off",
                 scene.shadows ? "on" : "off");
+
+    // Shows the triangles the GPU is given: how the mesher cut the chunks up (merged quads, one color per chunk).
+    if (system.wireframeSupported) {
+      auto wireframeLabel = [](WireframeMode mode) {
+        return mode == WireframeMode::Overlay ? "Outlines over the scene"
+               : mode == WireframeMode::Only  ? "Outlines only (every triangle drawn)"
+                                              : "Off";
+      };
+      if (ImGui::BeginCombo("Wireframe (F1)", wireframeLabel(system.wireframeMode))) {
+        for (WireframeMode mode : {WireframeMode::Off, WireframeMode::Overlay, WireframeMode::Only}) {
+          bool selected = mode == system.wireframeMode;
+          if (ImGui::Selectable(wireframeLabel(mode), selected) && !selected) {
+            requests.wireframeMode = mode;
+          }
+        }
+        ImGui::EndCombo();
+      }
+    } else {
+      ImGui::TextDisabled("Wireframe: this GPU can't draw triangles as lines");
+    }
     ImGui::Text("Chunk borders: %s (F6)", scene.chunkBorderMode == 0   ? "off"
                                           : scene.chunkBorderMode == 1 ? "on"
                                                                        : "see-through");
@@ -228,6 +249,32 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
     }
     ImGui::Text("Chunks: %zu drawn / %zu meshed / %zu loaded", static_cast<size_t>(scene.chunksDrawn),
                 world.meshedChunks, world.chunks);
+    ImGui::Text("In view but skipped: %zu closed off (caves), %zu hidden behind the ground",
+                static_cast<size_t>(scene.chunksHidden), static_cast<size_t>(scene.chunksOccluded));
+
+    // The picture of a recent frame's depth that the second kind of skipping works from: bright is near, dark is far, black
+    // is nothing drawn. Every other part is drawn, to keep this cheap.
+    ImGui::Checkbox("Show the occlusion picture", &showOcclusion);
+    if (showOcclusion && system.occlusion) {
+      if (!system.occlusion->isValid()) {
+        ImGui::TextDisabled("(no picture yet: this GPU can't make it, or no frame has finished)");
+      } else {
+        constexpr float CELL = 2.0f;
+        ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList *drawList = ImGui::GetWindowDrawList();
+        for (uint32_t y = 0; y < OcclusionBuffer::HEIGHT; y += 2) {
+          for (uint32_t x = 0; x < OcclusionBuffer::WIDTH; x += 2) {
+            float distance = std::max(system.occlusion->getDistance(x, y), 1.0f);
+            float shade = std::clamp(1.25f - std::log10(distance) * 0.35f, 0.0f, 1.0f);
+            auto grey = static_cast<int>(shade * 255.0f);
+            ImVec2 from(origin.x + static_cast<float>(x / 2) * CELL, origin.y + static_cast<float>(y / 2) * CELL);
+            drawList->AddRectFilled(from, ImVec2(from.x + CELL, from.y + CELL), IM_COL32(grey, grey, grey, 255));
+          }
+        }
+        ImGui::Dummy(ImVec2(static_cast<float>(OcclusionBuffer::WIDTH / 2) * CELL,
+                            static_cast<float>(OcclusionBuffer::HEIGHT / 2) * CELL));
+      }
+    }
     ImGui::Text("Far terrain: %zu tiles (%.2f M triangles), %zu being built", scene.farTerrain.tiles,
                 static_cast<double>(scene.farTerrain.triangles) / 1.0e6, scene.farTerrain.building);
     ImGui::Text("Waiting to be meshed: %zu (%zu in progress)", world.pendingChunks, world.meshesInFlight);

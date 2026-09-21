@@ -89,7 +89,8 @@ struct DebugLineVertex {
  *
  * Besides the forward pipeline there is a depth-only pipeline (vertex shader only) for rendering the
  * shadow map, a translucent variant of the forward pipeline, and a line pipeline for debug lines; they use
- * the same layout, and all but the line pipeline the same vertex input.
+ * the same layout, and all but the line pipeline the same vertex input. If the GPU can draw triangles as lines there
+ * are also two wireframe pipelines for the debug view.
  */
 class Pipeline {
 public:
@@ -98,7 +99,8 @@ public:
    * @param device The device to create them on.
    * @param swapchain Supplies the color/depth attachment formats the pipeline renders to.
    * @param shaderDirectory Where the compiled SPIR-V shaders are: scene.spv (vertMain / fragMain), shadow.spv
-   * (shadowVertMain), lines.spv (lineVertMain / lineFragMain) and cloud.spv (cloudVertMain / cloudFragMain).
+   * (shadowVertMain), lines.spv (lineVertMain / lineFragMain), cloud.spv (cloudVertMain / cloudFragMain) and, if the
+   * device supports wireframes, wireframe.spv (wireVertMain / wireFragMain).
    */
   Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory);
 
@@ -130,6 +132,28 @@ public:
    * @return The pipeline.
    */
   vk::raii::Pipeline const &getCloudPipeline() const { return cloudPipeline; }
+
+  /**
+   * @brief Check whether the wireframe pipelines exist (the GPU can draw triangles as lines).
+   * @return True if getWireframeOverlayPipeline() and getWireframeOnlyPipeline() can be used.
+   */
+  bool hasWireframe() const { return wireframeAvailable; }
+
+  /**
+   * @brief Get the pipeline that draws meshes as lines, in a color per mesh, to go over the scene drawn as usual: only
+   * the lines of triangles that face the camera and are not hidden behind something are seen, since the lines are depth
+   * tested against the scene (and nudged toward the camera so they do not lose to the surfaces they outline).
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getWireframeOverlayPipeline() const { return wireframeOverlayPipeline; }
+
+  /**
+   * @brief Get the pipeline that draws meshes as lines, in a color per mesh, on its own: every triangle is drawn, both
+   * the faces that look at the camera and the ones that look away, and nothing hides anything, so it shows exactly what
+   * the GPU is given to draw.
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getWireframeOnlyPipeline() const { return wireframeOnlyPipeline; }
 
   /**
    * @brief Get the depth-only pipeline that renders the scene into a shadow map (see ShadowMap). Which faces it
@@ -166,6 +190,9 @@ private:
   vk::raii::Pipeline linePipeline = nullptr;
   vk::raii::Pipeline cloudPipeline = nullptr;
   vk::raii::Pipeline shadowPipeline = nullptr;
+  vk::raii::Pipeline wireframeOverlayPipeline = nullptr;
+  vk::raii::Pipeline wireframeOnlyPipeline = nullptr;
+  bool wireframeAvailable = false;
 
   void createDescriptorSetLayouts(Device const &device);
   void createGraphicsPipeline(Device const &device, Swapchain const &swapchain,

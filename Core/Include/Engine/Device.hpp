@@ -61,6 +61,13 @@ public:
   vk::SampleCountFlagBits getMsaaSamples() const { return msaaSamples; }
 
   /**
+   * @brief Check whether the GPU can draw triangles as lines (the fillModeNonSolid feature), which the wireframe debug
+   * view needs. Nothing else does, so a GPU without it still runs the engine.
+   * @return True if it can, and the feature is enabled on the device.
+   */
+  bool supportsWireframe() const { return wireframeSupported; }
+
+  /**
    * @brief Find a memory type index matching a type filter and property flags.
    * @param typeFilter Bitmask of acceptable memory types (from the resource's memory requirements).
    * @param properties The memory properties the type must have.
@@ -88,6 +95,7 @@ public:
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
   vk::SampleCountFlagBits msaaSamples = vk::SampleCountFlagBits::e1;
+  bool wireframeSupported = false;
   vk::raii::Device device = nullptr;
   uint32_t queueIndex = ~0;
   vk::raii::Queue queue = nullptr;

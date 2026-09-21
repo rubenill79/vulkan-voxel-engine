@@ -318,4 +318,70 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
       {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
   cloudPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                      cloudCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  if (!device.supportsWireframe()) {
+    return;
+  }
+
+  // The wireframe pipelines: the meshes' triangles drawn as lines, each mesh in a color of its own. Like the shadow pass
+  // they only need each vertex's position, so they share its vertex input.
+  vk::raii::ShaderModule wireModule = createShaderModule(device, readFile(shaderDirectory / "wireframe.spv"));
+  vk::PipelineShaderStageCreateInfo wireStages[] = {
+      {.stage = vk::ShaderStageFlagBits::eVertex, .module = wireModule, .pName = "wireVertMain"},
+      {.stage = vk::ShaderStageFlagBits::eFragment, .module = wireModule, .pName = "wireFragMain"}};
+
+  // Over the scene: only what the camera can see. The lines are exactly where the surfaces' edges are, so they are
+  // moved a little toward the camera, and the test lets equal depths through.
+  vk::PipelineRasterizationStateCreateInfo wireOverlayRasterizer = rasterizer;
+  wireOverlayRasterizer.polygonMode = vk::PolygonMode::eLine;
+  wireOverlayRasterizer.depthBiasEnable = vk::True;
+  wireOverlayRasterizer.depthBiasConstantFactor = -2.0f;
+  wireOverlayRasterizer.depthBiasSlopeFactor = -2.0f;
+  vk::PipelineDepthStencilStateCreateInfo wireOverlayDepthStencil{.depthTestEnable = vk::True,
+                                                                  .depthWriteEnable = vk::False,
+                                                                  .depthCompareOp = vk::CompareOp::eLessOrEqual,
+                                                                  .depthBoundsTestEnable = vk::False,
+                                                                  .stencilTestEnable = vk::False};
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> wireOverlayCreateInfoChain = {
+      {.stageCount = 2,
+       .pStages = wireStages,
+       .pVertexInputState = &shadowVertexInput,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &wireOverlayRasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &wireOverlayDepthStencil,
+       .pColorBlendState = &colorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  wireframeOverlayPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
+                                                wireOverlayCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // On its own: every triangle, whichever way it faces, and nothing hides anything.
+  vk::PipelineRasterizationStateCreateInfo wireOnlyRasterizer = rasterizer;
+  wireOnlyRasterizer.polygonMode = vk::PolygonMode::eLine;
+  wireOnlyRasterizer.cullMode = vk::CullModeFlagBits::eNone;
+  vk::PipelineDepthStencilStateCreateInfo wireOnlyDepthStencil{.depthTestEnable = vk::False,
+                                                               .depthWriteEnable = vk::False,
+                                                               .depthBoundsTestEnable = vk::False,
+                                                               .stencilTestEnable = vk::False};
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> wireOnlyCreateInfoChain = {
+      {.stageCount = 2,
+       .pStages = wireStages,
+       .pVertexInputState = &shadowVertexInput,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &wireOnlyRasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &wireOnlyDepthStencil,
+       .pColorBlendState = &colorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  wireframeOnlyPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
+                                             wireOnlyCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+  wireframeAvailable = true;
 }

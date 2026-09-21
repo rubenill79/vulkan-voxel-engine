@@ -37,6 +37,141 @@ uint32_t tileFor(BlockType const &type, glm::ivec3 const &normal) {
   return normal.z > 0 ? type.topTile : normal.z < 0 ? type.bottomTile : type.sideTile;
 }
 
+// A block face that is to be drawn, waiting in its slice's grid to be merged with the faces next to it.
+struct PendingFace {
+  BlockId id = BLOCK_AIR; // BLOCK_AIR: there is no face here
+  std::array<uint8_t, 4> occlusion{};
+  // Occlusion is interpolated across a quad, so only faces that are equally occluded at all four corners can be merged.
+  bool uniform = false;
+};
+
+bool canMerge(PendingFace const &a, PendingFace const &b) {
+  return a.id == b.id && a.uniform && b.uniform && a.occlusion[0] == b.occlusion[0];
+}
+
+// Which axis a quad's edge between two corners runs along.
+int edgeAxis(glm::vec3 const &from, glm::vec3 const &to) {
+  for (int axis = 0; axis < 3; ++axis) {
+    if (from[axis] != to[axis]) {
+      return axis;
+    }
+  }
+  return 0;
+}
+
+// Add one quad: the face of the block at `origin` that points along `face`, stretched over `width` blocks along `u` and
+// `height` blocks along `v` (see meshPadded()).
+void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ivec3 const &origin, int width, int height,
+              BlockType const &type, PendingFace const &pending) {
+  // The texture tile runs along the quad's first two edges; it repeats once per block.
+  int textureAxisX = edgeAxis(face.corners[0], face.corners[1]);
+  int textureAxisY = edgeAxis(face.corners[1], face.corners[2]);
+  float textureSpanX = static_cast<float>(textureAxisX == u ? width : height);
+  float textureSpanY = static_cast<float>(textureAxisY == u ? width : height);
+
+  uint32_t tile = tileFor(type, face.normal);
+  auto base = static_cast<uint32_t>(mesh.vertices.size());
+  for (std::size_t corner = 0; corner < 4; ++corner) {
+    glm::vec3 position(origin);
+    position[axis] += face.corners[corner][axis];
+    position[u] += face.corners[corner][u] * static_cast<float>(width);
+    position[v] += face.corners[corner][v] * static_cast<float>(height);
+    mesh.vertices.push_back(
+        Vertex{.pos = position,
+               .color = type.tint,
+               .texCoord = {CORNER_UVS[corner].x * textureSpanX, CORNER_UVS[corner].y * textureSpanY},
+               .textureLayer = tile,
+               .lighting = Vertex::packLighting(glm::vec3(face.normal), CORNER_BRIGHTNESS[pending.occlusion[corner]])});
+  }
+
+  // The quad is two triangles; split it along the diagonal that joins its two brighter corners, so
+  // that a dark corner doesn't smear a dark line across a bright diagonal.
+  auto const &occlusion = pending.occlusion;
+  if (occlusion[0] + occlusion[2] >= occlusion[1] + occlusion[3]) {
+    for (uint32_t offset : {0u, 1u, 2u, 0u, 2u, 3u}) {
+      mesh.indices.push_back(base + offset);
+    }
+  } else {
+    for (uint32_t offset : {1u, 2u, 3u, 1u, 3u, 0u}) {
+      mesh.indices.push_back(base + offset);
+    }
+  }
+}
+
+// Work out which faces of the chunk can be seen through to which others: flood the chunk's see-through blocks (the ones
+// that are not opaque) region by region, and note which faces of the chunk each region touches.
+uint16_t chunkConnectivity(PaddedBlocks const &blocks, std::array<bool, 256> const &opaque) {
+  constexpr int SIZE = CHUNK_SIZE;
+  constexpr std::size_t VOLUME = CHUNK_VOLUME;
+  static_assert(VOLUME <= 65536, "the flood fill's cell numbers are 16 bits");
+
+  std::array<bool, VOLUME> passable;
+  std::size_t passableCount = 0;
+  for (int z = 0; z < SIZE; ++z) {
+    for (int y = 0; y < SIZE; ++y) {
+      for (int x = 0; x < SIZE; ++x) {
+        bool passes = !opaque[blocks.at({x, y, z})];
+        passable[static_cast<std::size_t>(x + SIZE * (y + SIZE * z))] = passes;
+        passableCount += passes;
+      }
+    }
+  }
+  if (passableCount == 0) {
+    return 0; // solid rock: nothing can be seen through it
+  }
+  if (passableCount == VOLUME) {
+    return ALL_FACES_CONNECTED;
+  }
+
+  std::array<bool, VOLUME> visited{};
+  std::array<uint16_t, VOLUME> stack;
+  uint16_t connectivity = 0;
+  for (std::size_t start = 0; start < VOLUME && connectivity != ALL_FACES_CONNECTED; ++start) {
+    if (!passable[start] || visited[start]) {
+      continue;
+    }
+    unsigned touched = 0;
+    std::size_t size = 0;
+    stack[size++] = static_cast<uint16_t>(start);
+    visited[start] = true;
+    auto visit = [&](std::size_t cell) {
+      if (passable[cell] && !visited[cell]) {
+        visited[cell] = true;
+        stack[size++] = static_cast<uint16_t>(cell);
+      }
+    };
+    while (size > 0) {
+      std::size_t cell = stack[--size];
+      int x = static_cast<int>(cell % SIZE);
+      int y = static_cast<int>(cell / SIZE % SIZE);
+      int z = static_cast<int>(cell / (SIZE * SIZE));
+      // The face bits are numbered like FACE_DIRECTIONS: +X, -X, +Y, -Y, +Z, -Z.
+      touched |= (x == SIZE - 1 ? 1u : 0u) | (x == 0 ? 2u : 0u) | (y == SIZE - 1 ? 4u : 0u) | (y == 0 ? 8u : 0u) |
+                 (z == SIZE - 1 ? 16u : 0u) | (z == 0 ? 32u : 0u);
+      if (x < SIZE - 1) {
+        visit(cell + 1);
+      }
+      if (x > 0) {
+        visit(cell - 1);
+      }
+      if (y < SIZE - 1) {
+        visit(cell + SIZE);
+      }
+      if (y > 0) {
+        visit(cell - SIZE);
+      }
+      if (z < SIZE - 1) {
+        visit(cell + SIZE * SIZE);
+      }
+      if (z > 0) {
+        visit(cell - SIZE * SIZE);
+      }
+    }
+    connectivity = static_cast<uint16_t>(connectivity | connectivityOfFaces(touched));
+  }
+  return connectivity;
+}
+
 } // namespace
 
 PaddedBlocks::PaddedBlocks(Chunk const &chunk, ChunkNeighbours const &neighbours) {
@@ -68,18 +203,28 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     opaque[id] = !translucent[id];
   }
 
-  for (int z = 0; z < CHUNK_SIZE; ++z) {
-    for (int y = 0; y < CHUNK_SIZE; ++y) {
-      for (int x = 0; x < CHUNK_SIZE; ++x) {
-        glm::ivec3 position{x, y, z};
-        BlockId id = blocks.at(position);
-        if (id == BLOCK_AIR) {
-          continue;
-        }
-        BlockType const &type = id < blockTypes.size() ? blockTypes[id] : UNKNOWN_BLOCK;
-        MeshData &mesh = translucent[id] ? meshes.translucent : meshes.opaque;
+  // One face direction at a time, one slice of blocks at a time (a slice is the blocks that are the same distance along the
+  // face's axis, so their faces all lie in one plane): note which faces are visible in a 2D grid, then cover the grid with
+  // as few quads as it takes, growing each from its first free face along u and then along v.
+  for (Face const &face : FACES) {
+    int axis = face.normal.x != 0 ? 0 : face.normal.y != 0 ? 1 : 2;
+    int u = (axis + 1) % 3;
+    int v = (axis + 2) % 3;
 
-        for (Face const &face : FACES) {
+    for (int slice = 0; slice < CHUNK_SIZE; ++slice) {
+      std::array<PendingFace, CHUNK_SIZE * CHUNK_SIZE> pending{};
+      bool anyFace = false;
+
+      for (int j = 0; j < CHUNK_SIZE; ++j) {
+        for (int i = 0; i < CHUNK_SIZE; ++i) {
+          glm::ivec3 position(0);
+          position[axis] = slice;
+          position[u] = i;
+          position[v] = j;
+          BlockId id = blocks.at(position);
+          if (id == BLOCK_AIR) {
+            continue;
+          }
           glm::ivec3 front = position + face.normal;
           BlockId neighbour = blocks.at(front);
           bool visible = translucent[id] ? neighbour == BLOCK_AIR || (translucent[neighbour] && neighbour != id)
@@ -90,10 +235,8 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
 
           // Ambient occlusion: how many of the three blocks touching each corner of the face, in the layer
           // in front of it, are opaque.
-          int axis = face.normal.x != 0 ? 0 : face.normal.y != 0 ? 1 : 2;
-          int u = (axis + 1) % 3;
-          int v = (axis + 2) % 3;
-          std::array<int, 4> occlusion;
+          PendingFace &cell = pending[static_cast<std::size_t>(i + CHUNK_SIZE * j)];
+          cell.id = id;
           for (std::size_t corner = 0; corner < 4; ++corner) {
             glm::ivec3 stepU(0);
             glm::ivec3 stepV(0);
@@ -102,35 +245,64 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
             bool sideU = opaque[blocks.at(front + stepU)];
             bool sideV = opaque[blocks.at(front + stepV)];
             bool diagonal = opaque[blocks.at(front + stepU + stepV)];
-            occlusion[corner] = sideU && sideV ? 0 : 3 - (sideU + sideV + diagonal);
+            cell.occlusion[corner] = static_cast<uint8_t>(sideU && sideV ? 0 : 3 - (sideU + sideV + diagonal));
+          }
+          cell.uniform = cell.occlusion[0] == cell.occlusion[1] && cell.occlusion[1] == cell.occlusion[2] &&
+                         cell.occlusion[2] == cell.occlusion[3];
+          anyFace = true;
+        }
+      }
+      if (!anyFace) {
+        continue;
+      }
+
+      for (int j = 0; j < CHUNK_SIZE; ++j) {
+        for (int i = 0; i < CHUNK_SIZE;) {
+          PendingFace const first = pending[static_cast<std::size_t>(i + CHUNK_SIZE * j)];
+          if (first.id == BLOCK_AIR) {
+            ++i;
+            continue;
           }
 
-          uint32_t tile = tileFor(type, face.normal);
-          auto base = static_cast<uint32_t>(mesh.vertices.size());
-          for (std::size_t corner = 0; corner < 4; ++corner) {
-            mesh.vertices.push_back(Vertex{
-                .pos = glm::vec3(position) + face.corners[corner],
-                .color = type.tint,
-                .texCoord = CORNER_UVS[corner],
-                .textureLayer = tile,
-                .lighting = Vertex::packLighting(glm::vec3(face.normal), CORNER_BRIGHTNESS[occlusion[corner]])});
+          int width = 1;
+          int height = 1;
+          if (first.uniform) {
+            while (width < MAX_QUAD_SPAN && i + width < CHUNK_SIZE &&
+                   canMerge(first, pending[static_cast<std::size_t>(i + width + CHUNK_SIZE * j)])) {
+              ++width;
+            }
+            bool rowJoins = true;
+            while (rowJoins && height < MAX_QUAD_SPAN && j + height < CHUNK_SIZE) {
+              for (int k = 0; k < width; ++k) {
+                if (!canMerge(first, pending[static_cast<std::size_t>(i + k + CHUNK_SIZE * (j + height))])) {
+                  rowJoins = false;
+                  break;
+                }
+              }
+              if (rowJoins) {
+                ++height;
+              }
+            }
+          }
+          for (int dj = 0; dj < height; ++dj) {
+            for (int di = 0; di < width; ++di) {
+              pending[static_cast<std::size_t>(i + di + CHUNK_SIZE * (j + dj))].id = BLOCK_AIR; // taken
+            }
           }
 
-          // The quad is two triangles; split it along the diagonal that joins its two brighter corners, so
-          // that a dark corner doesn't smear a dark line across a bright diagonal.
-          if (occlusion[0] + occlusion[2] >= occlusion[1] + occlusion[3]) {
-            for (uint32_t offset : {0u, 1u, 2u, 0u, 2u, 3u}) {
-              mesh.indices.push_back(base + offset);
-            }
-          } else {
-            for (uint32_t offset : {1u, 2u, 3u, 1u, 3u, 0u}) {
-              mesh.indices.push_back(base + offset);
-            }
-          }
+          glm::ivec3 origin(0);
+          origin[axis] = slice;
+          origin[u] = i;
+          origin[v] = j;
+          BlockType const &type = first.id < blockTypes.size() ? blockTypes[first.id] : UNKNOWN_BLOCK;
+          emitQuad(translucent[first.id] ? meshes.translucent : meshes.opaque, face, axis, u, v, origin, width, height,
+                   type, first);
+          i += width;
         }
       }
     }
   }
 
+  meshes.connectivity = chunkConnectivity(blocks, opaque);
   return meshes;
 }

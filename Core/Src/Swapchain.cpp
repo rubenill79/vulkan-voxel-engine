@@ -159,6 +159,13 @@ void Swapchain::createDepthResources(Device const &device) {
   depthImage = Image(device, swapChainExtent.width, swapChainExtent.height, 1, device.getMsaaSamples(), depthFormat,
                      vk::ImageTiling::eOptimal, vk::ImageUsageFlagBits::eDepthStencilAttachment,
                      vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eDepth);
+
+  // The depth the scene pass resolves the multisampled one into, so that a compute shader can read it (occlusion
+  // culling looks at what was drawn).
+  resolvedDepthImage = Image(device, swapChainExtent.width, swapChainExtent.height, 1, vk::SampleCountFlagBits::e1,
+                             depthFormat, vk::ImageTiling::eOptimal,
+                             vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled,
+                             vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eDepth);
 }
 
 void Swapchain::cleanupSwapChain() {

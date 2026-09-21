@@ -48,12 +48,14 @@ void ChunkStreamer::setGenerator(Generator newGenerator, int newLayers) {
   generator = std::move(newGenerator);
   layers = std::max(1, newLayers);
   world.setStreaming(static_cast<bool>(generator));
+  world.setVisibilityRange(viewRadius + UNLOAD_MARGIN, layers);
   reset();
   seenWorldEpoch = world.getEpoch();
 }
 
 void ChunkStreamer::setViewRadius(int chunks) {
   viewRadius = std::clamp(chunks, 2, MAX_VIEW_RADIUS);
+  world.setVisibilityRange(viewRadius + UNLOAD_MARGIN, layers);
 }
 
 void ChunkStreamer::reset() {
