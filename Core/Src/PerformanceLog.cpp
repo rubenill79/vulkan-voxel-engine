@@ -198,6 +198,7 @@ void PerformanceLog::recordFrame(FrameTimings const &timings, RenderStats const 
       .add("chunks_drawn", asCount(scene.chunksDrawn))
       .add("chunks_hidden", asCount(scene.chunksHidden))
       .add("chunks_occluded", asCount(scene.chunksOccluded))
+      .add("chunks_shadow_occluded", asCount(scene.chunksShadowOccluded))
       .add("chunks_loaded", asCount(world.chunks))
       .add("chunks_meshed", asCount(world.meshedChunks))
       .add("meshes_pending", asCount(world.pendingChunks))

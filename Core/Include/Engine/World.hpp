@@ -69,6 +69,11 @@ struct ChunkDrawCounts {
    * (the ground over a cave); see World::setOcclusionCulling().
    */
   std::size_t occluded = 0;
+  /**
+   * @brief Chunks in the sun's shadow map's reach that were skipped because a recent shadow map showed them behind nearer
+   * surfaces, so they could not have changed it; see World::setShadowOcclusionCulling().
+   */
+  std::size_t shadowOccluded = 0;
 };
 
 /**
@@ -299,11 +304,16 @@ public:
    * behind nearer surfaces are not drawn in the main pass either; see setOcclusionCulling(). Null skips nothing.
    * @param occlusionMargin How much to widen each chunk's box when looking it up in that picture, in parts of the picture,
    * for the camera's movement since (see OcclusionBuffer::motion()).
+   * @param shadowOcclusion What the sun's shadow map held a few frames ago (see Renderer::getShadowOcclusion()). With it,
+   * chunks that were hidden behind nearer surfaces from the sun are not drawn into the shadow map; see
+   * setShadowOcclusionCulling(). Null skips nothing.
+   * @param shadowOcclusionMargin The same widening for that picture (see OcclusionBuffer::sunMotion()).
    * @return How many chunks are in each pass.
    */
   ChunkDrawCounts appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
                                   Frustum const *sunFrustum, std::optional<glm::vec3> const &eye = std::nullopt,
-                                  OcclusionBuffer const *occlusion = nullptr, int occlusionMargin = 1) const;
+                                  OcclusionBuffer const *occlusion = nullptr, int occlusionMargin = 1,
+                                  OcclusionBuffer const *shadowOcclusion = nullptr, int shadowOcclusionMargin = 1) const;
 
   /**
    * @brief Switch occlusion culling on or off (it starts on). appendDrawItems() skips the chunks that a picture of a recent
@@ -318,6 +328,21 @@ public:
    * @return True if it is.
    */
   bool isOcclusionCullingEnabled() const { return occlusionCulling; }
+
+  /**
+   * @brief Switch the same for the sun's shadow map on or off (it starts on). A chunk that lies behind nearer surfaces as
+   * the sun sees it (a cave under the ground) changes nothing in the shadow map, so appendDrawItems() leaves it out. It
+   * works from the shadow map of a recent frame, so a chunk the sun starts to see can be missing from the shadows for a
+   * few frames.
+   * @param enabled True to leave out the chunks that were hidden from the sun.
+   */
+  void setShadowOcclusionCulling(bool enabled) { shadowOcclusionCulling = enabled; }
+
+  /**
+   * @brief Check whether occlusion culling of the shadow map is on.
+   * @return True if it is.
+   */
+  bool isShadowOcclusionCullingEnabled() const { return shadowOcclusionCulling; }
 
   /**
    * @brief Tell the world how far around the camera chunks can be loaded, and how tall the terrain is, so that it can
@@ -420,6 +445,7 @@ private:
   mutable ChunkVisibility visibility;
   bool caveCulling = true;
   bool occlusionCulling = true;
+  bool shadowOcclusionCulling = true;
 
   // Streaming: see setStreaming(). The loaded columns, and the modified chunks of columns that were unloaded.
   bool streaming = false;

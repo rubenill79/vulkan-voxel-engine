@@ -615,9 +615,13 @@ void Engine::render() {
   // What a recent frame showed hidden is only used if the camera hasn't moved too much since (and widened by how much).
   OcclusionBuffer const &occlusionPicture = renderer.getOcclusion();
   int occlusionMargin = occlusionPicture.motion(view, projection);
+  // The same for the sun's shadow map, which is fitted anew every frame.
+  OcclusionBuffer const &shadowPicture = renderer.getShadowOcclusion();
+  int shadowMargin = sunFrustum ? shadowPicture.sunMotion(shadow.viewProjection) : -1;
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
                                                       sunFrustum ? &*sunFrustum : nullptr, eye,
-                                                      occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin);
+                                                      occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin,
+                                                      shadowMargin >= 0 ? &shadowPicture : nullptr, shadowMargin);
   farTerrain.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr);
   lastCullMs = elapsedMs(shadowFitDone, Clock::now());
   lastSceneCounts = SceneCounts{.simulation = {.tickCount = tickCount,
@@ -630,6 +634,7 @@ void Engine::render() {
                                 .chunksDrawn = static_cast<uint32_t>(chunkCounts.seen),
                                 .chunksHidden = static_cast<uint32_t>(chunkCounts.hidden),
                                 .chunksOccluded = static_cast<uint32_t>(chunkCounts.occluded),
+                                .chunksShadowOccluded = static_cast<uint32_t>(chunkCounts.shadowOccluded),
                                 .chunksCastingShadows = static_cast<uint32_t>(chunkCounts.shadowCasters),
                                 .shadows = shadow.enabled,
                                 .chunkBorderMode = chunkBorderMode,

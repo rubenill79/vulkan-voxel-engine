@@ -251,6 +251,7 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
                 world.meshedChunks, world.chunks);
     ImGui::Text("In view but skipped: %zu closed off (caves), %zu hidden behind the ground",
                 static_cast<size_t>(scene.chunksHidden), static_cast<size_t>(scene.chunksOccluded));
+    ImGui::Text("Left out of the shadow map (hidden from the sun): %zu", static_cast<size_t>(scene.chunksShadowOccluded));
 
     // The picture of a recent frame's depth that the second kind of skipping works from: bright is near, dark is far, black
     // is nothing drawn. Every other part is drawn, to keep this cheap.
@@ -262,8 +263,8 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
         constexpr float CELL = 2.0f;
         ImVec2 origin = ImGui::GetCursorScreenPos();
         ImDrawList *drawList = ImGui::GetWindowDrawList();
-        for (uint32_t y = 0; y < OcclusionBuffer::HEIGHT; y += 2) {
-          for (uint32_t x = 0; x < OcclusionBuffer::WIDTH; x += 2) {
+        for (uint32_t y = 0; y < system.occlusion->getHeight(); y += 2) {
+          for (uint32_t x = 0; x < system.occlusion->getWidth(); x += 2) {
             float distance = std::max(system.occlusion->getDistance(x, y), 1.0f);
             float shade = std::clamp(1.25f - std::log10(distance) * 0.35f, 0.0f, 1.0f);
             auto grey = static_cast<int>(shade * 255.0f);
@@ -271,8 +272,8 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
             drawList->AddRectFilled(from, ImVec2(from.x + CELL, from.y + CELL), IM_COL32(grey, grey, grey, 255));
           }
         }
-        ImGui::Dummy(ImVec2(static_cast<float>(OcclusionBuffer::WIDTH / 2) * CELL,
-                            static_cast<float>(OcclusionBuffer::HEIGHT / 2) * CELL));
+        ImGui::Dummy(ImVec2(static_cast<float>(system.occlusion->getWidth() / 2) * CELL,
+                            static_cast<float>(system.occlusion->getHeight() / 2) * CELL));
       }
     }
     ImGui::Text("Far terrain: %zu tiles (%.2f M triangles), %zu being built", scene.farTerrain.tiles,

@@ -23,6 +23,8 @@ struct ReduceParams {
   uint32_t outputHeight;
   float depthA;
   float depthB;
+  float raw;
+  float padding; // the shader's block is a multiple of 8 bytes (it starts with 2-component vectors)
 };
 
 // The pass's thread groups are this many parts on a side (numthreads in the shader).
@@ -42,20 +44,24 @@ std::vector<char> readFile(std::filesystem::path const &filename) {
 } // namespace
 
 OcclusionReducer::OcclusionReducer(Device const &device, std::filesystem::path const &shaderDirectory,
-                                   uint32_t framesInFlight)
-    : device(device) {
-  // The scene's depth is multisampled and has to be resolved to one sample to be read. Every Vulkan 1.2 GPU can take
-  // the first sample; the farthest of them is what an occlusion test wants when the GPU offers it.
-  auto properties = device.getPhysicalDevice()
-                        .getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDepthStencilResolveProperties>();
-  vk::ResolveModeFlags supportedModes =
-      properties.get<vk::PhysicalDeviceDepthStencilResolveProperties>().supportedDepthResolveModes;
-  if (supportedModes & vk::ResolveModeFlagBits::eMax) {
-    resolveMode = vk::ResolveModeFlagBits::eMax;
-  } else if (supportedModes & vk::ResolveModeFlagBits::eSampleZero) {
-    resolveMode = vk::ResolveModeFlagBits::eSampleZero;
-  } else {
-    return;
+                                   uint32_t framesInFlight, uint32_t outputWidth, uint32_t outputHeight, bool rawDepth,
+                                   bool needsResolve)
+    : device(device), outputWidth(outputWidth), outputHeight(outputHeight), rawDepth(rawDepth) {
+  if (needsResolve) {
+    // The scene's depth is multisampled and has to be resolved to one sample to be read. Every Vulkan 1.2 GPU can take
+    // the first sample; the farthest of them is what an occlusion test wants when the GPU offers it.
+    auto properties =
+        device.getPhysicalDevice()
+            .getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDepthStencilResolveProperties>();
+    vk::ResolveModeFlags supportedModes =
+        properties.get<vk::PhysicalDeviceDepthStencilResolveProperties>().supportedDepthResolveModes;
+    if (supportedModes & vk::ResolveModeFlagBits::eMax) {
+      resolveMode = vk::ResolveModeFlagBits::eMax;
+    } else if (supportedModes & vk::ResolveModeFlagBits::eSampleZero) {
+      resolveMode = vk::ResolveModeFlagBits::eSampleZero;
+    } else {
+      return;
+    }
   }
 
   std::array<vk::DescriptorSetLayoutBinding, 2> bindings{
@@ -101,8 +107,8 @@ OcclusionReducer::OcclusionReducer(Device const &device, std::filesystem::path c
   constexpr auto hostVisible = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
   for (uint32_t frame = 0; frame < framesInFlight; ++frame) {
     Slot slot;
-    slot.buffer = Buffer(device, sizeof(float) * OcclusionBuffer::WIDTH * OcclusionBuffer::HEIGHT,
-                         vk::BufferUsageFlagBits::eStorageBuffer, hostVisible);
+    slot.buffer = Buffer(device, sizeof(float) * outputWidth * outputHeight, vk::BufferUsageFlagBits::eStorageBuffer,
+                         hostVisible);
     slot.buffer.map();
     slot.set = std::move(sets[frame]);
     slots.push_back(std::move(slot));
@@ -110,17 +116,9 @@ OcclusionReducer::OcclusionReducer(Device const &device, std::filesystem::path c
   supported = true;
 }
 
-void OcclusionReducer::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, vk::Image depthImage,
-                              vk::ImageView depthView, vk::Extent2D extent, glm::mat4 const &viewProjection,
-                              glm::mat4 const &projection) {
+void OcclusionReducer::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, vk::ImageView depthView,
+                              vk::Extent2D extent, glm::mat4 const &viewProjection, glm::mat4 const &projection) {
   Slot &slot = slots[frame];
-
-  // The scene pass has resolved its depth into the image: from now on it is read, by this shader.
-  transitionImageLayout(commandBuffer, depthImage, vk::ImageLayout::eDepthAttachmentOptimal,
-                        vk::ImageLayout::eDepthStencilReadOnlyOptimal,
-                        vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentWrite,
-                        vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eAllGraphics,
-                        vk::PipelineStageFlagBits2::eComputeShader, vk::ImageAspectFlagBits::eDepth);
 
   // This slot's last use is finished (its fence was waited on), and the depth image may be a new one since then, so its
   // descriptors can be pointed at the current image.
@@ -143,15 +141,16 @@ void OcclusionReducer::record(vk::raii::CommandBuffer const &commandBuffer, uint
 
   ReduceParams params{.inputWidth = extent.width,
                       .inputHeight = extent.height,
-                      .outputWidth = OcclusionBuffer::WIDTH,
-                      .outputHeight = OcclusionBuffer::HEIGHT,
+                      .outputWidth = outputWidth,
+                      .outputHeight = outputHeight,
                       .depthA = projection[2][2],
-                      .depthB = projection[3][2]};
+                      .depthB = projection[3][2],
+                      .raw = rawDepth ? 1.0f : 0.0f,
+                      .padding = 0.0f};
   commandBuffer.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline);
   commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *pipelineLayout, 0, *slot.set, nullptr);
   commandBuffer.pushConstants<ReduceParams>(*pipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, params);
-  commandBuffer.dispatch((OcclusionBuffer::WIDTH + GROUP_SIZE - 1) / GROUP_SIZE,
-                         (OcclusionBuffer::HEIGHT + GROUP_SIZE - 1) / GROUP_SIZE, 1);
+  commandBuffer.dispatch((outputWidth + GROUP_SIZE - 1) / GROUP_SIZE, (outputHeight + GROUP_SIZE - 1) / GROUP_SIZE, 1);
 
   // What the shader wrote is for the CPU to read once the frame's fence is signalled.
   vk::MemoryBarrier2 toHost{.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
@@ -173,7 +172,7 @@ bool OcclusionReducer::read(uint32_t frame, std::vector<float> &distances, glm::
     return false;
   }
   slot.pending = false;
-  distances.resize(static_cast<std::size_t>(OcclusionBuffer::WIDTH) * OcclusionBuffer::HEIGHT);
+  distances.resize(static_cast<std::size_t>(outputWidth) * outputHeight);
   std::memcpy(distances.data(), slot.buffer.map(), distances.size() * sizeof(float));
   viewProjection = slot.viewProjection;
   return true;

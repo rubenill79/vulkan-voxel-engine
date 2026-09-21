@@ -87,6 +87,8 @@ struct SceneCounts {
   uint32_t chunksHidden = 0;
   /** @brief How many chunks in the camera's view were skipped because a recent frame showed them behind nearer surfaces. */
   uint32_t chunksOccluded = 0;
+  /** @brief How many chunks were left out of the sun's shadow map because a recent one showed them hidden from the sun. */
+  uint32_t chunksShadowOccluded = 0;
   /** @brief How many chunks were drawn into the sun's shadow map. */
   uint32_t chunksCastingShadows = 0;
   /** @brief Whether the sun is casting shadows (they can be switched off, and the sun sets at night). */

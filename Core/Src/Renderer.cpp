@@ -52,6 +52,12 @@ constexpr float SHADOW_NORMAL_OFFSET_TEXELS = 1.5f;
 constexpr float SHADOW_DEPTH_BIAS_TEXELS = 1.0f;
 constexpr uint32_t NO_BATCH = UINT32_MAX;
 
+// How many parts the pictures occlusion culling works from have: the camera's across and down, and the sun's (square, like
+// the shadow map) on each side.
+constexpr uint32_t OCCLUSION_WIDTH = 256;
+constexpr uint32_t OCCLUSION_HEIGHT = 144;
+constexpr uint32_t SHADOW_OCCLUSION_SIZE = 256;
+
 // The GPU clock is read at these points of a frame's commands, in this order.
 constexpr uint32_t TIMESTAMPS_PER_FRAME = 6;
 constexpr uint32_t STAMP_START = 0;
@@ -67,7 +73,10 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
                    std::filesystem::path const &shaderDirectory, uint32_t shadowMapSize)
     : window(window), context(context), device(device), shadowMapSize(shadowMapSize),
       swapchain(device, context, window), pipeline(device, swapchain, shaderDirectory), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
-      occlusionReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT) {
+      occlusionReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, OCCLUSION_WIDTH, OCCLUSION_HEIGHT, false, true),
+      shadowReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, SHADOW_OCCLUSION_SIZE, SHADOW_OCCLUSION_SIZE, true, false),
+      occlusion(OcclusionBuffer::Kind::Camera, OCCLUSION_WIDTH, OCCLUSION_HEIGHT),
+      shadowOcclusion(OcclusionBuffer::Kind::Sun, SHADOW_OCCLUSION_SIZE, SHADOW_OCCLUSION_SIZE) {
   maxDrawIndirectCount = device.getPhysicalDevice().getProperties().limits.maxDrawIndirectCount;
   createDescriptorPool();
   createGlobalUniforms();
@@ -270,6 +279,9 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   readGpuTime(frame);
   if (occlusionReducer.read(frameIndex, occlusionScratch, occlusionViewProjection)) {
     occlusion.set(occlusionViewProjection, occlusionScratch);
+  }
+  if (shadowReducer.read(frameIndex, shadowOcclusionScratch, shadowOcclusionViewProjection)) {
+    shadowOcclusion.set(shadowOcclusionViewProjection, shadowOcclusionScratch);
   }
 
   auto acquireStart = Clock::now();
@@ -577,7 +589,8 @@ void Renderer::recordShadowPass(FrameData const &frame) {
   transitionImageLayout(commandBuffer, shadowMap.getImage(), vk::ImageLayout::eDepthAttachmentOptimal,
                         vk::ImageLayout::eDepthStencilReadOnlyOptimal,
                         vk::AccessFlagBits2::eDepthStencilAttachmentWrite, vk::AccessFlagBits2::eShaderRead,
-                        vk::PipelineStageFlagBits2::eLateFragmentTests, vk::PipelineStageFlagBits2::eFragmentShader,
+                        vk::PipelineStageFlagBits2::eLateFragmentTests,
+                        vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader,
                         vk::ImageAspectFlagBits::eDepth);
 }
 
@@ -695,6 +708,11 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   stamp(STAMP_UPLOADS_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
   recordShadowPass(frame);
+  if (sunShadow.enabled && shadowReducer.isSupported()) {
+    // The shadow map is left readable: shrink it to a picture of what the sun sees, for skipping chunks it can't.
+    shadowReducer.record(commandBuffer, frameIndex, shadowMaps[frameIndex].getImageView(),
+                         vk::Extent2D{shadowMapSize, shadowMapSize}, sunShadow.viewProjection, glm::mat4(1.0f));
+  }
   stamp(STAMP_SHADOW_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
   // Before starting rendering, transition the swapchain image to vk::ImageLayout::eColorAttachmentOptimal
@@ -821,9 +839,14 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   }
   commandBuffer.endRendering();
   if (occlusionPass) {
-    occlusionReducer.record(commandBuffer, frameIndex, swapchain.getResolvedDepthImage().getImage(),
-                            swapchain.getResolvedDepthImage().getImageView(), swapchain.getExtent(), frameViewProjection,
-                            frameProjection);
+    // The scene pass has resolved its depth into the image: from now on it is read, by the occlusion pass.
+    transitionImageLayout(commandBuffer, swapchain.getResolvedDepthImage().getImage(),
+                          vk::ImageLayout::eDepthAttachmentOptimal, vk::ImageLayout::eDepthStencilReadOnlyOptimal,
+                          vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentWrite,
+                          vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eAllGraphics,
+                          vk::PipelineStageFlagBits2::eComputeShader, vk::ImageAspectFlagBits::eDepth);
+    occlusionReducer.record(commandBuffer, frameIndex, swapchain.getResolvedDepthImage().getImageView(),
+                            swapchain.getExtent(), frameViewProjection, frameProjection);
   }
   stamp(STAMP_SCENE_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 

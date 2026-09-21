@@ -10,25 +10,33 @@
 #include "Engine/Device.hpp"
 
 /**
- * @brief Makes the picture OcclusionBuffer holds: after a frame's scene is drawn, a compute pass shrinks its depth
- * image to a few thousand distances and writes them to a buffer the CPU can read, a frame slot at a time.
+ * @brief Makes the picture OcclusionBuffer holds: after a frame's depth is drawn, a compute pass shrinks the depth
+ * image to a few thousand values and writes them to a buffer the CPU can read, a frame slot at a time.
  *
- * The depth image is the single-sample one the scene pass resolves its multisampled depth into. Each frame slot has its
- * own buffer, so the CPU reads a slot's result once that slot's fence has been waited on (at the start of its next
- * use), while the GPU is busy with the other slot.
+ * There is one for the camera (its depth image is the single-sample one the scene pass resolves its multisampled depth
+ * into) and one for the sun (its depth image is the shadow map). Each frame slot has its own buffer, so the CPU reads a
+ * slot's result once that slot's fence has been waited on (at the start of its next use), while the GPU is busy with the
+ * other slot.
  */
 class OcclusionReducer {
 public:
   /**
-   * @brief Create the compute pipeline and the per-frame buffers, if the GPU can resolve depth.
+   * @brief Create the compute pipeline and the per-frame buffers, if the GPU can do what is needed.
    * @param device The device to create them on.
    * @param shaderDirectory Where the compiled SPIR-V shaders are: occlusion.spv (depthReduceMain).
    * @param framesInFlight How many frame slots the renderer has.
+   * @param outputWidth How many values the picture has across.
+   * @param outputHeight How many values it has down.
+   * @param rawDepth True to write the depths as they are (an orthographic view's, like the shadow map), false to turn
+   * them into distances along the view direction (a perspective view's).
+   * @param needsResolve True if the depth image comes from resolving a multisampled attachment, which the GPU has to be
+   * able to do.
    */
-  OcclusionReducer(Device const &device, std::filesystem::path const &shaderDirectory, uint32_t framesInFlight);
+  OcclusionReducer(Device const &device, std::filesystem::path const &shaderDirectory, uint32_t framesInFlight,
+                   uint32_t outputWidth, uint32_t outputHeight, bool rawDepth, bool needsResolve);
 
   /**
-   * @brief Check whether the pass can be used: the GPU has to be able to resolve a multisampled depth attachment.
+   * @brief Check whether the pass can be used.
    * @return True if it can.
    */
   bool isSupported() const { return supported; }
@@ -41,19 +49,17 @@ public:
   vk::ResolveModeFlagBits getResolveMode() const { return resolveMode; }
 
   /**
-   * @brief Record the pass, after the scene's rendering pass has ended. The depth image is moved from being an
-   * attachment to being read, and is left that way.
+   * @brief Record the pass, after the depth image was drawn. The image must already be in the
+   * DepthStencilReadOnlyOptimal layout, with its writes made visible to compute shaders.
    * @param commandBuffer The frame's command buffer.
    * @param frame The frame slot.
-   * @param depthImage The resolved depth image.
-   * @param depthView A view of it.
+   * @param depthView A view of the depth image.
    * @param extent Its size, in pixels.
    * @param viewProjection The projection times the view matrix the frame was drawn with.
-   * @param projection The projection matrix alone (to turn depths back into distances).
+   * @param projection The projection matrix alone (to turn depths back into distances; not used for raw depths).
    */
-  void record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, vk::Image depthImage,
-              vk::ImageView depthView, vk::Extent2D extent, glm::mat4 const &viewProjection,
-              glm::mat4 const &projection);
+  void record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, vk::ImageView depthView,
+              vk::Extent2D extent, glm::mat4 const &viewProjection, glm::mat4 const &projection);
 
   /**
    * @brief Get what the pass wrote for a frame slot the last time it was recorded. Only call it once that frame has
@@ -74,6 +80,9 @@ private:
   };
 
   Device const &device;
+  uint32_t outputWidth;
+  uint32_t outputHeight;
+  bool rawDepth;
   bool supported = false;
   vk::ResolveModeFlagBits resolveMode = vk::ResolveModeFlagBits::eNone;
   vk::raii::DescriptorSetLayout setLayout = nullptr;

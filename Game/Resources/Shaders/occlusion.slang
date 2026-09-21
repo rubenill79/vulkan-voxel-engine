@@ -9,6 +9,8 @@ struct ReduceParams
     // The depth buffer holds (-a + b / distance) for a perspective projection whose matrix has a at [2][2] and b at
     // [3][2]: x is a, y is b, which turns a depth back into the distance along the view direction.
     float2 depthTerms;
+    // 1 to write the depths as they are (the sun's shadow map is orthographic: its depth is already linear).
+    float raw;
 };
 [[vk::push_constant]] ConstantBuffer<ReduceParams> params;
 
@@ -40,5 +42,6 @@ void depthReduceMain(uint3 id : SV_DispatchThreadID)
         }
     }
 
-    distances[id.y * params.outputSize.x + id.x] = params.depthTerms.y / (farthest + params.depthTerms.x);
+    distances[id.y * params.outputSize.x + id.x] =
+        params.raw > 0.5 ? farthest : params.depthTerms.y / (farthest + params.depthTerms.x);
 }

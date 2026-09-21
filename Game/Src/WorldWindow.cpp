@@ -46,6 +46,12 @@ void WorldWindow::drawGui() {
       world.setOcclusionCulling(occlusionCulling);
     }
 
+    // The same for the sun's shadow map: what the sun sees behind nearer ground changes no shadow, so it is left out of the map.
+    bool shadowOcclusionCulling = world.isShadowOcclusionCullingEnabled();
+    if (ImGui::Checkbox("Leave chunks hidden from the sun out of the shadow map", &shadowOcclusionCulling)) {
+      world.setShadowOcclusionCulling(shadowOcclusionCulling);
+    }
+
     // The coarse tiles that cover the land beyond the chunks, out to about 4 km.
     FarTerrain &farTerrain = engine.getFarTerrain();
     bool farEnabled = farTerrain.isEnabled();

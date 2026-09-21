@@ -363,6 +363,13 @@ public:
   OcclusionBuffer const &getOcclusion() const { return occlusion; }
 
   /**
+   * @brief Get what the sun's shadow map held a few frames ago, as a coarse picture of how far the nearest surface was
+   * along the sun's rays, for skipping what is hidden from the sun (such a chunk adds nothing to the shadow map).
+   * @return The picture; it has nothing in it until a frame with shadows has finished.
+   */
+  OcclusionBuffer const &getShadowOcclusion() const { return shadowOcclusion; }
+
+  /**
    * @brief Get what was measured about the most recent frame.
    * @return The statistics.
    */
@@ -397,9 +404,13 @@ private:
   Pipeline pipeline;
   MeshPool meshPool;
   OcclusionReducer occlusionReducer; // shrinks each frame's depth for occlusion culling; see getOcclusion()
+  OcclusionReducer shadowReducer;    // and each frame's shadow map, see getShadowOcclusion()
   OcclusionBuffer occlusion;
+  OcclusionBuffer shadowOcclusion;
   std::vector<float> occlusionScratch;
   glm::mat4 occlusionViewProjection{1.0f};
+  std::vector<float> shadowOcclusionScratch;
+  glm::mat4 shadowOcclusionViewProjection{1.0f};
   glm::mat4 frameViewProjection{1.0f}; // the camera of the frame being drawn
   glm::mat4 frameProjection{1.0f};
   vk::raii::DescriptorPool descriptorPool = nullptr;

@@ -565,7 +565,8 @@ Chunk const *World::getChunk(glm::ivec3 const &coord) const {
 
 ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
                                        Frustum const *sunFrustum, std::optional<glm::vec3> const &eye,
-                                       OcclusionBuffer const *occlusion, int occlusionMargin) const {
+                                       OcclusionBuffer const *occlusion, int occlusionMargin,
+                                       OcclusionBuffer const *shadowOcclusion, int shadowOcclusionMargin) const {
   if (!material) {
     return {};
   }
@@ -580,6 +581,8 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   }
 
   bool const testOcclusion = occlusionCulling && cameraFrustum && occlusion && occlusion->isValid();
+  bool const testShadowOcclusion =
+      shadowOcclusionCulling && sunFrustum && shadowOcclusion && shadowOcclusion->isValid();
 
   Material const *drawMaterial = material.get();
   ChunkDrawCounts counts;
@@ -597,6 +600,10 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
       ++counts.occluded;
     }
     bool casts = sunFrustum && sunFrustum->intersectsBox(renderable.origin, boxMax);
+    if (casts && testShadowOcclusion && shadowOcclusion->isOccluded(renderable.origin, boxMax, shadowOcclusionMargin)) {
+      casts = false; // the sun sees something nearer wherever this is: it can't change the shadow map
+      ++counts.shadowOccluded;
+    }
     if (!seen && !casts) {
       continue;
     }
