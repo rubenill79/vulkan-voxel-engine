@@ -3,28 +3,16 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <stdexcept>
 #include <vector>
 #include <glm/glm.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
 #include "Engine/Mesh.hpp"
+#include "Engine/ReadFile.hpp"
 #include "Engine/ShadowMap.hpp"
 
 namespace {
-
-std::vector<char> readFile(std::filesystem::path const &filename) {
-  std::ifstream file(filename, std::ios::ate | std::ios::binary);
-  if (!file.is_open()) {
-    throw std::runtime_error("failed to open file: " + filename.string());
-  }
-  std::vector<char> buffer(file.tellg());
-  file.seekg(0, std::ios::beg);
-  file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-  file.close();
-  return buffer;
-}
 
 vk::raii::ShaderModule createShaderModule(Device const &device, const std::vector<char> &code) {
   vk::ShaderModuleCreateInfo createInfo{.codeSize = code.size(),
@@ -40,15 +28,22 @@ Pipeline::Pipeline(Device const &device, Swapchain const &swapchain, std::filesy
 }
 
 void Pipeline::createDescriptorSetLayouts(Device const &device) {
-  std::array<vk::DescriptorSetLayoutBinding, 2> globalBindings{
+  // The uniforms are also read by the compute shader that bakes the clouds' pattern (see CloudMap), and that pattern is read
+  // by the scene's shaders (binding 2).
+  std::array<vk::DescriptorSetLayoutBinding, 3> globalBindings{
       {{.binding = 0,
         .descriptorType = vk::DescriptorType::eUniformBuffer,
         .descriptorCount = 1,
-        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment},
+        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment |
+                      vk::ShaderStageFlagBits::eCompute},
        {.binding = 1,
         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
         .descriptorCount = 1,
-        .stageFlags = vk::ShaderStageFlagBits::eFragment}}};
+        .stageFlags = vk::ShaderStageFlagBits::eFragment},
+       {.binding = 2,
+        .descriptorType = vk::DescriptorType::eSampledImage,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment}}};
   vk::DescriptorSetLayoutCreateInfo globalLayoutInfo{.bindingCount = static_cast<uint32_t>(globalBindings.size()),
                                                      .pBindings = globalBindings.data()};
   globalSetLayout = vk::raii::DescriptorSetLayout(device.getDevice(), globalLayoutInfo);

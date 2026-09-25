@@ -76,6 +76,15 @@ float4 modelToWorld(float3 position, float4 column0, float4 column1, float4 colu
 static const int CLOUD_SHEETS = 3;
 static const float CLOUD_CELL = 28.0; // how big a square is, in blocky clouds
 
+// The pattern of blocky clouds is worked out once a frame for the squares around the camera and kept in a picture
+// (cloudmap.slang bakes it, one channel per sheet), because every pixel of a cloud, every vertex of the ground that the
+// clouds shade and every pixel of water that mirrors them would otherwise work the same noise out again. The picture holds
+// this many squares across, and wraps: the square with the whole-number position (x, y) is at the texel (x, y) modulo this.
+// It must match CloudMap.cpp.
+static const int CLOUD_MAP_SIZE = 512;
+// How far from the camera over the ground the picture is known to be right (a little less than half of it), in blocks.
+static const float CLOUD_MAP_REACH = (CLOUD_MAP_SIZE / 2 - 4) * CLOUD_CELL;
+
 // A random number from 0 to 1 for each whole-number position.
 float hash21(float2 p)
 {
@@ -119,20 +128,48 @@ float2 cloudDrift(float sheet)
 }
 
 // How dense a blocky sheet is in the square with this whole-number position in its pattern (which drifts with the wind),
-// before it is cut off at the coverage.
-float cloudCellDensity(float2 cell, float sheet)
+// before it is cut off at the coverage. This is the noise itself, which is what the picture is baked from.
+float cloudCellNoise(float2 cell, float sheet)
 {
     float2 center = (cell + 0.5) * CLOUD_CELL;
     return cloudNoise(center / globals.cloudMore.x + float2(37.2, 11.7) * sheet);
 }
 
+// Where the picture starts: the first square it holds along each axis, for a sheet. It is centered on the camera (in the
+// pattern's own place, which drifts with the wind), so it is different every frame.
+int2 cloudMapOrigin(float sheet)
+{
+    return int2(floor((globals.cameraPosition.xy - cloudDrift(sheet)) / CLOUD_CELL)) - CLOUD_MAP_SIZE / 2;
+}
+
+#ifdef CLOUD_MAP_BAKE
+// The baking shader is the one that fills the picture, so it can't read it.
+float cloudCellDensity(float2 cell, float sheet)
+{
+    return cloudCellNoise(cell, sheet);
+}
+#else
+[[vk::binding(2, 0)]] Texture2D<float4> cloudMap;
+
+// The same, read from the picture: only for the squares within CLOUD_MAP_REACH of the camera.
+float cloudCellDensity(float2 cell, float sheet)
+{
+    return cloudMap.Load(int3(int2(cell) & (CLOUD_MAP_SIZE - 1), 0))[int(sheet + 0.5)];
+}
+#endif
+
 // How dense a sheet of cloud is above a place on the ground, before it is cut off at the coverage. In blocky clouds it is
-// the same all over a square.
+// the same all over a square (and nothing beyond where the picture reaches: that is far past where clouds fade out).
 float cloudDensityAt(float2 worldXY, float sheet)
 {
     float2 position = worldXY - cloudDrift(sheet);
     if (globals.cloudParams.z > 0.5)
     {
+        float2 fromCamera = abs(worldXY - globals.cameraPosition.xy);
+        if (max(fromCamera.x, fromCamera.y) > CLOUD_MAP_REACH)
+        {
+            return 0.0;
+        }
         return cloudCellDensity(floor(position / CLOUD_CELL), sheet);
     }
     return cloudNoise(position / globals.cloudMore.x + float2(37.2, 11.7) * sheet);

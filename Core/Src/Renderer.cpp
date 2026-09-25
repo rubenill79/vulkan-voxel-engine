@@ -81,7 +81,9 @@ constexpr uint32_t STAMP_END = 5;
 Renderer::Renderer(Window const &window, Context const &context, Device const &device,
                    std::filesystem::path const &shaderDirectory, uint32_t shadowMapSize)
     : window(window), context(context), device(device), shadowMapSize(shadowMapSize),
-      swapchain(device, context, window), pipeline(device, swapchain, shaderDirectory), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
+      swapchain(device, context, window), pipeline(device, swapchain, shaderDirectory),
+      cloudMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
+      meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
       occlusionReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, OCCLUSION_WIDTH, OCCLUSION_HEIGHT, false, true),
       shadowReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, SHADOW_OCCLUSION_SIZE, SHADOW_OCCLUSION_SIZE, true, false),
       occlusion(OcclusionBuffer::Kind::Camera, OCCLUSION_WIDTH, OCCLUSION_HEIGHT),
@@ -122,9 +124,10 @@ Renderer::~Renderer() {
 }
 
 void Renderer::createDescriptorPool() {
-  std::array<vk::DescriptorPoolSize, 2> poolSize{
+  std::array<vk::DescriptorPoolSize, 3> poolSize{
       {{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = MAX_FRAMES_IN_FLIGHT},
-       {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + MAX_FRAMES_IN_FLIGHT}}};
+       {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + MAX_FRAMES_IN_FLIGHT},
+       {.type = vk::DescriptorType::eSampledImage, .descriptorCount = MAX_FRAMES_IN_FLIGHT}}};
   vk::DescriptorPoolCreateInfo poolInfo{.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
                                         .maxSets = MAX_FRAMES_IN_FLIGHT + MAX_MATERIALS,
                                         .poolSizeCount = static_cast<uint32_t>(poolSize.size()),
@@ -167,7 +170,17 @@ void Renderer::createGlobalUniforms() {
                                        .descriptorCount = 1,
                                        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
                                        .pImageInfo = &shadowInfo};
-    device.getDevice().updateDescriptorSets({descriptorWrite, shadowWrite}, {});
+
+    // The clouds' pattern is baked at the start of the frame, and stays in the General layout.
+    vk::DescriptorImageInfo cloudMapInfo{.imageView = cloudMap.getImageView(static_cast<uint32_t>(i)),
+                                         .imageLayout = vk::ImageLayout::eGeneral};
+    vk::WriteDescriptorSet cloudMapWrite{.dstSet = *globalDescriptorSets[i],
+                                         .dstBinding = 2,
+                                         .dstArrayElement = 0,
+                                         .descriptorCount = 1,
+                                         .descriptorType = vk::DescriptorType::eSampledImage,
+                                         .pImageInfo = &cloudMapInfo};
+    device.getDevice().updateDescriptorSets({descriptorWrite, shadowWrite, cloudMapWrite}, {});
   }
 }
 
@@ -770,6 +783,11 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
                          vk::Extent2D{shadowMapSize, shadowMapSize}, sunShadow.viewProjection, glm::mat4(1.0f));
   }
   stamp(STAMP_SHADOW_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
+
+  // The clouds' pattern, for the clouds themselves, the shade they cast on the ground and their mirror image in the water.
+  // Nothing reads it unless the clouds are drawn, blocky.
+  cloudMap.record(commandBuffer, frameIndex, *globalDescriptorSets[frameIndex],
+                  clouds.enabled && clouds.opacity > 0.0f && clouds.blocky);
 
   // Before starting rendering, transition the swapchain image to vk::ImageLayout::eColorAttachmentOptimal
   transitionImageLayout(commandBuffer, swapchain.getImages()[imageIndex], vk::ImageLayout::eUndefined,

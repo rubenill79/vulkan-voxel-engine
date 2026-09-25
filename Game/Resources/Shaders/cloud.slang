@@ -74,7 +74,8 @@ float4 traceBlockyCloud(float3 through, float sheet)
     float flatSpeed = length(dir.xy); // how far along the ground the ray goes for each unit of distance
     if (flatSpeed > 1.0e-4)
     {
-        tExit = min(tExit, globals.cloudMore.z / flatSpeed);
+        // (The squares are read from the picture, which only reaches so far; that is beyond where the clouds fade out.)
+        tExit = min(tExit, min(globals.cloudMore.z, CLOUD_MAP_REACH) / flatSpeed);
     }
     if (tExit <= tEnter)
     {

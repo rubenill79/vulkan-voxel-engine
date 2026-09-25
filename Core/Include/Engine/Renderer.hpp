@@ -15,6 +15,7 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include "Engine/Buffer.hpp"
+#include "Engine/CloudMap.hpp"
 #include "Engine/Context.hpp"
 #include "Engine/Device.hpp"
 #include "Engine/Image.hpp"
@@ -427,6 +428,7 @@ private:
   // descriptor pool, before that pool, before the pipeline and swap chain).
   Swapchain swapchain;
   Pipeline pipeline;
+  CloudMap cloudMap; // the blocky clouds' pattern, baked once a frame for the scene's shaders to read
   MeshPool meshPool;
   OcclusionReducer occlusionReducer; // shrinks each frame's depth for occlusion culling; see getOcclusion()
   OcclusionReducer shadowReducer;    // and each frame's shadow map, see getShadowOcclusion()
