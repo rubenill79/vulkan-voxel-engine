@@ -85,6 +85,17 @@ private:
 constexpr int MAX_QUAD_SPAN = 4;
 
 /**
+ * @brief The box around a chunk's geometry, in blocks from the chunk's minimum corner. Culling tests use it instead of the
+ * whole chunk: a cave's mesh is only as tall as the cave.
+ */
+struct ChunkBounds {
+  /** @brief The minimum corner, each coordinate from 0 to CHUNK_SIZE. */
+  std::array<uint8_t, 3> min = {0, 0, 0};
+  /** @brief The maximum corner, each coordinate from 0 to CHUNK_SIZE. */
+  std::array<uint8_t, 3> max = {CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE};
+};
+
+/**
  * @brief A chunk's geometry, split by how it is drawn.
  */
 struct ChunkMeshes {
@@ -98,6 +109,8 @@ struct ChunkMeshes {
    * reach, such as caves that are closed off.
    */
   uint16_t connectivity = ALL_FACES_CONNECTED;
+  /** @brief The box around both meshes' vertices (the whole chunk if there are none). */
+  ChunkBounds bounds;
 };
 
 /**

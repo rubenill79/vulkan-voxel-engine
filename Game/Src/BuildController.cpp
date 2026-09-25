@@ -18,6 +18,8 @@ constexpr int FLOOR_Z = 0;
 // The outline sticks out this far past the block, and its bars are this thick (in blocks).
 constexpr float OUTLINE_MARGIN = 0.01f;
 constexpr float OUTLINE_THICKNESS = 0.06f;
+// The outline's corners are fractions of a block: units of 1/512 of one (the vertices hold up to about 32000 of them).
+constexpr float OUTLINE_POSITION_UNIT = 512.0f;
 constexpr glm::vec3 OUTLINE_COLOR = {1.0f, 0.9f, 0.2f};
 
 // The corners of the six faces of a unit cube, counter-clockwise seen from outside (the same faces the chunk
@@ -36,10 +38,8 @@ void addBox(MeshData &mesh, glm::vec3 const &min, glm::vec3 const &max, uint32_t
   for (auto const &face : BOX_FACES) {
     auto base = static_cast<uint32_t>(mesh.vertices.size());
     for (std::size_t corner = 0; corner < 4; ++corner) {
-      mesh.vertices.push_back(Vertex{.pos = min + face[corner] * (max - min),
-                                     .color = OUTLINE_COLOR,
-                                     .texCoord = BOX_UVS[corner],
-                                     .textureLayer = tile});
+      mesh.vertices.push_back(
+          Vertex::make(min + face[corner] * (max - min), mesh.positionUnit, OUTLINE_COLOR, BOX_UVS[corner], tile));
     }
     for (uint32_t offset : {0u, 1u, 2u, 0u, 2u, 3u}) {
       mesh.indices.push_back(base + offset);
@@ -54,6 +54,7 @@ MeshData makeBlockOutline(uint32_t tile) {
   float high = 1.0f + OUTLINE_MARGIN;
 
   MeshData mesh;
+  mesh.positionUnit = OUTLINE_POSITION_UNIT;
   // One bar along each edge: for each axis the bar runs along, the four corners of the cube's cross section.
   for (int axis = 0; axis < 3; ++axis) {
     int u = (axis + 1) % 3;

@@ -419,6 +419,8 @@ private:
     // indexCount of zero means there is none).
     MeshRange meshRange;
     MeshRange translucentRange;
+    // The box around the meshes, from the chunk's origin (the culling tests use it).
+    ChunkBounds bounds;
   };
 
   MeshPool &meshPool;
@@ -476,6 +478,6 @@ private:
   bool neighbourColumnsLoaded(glm::ivec3 const &coord) const;
   void dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry);
   void applyMeshResult(MeshResult &result);
-  void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> opaque,
+  void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, std::shared_ptr<Mesh const> opaque,
                  std::shared_ptr<Mesh const> translucent);
 };

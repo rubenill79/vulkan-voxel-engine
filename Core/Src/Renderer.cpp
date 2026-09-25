@@ -484,7 +484,14 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
       continue;
     }
     DrawItem const &item = drawList[i];
-    instances[placement.slot].model = item.model;
+    // The mesh's vertices hold positions in its own units; scaling the model matrix's columns turns them into blocks.
+    glm::mat4 model = item.model;
+    if (item.mesh.scale != 1.0f) {
+      for (int column = 0; column < 3; ++column) {
+        model[column] *= item.mesh.scale;
+      }
+    }
+    instances[placement.slot].model = model;
 
     // A draw's firstInstance picks its element of the instance buffer, so both passes' commands for an item
     // name the same slot.
@@ -808,6 +815,15 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
 
   stats.overlayMs = 0.0f;
   recordBackdrop(frame);
+  if (wireOnly) {
+    // The outlines write no depth, and occlusion culling works from the depth of what was drawn: draw the chunks' depth
+    // invisibly first, so that what is outlined is what is left after every kind of culling, as in the normal view.
+    uint32_t const drawCalls = stats.drawCalls;
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getWireframeDepthPipeline());
+    recordBatches(frame, batches);
+    stats.drawCalls = drawCalls;
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getWireframeOnlyPipeline());
+  }
   recordBatches(frame, batches);
   if (!translucentBatches.empty()) {
     // See-through surfaces go on top of everything opaque. The dynamic viewport and scissor and the bound

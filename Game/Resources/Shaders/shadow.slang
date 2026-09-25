@@ -5,7 +5,7 @@
 
 struct ShadowVSInput
 {
-    [[vk::location(0)]] float3 inPosition;
+    [[vk::location(0)]] int4 inPosition; // xyz: the position in the mesh's units (see VSInput)
     [[vk::location(5)]] float4 inModelColumn0;
     [[vk::location(6)]] float4 inModelColumn1;
     [[vk::location(7)]] float4 inModelColumn2;
@@ -21,7 +21,7 @@ struct ShadowVSOutput
 ShadowVSOutput shadowVertMain(ShadowVSInput input)
 {
     ShadowVSOutput output;
-    output.pos = mul(globals.sunViewProj, modelToWorld(input.inPosition, input.inModelColumn0, input.inModelColumn1,
+    output.pos = mul(globals.sunViewProj, modelToWorld(float3(input.inPosition.xyz), input.inModelColumn0, input.inModelColumn1,
                                                        input.inModelColumn2, input.inModelColumn3));
     return output;
 }

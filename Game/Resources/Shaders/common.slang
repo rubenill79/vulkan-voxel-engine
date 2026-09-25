@@ -4,11 +4,12 @@
 // The mesh vertex inputs. The locations must match Vertex and InstanceData in the C++ code.
 struct VSInput
 {
-    // Vertex binding 0: the mesh's vertices.
-    [[vk::location(0)]] float3 inPosition;
-    [[vk::location(1)]] float3 inColor;
-    [[vk::location(2)]] float2 inTexCoord;
-    [[vk::location(3)]] uint inTextureLayer;
+    // Vertex binding 0: the mesh's vertices, 16 bytes each.
+    // xyz: the position in the mesh's own units (the draw's model matrix turns it into blocks); w: the texture
+    // coordinates, two 7-bit numbers in eighths of a tile, u in the low bits.
+    [[vk::location(0)]] int4 inPosition;
+    // rgb: the color, stored as its square root; a: the layer of the material's texture array, out of 255.
+    [[vk::location(1)]] float4 inColorLayer;
     // Surface normal (xyz) and ambient occlusion (w, 1 = fully lit). A zero normal means "unlit".
     [[vk::location(4)]] float4 inLighting;
     // Vertex binding 1, advancing once per draw: the columns of the draw's model matrix.

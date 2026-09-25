@@ -113,8 +113,10 @@ public:
   bool isEnabled() const { return enabled; }
 
   /**
-   * @brief Set how far around the focus the chunks are drawn in full detail: tiles are only needed beyond it.
-   * @param blocks The radius, in blocks. Set it a bit less than the chunks reach, so that the tiles overlap them.
+   * @brief Set how far around the focus tiles are not wanted, because something finer covers the ground there. The engine
+   * sets it to 0: tiles cover the ground under the chunks too, which are drawn over them, so that terrain that has not been
+   * generated or meshed yet still shows as low-poly terrain instead of the sky.
+   * @param blocks The radius, in blocks. Tiles are only built beyond it.
    */
   void setInnerRadius(float blocks) { innerRadius = blocks; }
 

@@ -1,9 +1,13 @@
 #include "Engine/ChunkMesher.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <span>
 #include <glm/glm.hpp>
+
+// A merged quad's texture coordinates count up to its size in blocks, and a vertex holds them in eighths of a tile up to 15.
+static_assert(MAX_QUAD_SPAN <= 15, "a merged quad's texture coordinates have to fit in a vertex (Vertex::texCoord)");
 
 namespace {
 
@@ -76,12 +80,11 @@ void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ive
     position[axis] += face.corners[corner][axis];
     position[u] += face.corners[corner][u] * static_cast<float>(width);
     position[v] += face.corners[corner][v] * static_cast<float>(height);
-    mesh.vertices.push_back(
-        Vertex{.pos = position,
-               .color = type.tint,
-               .texCoord = {CORNER_UVS[corner].x * textureSpanX, CORNER_UVS[corner].y * textureSpanY},
-               .textureLayer = tile,
-               .lighting = Vertex::packLighting(glm::vec3(face.normal), CORNER_BRIGHTNESS[pending.occlusion[corner]])});
+    // The corners are whole numbers of blocks, so they are exact in the vertex (the mesh's position unit is 1).
+    mesh.vertices.push_back(Vertex::make(
+        position, mesh.positionUnit, type.tint,
+        {CORNER_UVS[corner].x * textureSpanX, CORNER_UVS[corner].y * textureSpanY}, tile,
+        Vertex::packLighting(glm::vec3(face.normal), CORNER_BRIGHTNESS[pending.occlusion[corner]])));
   }
 
   // The quad is two triangles; split it along the diagonal that joins its two brighter corners, so
@@ -304,5 +307,23 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   }
 
   meshes.connectivity = chunkConnectivity(blocks, opaque);
+
+  // The box around what was made: the positions are whole numbers of blocks (the mesh's position unit is 1).
+  if (!meshes.opaque.vertices.empty() || !meshes.translucent.vertices.empty()) {
+    std::array<int, 3> lowest = {CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE};
+    std::array<int, 3> highest = {0, 0, 0};
+    for (MeshData const *mesh : {&meshes.opaque, &meshes.translucent}) {
+      for (Vertex const &vertex : mesh->vertices) {
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+          lowest[axis] = std::min(lowest[axis], static_cast<int>(vertex.position[axis]));
+          highest[axis] = std::max(highest[axis], static_cast<int>(vertex.position[axis]));
+        }
+      }
+    }
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      meshes.bounds.min[axis] = static_cast<uint8_t>(std::clamp(lowest[axis], 0, static_cast<int>(CHUNK_SIZE)));
+      meshes.bounds.max[axis] = static_cast<uint8_t>(std::clamp(highest[axis], 0, static_cast<int>(CHUNK_SIZE)));
+    }
+  }
   return meshes;
 }

@@ -383,5 +383,27 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
       {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
   wireframeOnlyPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                              wireOnlyCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // The chunks' depth alone (for the wireframe-only view, whose lines write no depth, while occlusion culling works from the
+  // depth of what was drawn): filled, depth tested and written, with the position-only vertex shader and nothing to shade.
+  vk::PipelineColorBlendAttachmentState noColorAttachment{.blendEnable = vk::False, .colorWriteMask = {}};
+  vk::PipelineColorBlendStateCreateInfo noColorBlending{
+      .logicOpEnable = vk::False, .attachmentCount = 1, .pAttachments = &noColorAttachment};
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> wireDepthCreateInfoChain = {
+      {.stageCount = 1,
+       .pStages = &wireStages[0],
+       .pVertexInputState = &shadowVertexInput,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &rasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &depthStencil,
+       .pColorBlendState = &noColorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  wireframeDepthPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
+                                              wireDepthCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
   wireframeAvailable = true;
 }

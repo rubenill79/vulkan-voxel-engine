@@ -156,6 +156,14 @@ public:
   vk::raii::Pipeline const &getWireframeOnlyPipeline() const { return wireframeOnlyPipeline; }
 
   /**
+   * @brief Get the pipeline that draws meshes into the depth buffer only, with the camera (position-only vertex shader, no
+   * fragment shader, nothing written to the color image). The wireframe-only view draws the chunks with it first, because
+   * its own lines write no depth and occlusion culling works from the depth of what was drawn.
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getWireframeDepthPipeline() const { return wireframeDepthPipeline; }
+
+  /**
    * @brief Get the depth-only pipeline that renders the scene into a shadow map (see ShadowMap). Which faces it
    * skips (none, the front ones or the back ones) is a dynamic state, set with the command buffer's setCullMode() while
    * recording.
@@ -192,6 +200,7 @@ private:
   vk::raii::Pipeline shadowPipeline = nullptr;
   vk::raii::Pipeline wireframeOverlayPipeline = nullptr;
   vk::raii::Pipeline wireframeOnlyPipeline = nullptr;
+  vk::raii::Pipeline wireframeDepthPipeline = nullptr;
   bool wireframeAvailable = false;
 
   void createDescriptorSetLayouts(Device const &device);

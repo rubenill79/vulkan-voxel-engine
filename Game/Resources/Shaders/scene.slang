@@ -22,13 +22,19 @@ struct VSOutput
 [shader("vertex")]
 VSOutput vertMain(VSInput input)
 {
-    float4 world = modelToWorld(input.inPosition, input.inModelColumn0, input.inModelColumn1, input.inModelColumn2,
-                                input.inModelColumn3);
+    float4 world = modelToWorld(float3(input.inPosition.xyz), input.inModelColumn0, input.inModelColumn1,
+                                input.inModelColumn2, input.inModelColumn3);
+
+    // Unpack the vertex: the color was stored as its square root, the texture coordinates as two 7-bit numbers in
+    // eighths of a tile, the layer as a byte.
+    float3 color = input.inColorLayer.rgb * input.inColorLayer.rgb;
+    uint layer = uint(input.inColorLayer.a * 255.0 + 0.5);
+    float2 texCoord = float2(input.inPosition.w & 127, (input.inPosition.w >> 7) & 127) * 0.125;
 
     // Lighting: ambient plus the sun's diffuse light, both dimmed by the baked occlusion. The normal is rotated
     // by the model matrix (fine for the rotations and translations used here). A surface without a normal is
     // unlit: it gets only its own color.
-    float3 ambient = input.inColor;
+    float3 ambient = color;
     float3 sun = float3(0.0, 0.0, 0.0);
     float3 shadowPosition = world.xyz;
     float3 normal = input.inLighting.xyz;
@@ -37,11 +43,11 @@ VSOutput vertMain(VSInput input)
         float3 worldNormal = normalize(input.inModelColumn0.xyz * normal.x + input.inModelColumn1.xyz * normal.y +
                                        input.inModelColumn2.xyz * normal.z);
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
-        ambient = input.inColor * globals.ambientColor.rgb * input.inLighting.w;
+        ambient = color * globals.ambientColor.rgb * input.inLighting.w;
         // The clouds between the surface and the sun take their share of its light (their shadows). A surface turned
         // away from the sun gets none of it anyway, so there is nothing to work out for it.
         float clouds = diffuse > 0.0 ? cloudSunTransmittance(world.xyz, globals.sunDirection.xyz) : 1.0;
-        sun = input.inColor * globals.sunColor.rgb * (diffuse * input.inLighting.w * clouds);
+        sun = color * globals.sunColor.rgb * (diffuse * input.inLighting.w * clouds);
         // Moving the point a little out of the surface before looking it up keeps it from shadowing itself.
         shadowPosition += worldNormal * globals.shadowParams.x;
     }
@@ -52,8 +58,8 @@ VSOutput vertMain(VSInput input)
     output.pos = mul(globals.proj, mul(globals.view, world));
     output.fragAmbient = ambient;
     output.fragSun = sun;
-    output.fragTexCoord = input.inTexCoord;
-    output.fragTextureLayer = input.inTextureLayer;
+    output.fragTexCoord = texCoord;
+    output.fragTextureLayer = layer;
     output.fragShadowCoord = float3(shadowClip.xy * 0.5 + 0.5, shadowClip.z - globals.shadowParams.z);
 
     // Far terrain fades into the sky towards its edge, so that it never shows as a cut-off line. It depends on how far

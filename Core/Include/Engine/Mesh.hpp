@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -11,20 +12,33 @@
 #include <vulkan/vulkan_raii.hpp>
 
 /**
- * @brief A single mesh vertex.
+ * @brief A single mesh vertex, 16 bytes.
+ *
+ * Every vertex of every mesh in view is read by the GPU each frame (twice with shadows), so it is kept small: the position
+ * and texture coordinates are small whole numbers and the color is bytes. Build one with make().
+ *
+ * The position is in units of 1 / MeshData::positionUnit blocks; the renderer turns it back into blocks with the draw's
+ * model matrix (see MeshRange::scale), so a mesh's coordinates can be exact whole numbers however it is scaled.
  */
 struct Vertex {
-  glm::vec3 pos;
-  glm::vec3 color;
-  glm::vec2 texCoord;
-  /** @brief Which layer of the material's texture array to sample; 0 for an ordinary single-layer texture. */
-  uint32_t textureLayer = 0;
+  /** @brief The position, in the mesh's position units (see MeshData::positionUnit). */
+  std::array<int16_t, 3> position = {0, 0, 0};
+  /**
+   * @brief The texture coordinates: two 7-bit numbers in eighths of a texture tile (so from 0 to 15 and seven eighths), the
+   * first (u) in the low bits and the second (v) above it. A repeated tile (a merged quad of blocks) counts up past 1.
+   */
+  uint16_t texCoord = 0;
   /**
    * @brief The surface normal (xyz) and ambient occlusion factor (w, 1 = fully lit) as four signed
    * normalized bytes; see packLighting(). All zero, the default, means the vertex is unlit: it is drawn at
    * full brightness, as outlines and other things that shouldn't be shaded are.
    */
   std::array<int8_t, 4> lighting = {0, 0, 0, 0};
+  /**
+   * @brief The color's red, green and blue (each stored as its square root, which spends the bytes' precision where dark
+   * colors need it), and the layer of the material's texture array to sample (0 for an ordinary single-layer texture).
+   */
+  std::array<uint8_t, 4> colorLayer = {0, 0, 0, 0};
 
   /**
    * @brief Pack a surface normal and an ambient occlusion factor into a vertex's lighting attribute.
@@ -38,6 +52,35 @@ struct Vertex {
   }
 
   /**
+   * @brief Make a vertex from full-precision values, rounding them to what a vertex holds.
+   * @param position Where it is, in blocks; rounded to a whole number of 1 / positionUnit blocks and limited to about
+   * 32000 units either way.
+   * @param positionUnit How many position units make a block (MeshData::positionUnit).
+   * @param color The color, in linear RGB from 0 to 1.
+   * @param texCoord The texture coordinates, from 0 to 15.875; rounded to eighths of a tile.
+   * @param textureLayer The layer of the material's texture array to sample, up to 255.
+   * @param lighting The packed normal and occlusion (see packLighting()); all zero for an unlit vertex.
+   * @return The vertex.
+   */
+  static Vertex make(glm::vec3 const &position, float positionUnit, glm::vec3 const &color, glm::vec2 const &texCoord,
+                     uint32_t textureLayer, std::array<int8_t, 4> const &lighting = {0, 0, 0, 0}) {
+    auto toPosition = [positionUnit](float value) {
+      return static_cast<int16_t>(std::clamp(std::lround(value * positionUnit), -32767L, 32767L));
+    };
+    auto toTexCoord = [](float value) { return static_cast<uint16_t>(std::clamp(std::lround(value * 8.0f), 0L, 127L)); };
+    auto toColor = [](float value) {
+      return static_cast<uint8_t>(std::lround(std::sqrt(glm::clamp(value, 0.0f, 1.0f)) * 255.0f));
+    };
+    Vertex vertex;
+    vertex.position = {toPosition(position.x), toPosition(position.y), toPosition(position.z)};
+    vertex.texCoord = static_cast<uint16_t>(toTexCoord(texCoord.x) | (toTexCoord(texCoord.y) << 7));
+    vertex.lighting = lighting;
+    vertex.colorLayer = {toColor(color.r), toColor(color.g), toColor(color.b),
+                         static_cast<uint8_t>(std::min(textureLayer, 255u))};
+    return vertex;
+  }
+
+  /**
    * @brief Describe how the vertex buffer is laid out for the pipeline's vertex input state.
    * @return The binding description.
    */
@@ -46,37 +89,29 @@ struct Vertex {
   }
 
   /**
-   * @brief Describe the vertex attributes for the pipeline's vertex input state.
+   * @brief Describe the vertex attributes for the pipeline's vertex input state: the position (with the texture
+   * coordinates in its fourth number) at location 0, the color and layer at 1 and the lighting at 4 (locations 5 to 8 are
+   * the draw's model matrix).
    * @return The attribute descriptions.
    */
-  static std::array<vk::VertexInputAttributeDescription, 5> getAttributeDescriptions() {
+  static std::array<vk::VertexInputAttributeDescription, 3> getAttributeDescriptions() {
     return {{{.location = 0,
               .binding = 0,
-              .format = vk::Format::eR32G32B32Sfloat,
-              .offset = offsetof(Vertex, pos)},
+              .format = vk::Format::eR16G16B16A16Sint,
+              .offset = offsetof(Vertex, position)},
              {.location = 1,
               .binding = 0,
-              .format = vk::Format::eR32G32B32Sfloat,
-              .offset = offsetof(Vertex, color)},
-             {.location = 2,
-              .binding = 0,
-              .format = vk::Format::eR32G32Sfloat,
-              .offset = offsetof(Vertex, texCoord)},
-             {.location = 3,
-              .binding = 0,
-              .format = vk::Format::eR32Uint,
-              .offset = offsetof(Vertex, textureLayer)},
+              .format = vk::Format::eR8G8B8A8Unorm,
+              .offset = offsetof(Vertex, colorLayer)},
              {.location = 4,
               .binding = 0,
               .format = vk::Format::eR8G8B8A8Snorm,
               .offset = offsetof(Vertex, lighting)}}};
   }
 
-  bool operator==(const Vertex &other) const {
-    return pos == other.pos && color == other.color && texCoord == other.texCoord &&
-           textureLayer == other.textureLayer && lighting == other.lighting;
-  }
+  bool operator==(Vertex const &other) const = default;
 };
+static_assert(sizeof(Vertex) == 16, "the vertex input state and the shaders expect 16-byte vertices");
 
 /**
  * @brief CPU-side mesh geometry, as produced by a model loader or a mesher.
@@ -84,6 +119,12 @@ struct Vertex {
 struct MeshData {
   std::vector<Vertex> vertices;
   std::vector<uint32_t> indices;
+  /**
+   * @brief How many position units make a block: the vertices' positions are whole numbers of 1 / positionUnit blocks,
+   * from about -32000 to 32000. Chunk meshes use 1 (all their corners are whole blocks); a mesh with fine detail or a
+   * long reach needs a larger unit for the first and a smaller one for the second.
+   */
+  float positionUnit = 1.0f;
 };
 
 class MeshPool;
@@ -104,6 +145,11 @@ struct MeshRange {
   uint32_t firstIndex = 0;
   /** @brief How many indices to draw; zero means there is no mesh. */
   uint32_t indexCount = 0;
+  /**
+   * @brief What the mesh's stored positions are multiplied by to get blocks (1 / MeshData::positionUnit). The renderer
+   * folds it into the draw's model matrix.
+   */
+  float scale = 1.0f;
 };
 
 /**
@@ -120,15 +166,16 @@ public:
    * @param pool The pool to create the mesh in.
    * @param vertices The vertices.
    * @param indices The triangle-list indices into the vertices (0 is this mesh's first vertex).
+   * @param positionUnit How many position units make a block (see MeshData::positionUnit).
    */
-  Mesh(MeshPool &pool, std::span<Vertex const> vertices, std::span<uint32_t const> indices);
+  Mesh(MeshPool &pool, std::span<Vertex const> vertices, std::span<uint32_t const> indices, float positionUnit = 1.0f);
 
   /**
    * @brief Copy the geometry in a MeshData into the pool's GPU buffers.
    * @param pool The pool to create the mesh in.
    * @param data The mesh geometry.
    */
-  Mesh(MeshPool &pool, MeshData const &data) : Mesh(pool, data.vertices, data.indices) {}
+  Mesh(MeshPool &pool, MeshData const &data) : Mesh(pool, data.vertices, data.indices, data.positionUnit) {}
 
   ~Mesh();
 
@@ -169,7 +216,9 @@ public:
    * @brief Get where the mesh is, as plain data for a draw item.
    * @return The range.
    */
-  MeshRange getRange() const { return {page, static_cast<int32_t>(firstVertex), firstIndex, indexCount}; }
+  MeshRange getRange() const {
+    return {page, static_cast<int32_t>(firstVertex), firstIndex, indexCount, 1.0f / positionUnit};
+  }
 
 private:
   MeshPool &pool;
@@ -178,4 +227,5 @@ private:
   uint32_t firstIndex = 0;
   uint32_t indexCount = 0;
   uint32_t vertexCount = 0;
+  float positionUnit = 1.0f;
 };

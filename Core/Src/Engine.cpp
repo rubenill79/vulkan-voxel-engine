@@ -482,9 +482,10 @@ void Engine::update(float deltaTime) {
   auto streamStart = Clock::now();
   if (activeCamera) {
     streamer.update(activeCamera->getTarget(), 0.3f * streamingBudgetMs);
-    // The far terrain starts where the chunks end (a little inside that, so that they overlap).
-    farTerrain.setInnerRadius(
-        std::max(0.0f, static_cast<float>((streamer.getViewRadius() - 2) * CHUNK_SIZE)));
+    // The far terrain covers the ground under the chunks too (the chunks are drawn over it), so that wherever chunks
+    // haven't been generated or meshed yet (the start, a loaded save, moving fast, a long view distance) there is
+    // low-poly terrain to see instead of the sky.
+    farTerrain.setInnerRadius(0.0f);
     farTerrain.update(activeCamera->getTarget(), 0.2f * streamingBudgetMs);
   }
   lastStreamMs = millisecondsSince(streamStart);

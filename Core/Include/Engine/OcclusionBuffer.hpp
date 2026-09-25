@@ -90,7 +90,9 @@ public:
    * @param boxMin The box's minimum corner, in world coordinates.
    * @param boxMax The box's maximum corner.
    * @param margin How many parts of the picture to widen the box by on every side (see motion()).
-   * @return True only if the box was hidden behind nearer surfaces in the frame the picture shows. False if there is no
+   * @return True only if the box was hidden behind nearer surfaces in the frame the picture shows: every line of sight to
+   * it (as far as the picture can tell) had something nearer than the box's nearest corner, or nearer than the plane of its
+   * top face when the viewer was above it, which is how a cave under the ground is found hidden. False if there is no
    * picture, or the box touches the edge of it or the viewer, or anything could show it.
    */
   bool isOccluded(glm::vec3 const &boxMin, glm::vec3 const &boxMax, int margin = 1) const;
@@ -108,8 +110,13 @@ private:
   uint32_t width;
   uint32_t height;
   glm::mat4 viewProjection{1.0f};
-  // For the sun's picture: how much depth (0 to 1) is a world unit, to turn the margin in blocks into one in depth.
+  // How the depth grows with the world position (the depth row of the matrix), and how much depth a world unit along it is:
+  // for the sun's picture, along the sun's rays, to turn the margin in blocks into one in depth.
+  glm::vec3 depthGradient{0.0f};
   float depthPerUnit = 0.0f;
+  // For the camera's picture: where the camera was.
+  glm::vec3 eye{0.0f};
+  bool eyeKnown = false;
   std::vector<float> distances;
   bool valid = false;
 };

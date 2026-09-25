@@ -98,6 +98,8 @@ FarTerrain::BuiltTile FarTerrain::buildTile(Sampler const &sample, uint32_t plai
   auto heightAt = [&](int i, int j) { return heights[static_cast<std::size_t>((j + 1) * PADDED + (i + 1))]; };
 
   BuiltTile built;
+  // A tile reaches up to 1024 blocks and its heights are fractions of blocks: sixteenths of a block, at most 2048 of them.
+  built.mesh.positionUnit = 16.0f;
   built.minHeight = std::numeric_limits<float>::max();
   built.maxHeight = std::numeric_limits<float>::lowest();
   built.mesh.vertices.reserve(static_cast<std::size_t>(GRID * GRID));
@@ -109,11 +111,9 @@ FarTerrain::BuiltTile FarTerrain::buildTile(Sampler const &sample, uint32_t plai
       glm::vec3 normal = glm::normalize(glm::vec3(-slopeX, -slopeY, 1.0f));
       // The tile's model matrix puts its corner at its place in the world, so positions are relative to it. The
       // texture coordinates point at the middle of the plain tile, well away from its edges.
-      built.mesh.vertices.push_back(Vertex{.pos = {static_cast<float>(i * cell), static_cast<float>(j * cell), height},
-                                           .color = colors[static_cast<std::size_t>(j * GRID + i)],
-                                           .texCoord = {0.5f, 0.5f},
-                                           .textureLayer = plainTile,
-                                           .lighting = Vertex::packLighting(normal, 1.0f)});
+      built.mesh.vertices.push_back(Vertex::make({static_cast<float>(i * cell), static_cast<float>(j * cell), height},
+                                                 built.mesh.positionUnit, colors[static_cast<std::size_t>(j * GRID + i)],
+                                                 {0.5f, 0.5f}, plainTile, Vertex::packLighting(normal, 1.0f)));
       built.minHeight = std::min(built.minHeight, height);
       built.maxHeight = std::max(built.maxHeight, height);
     }
@@ -238,7 +238,8 @@ void FarTerrain::update(glm::vec3 const &focus, float budgetMs) {
           std::lock_guard lock(resultsMutex);
           finished.push_back(Result{key, epoch, std::move(built)});
         },
-        JobPriority::Background, "far terrain tile");
+        // The tiles near the focus are what shows where the chunks aren't ready yet, so they go before generating chunks.
+        candidate.key.z <= 1 ? JobPriority::Normal : JobPriority::Background, "far terrain tile");
   }
 
   // Drop the tiles that are no longer needed, with a margin of a tile so that they aren't dropped and built again

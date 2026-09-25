@@ -76,7 +76,7 @@ void World::removeChunk(glm::ivec3 const &coord) {
     // The edits must outlive the chunk being unloaded.
     editedChunks[coord] = std::move(entry.chunk);
   }
-  setMeshes(coord, entry, nullptr, nullptr); // drops its meshes and its place in the draw order
+  setMeshes(coord, entry, ChunkBounds{}, nullptr, nullptr); // drops its meshes and its place in the draw order
   setEntryState(entry, false, false);
   chunks.erase(it);
   visibility.remove(coord);
@@ -496,10 +496,10 @@ void World::applyMeshResult(MeshResult &result) {
   if (!result.meshes.translucent.indices.empty()) {
     translucent = std::make_shared<Mesh const>(meshPool, result.meshes.translucent);
   }
-  setMeshes(result.coord, entry, std::move(opaque), std::move(translucent));
+  setMeshes(result.coord, entry, result.meshes.bounds, std::move(opaque), std::move(translucent));
 }
 
-void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_ptr<Mesh const> opaque,
+void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, std::shared_ptr<Mesh const> opaque,
                       std::shared_ptr<Mesh const> translucent) {
   auto count = [this](Renderable const &renderable, bool add) {
     for (std::shared_ptr<Mesh const> const &mesh : {renderable.mesh, renderable.translucentMesh}) {
@@ -532,13 +532,14 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, std::shared_pt
     renderable.translucentRange = translucent ? translucent->getRange() : MeshRange{};
     renderable.mesh = std::move(opaque);
     renderable.translucentMesh = std::move(translucent);
+    renderable.bounds = bounds;
   } else if (opaque || translucent) {
     boundsDirty = true;
     entry.renderable = static_cast<uint32_t>(renderables.size());
     MeshRange opaqueRange = opaque ? opaque->getRange() : MeshRange{};
     MeshRange translucentRange = translucent ? translucent->getRange() : MeshRange{};
     renderables.push_back(Renderable{coord, glm::vec3(coord * CHUNK_SIZE), std::move(opaque), std::move(translucent),
-                                     opaqueRange, translucentRange});
+                                     opaqueRange, translucentRange, bounds});
   } else {
     return;
   }
@@ -586,21 +587,24 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
 
   Material const *drawMaterial = material.get();
   ChunkDrawCounts counts;
-  glm::vec3 const chunkSize(CHUNK_SIZE);
   for (Renderable const &renderable : renderables) {
-    glm::vec3 boxMax = renderable.origin + chunkSize;
-    bool seen = !cameraFrustum || cameraFrustum->intersectsBox(renderable.origin, boxMax);
+    // The box around the chunk's geometry, not the whole chunk: a cave's mesh is only as tall as the cave.
+    glm::vec3 const boxMin = renderable.origin + glm::vec3(renderable.bounds.min[0], renderable.bounds.min[1],
+                                                           renderable.bounds.min[2]);
+    glm::vec3 const boxMax = renderable.origin + glm::vec3(renderable.bounds.max[0], renderable.bounds.max[1],
+                                                           renderable.bounds.max[2]);
+    bool seen = !cameraFrustum || cameraFrustum->intersectsBox(boxMin, boxMax);
     if (seen && cullHidden && renderable.coord.z >= 0 && renderable.coord.z < layers &&
         !visibility.isVisible(renderable.coord)) {
       seen = false; // in view, but closed off from the camera: it may still cast a shadow
       ++counts.hidden;
     }
-    if (seen && testOcclusion && occlusion->isOccluded(renderable.origin, boxMax, occlusionMargin)) {
+    if (seen && testOcclusion && occlusion->isOccluded(boxMin, boxMax, occlusionMargin)) {
       seen = false; // in view, but behind nearer surfaces (the ground over it): it may still cast a shadow
       ++counts.occluded;
     }
-    bool casts = sunFrustum && sunFrustum->intersectsBox(renderable.origin, boxMax);
-    if (casts && testShadowOcclusion && shadowOcclusion->isOccluded(renderable.origin, boxMax, shadowOcclusionMargin)) {
+    bool casts = sunFrustum && sunFrustum->intersectsBox(boxMin, boxMax);
+    if (casts && testShadowOcclusion && shadowOcclusion->isOccluded(boxMin, boxMax, shadowOcclusionMargin)) {
       casts = false; // the sun sees something nearer wherever this is: it can't change the shadow map
       ++counts.shadowOccluded;
     }
