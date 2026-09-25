@@ -88,6 +88,30 @@ struct Water {
 };
 
 /**
+ * @brief The air: haze that makes what is far away fade into the color of the sky (the farther, the more, and the thicker near
+ * the ground than high up), a mist that lies low over the land at sunrise and sunset, and shafts of sunlight where the air
+ * is lit between the clouds and the mountains' shadows.
+ *
+ * The sun's light in the air is worked out once a frame, for a coarse grid of rays through the picture, by following each ray
+ * through the air a step at a time and asking whether the sun reaches that point (through the clouds, and past the shadow map's
+ * shadows); every pixel then reads its share from that (see AirMap).
+ */
+struct Atmosphere {
+  /** @brief Whether there is any haze, mist or shafts of light. */
+  bool enabled = true;
+  /** @brief How far you can see through the air at ground level before about two thirds of what you see is haze, in blocks. */
+  float visibility = 2500.0f;
+  /** @brief How high the haze reaches: it thins out by a factor of e (about 2.7) over this many blocks of height. */
+  float height = 120.0f;
+  /** @brief How much mist lies low over the land at sunrise and sunset, from 0 (none) to 1 (thick). */
+  float mist = 0.5f;
+  /** @brief Whether the sun's light in the air is worked out with shadows (shafts of light); if not, the haze glows evenly. */
+  bool shafts = true;
+  /** @brief How bright the shafts are, from 0 to 3. */
+  float shaftStrength = 1.5f;
+};
+
+/**
  * @brief How the far edge of the world fades into the sky: surfaces further than fadeStart from a center point (in the
  * ground plane) blend towards the sky color, and are all sky color from fadeEnd on, so the terrain's edge is never
  * seen. Only distant terrain is affected: the fade normally starts far beyond the loaded chunks.

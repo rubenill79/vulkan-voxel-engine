@@ -69,8 +69,17 @@ struct GlobalUniforms
     float4 mirrorParams;
     // x: 1 while a reflection is drawn, y: the height it is cut off at: nothing below it is drawn
     float4 mirrorClip;
+    // x: 1 if there is haze, y: how thick it is at height 0 (one over the visibility, in blocks), z: one over how high it reaches, w: how
+    // much mist lies low over the land at sunrise and sunset (0..1)
+    float4 airParams;
+    // x: how bright the shafts of light are (0: the sun's light in the air is worked out without shadows), y: how many steps along a
+    // ray they take, z: how far along the rays of the sky, in blocks
+    float4 shaftParams;
 };
 [[vk::binding(0, 0)]] ConstantBuffer<GlobalUniforms> globals;
+
+// Set 0 binding 1: the sun's shadow map, compared against.
+[[vk::binding(1, 0)]] Sampler2DShadow shadowMap;
 
 // model * (position, 1), written out column by column so it doesn't depend on matrix layout rules.
 float4 modelToWorld(float3 position, float4 column0, float4 column1, float4 column2, float4 column3)
@@ -289,11 +298,10 @@ float3 cloudLightColor()
     return saturate(globals.ambientColor.rgb * 1.5 + sunLight + glow);
 }
 
-// The sky's color in a direction, without the sun, moon and stars in it: a gradient from the horizon up to the color
-// overhead, with the glow of sunrise and sunset (around the sun, and a fainter one opposite it) and a glow around the sun.
-// It is also what the far terrain fades into, so it is the same everywhere below the horizon as at it (there is no darker
-// ground to see).
-float3 skyGradient(float3 dir)
+// The sky's color in a direction, without the sun, the moon, the stars and the glow around the sun: a gradient from the horizon up
+// to the color overhead, with the glow of sunrise and sunset (around the sun, and a fainter one opposite it). It is also the
+// color of the air.
+float3 skyBase(float3 dir)
 {
     float3 sun = globals.sunDirection.xyz;
     float height = max(dir.z, 0.0);
@@ -311,10 +319,25 @@ float3 skyGradient(float3 dir)
                  (glowStrength * exp(-height * 9.0) * pow(1.0 - sameSide, 3.0) * 0.3);
     }
 
-    // The glow around the sun: a wide soft one, and a tight bright one.
-    float towardSun = saturate(dot(dir, sun));
-    color += sunHue() * ((0.22 * pow(towardSun, 6.0) + 0.5 * pow(towardSun, 60.0)) * sunShows());
     return color;
+}
+
+// The glow of the air around the sun: a wide soft one, and a tight bright one (tinted by the sun's color).
+float sunGlowShape(float3 dir)
+{
+    float towardSun = saturate(dot(dir, globals.sunDirection.xyz));
+    return (0.22 * pow(towardSun, 6.0) + 0.5 * pow(towardSun, 60.0)) * sunShows();
+}
+
+// The sky's color in a direction with its glow around the sun, which `glowScale` can dim (see airSunShare()).
+float3 skyGradientScaled(float3 dir, float glowScale)
+{
+    return skyBase(dir) + sunHue() * (sunGlowShape(dir) * glowScale);
+}
+
+float3 skyGradient(float3 dir)
+{
+    return skyGradientScaled(dir, 1.0);
 }
 
 // The stars: a point in some of the cells of a grid laid over the sky (rows of elevation, each cut into as many cells
@@ -421,11 +444,11 @@ float3 skyBodiesOver(float3 color, float3 dir, float pixel, float gain, float vi
 // brighter than the sky the sun and the moon are drawn: a picture can't hold much more than 1, but when the water mirrors them
 // only part of them is seen, and they need to start out brighter to still show. In a reflection of the terrain (waterParams.w)
 // the discs are left out, to be added by the water.
-float3 skyColorAt(float3 dir, float pixel, float gain)
+float3 skyColorAt(float3 dir, float pixel, float gain, float glowScale)
 {
     float3 sun = globals.sunDirection.xyz;
     float3 toMoon = globals.moonDirection.xyz;
-    float3 color = skyGradient(dir);
+    float3 color = skyGradientScaled(dir, glowScale);
     float aboveHorizon = smoothstep(-0.02, 0.04, dir.z);
 
     // The stars: hidden by daylight, and thinning out toward the horizon.
@@ -445,3 +468,169 @@ float3 skyColorAt(float3 dir, float pixel, float gain)
     }
     return skyBodiesOver(color, dir, pixel, gain, 1.0);
 }
+
+float3 skyColorAt(float3 dir, float pixel, float gain)
+{
+    return skyColorAt(dir, pixel, gain, 1.0);
+}
+
+// ---- The air. Haze that thickens with distance and is thicker near the ground, a mist that lies low at sunrise and sunset,
+// and the sun's light in it, which shows as shafts where clouds and mountains shade some of the air. ----
+
+static const float MIST_HEIGHT = 40.0;         // the mist thins out by a factor of e over this many blocks of height
+static const float MIST_THICKNESS = 0.0033;    // how thick the mist is at height 0, at its thickest (per block)
+
+// How much of the mist there is now: the sun low (and below the horizon) brings it.
+float mistAmount()
+{
+    return globals.airParams.w * (1.0 - smoothstep(0.0, 0.3, globals.sunDirection.z)) * MIST_THICKNESS;
+}
+
+// How thick the air is at a height, per block.
+float airDensity(float height)
+{
+    return globals.airParams.y * exp(-height * globals.airParams.z) + mistAmount() * exp(-height / MIST_HEIGHT);
+}
+
+// The optical depth of a layer whose density is atZero * exp(-falloff * z) along a straight stretch that goes from height ze to height zp
+// and is `dist` long (a level stretch is just dist times the density).
+float layerDepth(float atZero, float falloff, float ze, float zp, float dist)
+{
+    float kdz = clamp(falloff * (zp - ze), -60.0, 60.0);
+    float f = abs(kdz) < 1e-3 ? 1.0 - 0.5 * kdz : (1.0 - exp(-kdz)) / kdz;
+    return atZero * exp(-falloff * ze) * dist * f;
+}
+
+// The optical depth of the air along a straight stretch from height ze to height zp.
+float airDepth(float ze, float zp, float dist)
+{
+    return layerDepth(globals.airParams.y, globals.airParams.z, ze, zp, dist) +
+           layerDepth(mistAmount(), 1.0 / MIST_HEIGHT, ze, zp, dist);
+}
+
+// The optical depth of the air between two points: how much of the light is lost on the way. In a reflection of the terrain the
+// camera is on the other side of the water's plane, and what is under the plane stands for what is above it: the light really
+// crosses the air of the way to the plane and back up, which is the way the mirrored one goes folded over.
+float airOpticalDepth(float3 eye, float3 target)
+{
+    float dist = length(target - eye);
+    float plane = globals.mirrorClip.y;
+    if (globals.mirrorClip.x > 0.5 && eye.z < plane && target.z > plane)
+    {
+        float share = (plane - eye.z) / (target.z - eye.z); // how much of the way is under the plane
+        return airDepth(2.0 * plane - eye.z, plane, dist * share) + airDepth(plane, target.z, dist * (1.0 - share));
+    }
+    return airDepth(eye.z, target.z, dist);
+}
+
+// A point of the way of a reflection folded over the water's plane, to where the light really is.
+float3 airPoint(float3 p)
+{
+    float plane = globals.mirrorClip.y;
+    if (globals.mirrorClip.x > 0.5 && p.z < plane)
+    {
+        p.z = 2.0 * plane - p.z;
+    }
+    return p;
+}
+
+// How much of the sun's light reaches a point in the air, from 0 to 1: through the clouds, and past the shadows of the terrain
+// (the shadow map only reaches so far: beyond it the light is taken to get through).
+float sunReaching(float3 p)
+{
+    float light = cloudSunTransmittance(p, globals.sunDirection.xyz);
+    if (globals.shadowParams.w > 0.5)
+    {
+        float4 clip = mul(globals.sunViewProj, float4(p, 1.0));
+        float3 coord = float3(clip.xy * 0.5 + 0.5, clip.z - globals.shadowParams.z);
+        if (coord.x > 0.0 && coord.x < 1.0 && coord.y > 0.0 && coord.y < 1.0 && coord.z > 0.0 && coord.z < 1.0)
+        {
+            light *= shadowMap.SampleCmpLevelZero(coord.xy, coord.z);
+        }
+    }
+    return light;
+}
+
+// ---- The shafts of light. The share of the air's light that the sun reaches is worked out once a frame, for the air along a grid of
+// rays through the picture and a series of distances along each (airmap.slang), and every pixel reads its own out of that. ----
+
+static const int AIR_MAP_WIDTH = 160;   // the rays across the picture; it must match AirMap.cpp
+static const int AIR_MAP_HEIGHT = 90;   // and down
+static const int AIR_MAP_DEPTH = 48;    // how many distances along each ray
+static const float AIR_MAP_NEAR = 12.0; // where the first of them ends; each is 12% farther than the one before, out to shaftParams.z
+
+// How far along a ray the distance number `slice` (0 to AIR_MAP_DEPTH) is.
+float airMapDistance(float slice)
+{
+    return AIR_MAP_NEAR * pow(globals.shaftParams.z / AIR_MAP_NEAR, slice / float(AIR_MAP_DEPTH));
+}
+
+#ifndef AIR_MAP_BAKE
+// Set 0 binding 4: the share of the air's scattering that the sun reaches, up to each distance (red), for each ray (a layer for each
+// distance).
+[[vk::binding(4, 0)]] Sampler2DArray airMap;
+
+// The share of the air's scattering that the sun reaches along the way from the eye to a distance `dist` along the ray through the
+// pixel: 1 when none of the sun's light is blocked, less where the shadows of clouds and mountains fall on the air.
+float litAirShare(float2 pixel, float dist)
+{
+    float2 uv = pixel * globals.mirrorParams.yz;
+    // Each layer holds the share up to the end of its distance, so a distance is between the layers before and after it.
+    float slice = log(max(dist, AIR_MAP_NEAR) / AIR_MAP_NEAR) / log(globals.shaftParams.z / AIR_MAP_NEAR) * float(AIR_MAP_DEPTH);
+    float layer = clamp(slice - 1.0, 0.0, float(AIR_MAP_DEPTH - 1));
+    float below = floor(layer);
+    float above = min(below + 1.0, float(AIR_MAP_DEPTH - 1));
+    float a = airMap.SampleLevel(float3(uv, below), 0.0).r;
+    float b = airMap.SampleLevel(float3(uv, above), 0.0).r;
+    return lerp(a, b, layer - below);
+}
+
+// A surface seen through the air: `color` is what it looks like up close, and this is what the air between it and the eye makes of it:
+// dimmed by the distance, and lit by the color of the air and by the sun. With `shafts`, the sun's light in the air is worked out with
+// the shadows that fall on it.
+float3 throughAir(float3 color, float3 eye, float3 target, float2 pixel, bool shafts)
+{
+    float3 toTarget = target - eye;
+    float dist = length(toTarget);
+    float3 dir = toTarget / max(dist, 1e-3);
+    float depth = airOpticalDepth(eye, target);
+    if (depth < 0.003)
+    {
+        return color;
+    }
+    float transmittance = exp(-depth);
+    float lit = 1.0 - transmittance;
+    float ambient = 1.0;
+    if (shafts && globals.shaftParams.x > 0.0 && sunShows() > 0.01 && depth > 0.03)
+    {
+        // The share of the air's scattering that the sun reaches, made more or less contrasty by the shafts' strength.
+        float share = litAirShare(pixel, dist);
+        lit *= clamp(1.0 + (share - 1.0) * globals.shaftParams.x, 0.0, 1.0);
+        // The sun's glow is a cone around the sun, so its shafts show mostly looking that way; the air the sun doesn't reach is
+        // also darker in its own right, which shows from any side.
+        ambient = lerp(1.0, lerp(0.65, 1.0, share), saturate(globals.shaftParams.x));
+    }
+    return color * transmittance + skyBase(dir) * ((1.0 - transmittance) * ambient) + sunHue() * (sunGlowShape(dir) * lit);
+}
+
+// How much of the sun's glow in the sky in a direction is there: the air below the clouds and behind the mountains that the sun
+// doesn't reach doesn't scatter it, which is what makes the shafts of light seen against the sky. 1 without shafts.
+float airSunShare(float3 eye, float3 dir, float2 pixel)
+{
+    if (globals.airParams.x < 0.5 || globals.shaftParams.x <= 0.0 || dir.z < -0.02 || sunShows() < 0.01)
+    {
+        return 1.0;
+    }
+    float dist = globals.shaftParams.z;
+    float depth = airOpticalDepth(eye, eye + dir * dist);
+    if (depth < 0.03)
+    {
+        return 1.0;
+    }
+    float transmittance = exp(-depth);
+    float share = litAirShare(pixel, dist);
+    // The stretch that was worked out scatters what it lit; what lies beyond it is taken to be lit.
+    float lit = share * (1.0 - transmittance) + transmittance;
+    return saturate(1.0 - (1.0 - lit) * globals.shaftParams.x);
+}
+#endif

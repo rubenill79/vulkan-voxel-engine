@@ -54,6 +54,7 @@ add_slang_shader(sky skyVertMain skyFragMain)      # the sky: gradient, sun, moo
 add_slang_shader(wireframe wireVertMain wireFragMain) # the wireframe debug view
 add_slang_shader(occlusion depthReduceMain)            # shrinks the depth buffer for occlusion culling (compute)
 add_slang_shader(cloudmap cloudMapBakeMain)            # bakes the blocky clouds' pattern into a picture (compute)
+add_slang_shader(airmap airMapBakeMain)                # works out how much of the air the sun lights, for the shafts of light (compute)
 
 add_custom_target(GameShaders DEPENDS ${GAME_SHADER_OUTPUTS})
 add_dependencies(Game GameShaders)

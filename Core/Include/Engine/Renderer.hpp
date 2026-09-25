@@ -16,6 +16,7 @@
 #include <glm/glm.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
+#include "Engine/AirMap.hpp"
 #include "Engine/Buffer.hpp"
 #include "Engine/CloudMap.hpp"
 #include "Engine/Context.hpp"
@@ -109,8 +110,8 @@ struct RenderStats {
   /** @brief The part of gpuMs spent drawing the sun's shadow map. */
   float gpuShadowMs = 0.0f;
   /**
-   * @brief The part of gpuMs spent drawing the reflections of the water, and the pattern of the clouds that they and the scene
-   * use.
+   * @brief The part of gpuMs spent drawing the reflections of the water, and working out the clouds' pattern and the shafts of light
+   * that they and the scene use.
    */
   float gpuMirrorMs = 0.0f;
   /** @brief How many reflections were drawn in the frame. */
@@ -263,6 +264,18 @@ public:
    * @return The sky.
    */
   Sky const &getSky() const { return sky; }
+
+  /**
+   * @brief Set the air (haze, mist and shafts of light); takes effect from the next frame.
+   * @param newAtmosphere The atmosphere.
+   */
+  void setAtmosphere(Atmosphere const &newAtmosphere) { atmosphere = newAtmosphere; }
+
+  /**
+   * @brief Get the atmosphere.
+   * @return The atmosphere.
+   */
+  Atmosphere const &getAtmosphere() const { return atmosphere; }
 
   /**
    * @brief Set how the water looks; takes effect from the next frame. A new size for the reflections' pictures makes them
@@ -461,6 +474,7 @@ private:
   Swapchain swapchain;
   Pipeline pipeline;
   CloudMap cloudMap; // the blocky clouds' pattern, baked once a frame for the scene's shaders to read
+  AirMap airMap;     // how much of the air the sun lights, worked out once a frame for the shafts of light
   MirrorMap mirrorMap; // the pictures of the reflections of the water
   MeshPool meshPool;
   OcclusionReducer occlusionReducer; // shrinks each frame's depth for occlusion culling; see getOcclusion()
@@ -500,6 +514,7 @@ private:
   Clouds clouds;
   Sky sky;
   Water water;
+  Atmosphere atmosphere;
   glm::vec3 moonDirection = glm::normalize(Sky{}.moonDirection); // sky.moonDirection, normalized
   glm::vec3 eyePosition{0.0f}; // where the camera was in the frame being drawn
   Buffer cloudVertexBuffer;    // the cloud sheets' corners, and the indices to draw each sheet on its own

@@ -29,8 +29,10 @@ Pipeline::Pipeline(Device const &device, Swapchain const &swapchain, std::filesy
 
 void Pipeline::createDescriptorSetLayouts(Device const &device) {
   // The uniforms are also read by the compute shader that bakes the clouds' pattern (see CloudMap), and that pattern is read
-  // by the scene's shaders (binding 2). Binding 3 holds the reflections of the water (see MirrorMap), which the water reads.
-  std::array<vk::DescriptorSetLayoutBinding, 4> globalBindings{
+  // by the scene's shaders (binding 2), and the shadow map and that pattern are read by the compute shader that works out the shafts
+  // of light (see AirMap), whose result the scene's and the sky's shaders read (binding 4). Binding 3 holds the reflections of the
+  // water (see MirrorMap), which the water reads.
+  std::array<vk::DescriptorSetLayoutBinding, 5> globalBindings{
       {{.binding = 0,
         .descriptorType = vk::DescriptorType::eUniformBuffer,
         .descriptorCount = 1,
@@ -39,12 +41,17 @@ void Pipeline::createDescriptorSetLayouts(Device const &device) {
        {.binding = 1,
         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
         .descriptorCount = 1,
-        .stageFlags = vk::ShaderStageFlagBits::eFragment},
+        .stageFlags = vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
        {.binding = 2,
         .descriptorType = vk::DescriptorType::eSampledImage,
         .descriptorCount = 1,
-        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment},
+        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment |
+                      vk::ShaderStageFlagBits::eCompute},
        {.binding = 3,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eFragment},
+       {.binding = 4,
         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
         .descriptorCount = 1,
         .stageFlags = vk::ShaderStageFlagBits::eFragment}}};

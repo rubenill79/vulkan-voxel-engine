@@ -155,6 +155,11 @@ float4 traceBlockyCloud(float3 through, float sheet)
                 // Far away the clouds thin out into the sky rather than ending at a line.
                 float alpha = cloudSheetOpacity(sheet) *
                               (1.0 - smoothstep(globals.cloudMore.y, globals.cloudMore.z, flatSpeed * tHit));
+                // Seen through the air like the rest (haze only: the shafts are for the ground and the sky).
+                if (globals.airParams.x > 0.5)
+                {
+                    color = throughAir(color, eye, eye + dir * tHit, float2(0.0, 0.0), false);
+                }
                 return float4(color, alpha);
             }
         }
@@ -222,6 +227,10 @@ float4 cloudFragMain(CloudVertexOutput input) : SV_TARGET
     if (globals.cameraPosition.z < input.world.z)
     {
         color *= 0.8; // seen from below, the underside
+    }
+    if (globals.airParams.x > 0.5)
+    {
+        color = throughAir(color, globals.cameraPosition.xyz, input.world, float2(0.0, 0.0), false);
     }
 
     return float4(color, alpha);

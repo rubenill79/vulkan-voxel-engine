@@ -60,6 +60,12 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 mirrorParams;
   // x: 1 while a reflection is being drawn, y: the height it is cut off at (what is under it is not drawn).
   alignas(16) glm::vec4 mirrorClip;
+  // x: 1 if there is haze, y: how thick it is at height 0 (one over the visibility, in blocks), z: one over how high it reaches, w: how
+  // much mist lies low over the land at sunrise and sunset.
+  alignas(16) glm::vec4 airParams;
+  // x: how bright the shafts of light are (0: the sun's light in the air is not worked out with shadows), z: how far along a ray they
+  // are worked out, in blocks.
+  alignas(16) glm::vec4 shaftParams;
 };
 
 // How far along its normal, in shadow map texels, a surface is moved before the shadow lookup, and how much
@@ -86,6 +92,8 @@ constexpr uint32_t STAMP_END = 6;
 
 // How far above a mirror's plane the reflection is cut off: the top of the water is exactly at the plane, and must not be in it.
 constexpr float MIRROR_CLIP_MARGIN = 0.02f;
+// How far along a ray the shafts of light are worked out, in blocks (the air beyond it is taken to be lit).
+constexpr float SHAFT_DISTANCE = 3000.0f;
 // How much a ripple moves the reflection in it, in fractions of the picture, for a surface normal that leans one unit sideways (they lean a fraction of that).
 constexpr float MIRROR_RIPPLE_MOVE = 0.25f;
 
@@ -96,6 +104,7 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
     : window(window), context(context), device(device), shadowMapSize(shadowMapSize),
       swapchain(device, context, window), pipeline(device, swapchain, shaderDirectory),
       cloudMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
+      airMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
       mirrorMap(device, MAX_FRAMES_IN_FLIGHT), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
       occlusionReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, OCCLUSION_WIDTH, OCCLUSION_HEIGHT, false, true),
       shadowReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, SHADOW_OCCLUSION_SIZE, SHADOW_OCCLUSION_SIZE, true, false),
@@ -140,11 +149,11 @@ Renderer::~Renderer() {
 
 void Renderer::createDescriptorPool() {
   // A global descriptor set for the camera and one for each mirror, in each frame slot; each has the uniforms, the shadow
-  // map and the reflections (both combined image samplers) and the clouds' pattern.
+  // map, the reflections and the shafts of light (combined image samplers) and the clouds' pattern.
   constexpr uint32_t GLOBAL_SETS = MAX_FRAMES_IN_FLIGHT * (1 + MAX_MIRRORS);
   std::array<vk::DescriptorPoolSize, 3> poolSize{
       {{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = GLOBAL_SETS},
-       {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + 2 * GLOBAL_SETS},
+       {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + 3 * GLOBAL_SETS},
        {.type = vk::DescriptorType::eSampledImage, .descriptorCount = GLOBAL_SETS}}};
   vk::DescriptorPoolCreateInfo poolInfo{.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
                                         .maxSets = GLOBAL_SETS + MAX_MATERIALS,
@@ -180,7 +189,8 @@ void Renderer::createGlobalUniforms() {
 
   // What a global descriptor set holds: the uniforms, the shadow map of the frame slot, the clouds' pattern and the
   // reflections (a mirror's own set names a stand-in for them: what it draws has no water that shows them).
-  auto write = [&](vk::DescriptorSet set, Buffer const &uniforms, size_t frame, vk::ImageView reflections) {
+  auto write = [&](vk::DescriptorSet set, Buffer const &uniforms, size_t frame, vk::ImageView reflections,
+                   vk::ImageView shafts, vk::ImageLayout shaftsLayout) {
     vk::DescriptorBufferInfo bufferInfo{.buffer = uniforms.getBuffer(), .offset = 0, .range = sizeof(GlobalUniforms)};
     vk::WriteDescriptorSet descriptorWrite{.dstSet = set,
                                            .dstBinding = 0,
@@ -220,13 +230,24 @@ void Renderer::createGlobalUniforms() {
                                        .descriptorCount = 1,
                                        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
                                        .pImageInfo = &mirrorInfo};
-    device.getDevice().updateDescriptorSets({descriptorWrite, shadowWrite, cloudMapWrite, mirrorWrite}, {});
+    // The shafts of light are worked out at the start of the frame, and stay in the General layout.
+    vk::DescriptorImageInfo airInfo{.sampler = mirrorMap.getSampler(), .imageView = shafts, .imageLayout = shaftsLayout};
+    vk::WriteDescriptorSet airWrite{.dstSet = set,
+                                    .dstBinding = 4,
+                                    .dstArrayElement = 0,
+                                    .descriptorCount = 1,
+                                    .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                    .pImageInfo = &airInfo};
+    device.getDevice().updateDescriptorSets({descriptorWrite, shadowWrite, cloudMapWrite, mirrorWrite, airWrite}, {});
   };
   for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-    write(*globalDescriptorSets[i], globalUniformBuffers[i], i, mirrorMap.getArrayView(static_cast<uint32_t>(i)));
+    write(*globalDescriptorSets[i], globalUniformBuffers[i], i, mirrorMap.getArrayView(static_cast<uint32_t>(i)),
+          airMap.getImageView(static_cast<uint32_t>(i)), vk::ImageLayout::eGeneral);
     for (size_t k = 0; k < MAX_MIRRORS; k++) {
+      // (A reflection is drawn from the mirrored camera, which the shafts of light are not worked out for: it has a stand-in.)
       size_t index = i * MAX_MIRRORS + k;
-      write(*mirrorDescriptorSets[index], mirrorUniformBuffers[index], i, mirrorMap.getStandInView());
+      write(*mirrorDescriptorSets[index], mirrorUniformBuffers[index], i, mirrorMap.getStandInView(),
+            mirrorMap.getStandInView(), vk::ImageLayout::eShaderReadOnlyOptimal);
     }
   }
 }
@@ -467,7 +488,14 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .mirrorClip = glm::vec4(reflection ? 1.0f : 0.0f,
                                 reflection ? mirrors.views[static_cast<std::size_t>(mirror)].height + MIRROR_CLIP_MARGIN
                                            : 0.0f,
-                                0.0f, 0.0f)};
+                                0.0f, 0.0f),
+        .airParams = glm::vec4(atmosphere.enabled ? 1.0f : 0.0f, 1.0f / std::max(atmosphere.visibility, 10.0f),
+                               1.0f / std::max(atmosphere.height, 1.0f), std::clamp(atmosphere.mist, 0.0f, 1.0f)),
+        // (The shafts of light are worked out for the camera's own view, so a reflection, which is drawn from another place, has none.)
+        .shaftParams = glm::vec4(atmosphere.shafts && atmosphere.enabled && !reflection
+                                     ? std::clamp(atmosphere.shaftStrength, 0.0f, 3.0f)
+                                     : 0.0f,
+                                 0.0f, SHAFT_DISTANCE, 0.0f)};
   };
   GlobalUniforms uniforms = makeUniforms(view, proj, -1);
   std::memcpy(globalUniformBuffers[frameIndex].map(), &uniforms, sizeof(uniforms));
@@ -1030,6 +1058,11 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   // Nothing reads it unless the clouds are drawn, blocky.
   cloudMap.record(commandBuffer, frameIndex, *globalDescriptorSets[frameIndex],
                   clouds.enabled && clouds.opacity > 0.0f && clouds.blocky);
+
+  // How much of the air the sun lights, for the shafts of light: they need the shadow map and the clouds' pattern, and are only
+  // worked out while the sun is up.
+  airMap.record(commandBuffer, frameIndex, *globalDescriptorSets[frameIndex],
+                atmosphere.enabled && atmosphere.shafts && atmosphere.shaftStrength > 0.0f && sunDirection.z > -0.15f);
 
   // The reflections of the water: the world seen from the other side of each water plane, for the scene's water to show.
   recordMirrors(frame);

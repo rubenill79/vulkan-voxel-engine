@@ -27,5 +27,7 @@ float4 skyFragMain(SkyVertexOutput input) : SV_TARGET
     // How many radians a pixel covers here: it keeps the stars and the edges of the sun and moon from being thinner than that.
     float pixel = length(fwidth(direction));
     // In a reflection of the terrain the sky has no alpha: that is how the water knows where the sun and the moon are not hidden.
-    return float4(skyColorAt(direction, pixel, 1.0), globals.waterParams.w > 0.5 ? 0.0 : 1.0);
+    // The glow around the sun is scattered by the air, which the sun doesn't reach everywhere: behind clouds and mountains it is dim.
+    float glow = airSunShare(globals.cameraPosition.xyz, direction, input.pos.xy);
+    return float4(skyColorAt(direction, pixel, 1.0, glow), globals.waterParams.w > 0.5 ? 0.0 : 1.0);
 }

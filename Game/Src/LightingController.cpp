@@ -147,6 +147,13 @@ void LightingController::saveSettings(Settings &out) const {
   out.setFloat("water.reflectionSize", water.resolution);
   out.setFloat("water.reflectionDistance", water.distance);
   out.setInt("water.reflectedHeights", water.planes);
+
+  out.setBool("atmosphere.enabled", atmosphere.enabled);
+  out.setFloat("atmosphere.visibility", atmosphere.visibility);
+  out.setFloat("atmosphere.height", atmosphere.height);
+  out.setFloat("atmosphere.mist", atmosphere.mist);
+  out.setBool("atmosphere.shafts", atmosphere.shafts);
+  out.setFloat("atmosphere.shaftStrength", atmosphere.shaftStrength);
 }
 
 void LightingController::loadSettings(Settings const &in) {
@@ -202,6 +209,13 @@ void LightingController::loadSettings(Settings const &in) {
   water.resolution = number("water.reflectionSize", water.resolution, 0.25f, 1.0f);
   water.distance = number("water.reflectionDistance", water.distance, 0.0f, 640.0f);
   water.planes = std::clamp(in.getInt("water.reflectedHeights", water.planes), 1, MAX_MIRRORS);
+
+  atmosphere.enabled = in.getBool("atmosphere.enabled", atmosphere.enabled);
+  atmosphere.visibility = number("atmosphere.visibility", atmosphere.visibility, 500.0f, 8000.0f);
+  atmosphere.height = number("atmosphere.height", atmosphere.height, 30.0f, 400.0f);
+  atmosphere.mist = number("atmosphere.mist", atmosphere.mist, 0.0f, 1.0f);
+  atmosphere.shafts = in.getBool("atmosphere.shafts", atmosphere.shafts);
+  atmosphere.shaftStrength = number("atmosphere.shaftStrength", atmosphere.shaftStrength, 0.0f, 3.0f);
   apply();
 }
 
@@ -255,6 +269,7 @@ void LightingController::apply() {
   currentSky.starBrightness = starLevel * (1.0f - glm::smoothstep(-0.32f, -0.08f, direction.z));
   renderer.setSky(currentSky);
   renderer.setWater(water);
+  renderer.setAtmosphere(atmosphere);
 
   // (The engine sets the clouds' clock itself, every frame.)
   float windDirection = glm::radians(windAngle);
@@ -337,6 +352,25 @@ void LightingController::drawMenu() {
       ImGui::SliderFloat("Size", &clouds.scale, 100.0f, 2000.0f, "%.0f blocks");
       ImGui::SliderFloat("Wind speed", &windSpeed, 0.0f, 80.0f, "%.0f blocks/s");
       ImGui::SliderFloat("Wind direction", &windAngle, -180.0f, 180.0f, "%.0f deg");
+    }
+    ImGui::EndMenu();
+  }
+
+  if (ImGui::BeginMenu("Atmosphere")) {
+    ImGui::Checkbox("Haze and mist", &atmosphere.enabled);
+    if (atmosphere.enabled) {
+      // What is far away fades into the color of the sky; the air is thicker near the ground, and at sunrise and sunset a mist
+      // lies low over the land.
+      ImGui::SliderFloat("Visibility", &atmosphere.visibility, 500.0f, 8000.0f, "%.0f blocks", ImGuiSliderFlags_Logarithmic);
+      ImGui::SliderFloat("Haze height", &atmosphere.height, 30.0f, 400.0f, "%.0f blocks");
+      ImGui::SliderFloat("Morning mist", &atmosphere.mist, 0.0f, 1.0f);
+      // The sun's light in the air is followed along each ray, asking at every step whether the clouds and the mountains' shadows let
+      // it through: the air it doesn't reach is dark, and the air it does is bright, which shows as shafts of light.
+      ImGui::Checkbox("Shafts of light", &atmosphere.shafts);
+      if (atmosphere.shafts) {
+        ImGui::SliderFloat("Shaft strength", &atmosphere.shaftStrength, 0.0f, 3.0f);
+        ImGui::TextDisabled("Best seen looking toward the sun, low over clouds or mountains.");
+      }
     }
     ImGui::EndMenu();
   }

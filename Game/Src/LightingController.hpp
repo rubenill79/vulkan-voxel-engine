@@ -119,6 +119,8 @@ private:
   float starLevel = 1.0f;
   float moonPhase = 0.5f;
   Water water;
+  // The air: haze, mist and shafts of light (see Atmosphere).
+  Atmosphere atmosphere;
 
   // Where the sun and the moon were the last time apply() worked it out, and what the window's buttons do with them.
   glm::vec3 lastSunDirection{0.0f, 0.0f, 1.0f};

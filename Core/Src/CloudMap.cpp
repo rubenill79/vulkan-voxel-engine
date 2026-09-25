@@ -92,10 +92,11 @@ void CloudMap::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t fra
   commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *pipelineLayout, 0, {globalSet, *slot.set}, nullptr);
   commandBuffer.dispatch(SIZE / GROUP_SIZE, SIZE / GROUP_SIZE, 1);
 
-  // What the pass wrote is read by the scene's shaders, which run after it.
+  // What the pass wrote is read by the scene's shaders, and by the pass that works out the shafts of light, which run after it.
   transitionImageLayout(commandBuffer, slot.image.getImage(), vk::ImageLayout::eGeneral, vk::ImageLayout::eGeneral,
                         vk::AccessFlagBits2::eShaderStorageWrite, vk::AccessFlagBits2::eShaderSampledRead,
                         vk::PipelineStageFlagBits2::eComputeShader,
-                        vk::PipelineStageFlagBits2::eVertexShader | vk::PipelineStageFlagBits2::eFragmentShader,
+                        vk::PipelineStageFlagBits2::eVertexShader | vk::PipelineStageFlagBits2::eFragmentShader |
+                            vk::PipelineStageFlagBits2::eComputeShader,
                         vk::ImageAspectFlagBits::eColor);
 }

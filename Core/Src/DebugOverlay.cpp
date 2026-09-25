@@ -144,7 +144,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
       ImGui::Text("Busy                    %6.2f ms  %3.0f%%", gpuBusySmoothed, percentOfFrame(gpuBusySmoothed));
       ImGui::Text("  copying meshes        %6.2f ms", gpuUploadsMs.value);
       ImGui::Text("  shadow pass           %6.2f ms", gpuShadowMs.value);
-      ImGui::Text("  reflections + clouds  %6.2f ms", gpuMirrorMs.value);
+      ImGui::Text("  reflections, clouds, air %6.2f ms", gpuMirrorMs.value);
       ImGui::Text("  scene                 %6.2f ms", gpuSceneMs.value);
       ImGui::Text("  GUI                   %6.2f ms", gpuOverlayMs.value);
       ImGui::Text("Waiting for the image   %6.2f ms  %3.0f%%", gpuImageWaitMs.value,

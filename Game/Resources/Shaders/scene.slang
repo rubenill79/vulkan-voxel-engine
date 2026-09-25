@@ -2,9 +2,6 @@
 // pipelines (the translucent one only differs in how the result is blended).
 #include "common.slang"
 
-// Set 0 binding 1: the sun's shadow map, compared against.
-[[vk::binding(1, 0)]] Sampler2DShadow shadowMap;
-
 // Set 0 binding 3: the reflections of the terrain in the water, a layer for each mirror: what the world looks like from the
 // other side of the water's plane, at half the screen's size or so, mirrored left to right (see MirrorView). Alpha is 0 where
 // there is only sky.
@@ -213,6 +210,11 @@ float sunVisibility(float3 shadowCoord)
     {
         return 1.0;
     }
+    if (globals.mirrorClip.x > 0.5)
+    {
+        // A reflection is blurry anyway: one comparison, which the hardware already averages over four texels, is enough.
+        return shadowMap.SampleCmp(shadowCoord.xy, shadowCoord.z);
+    }
     float visibility = 0.0;
     for (int y = -1; y <= 1; ++y)
     {
@@ -245,6 +247,11 @@ float4 fragMain(VSOutput vertIn) : SV_TARGET
                                        : waterReflection(vertIn.fragWorld, viewDirection, normal);
         color.rgb = lerp(color.rgb, reflection, fresnel);
         color.a = lerp(color.a, 1.0, fresnel);
+    }
+    // The air between the camera and the surface: haze, mist and the shafts of light in it.
+    if (globals.airParams.x > 0.5)
+    {
+        color.rgb = throughAir(color.rgb, globals.cameraPosition.xyz, vertIn.fragWorld, vertIn.pos.xy, true);
     }
     color.rgb = lerp(color.rgb, vertIn.fragFogColor, vertIn.fragFog);
     return color;
