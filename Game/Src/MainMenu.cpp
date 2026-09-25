@@ -214,6 +214,19 @@ void MainMenu::drawGraphicsMenu() {
   if (ImGui::Checkbox("Far terrain (beyond the chunks)", &farEnabled)) {
     farTerrain.setEnabled(farEnabled);
   }
+  if (farEnabled) {
+    // The chunks dissolve into the far terrain under them at the edge of the loaded world, instead of ending in a line.
+    bool blend = engine.isChunkFadeEnabled();
+    if (ImGui::Checkbox("Blend the chunks into it at their edge", &blend)) {
+      engine.setChunkFadeEnabled(blend);
+    }
+    if (blend) {
+      float width = engine.getChunkFadeWidth();
+      if (ImGui::SliderFloat("Blend width", &width, 0.0f, 256.0f, width > 0.0f ? "%.0f blocks" : "automatic")) {
+        engine.setChunkFadeWidth(width);
+      }
+    }
+  }
   ImGui::Separator();
 
   // What is skipped when drawing, because it can't be seen.

@@ -284,6 +284,31 @@ public:
   void setCullingEnabled(bool enabled) { cullingEnabled = enabled; }
 
   /**
+   * @brief Switch the chunks dissolving into the far terrain at the edge of the loaded world on or off (it starts on; it needs the
+   * far terrain and a streaming world). See ChunkFade.
+   * @param enabled True to blend them.
+   */
+  void setChunkFadeEnabled(bool enabled) { chunkFadeEnabled = enabled; }
+
+  /**
+   * @brief Check whether the chunks dissolve into the far terrain.
+   * @return True if they do.
+   */
+  bool isChunkFadeEnabled() const { return chunkFadeEnabled; }
+
+  /**
+   * @brief Set how wide the dissolving is, in blocks, from where the chunks start to dissolve to where they are gone.
+   * @param blocks The width; zero or less picks one from the view distance.
+   */
+  void setChunkFadeWidth(float blocks) { chunkFadeWidth = blocks; }
+
+  /**
+   * @brief Get the width set by setChunkFadeWidth().
+   * @return The width in blocks; zero or less is automatic.
+   */
+  float getChunkFadeWidth() const { return chunkFadeWidth; }
+
+  /**
    * @brief Check whether what is outside the camera's view is skipped.
    * @return True if it is.
    */
@@ -538,6 +563,8 @@ private:
   bool showThreadsWindow = true;
   std::function<void()> guiFunction;
   bool cullingEnabled = true;
+  bool chunkFadeEnabled = true;
+  float chunkFadeWidth = 0.0f;
   bool shadowsEnabled = true;
   uint32_t shadowMapSize = 0;
   float shadowDistance = 0.0f;

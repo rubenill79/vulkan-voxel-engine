@@ -156,8 +156,23 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   graphicsPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                         pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 
+  // The pipeline for the chunks that dissolve into the far terrain: the same, with the fragment's alpha (worked out by fragMainFade
+  // from how far the fragment is from the edge) used as which samples of the pixel it covers.
+  vk::PipelineShaderStageCreateInfo fadeFragShaderStageInfo{
+      .stage = vk::ShaderStageFlagBits::eFragment, .module = sceneModule, .pName = "fragMainFade"};
+  vk::PipelineShaderStageCreateInfo fadeShaderStages[] = {vertShaderStageInfo, fadeFragShaderStageInfo};
+  vk::PipelineMultisampleStateCreateInfo fadeMultisampling = multisampling;
+  fadeMultisampling.alphaToCoverageEnable = vk::True;
+  vk::GraphicsPipelineCreateInfo &fadeInfo = pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>();
+  fadeInfo.pStages = fadeShaderStages;
+  fadeInfo.pMultisampleState = &fadeMultisampling;
+  fadePipeline = vk::raii::Pipeline(device.getDevice(), nullptr, fadeInfo);
+
   // The translucent pipeline: the same, except that the fragment color is blended over what is already there
-  // and depth is tested but not written.
+  // and depth is tested but not written. Its fragment shader fades the alpha out where the chunks dissolve into the far terrain.
+  vk::PipelineShaderStageCreateInfo translucentFragShaderStageInfo{
+      .stage = vk::ShaderStageFlagBits::eFragment, .module = sceneModule, .pName = "fragMainTranslucent"};
+  vk::PipelineShaderStageCreateInfo translucentShaderStages[] = {vertShaderStageInfo, translucentFragShaderStageInfo};
   vk::PipelineColorBlendAttachmentState translucentBlendAttachment{
       .blendEnable = vk::True,
       .srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
@@ -177,7 +192,7 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
                                                                   .stencilTestEnable = vk::False};
   vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> translucentCreateInfoChain = {
       {.stageCount = 2,
-       .pStages = shaderStages,
+       .pStages = translucentShaderStages,
        .pVertexInputState = &vertexInputInfo,
        .pInputAssemblyState = &inputAssembly,
        .pViewportState = &viewportState,

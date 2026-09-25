@@ -129,6 +129,24 @@ struct Fog {
 };
 
 /**
+ * @brief How the chunks around the camera blend into the far terrain at the edge of the loaded world, instead of ending in a line.
+ *
+ * The chunks nearer than start are drawn as they are; from there to end they dissolve (dithered, so that more and more of each pixel
+ * shows what is drawn under them, which is the far terrain: it covers the ground under the chunks too); and beyond end they are not
+ * drawn at all. The edge is where a chunk that has just been loaded comes in, so it comes in unseen.
+ */
+struct ChunkFade {
+  /** @brief Whether the chunks dissolve at all. */
+  bool enabled = false;
+  /** @brief The point the distances are measured from (x and y), what the streaming is centered on. */
+  glm::vec2 center{0.0f};
+  /** @brief The distance from the center where the dissolving begins, in blocks. */
+  float start = 1.0e9f;
+  /** @brief The distance where the chunks are gone, in blocks. */
+  float end = 1.0e9f;
+};
+
+/**
  * @brief The clouds: a few layers of drifting cloud, high above the ground, drawn over the scene.
  *
  * The layers are horizontal sheets, one above the other, each with its own pattern and drift, so that from high up

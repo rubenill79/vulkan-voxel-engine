@@ -46,7 +46,7 @@ function(add_slang_shader NAME)
     set(GAME_SHADER_OUTPUTS ${GAME_SHADER_OUTPUTS} ${SHADER_OUTPUT} PARENT_SCOPE)
 endfunction()
 
-add_slang_shader(scene vertMain fragMain)          # the lit, textured, shadowed scene (opaque and translucent)
+add_slang_shader(scene vertMain fragMain fragMainTranslucent fragMainFade) # the lit, textured, shadowed scene (opaque, translucent and dissolving)
 add_slang_shader(shadow shadowVertMain)            # the sun's shadow map
 add_slang_shader(lines lineVertMain lineFragMain)  # debug lines
 add_slang_shader(cloud cloudVertMain cloudFragMain) # the clouds

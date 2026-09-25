@@ -75,6 +75,10 @@ struct GlobalUniforms
     // x: how bright the shafts of light are (0: the sun's light in the air is worked out without shadows), y: how many steps along a
     // ray they take, z: how far along the rays of the sky, in blocks
     float4 shaftParams;
+    // xy: the point the chunks dissolve into the far terrain around, z: where the dissolving starts, w: where the chunks are gone
+    float4 fadeParams;
+    // x: how many samples a pixel has (a dissolving chunk covers that many levels of them)
+    float4 fadeMore;
 };
 [[vk::binding(0, 0)]] ConstantBuffer<GlobalUniforms> globals;
 

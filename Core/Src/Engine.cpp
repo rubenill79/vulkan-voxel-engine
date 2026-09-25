@@ -189,6 +189,10 @@ void Engine::togglePerformanceLog() {
                          world.isDirectionCullingEnabled()
                              ? std::format(" (runs joined across gaps under {} indices)", world.getDirectionRunGap())
                              : std::string());
+  context += std::format("Far terrain: {}, chunks blended into it at their edge: {}\n", farTerrain.isEnabled() ? "on" : "off",
+                         !chunkFadeEnabled       ? std::string("off")
+                         : chunkFadeWidth > 0.0f ? std::format("over {:.0f} blocks", static_cast<double>(chunkFadeWidth))
+                                                 : std::string("automatic"));
   if (performanceLog.start(logDirectory, context)) {
     systemReport.logPath = performanceLog.getPath();
   } else {
@@ -499,6 +503,8 @@ void Engine::saveSettings(Settings &out) const {
                                               : shadowCull == vk::CullModeFlagBits::eBack ? "back"
                                                                                           : "none");
   out.setBool("graphics.farTerrain", farTerrain.isEnabled());
+  out.setBool("graphics.chunkFade", chunkFadeEnabled);
+  out.setFloat("graphics.chunkFadeWidth", chunkFadeWidth);
   out.setBool("culling.caves", world.isCaveCullingEnabled());
   out.setBool("culling.occlusion", world.isOcclusionCullingEnabled());
   out.setBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled());
@@ -521,6 +527,8 @@ void Engine::loadSettings(Settings const &in) {
     renderer.setShadowCullMode(vk::CullModeFlagBits::eNone);
   }
   farTerrain.setEnabled(in.getBool("graphics.farTerrain", farTerrain.isEnabled()));
+  chunkFadeEnabled = in.getBool("graphics.chunkFade", chunkFadeEnabled);
+  chunkFadeWidth = std::clamp(in.getFloat("graphics.chunkFadeWidth", chunkFadeWidth), 0.0f, 1024.0f);
   world.setCaveCulling(in.getBool("culling.caves", world.isCaveCullingEnabled()));
   world.setOcclusionCulling(in.getBool("culling.occlusion", world.isOcclusionCullingEnabled()));
   world.setShadowOcclusionCulling(in.getBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled()));
@@ -769,6 +777,18 @@ void Engine::render() {
   // The same for the sun's shadow map, which is fitted anew every frame.
   OcclusionBuffer const &shadowPicture = renderer.getShadowOcclusion();
   int shadowMargin = sunFrustum ? shadowPicture.sunMotion(shadow.viewProjection) : -1;
+  // The chunks at the edge of the loaded world dissolve into the far terrain, which is under them: from a way inside the edge (the chunks
+  // are loaded a little beyond the view distance, and what the camera looks at moves in steps) to where they end. It needs the far
+  // terrain to dissolve into.
+  ChunkFade chunkFade;
+  if (chunkFadeEnabled && farTerrain.isEnabled() && world.isStreaming()) {
+    float const end = static_cast<float>(streamer.getViewRadius() * CHUNK_SIZE) - 8.0f;
+    float const width = chunkFadeWidth > 0.0f ? chunkFadeWidth : std::clamp(0.2f * end, 48.0f, 192.0f);
+    glm::vec3 const target = activeCamera->getTarget();
+    chunkFade = ChunkFade{.enabled = end > 16.0f, .center = {target.x, target.y}, .start = std::max(end - width, 0.0f), .end = end};
+  }
+  world.setChunkFade(chunkFade);
+  renderer.setChunkFade(chunkFade);
   WaterLevels seenWater;
   // The faces the shadow map's pass draws are the ones that its projection and its culling let through (the rest are culled
   // by the pipeline anyway, so the world leaves them out of what it adds to the pass).

@@ -591,6 +591,7 @@ struct World::CullContext {
   uint8_t shadowDirections = ALL_FACE_DIRECTIONS;
   uint32_t runGap = 0;
   SunShadow const *sunShadow = nullptr; // the outline of what is seen, that casters have to be inside (see SunShadow::hullEdges)
+  ChunkFade const *fade = nullptr; // where the chunks dissolve into the far terrain, if they do
   bool nearestFirst = false; // put each chunk in a ring by its distance from the eye (see DrawItem::depthBucket)
   float ringScale = 0.0f;    // one over the width of a ring, in blocks
   int layers = 0;
@@ -722,13 +723,31 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     if (!seen && !casts && !mirrored) {
       continue;
     }
+    // At the edge of the loaded world the chunks dissolve into the far terrain: a chunk with some of itself in the dissolving is
+    // drawn with the pipeline that does it, and one that is all beyond it is not drawn in the main pass. (It still casts a shadow, and
+    // is in the reflections.)
+    bool fading = false;
+    bool gone = false;
+    if (seen && context.fade) {
+      glm::vec2 const low(boxMin.x, boxMin.y);
+      glm::vec2 const high(boxMax.x, boxMax.y);
+      glm::vec2 const center = context.fade->center;
+      if (glm::distance(center, glm::clamp(center, low, high)) >= context.fade->end) {
+        gone = true;
+      } else {
+        glm::vec2 const farthest(std::abs(center.x - low.x) > std::abs(center.x - high.x) ? low.x : high.x,
+                                 std::abs(center.y - low.y) > std::abs(center.y - high.y) ? low.y : high.y);
+        fading = glm::distance(center, farthest) > context.fade->start;
+      }
+    }
+    bool const drawnByCamera = seen && !gone;
     // A translation by the chunk's origin, built directly rather than through glm::translate.
     glm::mat4 model(1.0f);
     model[3] = glm::vec4(origin, 1.0f);
     RenderableMeshes const &meshes = renderableMeshes[index];
     MeshRange const &opaqueRange = meshes.opaqueRange;
     if (opaqueRange.indexCount > 0) {
-      bool drawMain = seen;
+      bool drawMain = drawnByCamera;
       bool drawShadow = casts;
       uint8_t drawMirrors = mirrored;
       DrawItem item{model, context.drawMaterial, opaqueRange, 0};
@@ -756,7 +775,7 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
           }
         }
       }
-      item.passes = static_cast<uint8_t>((drawMain ? DRAW_MAIN : 0) | (drawShadow ? DRAW_SHADOW : 0) |
+      item.passes = static_cast<uint8_t>((drawMain ? (fading ? DRAW_MAIN_FADE : DRAW_MAIN) : 0) | (drawShadow ? DRAW_SHADOW : 0) |
                                          (drawMirrors ? DRAW_MIRROR_OPAQUE : 0));
       if (drawMain && context.nearestFirst) {
         // How far the box is from the eye (the nearest point of it, which is what would hide what is behind it).
@@ -771,13 +790,13 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     }
     // Water and glass are seen, but cast no shadow.
     MeshRange const &translucentRange = meshes.translucentRange;
-    if (translucentRange.indexCount > 0 && (seen || mirrored)) {
+    if (translucentRange.indexCount > 0 && (drawnByCamera || mirrored)) {
       DrawItem item{model, context.drawMaterial, translucentRange,
-                    static_cast<uint8_t>((seen ? DRAW_TRANSLUCENT : 0) | (mirrored ? DRAW_MIRROR_TRANSLUCENT : 0))};
+                    static_cast<uint8_t>((drawnByCamera ? DRAW_TRANSLUCENT : 0) | (mirrored ? DRAW_MIRROR_TRANSLUCENT : 0))};
       item.mirrors = mirrored;
       out.items.push_back(item);
     }
-    counts.seen += seen;
+    counts.seen += drawnByCamera;
   }
 }
 
@@ -800,6 +819,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   }
   context.shadowDirections = shadowDirections;
   context.sunShadow = sunFrustum && shadowOutlineCulling ? sunShadow : nullptr;
+  context.fade = chunkFade.enabled && cameraFrustum ? &chunkFade : nullptr;
   context.runGap = directionRunGap;
   // The rings that the chunks are drawn in, nearest first, reach as far as chunks are loaded (at least 32 blocks wide each).
   context.nearestFirst = nearestFirst && context.eye && visibilityRadius > 0;

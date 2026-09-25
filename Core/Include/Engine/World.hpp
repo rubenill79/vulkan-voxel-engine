@@ -399,6 +399,20 @@ public:
   void setNearestFirst(bool enabled) { nearestFirst = enabled; }
 
   /**
+   * @brief Set how the chunks dissolve into the far terrain at the edge of the loaded world (see ChunkFade): appendDrawItems() gives
+   * the chunks that reach into the dissolving DRAW_MAIN_FADE, and leaves out of the main pass those that lie beyond it. Set it
+   * every frame, to where the streaming is centered.
+   * @param fade The fade.
+   */
+  void setChunkFade(ChunkFade const &fade) { chunkFade = fade; }
+
+  /**
+   * @brief Check whether the world is streaming (loading the chunks around the camera as it moves) or holds a fixed set.
+   * @return True if it is streaming.
+   */
+  bool isStreaming() const { return streaming; }
+
+  /**
    * @brief Check whether the nearest chunks are drawn first.
    * @return True if they are.
    */
@@ -535,6 +549,7 @@ private:
   bool shadowOcclusionCulling = true;
   bool directionCulling = true;
   bool nearestFirst = true;
+  ChunkFade chunkFade;
   bool shadowOutlineCulling = true;
   // How far around the camera chunks can be loaded (see setVisibilityRange()), in chunks: the rings that chunks are sorted into
   // by distance cover it.

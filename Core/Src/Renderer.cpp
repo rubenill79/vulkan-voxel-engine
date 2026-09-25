@@ -67,6 +67,10 @@ struct GlobalUniforms {
   // x: how bright the shafts of light are (0: the sun's light in the air is not worked out with shadows), z: how far along a ray they
   // are worked out, in blocks.
   alignas(16) glm::vec4 shaftParams;
+  // xy: the point the chunks dissolve into the far terrain around, z: where the dissolving starts, w: where the chunks are gone.
+  alignas(16) glm::vec4 fadeParams;
+  // x: how many samples a pixel has.
+  alignas(16) glm::vec4 fadeMore;
 };
 
 // How far along its normal, in shadow map texels, a surface is moved before the shadow lookup, and how much
@@ -496,7 +500,10 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .shaftParams = glm::vec4(atmosphere.shafts && atmosphere.enabled && !reflection
                                      ? std::clamp(atmosphere.shaftStrength, 0.0f, 3.0f)
                                      : 0.0f,
-                                 0.0f, SHAFT_DISTANCE, 0.0f)};
+                                 0.0f, SHAFT_DISTANCE, 0.0f),
+        .fadeParams = chunkFade.enabled ? glm::vec4(chunkFade.center, chunkFade.start, std::max(chunkFade.end, chunkFade.start + 1.0f))
+                                        : glm::vec4(0.0f, 0.0f, 1.0e9f, 2.0e9f),
+        .fadeMore = glm::vec4(static_cast<float>(static_cast<uint32_t>(device.getMsaaSamples())), 0.0f, 0.0f, 0.0f)};
   };
   GlobalUniforms uniforms = makeUniforms(view, proj, -1);
   std::memcpy(globalUniformBuffers[frameIndex].map(), &uniforms, sizeof(uniforms));
@@ -598,9 +605,10 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   // The main pass's batches are one for each pool page and depth bucket. Items of one bucket are not next to each other in the
   // list, so they are found by a table of where each is (its batch index plus one; zero: none yet) rather than by searching.
   uint32_t const pageCount = meshPool.getPageCount();
-  std::vector<uint32_t> mainLookup(static_cast<std::size_t>(DEPTH_BUCKETS) * pageCount, 0);
+  // (The chunks that dissolve into the far terrain are the bucket after the last: they are drawn with a pipeline of their own, last.)
+  std::vector<uint32_t> mainLookup(static_cast<std::size_t>(DEPTH_BUCKETS + 1) * pageCount, 0);
   auto findMainBatch = [&](Material const *material, uint32_t page, uint32_t bucket) {
-    bucket = std::min<uint32_t>(bucket, DEPTH_BUCKETS - 1);
+    bucket = std::min<uint32_t>(bucket, DEPTH_BUCKETS);
     std::size_t const slot = static_cast<std::size_t>(bucket) * pageCount + page;
     uint32_t const known = page < pageCount ? mainLookup[slot] : 0;
     if (known != 0 && batches[known - 1].material == material) {
@@ -642,8 +650,9 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
       uint32_t page = item.mesh.page;
       uint32_t indices = 0;
       uint32_t runs = 0;
-      if ((item.passes & DRAW_MAIN) && item.material && (runs = runsFor(item, item.mainDirections, indices)) > 0) {
-        placement.mainBatch = findMainBatch(item.material, page, item.depthBucket);
+      if ((item.passes & (DRAW_MAIN | DRAW_MAIN_FADE)) && item.material &&
+          (runs = runsFor(item, item.mainDirections, indices)) > 0) {
+        placement.mainBatch = findMainBatch(item.material, page, (item.passes & DRAW_MAIN_FADE) ? DEPTH_BUCKETS : item.depthBucket);
         batches[placement.mainBatch].commandCount += runs;
         commandTotal += runs;
         ++mainCount;
@@ -935,6 +944,21 @@ void Renderer::recordBatch(FrameData const &frame, Batch const &batch, Material 
                                       vk::DeviceSize{batch.firstCommand + drawn} * sizeof(vk::DrawIndexedIndirectCommand),
                                       count, sizeof(vk::DrawIndexedIndirectCommand));
     stats.drawCalls++;
+  }
+}
+
+// The main pass's batches: the nearest first, and at the end the chunks that dissolve into the far terrain, with their pipeline.
+void Renderer::recordMainBatches(FrameData const &frame) {
+  Material const *boundMaterial = nullptr;
+  std::size_t index = 0;
+  for (; index < batches.size() && batches[index].layer < DEPTH_BUCKETS; ++index) {
+    recordBatch(frame, batches[index], boundMaterial);
+  }
+  if (index < batches.size()) {
+    frame.commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getFadePipeline());
+    for (; index < batches.size(); ++index) {
+      recordBatch(frame, batches[index], boundMaterial);
+    }
   }
 }
 
@@ -1251,8 +1275,10 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     recordBatches(frame, batches);
     stats.drawCalls = drawCalls;
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getWireframeOnlyPipeline());
+    recordBatches(frame, batches);
+  } else {
+    recordMainBatches(frame);
   }
-  recordBatches(frame, batches);
   if (!translucentBatches.empty()) {
     // See-through surfaces go on top of everything opaque. The dynamic viewport and scissor and the bound
     // descriptor sets carry over: the layouts are the same. (The outlines have nothing to blend.)

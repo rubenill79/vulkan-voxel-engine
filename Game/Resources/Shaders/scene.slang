@@ -223,8 +223,7 @@ float sunVisibility(float3 shadowCoord)
     return visibility / 9.0;
 }
 
-[shader("fragment")]
-float4 fragMain(VSOutput vertIn) : SV_TARGET
+float4 shadeFragment(VSOutput vertIn)
 {
     float3 texCoord = float3(vertIn.fragTexCoord, float(vertIn.fragTextureLayer));
     float3 light = vertIn.fragAmbient;
@@ -262,5 +261,46 @@ float4 fragMain(VSOutput vertIn) : SV_TARGET
         color.rgb = throughAir(color.rgb, globals.cameraPosition.xyz, vertIn.fragWorld, vertIn.pos.xy, true);
     }
     color.rgb = lerp(color.rgb, vertIn.fragFogColor, vertIn.fragFog);
+    return color;
+}
+
+// How much of a chunk is left at a place: 1 up to where the chunks start to dissolve into the far terrain, 0 where they are gone.
+float chunkFade(float2 worldXY)
+{
+    return 1.0 - smoothstep(globals.fadeParams.z, globals.fadeParams.w, distance(worldXY, globals.fadeParams.xy));
+}
+
+// A number from 0 to 1 that is different for each pixel, in a pattern that blurs away (interleaved gradient noise).
+float pixelNoise(float2 pixel)
+{
+    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+}
+
+// The scene. (The alpha is not used: what it draws is opaque. In a reflection it is what the water takes for terrain and not sky.)
+[shader("fragment")]
+float4 fragMain(VSOutput vertIn) : SV_TARGET
+{
+    return shadeFragment(vertIn);
+}
+
+// The see-through surfaces of the chunks (water, glass): their alpha blends them into what is behind, so they fade out as the chunks
+// dissolve into the far terrain.
+[shader("fragment")]
+float4 fragMainTranslucent(VSOutput vertIn) : SV_TARGET
+{
+    float4 color = shadeFragment(vertIn);
+    color.a *= chunkFade(vertIn.fragWorld.xy);
+    return color;
+}
+
+// The same for the chunks at the edge of the loaded world, drawn with alpha to coverage: the alpha is how many of a pixel's samples
+// the chunk covers, and the rest keep what was drawn before it (the far terrain). The number of samples that it covers is the
+// fade rounded up or down at random, a different way in each pixel, so that the dissolving is dithered and never in bands.
+[shader("fragment")]
+float4 fragMainFade(VSOutput vertIn) : SV_TARGET
+{
+    float4 color = shadeFragment(vertIn);
+    float samples = globals.fadeMore.x;
+    color.a = floor(chunkFade(vertIn.fragWorld.xy) * samples + pixelNoise(vertIn.pos.xy)) / samples;
     return color;
 }

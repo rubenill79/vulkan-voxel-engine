@@ -98,7 +98,7 @@ public:
    * @brief Create the descriptor set layouts, pipeline layout and graphics pipeline.
    * @param device The device to create them on.
    * @param swapchain Supplies the color/depth attachment formats the pipeline renders to.
-   * @param shaderDirectory Where the compiled SPIR-V shaders are: scene.spv (vertMain / fragMain), shadow.spv
+   * @param shaderDirectory Where the compiled SPIR-V shaders are: scene.spv (vertMain / fragMain / fragMainTranslucent / fragMainFade), shadow.spv
    * (shadowVertMain), lines.spv (lineVertMain / lineFragMain), cloud.spv (cloudVertMain / cloudFragMain), sky.spv (skyVertMain / skyFragMain) and, if the
    * device supports wireframes, wireframe.spv (wireVertMain / wireFragMain).
    */
@@ -117,6 +117,14 @@ public:
    * @return The pipeline.
    */
   vk::raii::Pipeline const &getTranslucentPipeline() const { return translucentPipeline; }
+
+  /**
+   * @brief Get the pipeline for the chunks that dissolve into the far terrain at the edge of the loaded world: like the forward
+   * pipeline, but the fragment shader (fragMainFade) makes its alpha the share of a pixel's samples that the fragment covers, and
+   * the pipeline uses that as its coverage (alpha to coverage), so that what it doesn't cover shows what was drawn before.
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getFadePipeline() const { return fadePipeline; }
 
   /**
    * @brief Get the pipeline that draws debug lines (a list of DebugLineVertex pairs, one pixel wide, unlit).
@@ -202,6 +210,7 @@ private:
   vk::raii::DescriptorSetLayout materialSetLayout = nullptr;
   vk::raii::PipelineLayout pipelineLayout = nullptr;
   vk::raii::Pipeline graphicsPipeline = nullptr;
+  vk::raii::Pipeline fadePipeline = nullptr;
   vk::raii::Pipeline translucentPipeline = nullptr;
   vk::raii::Pipeline linePipeline = nullptr;
   vk::raii::Pipeline cloudPipeline = nullptr;

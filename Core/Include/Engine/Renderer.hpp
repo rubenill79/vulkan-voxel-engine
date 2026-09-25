@@ -64,6 +64,11 @@ enum DrawPass : uint8_t {
   DRAW_MIRROR_OPAQUE = 16,
   DRAW_MIRROR_TRANSLUCENT = 32,
   DRAW_MIRROR_BACKDROP = 64,
+  /**
+   * @brief The scene as the camera sees it, for a chunk at the edge of the loaded world, which dissolves into the far terrain
+   * (see ChunkFade): like DRAW_MAIN, but drawn after the items that are all there, with the pipeline that dissolves.
+   */
+  DRAW_MAIN_FADE = 128,
 };
 
 /**
@@ -258,6 +263,13 @@ public:
    * @param newFog The fade.
    */
   void setFog(Fog const &newFog) { fog = newFog; }
+
+  /**
+   * @brief Set how the chunks dissolve into the far terrain at the edge of the loaded world (the items that have DRAW_MAIN_FADE
+   * are the ones that do; this is how far along a fragment is).
+   * @param newFade The fade.
+   */
+  void setChunkFade(ChunkFade const &newFade) { chunkFade = newFade; }
 
   /**
    * @brief Get how the far edge fades.
@@ -536,6 +548,7 @@ private:
   vk::CullModeFlagBits shadowCullMode = vk::CullModeFlagBits::eFront;
   WireframeMode wireframeMode = WireframeMode::Off;
   Fog fog;
+  ChunkFade chunkFade;
   Clouds clouds;
   Sky sky;
   Water water;
@@ -599,6 +612,7 @@ private:
   void recordShadowPass(FrameData const &frame);
   void recordBatch(FrameData const &frame, Batch const &batch, Material const *&boundMaterial);
   void recordBatches(FrameData const &frame, std::vector<Batch> const &list);
+  void recordMainBatches(FrameData const &frame);
   void recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Extent2D extent);
   void recordClouds(FrameData const &frame, float eyeHeight);
   void recordSky(FrameData const &frame);
