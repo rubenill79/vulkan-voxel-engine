@@ -590,6 +590,7 @@ struct World::CullContext {
   std::optional<glm::vec3> eye;
   uint8_t shadowDirections = ALL_FACE_DIRECTIONS;
   uint32_t runGap = 0;
+  SunShadow const *sunShadow = nullptr; // the outline of what is seen, that casters have to be inside (see SunShadow::hullEdges)
   bool nearestFirst = false; // put each chunk in a ring by its distance from the eye (see DrawItem::depthBucket)
   float ringScale = 0.0f;    // one over the width of a ring, in blocks
   int layers = 0;
@@ -640,6 +641,29 @@ struct World::CullJob {
   }
 };
 
+// Whether a box, seen from the sun (the map's clip space), touches the outline of what is seen: if it lies outside one of the
+// polygon's edges, it does not.
+static bool insideShadowHull(SunShadow const &shadow, glm::vec3 const &boxMin, glm::vec3 const &boxMax) {
+  if (shadow.hullEdgeCount == 0) {
+    return true;
+  }
+  glm::mat4 const &m = shadow.viewProjection;
+  glm::vec3 const middle = 0.5f * (boxMin + boxMax);
+  glm::vec3 const half = 0.5f * (boxMax - boxMin);
+  glm::vec2 const center(m[0][0] * middle.x + m[1][0] * middle.y + m[2][0] * middle.z + m[3][0],
+                         m[0][1] * middle.x + m[1][1] * middle.y + m[2][1] * middle.z + m[3][1]);
+  glm::vec2 const reach(std::abs(m[0][0]) * half.x + std::abs(m[1][0]) * half.y + std::abs(m[2][0]) * half.z,
+                        std::abs(m[0][1]) * half.x + std::abs(m[1][1]) * half.y + std::abs(m[2][1]) * half.z);
+  for (uint32_t i = 0; i < shadow.hullEdgeCount; ++i) {
+    SunShadow::HullEdge const &edge = shadow.hullEdges[i];
+    // The nearest the box's outline comes to the inside of the edge.
+    if (glm::dot(edge.normal, center) - (std::abs(edge.normal.x) * reach.x + std::abs(edge.normal.y) * reach.y) > edge.offset) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void World::cullRange(CullContext const &context, std::size_t first, std::size_t last, CullSlice &out) const {
   Frustum const *cameraFrustum = context.cameraFrustum;
   Frustum const *sunFrustum = context.sunFrustum;
@@ -663,6 +687,9 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       ++counts.occluded;
     }
     bool casts = sunFrustum && sunFrustum->intersectsBox(boxMin, boxMax);
+    if (casts && context.sunShadow && !insideShadowHull(*context.sunShadow, boxMin, boxMax)) {
+      casts = false; // nothing that is seen can be under it, seen from the sun
+    }
     if (casts && context.testShadowOcclusion &&
         context.shadowOcclusion->isOccluded(boxMin, boxMax, context.shadowOcclusionMargin)) {
       casts = false; // the sun sees something nearer wherever this is: it can't change the shadow map
@@ -758,7 +785,8 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
                                        Frustum const *sunFrustum, std::optional<glm::vec3> const &eye,
                                        OcclusionBuffer const *occlusion, int occlusionMargin,
                                        OcclusionBuffer const *shadowOcclusion, int shadowOcclusionMargin,
-                                       MirrorCulling const *mirror, WaterLevels *waterLevels, uint8_t shadowDirections) const {
+                                       MirrorCulling const *mirror, WaterLevels *waterLevels, uint8_t shadowDirections,
+                                       SunShadow const *sunShadow) const {
   if (!material) {
     return {};
   }
@@ -771,6 +799,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
     context.eye = eye; // (without culling, everything is drawn whole)
   }
   context.shadowDirections = shadowDirections;
+  context.sunShadow = sunFrustum && shadowOutlineCulling ? sunShadow : nullptr;
   context.runGap = directionRunGap;
   // The rings that the chunks are drawn in, nearest first, reach as far as chunks are loaded (at least 32 blocks wide each).
   context.nearestFirst = nearestFirst && context.eye && visibilityRadius > 0;

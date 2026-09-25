@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <glm/glm.hpp>
 
 /**
@@ -187,4 +190,22 @@ struct SunShadow {
   float texelSize = 1.0f;
   /** @brief How many world units the shadow map's depth range 0 to 1 spans. */
   float depthRange = 1.0f;
+
+  /** @brief One edge of the polygon below: a point p is inside it if dot(normal, p) <= offset. */
+  struct HullEdge {
+    glm::vec2 normal{0.0f};
+    float offset = 0.0f;
+  };
+  /** @brief The most edges the polygon can have. */
+  static constexpr std::size_t MAX_HULL_EDGES = 32;
+  /**
+   * @brief The edges of a convex polygon, in the shadow map's clip space (x and y), that holds everything that is seen in the
+   * frame and can be lit or shadowed by the map: the outline, along the sun's rays, of what the camera (and the reflections)
+   * see of the world, with a margin for the filtering of the map. Something that lies outside one of the edges, seen from the
+   * sun, has nothing under it that is seen, so it can cast no shadow that matters: the map needs nothing of it. The map is
+   * fitted to a square around a sphere around what is seen, which is a lot more than a view that reaches out in a wedge.
+   */
+  std::array<HullEdge, MAX_HULL_EDGES> hullEdges{};
+  /** @brief How many of hullEdges there are; zero when the polygon isn't known (then every chunk in the map is drawn). */
+  uint32_t hullEdgeCount = 0;
 };

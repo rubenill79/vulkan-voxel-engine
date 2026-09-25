@@ -85,10 +85,43 @@ VisibleCorners visibleCorners(glm::mat4 const &cameraViewProjection, glm::vec3 c
   return corners;
 }
 
+// How far outside what is seen the polygon reaches, in texels of the map: the filtering reads a few texels around a point, the
+// lookup is moved off the surface by a texel and a half, and the map is snapped to whole texels.
+constexpr float HULL_MARGIN_TEXELS = 8.0f;
+
+// The smallest convex polygon around some points, counter-clockwise (Andrew's monotone chain).
+std::vector<glm::vec2> convexHull(std::vector<glm::vec2> points) {
+  std::ranges::sort(points, [](glm::vec2 const &a, glm::vec2 const &b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+  points.erase(std::unique(points.begin(), points.end()), points.end());
+  if (points.size() < 3) {
+    return points;
+  }
+  auto cross = [](glm::vec2 const &o, glm::vec2 const &a, glm::vec2 const &b) {
+    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  };
+  std::vector<glm::vec2> hull(2 * points.size());
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    while (count >= 2 && cross(hull[count - 2], hull[count - 1], points[i]) <= 0.0f) {
+      --count;
+    }
+    hull[count++] = points[i];
+  }
+  for (std::size_t i = points.size() - 1, lower = count + 1; i > 0; --i) {
+    while (count >= lower && cross(hull[count - 2], hull[count - 1], points[i - 1]) <= 0.0f) {
+      --count;
+    }
+    hull[count++] = points[i - 1];
+  }
+  hull.resize(count - 1);
+  return hull;
+}
+
 } // namespace
 
 SunShadow fitSunShadow(glm::mat4 const &cameraViewProjection, glm::vec3 const &sunDirection,
-                       glm::vec3 const &worldMin, glm::vec3 const &worldMax, uint32_t shadowMapSize) {
+                       glm::vec3 const &worldMin, glm::vec3 const &worldMax, uint32_t shadowMapSize,
+                       std::span<glm::mat4 const> otherViews) {
   glm::vec3 worldCenter = (worldMin + worldMax) * 0.5f;
   float worldRadius = glm::length(worldMax - worldMin) * 0.5f;
 
@@ -147,5 +180,35 @@ SunShadow fitSunShadow(glm::mat4 const &cameraViewProjection, glm::vec3 const &s
   shadow.viewProjection = glm::orthoRH_ZO(-radius, radius, -radius, radius, nearest, farthest) * view;
   shadow.texelSize = texelSize;
   shadow.depthRange = farthest - nearest;
+
+  // The outline of what is seen, along the sun's rays: the corners of what the cameras see of the box, in the map's clip space,
+  // and the smallest polygon around them (a view is convex, so its outline is the polygon around its corners).
+  if (corners.count > 0) {
+    std::vector<glm::vec2> points;
+    auto add = [&](VisibleCorners const &seen) {
+      for (std::size_t i = 0; i < seen.count; ++i) {
+        glm::vec4 clip = shadow.viewProjection * glm::vec4(seen.points[i], 1.0f);
+        points.emplace_back(clip.x, clip.y);
+      }
+    };
+    add(corners);
+    for (glm::mat4 const &other : otherViews) {
+      add(visibleCorners(other, worldMin, worldMax));
+    }
+    std::vector<glm::vec2> hull = convexHull(std::move(points));
+    if (hull.size() >= 3 && hull.size() <= SunShadow::MAX_HULL_EDGES) {
+      float const margin = HULL_MARGIN_TEXELS * 2.0f / static_cast<float>(shadowMapSize); // in clip space, which is 2 wide
+      for (std::size_t i = 0; i < hull.size(); ++i) {
+        glm::vec2 const from = hull[i];
+        glm::vec2 const edge = hull[(i + 1) % hull.size()] - from;
+        float const length = glm::length(edge);
+        if (length < 1e-7f) {
+          continue;
+        }
+        glm::vec2 const normal(edge.y / length, -edge.x / length); // outward, for a counter-clockwise polygon
+        shadow.hullEdges[shadow.hullEdgeCount++] = {normal, glm::dot(normal, from) + margin};
+      }
+    }
+  }
   return shadow;
 }

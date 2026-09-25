@@ -241,6 +241,12 @@ void MainMenu::drawGraphicsMenu() {
     }
     // The faces of a chunk that look away from the camera (or the sun, or a reflection) are culled after the vertex shader anyway:
     // not sending them saves the GPU about half its triangles, and changes nothing on the screen.
+    // The sun's shadow map is fitted around a bigger area than what is seen: what lies outside the outline of what is seen (along
+    // the sun's rays) shadows nothing that is seen, so it is left out of the map.
+    bool shadowOutline = world.isShadowOutlineCullingEnabled();
+    if (ImGui::Checkbox("Leave out what can't shadow anything seen", &shadowOutline)) {
+      world.setShadowOutlineCulling(shadowOutline);
+    }
     // Drawing the nearest chunks first lets the depth test stop what is behind them before it is shaded: same picture, less
     // shading.
     bool nearestFirst = world.isNearestFirstEnabled();

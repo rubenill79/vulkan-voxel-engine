@@ -315,6 +315,8 @@ public:
    * that the next frame's mirrors can be chosen. Null skips it.
    * @param shadowDirections The directions of faces the shadow map's pass draws (see directionsDrawnAlong()); the rest are left
    * out of what a chunk adds to it, when direction culling is on (see setDirectionCulling()).
+   * @param sunShadow How the shadow map is fitted this frame. With its outline of what is seen (SunShadow::hullEdges), a chunk
+   * that lies outside it is left out of the shadow map: it can shadow nothing that is seen. Null draws every chunk in the map.
    * @return How many chunks are in each pass.
    *
    * With many chunks the work is shared with the world's worker threads (each takes ranges of the chunks one after another, and the
@@ -326,7 +328,8 @@ public:
                                   OcclusionBuffer const *occlusion = nullptr, int occlusionMargin = 1,
                                   OcclusionBuffer const *shadowOcclusion = nullptr, int shadowOcclusionMargin = 1,
                                   MirrorCulling const *mirror = nullptr, WaterLevels *waterLevels = nullptr,
-                                  uint8_t shadowDirections = ALL_FACE_DIRECTIONS) const;
+                                  uint8_t shadowDirections = ALL_FACE_DIRECTIONS,
+                                  SunShadow const *sunShadow = nullptr) const;
 
   /**
    * @brief Switch occlusion culling on or off (it starts on). appendDrawItems() skips the chunks that a picture of a recent
@@ -371,6 +374,21 @@ public:
    * @return True if it is.
    */
   bool isDirectionCullingEnabled() const { return directionCulling; }
+
+  /**
+   * @brief Switch the outline of what is seen, for the sun's shadow map, on or off (it starts on). The map is fitted to a square
+   * around a sphere around what the camera sees, which is a lot more than a view that reaches out in a wedge; a chunk that lies
+   * outside the outline of what is seen (along the sun's rays) can shadow nothing that is seen, so appendDrawItems() leaves it
+   * out of the map. Nothing on the screen changes.
+   * @param enabled True to leave out the chunks that can't shadow anything seen.
+   */
+  void setShadowOutlineCulling(bool enabled) { shadowOutlineCulling = enabled; }
+
+  /**
+   * @brief Check whether the shadow map's outline culling is on.
+   * @return True if it is.
+   */
+  bool isShadowOutlineCullingEnabled() const { return shadowOutlineCulling; }
 
   /**
    * @brief Switch drawing the nearest chunks first on or off (it starts on). appendDrawItems() puts each chunk in a ring by how
@@ -517,6 +535,7 @@ private:
   bool shadowOcclusionCulling = true;
   bool directionCulling = true;
   bool nearestFirst = true;
+  bool shadowOutlineCulling = true;
   // How far around the camera chunks can be loaded (see setVisibilityRange()), in chunks: the rings that chunks are sorted into
   // by distance cover it.
   int visibilityRadius = 0;

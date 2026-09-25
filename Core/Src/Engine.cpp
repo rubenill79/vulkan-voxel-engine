@@ -13,6 +13,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <vector>
 #include <glm/glm.hpp>
@@ -181,9 +182,9 @@ void Engine::togglePerformanceLog() {
   context += std::format("Shadows: {}, map {}x{}, distance {} blocks, pass culling {}\n", shadowsEnabled ? "on" : "off",
                          shadowMapSize, shadowMapSize, shadowDistance > 0.0f ? std::to_string(static_cast<int>(shadowDistance)) : "unlimited",
                          vk::to_string(renderer.getShadowCullMode()));
-  context += std::format("Culling: caves {}, occlusion {}, nearest chunks first {}, faces that look away {}{}\n",
+  context += std::format("Culling: caves {}, occlusion {}, shadow outline {}, nearest chunks first {}, faces that look away {}{}\n",
                          world.isCaveCullingEnabled() ? "on" : "off", world.isOcclusionCullingEnabled() ? "on" : "off",
-                         world.isNearestFirstEnabled() ? "on" : "off",
+                         world.isShadowOutlineCullingEnabled() ? "on" : "off", world.isNearestFirstEnabled() ? "on" : "off",
                          world.isDirectionCullingEnabled() ? "left out" : "drawn",
                          world.isDirectionCullingEnabled()
                              ? std::format(" (runs joined across gaps under {} indices)", world.getDirectionRunGap())
@@ -503,6 +504,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled());
   out.setBool("culling.directions", world.isDirectionCullingEnabled());
   out.setBool("culling.nearestFirst", world.isNearestFirstEnabled());
+  out.setBool("culling.shadowOutline", world.isShadowOutlineCullingEnabled());
   out.setInt("culling.directionRunGap", static_cast<int>(world.getDirectionRunGap()));
   out.setFloat("world.streamingBudget", streamingBudgetMs);
 }
@@ -524,6 +526,7 @@ void Engine::loadSettings(Settings const &in) {
   world.setShadowOcclusionCulling(in.getBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled()));
   world.setDirectionCulling(in.getBool("culling.directions", world.isDirectionCullingEnabled()));
   world.setNearestFirst(in.getBool("culling.nearestFirst", world.isNearestFirstEnabled()));
+  world.setShadowOutlineCulling(in.getBool("culling.shadowOutline", world.isShadowOutlineCullingEnabled()));
   world.setDirectionRunGap(static_cast<uint32_t>(
       std::clamp(in.getInt("culling.directionRunGap", static_cast<int>(world.getDirectionRunGap())), 0, 100000)));
   setStreamingBudget(in.getFloat("world.streamingBudget", streamingBudgetMs));
@@ -706,6 +709,26 @@ void Engine::render() {
   glm::mat4 projection = activeCamera->getProjectionMatrix();
   Frustum frustum(projection * view);
 
+  // The reflections of the water. Which heights get one is decided from the water that was in view a frame ago (the
+  // culling below is what finds out which water is in view, and it needs the mirrored cameras to cull for them).
+  Water const &water = renderer.getWater();
+  MirrorCulling mirrors;
+  if (water.reflections && water.terrain) {
+    std::array<float, MAX_MIRRORS> heights{};
+    for (int i = 0; i < lastMirrorCount; ++i) {
+      waterLevels.scale(lastMirrorHeights[static_cast<std::size_t>(i)], 1.25f);
+    }
+    mirrors.count = chooseMirrorHeights(waterLevels, view, projection, std::clamp(water.planes, 1, MAX_MIRRORS), heights);
+    lastMirrorHeights = heights;
+    for (int i = 0; i < mirrors.count; ++i) {
+      mirrors.views[static_cast<std::size_t>(i)] = makeMirrorView(view, projection, heights[static_cast<std::size_t>(i)]);
+    }
+    glm::vec3 const target = activeCamera->getTarget();
+    mirrors.center = glm::vec2(target.x, target.y);
+    mirrors.radius = std::max(water.distance, 0.0f);
+  }
+  lastMirrorCount = mirrors.count;
+
   // The sun's shadow map is fitted to what the camera sees of the world. There is no shadow while the sun is
   // off or below the horizon, or when shadows are switched off.
   SunShadow shadow;
@@ -727,7 +750,13 @@ void Engine::render() {
         high = limitedHigh;
       }
     }
-    shadow = fitSunShadow(projection * view, lighting.sunDirection, low, high, shadowMapSize);
+    // What the reflections see is looked up in the map too: their views are told to the fit for the outline of what is seen.
+    std::array<glm::mat4, MAX_MIRRORS> mirrorViews;
+    for (int i = 0; i < mirrors.count; ++i) {
+      mirrorViews[static_cast<std::size_t>(i)] = mirrors.views[static_cast<std::size_t>(i)].proj * mirrors.views[static_cast<std::size_t>(i)].view;
+    }
+    shadow = fitSunShadow(projection * view, lighting.sunDirection, low, high, shadowMapSize,
+                          std::span<glm::mat4 const>(mirrorViews.data(), static_cast<std::size_t>(mirrors.count)));
     sunFrustum.emplace(shadow.viewProjection);
   }
   auto shadowFitDone = Clock::now();
@@ -740,25 +769,6 @@ void Engine::render() {
   // The same for the sun's shadow map, which is fitted anew every frame.
   OcclusionBuffer const &shadowPicture = renderer.getShadowOcclusion();
   int shadowMargin = sunFrustum ? shadowPicture.sunMotion(shadow.viewProjection) : -1;
-  // The reflections of the water. Which heights get one is decided from the water that was in view a frame ago (the
-  // culling below is what finds out which water is in view, and it needs the mirrored cameras to cull for them).
-  Water const &water = renderer.getWater();
-  MirrorCulling mirrors;
-  if (water.reflections && water.terrain) {
-    std::array<float, MAX_MIRRORS> heights{};
-    for (int i = 0; i < lastMirrorCount; ++i) {
-      waterLevels.scale(lastMirrorHeights[static_cast<std::size_t>(i)], 1.25f);
-    }
-    mirrors.count = chooseMirrorHeights(waterLevels, view, projection, std::clamp(water.planes, 1, MAX_MIRRORS), heights);
-    lastMirrorHeights = heights;
-    for (int i = 0; i < mirrors.count; ++i) {
-      mirrors.views[static_cast<std::size_t>(i)] = makeMirrorView(view, projection, heights[static_cast<std::size_t>(i)]);
-    }
-    glm::vec3 const target = activeCamera->getTarget();
-    mirrors.center = glm::vec2(target.x, target.y);
-    mirrors.radius = std::max(water.distance, 0.0f);
-  }
-  lastMirrorCount = mirrors.count;
   WaterLevels seenWater;
   // The faces the shadow map's pass draws are the ones that its projection and its culling let through (the rest are culled
   // by the pipeline anyway, so the world leaves them out of what it adds to the pass).
@@ -773,7 +783,8 @@ void Engine::render() {
                                                       sunFrustum ? &*sunFrustum : nullptr, eye,
                                                       occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin,
                                                       shadowMargin >= 0 ? &shadowPicture : nullptr, shadowMargin,
-                                                      mirrors.count > 0 ? &mirrors : nullptr, &seenWater, shadowDirections);
+                                                      mirrors.count > 0 ? &mirrors : nullptr, &seenWater, shadowDirections,
+                                                      sunFrustum ? &shadow : nullptr);
   farTerrain.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr, mirrors.count > 0 ? &mirrors : nullptr,
                              &seenWater);
   waterLevels = seenWater;
