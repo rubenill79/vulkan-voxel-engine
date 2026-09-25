@@ -14,7 +14,7 @@ struct VSOutput
 {
     float4 pos : SV_Position;
     float3 fragAmbient;   // ambient light on the surface, times its color
-    float3 fragSun;       // the sun's diffuse light on the surface, times its color, before shadows
+    float3 fragSun;       // the sun's diffuse light on the surface, times its color, before the shadows and the clouds' (zero: none)
     float2 fragTexCoord;
     nointerpolation uint fragTextureLayer;
     float3 fragShadowCoord; // xy: texture coordinates in the shadow map, z: depth in it
@@ -53,10 +53,7 @@ VSOutput vertMain(VSInput input)
         mirror = ((input.inPosition.w >> 14) & 1) != 0 && worldNormal.z > 0.5 ? 1.0 : 0.0;
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
         ambient = color * globals.ambientColor.rgb * input.inLighting.w;
-        // The clouds between the surface and the sun take their share of its light (their shadows). A surface turned
-        // away from the sun gets none of it anyway, so there is nothing to work out for it.
-        float clouds = diffuse > 0.0 ? cloudSunTransmittance(world.xyz, globals.sunDirection.xyz) : 1.0;
-        sun = color * globals.sunColor.rgb * (diffuse * input.inLighting.w * clouds);
+        sun = color * globals.sunColor.rgb * (diffuse * input.inLighting.w);
         // Moving the point a little out of the surface before looking it up keeps it from shadowing itself.
         shadowPosition += worldNormal * globals.shadowParams.x;
     }
@@ -230,7 +227,18 @@ float sunVisibility(float3 shadowCoord)
 float4 fragMain(VSOutput vertIn) : SV_TARGET
 {
     float3 texCoord = float3(vertIn.fragTexCoord, float(vertIn.fragTextureLayer));
-    float3 light = vertIn.fragAmbient + vertIn.fragSun * sunVisibility(vertIn.fragShadowCoord);
+    float3 light = vertIn.fragAmbient;
+    if (vertIn.fragSun.x + vertIn.fragSun.y + vertIn.fragSun.z > 0.0)
+    {
+        // The sun reaches the surface, less where the clouds between them take their share (their shadows, worked out here
+        // and not at the corners, so that a big quad gets them sharp) and where the terrain in the way shadows it. A surface
+        // turned away from the sun (or in the dark) has none of it to work out.
+        float clouds = cloudSunTransmittance(vertIn.fragWorld, globals.sunDirection.xyz);
+        if (clouds > 0.0)
+        {
+            light += vertIn.fragSun * (clouds * sunVisibility(vertIn.fragShadowCoord));
+        }
+    }
     float4 color = albedo.Sample(texCoord) * float4(light, 1.0);
     if (vertIn.fragMirror > 0.5 && globals.waterParams.z > 0.5)
     {

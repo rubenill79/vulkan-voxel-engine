@@ -94,7 +94,7 @@ static const int CLOUD_SHEETS = 3;
 static const float CLOUD_CELL = 28.0; // how big a square is, in blocky clouds
 
 // The pattern of blocky clouds is worked out once a frame for the squares around the camera and kept in a picture
-// (cloudmap.slang bakes it, one channel per sheet), because every pixel of a cloud, every vertex of the ground that the
+// (cloudmap.slang bakes it, one channel per sheet), because every pixel of a cloud, every pixel of the ground that the
 // clouds shade and every pixel of water that mirrors them would otherwise work the same noise out again. The picture holds
 // this many squares across, and wraps: the square with the whole-number position (x, y) is at the texel (x, y) modulo this.
 // It must match CloudMap.cpp.

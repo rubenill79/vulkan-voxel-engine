@@ -79,10 +79,10 @@ private:
 
 /**
  * @brief The most blocks along an edge that one merged quad may span. Neighbouring faces of the same block are merged
- * into a single quad to save triangles, but the lighting is worked out per vertex, so the longer a quad is the more the
- * clouds' shadows are smeared over it; this keeps them sharp while still merging flat ground about sixteenfold.
+ * into a single quad to save triangles. What varies across a quad is worked out per pixel where it isn't smooth (the clouds'
+ * shadows, in scene.slang), so the only limit is that a vertex holds its texture coordinates up to 15 tiles (Vertex::texCoord).
  */
-constexpr int MAX_QUAD_SPAN = 4;
+constexpr int MAX_QUAD_SPAN = 15;
 
 /**
  * @brief The box around a chunk's geometry, in blocks from the chunk's minimum corner. Culling tests use it instead of the
