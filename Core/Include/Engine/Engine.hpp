@@ -228,6 +228,121 @@ public:
   std::pair<int, int> getWindowSize() const { return window.getSize(); }
 
   /**
+   * @brief Check whether the game covers a whole monitor.
+   * @return True in fullscreen.
+   */
+  bool isFullscreen() const { return window.isFullscreen(); }
+
+  /**
+   * @brief Get the size of the picture: in fullscreen the monitor's mode, otherwise the window's size.
+   * @return The mode.
+   */
+  DisplayMode getDisplayMode() const { return window.getDisplayMode(); }
+
+  /**
+   * @brief Get the resolutions the monitor the game is on offers, largest first.
+   * @return The modes.
+   */
+  std::vector<DisplayMode> getVideoModes() const { return window.getVideoModes(); }
+
+  /**
+   * @brief Get the monitor's own resolution, which fullscreen looks best at.
+   * @return The mode.
+   */
+  DisplayMode getDesktopMode() const { return window.getDesktopMode(); }
+
+  /**
+   * @brief Change fullscreen and the resolution. It happens at the start of the next frame, never in the middle of one.
+   * @param fullscreen Whether to cover the whole monitor.
+   * @param mode The resolution: of the picture in fullscreen, and of the window otherwise. A width of 0 means the
+   * window's size from before fullscreen (only when going back to a window).
+   */
+  void requestDisplay(bool fullscreen, DisplayMode const &mode) { pendingDisplay = DisplayRequest{fullscreen, mode}; }
+
+  /**
+   * @brief Close the game, as if the window's close button was pressed; the main loop ends after this frame.
+   */
+  void requestQuit() { window.requestClose(); }
+
+  /**
+   * @brief Switch the sun's shadows on or off (F5). They are also off while the sun is down.
+   * @param enabled True to have shadows.
+   */
+  void setShadowsEnabled(bool enabled) { shadowsEnabled = enabled; }
+
+  /**
+   * @brief Check whether the sun's shadows are switched on.
+   * @return True if they are.
+   */
+  bool isShadowsEnabled() const { return shadowsEnabled; }
+
+  /**
+   * @brief Switch skipping what is outside the camera's view on or off (F4); off draws everything that is loaded.
+   * @param enabled True to skip what can't be seen.
+   */
+  void setCullingEnabled(bool enabled) { cullingEnabled = enabled; }
+
+  /**
+   * @brief Check whether what is outside the camera's view is skipped.
+   * @return True if it is.
+   */
+  bool isCullingEnabled() const { return cullingEnabled; }
+
+  /**
+   * @brief Choose how the debug chunk borders are drawn (F6).
+   * @param mode 0 for none, 1 for lines that the terrain hides, 2 for lines that show through it.
+   */
+  void setChunkBorderMode(int mode) { chunkBorderMode = std::clamp(mode, 0, 2); }
+
+  /**
+   * @brief Get how the debug chunk borders are drawn.
+   * @return 0 for none, 1 for hidden by the terrain, 2 for shown through it.
+   */
+  int getChunkBorderMode() const { return chunkBorderMode; }
+
+  /**
+   * @brief Show or hide the performance window: the frame rate, where the CPU and the GPU spend a frame, and the scene's
+   * counts. F3 shows or hides it together with the threads window.
+   * @param shown True to show it.
+   */
+  void setPerformanceWindowShown(bool shown) { showPerformanceWindow = shown; }
+
+  /**
+   * @brief Check whether the performance window is shown.
+   * @return True if it is.
+   */
+  bool isPerformanceWindowShown() const { return showPerformanceWindow; }
+
+  /**
+   * @brief Show or hide the threads window: the worker pool, and what the program's other threads are doing.
+   * @param shown True to show it.
+   */
+  void setThreadsWindowShown(bool shown) { showThreadsWindow = shown; }
+
+  /**
+   * @brief Check whether the threads window is shown.
+   * @return True if it is.
+   */
+  bool isThreadsWindowShown() const { return showThreadsWindow; }
+
+  /**
+   * @brief Start or stop recording the performance log (F2), at the start of the next frame.
+   */
+  void requestPerformanceLogToggle() { logToggleRequested = true; }
+
+  /**
+   * @brief Get the performance log, to show whether it is recording and how much it has.
+   * @return The log.
+   */
+  PerformanceLog const &getPerformanceLog() const { return performanceLog; }
+
+  /**
+   * @brief Get where the performance log is (the current or the last recording).
+   * @return The path of its frames file; empty before the first recording.
+   */
+  std::string const &getPerformanceLogPath() const { return systemReport.logPath; }
+
+  /**
    * @brief Set a function that builds the game's own GUI (ImGui calls), run every frame right after the
    * debug overlay.
    * @param function The function; pass nullptr to remove it.
@@ -325,6 +440,15 @@ public:
   void requestLoad(std::string const &name) { pendingLoad = name; }
 
   /**
+   * @brief Start over with a different world. At the start of the next frame (never in the middle of one) every chunk
+   * is thrown away, with any changes made to them, and then `setUp` is called so that the game can put a new
+   * generator in place (ChunkStreamer::setGenerator(), FarTerrain::setSampler()) and move whatever depends on where
+   * the old world was.
+   * @param setUp What to do once the world is empty.
+   */
+  void requestNewWorld(std::function<void()> setUp) { pendingNewWorld = std::move(setUp); }
+
+  /**
    * @brief List the saves, newest first.
    * @return The saves found in the saves directory.
    */
@@ -373,7 +497,8 @@ private:
   std::vector<Entity *> pendingRemovals;
 
   CameraComponent *activeCamera = nullptr;
-  bool showOverlay = true;
+  bool showPerformanceWindow = true;
+  bool showThreadsWindow = true;
   std::function<void()> guiFunction;
   bool cullingEnabled = true;
   bool shadowsEnabled = true;
@@ -401,6 +526,12 @@ private:
   std::filesystem::path saveDirectory;
   std::optional<std::string> pendingSave;
   std::optional<std::string> pendingLoad;
+  std::function<void()> pendingNewWorld;
+  struct DisplayRequest {
+    bool fullscreen;
+    DisplayMode mode;
+  };
+  std::optional<DisplayRequest> pendingDisplay;
   std::string saveStatus;
   // Debug chunk borders (F6): 0 off, 1 hidden by the terrain, 2 shown through it.
   int chunkBorderMode = 0;
@@ -435,6 +566,8 @@ private:
   void fixedUpdate(float fixedDeltaTime);
   void update(float deltaTime);
   void handleSaveRequests();
+  void handleNewWorldRequest();
+  void handleDisplayRequest();
   std::filesystem::path getSavePath(std::string const &name) const;
   void addChunkBorders();
   void render();

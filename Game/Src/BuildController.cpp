@@ -117,27 +117,22 @@ void BuildController::update(float) {
   }
 }
 
-void BuildController::drawGui() {
-  // Top right corner of the window the first time; after that it is the user's to move.
-  ImGuiViewport const *viewport = ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 10.0f, viewport->WorkPos.y + 10.0f),
-                          ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
-  ImGui::SetNextWindowBgAlpha(0.65f);
-  if (ImGui::Begin("Build")) {
-    ImGui::TextUnformatted("Left click: break    Right click: place");
-    ImGui::SeparatorText("Place");
-    for (std::size_t i = 0; i < choices.size(); ++i) {
-      std::string label = std::to_string(i + 1) + "  " + choices[i].name;
-      if (ImGui::Selectable(label.c_str(), chosen == i)) {
-        chosen = i;
-      }
-    }
-    ImGui::SeparatorText("Pointing at");
-    if (target) {
-      ImGui::Text("block %d, %d, %d", target->block.x, target->block.y, target->block.z);
-    } else {
-      ImGui::TextUnformatted("nothing");
+void BuildController::drawMenu() {
+  ImGui::TextDisabled("Left click: break    Right click: place");
+  ImGui::Separator();
+  for (std::size_t i = 0; i < choices.size(); ++i) {
+    std::string label = std::to_string(i + 1) + "  " + choices[i].name;
+    if (ImGui::MenuItem(label.c_str(), nullptr, chosen == i)) {
+      chosen = i;
     }
   }
-  ImGui::End();
+}
+
+std::string BuildController::getStatus() const {
+  std::string status = choices.empty() ? "" : "Placing " + choices[chosen].name;
+  if (target) {
+    status += std::string(status.empty() ? "" : "   |   ") + "Pointing at " + std::to_string(target->block.x) + ", " +
+              std::to_string(target->block.y) + ", " + std::to_string(target->block.z);
+  }
+  return status;
 }

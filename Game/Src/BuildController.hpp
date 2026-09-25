@@ -28,7 +28,7 @@ MeshData makeBlockOutline(uint32_t tile);
  * @brief Lets the player break and place blocks with the mouse.
  *
  * Left click breaks the block under the cursor, right click places the chosen block against the face under
- * the cursor, and keys 1 to 9 (or clicking in the "Build" window) choose which block to place. The block under
+ * the cursor, and keys 1 to 9 (or the "Build" menu) choose which block to place. The block under
  * the cursor is marked by an outline entity that this component moves around.
  */
 class BuildController final : public Component {
@@ -54,9 +54,15 @@ public:
   void update(float deltaTime) override;
 
   /**
-   * @brief Add the "Build" window (chosen block, targeted block, controls) to the current ImGui frame.
+   * @brief Add the contents of the "Build" menu (the controls and the blocks to choose from) to the menu that is open.
    */
-  void drawGui();
+  void drawMenu();
+
+  /**
+   * @brief Say what is chosen to place and what the cursor points at, for the menu bar to show.
+   * @return The text; empty if there is nothing to say.
+   */
+  std::string getStatus() const;
 
   /**
    * @brief Set how far from the camera blocks can be targeted.

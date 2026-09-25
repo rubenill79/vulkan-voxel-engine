@@ -23,7 +23,7 @@
  * - Holding the middle mouse button and dragging orbits (left / right turns, up / down tilts); with Shift held
  *   it drags the ground under the cursor instead.
  * - Optionally, pushing the cursor against a window edge moves the focus that way.
- * A "Camera" window has the settings.
+ * The "Camera" menu has the settings.
  */
 class CameraController final : public Component {
 public:
@@ -72,9 +72,16 @@ public:
   void lookToward(glm::vec3 direction);
 
   /**
-   * @brief Add the "Camera" window (settings and controls) to the current ImGui frame.
+   * @brief Jump to a place, e.g. the start of a new world. The camera keeps its distance and angles; it stands on the
+   * ground there as soon as that has loaded.
+   * @param newFocus Where to look, in blocks; the height only matters until the ground is found.
    */
-  void drawGui();
+  void jumpTo(glm::vec3 newFocus);
+
+  /**
+   * @brief Add the contents of the "Camera" menu (the settings) to the menu that is open.
+   */
+  void drawMenu();
 
 private:
   Engine &engine;

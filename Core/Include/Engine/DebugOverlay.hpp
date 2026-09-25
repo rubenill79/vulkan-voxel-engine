@@ -155,20 +155,6 @@ struct SystemReport {
   std::string logPath;
 };
 
-/**
- * @brief What the person using the overlay asked for; the engine acts on it.
- */
-struct OverlayRequests {
-  /** @brief A present mode chosen in the overlay's picker. */
-  std::optional<vk::PresentModeKHR> presentMode;
-  /** @brief The performance log's start/stop button was pressed. */
-  bool toggleRecording = false;
-  /** @brief Which faces the shadow pass should skip, chosen in the overlay's picker. */
-  std::optional<vk::CullModeFlagBits> shadowCullMode;
-  /** @brief The wireframe debug view's mode, chosen in the overlay's picker. */
-  std::optional<WireframeMode> wireframeMode;
-};
-
 // An exponential moving average, so the numbers on screen are readable instead of flickering.
 struct SmoothedValue {
   float value = 0.0f;
@@ -181,8 +167,9 @@ struct SmoothedValue {
 };
 
 /**
- * @brief Two ImGui windows: performance (frame rate, where the CPU and the GPU spend a frame, scene counts, the
- * present mode) and threads (the worker pool, what the program's other threads are doing).
+ * @brief Two ImGui windows that only show things: performance (frame rate, where the CPU and the GPU spend a frame,
+ * scene counts, the settings that decide how frames are shown) and threads (the worker pool, what the program's other
+ * threads are doing). The settings themselves are changed in the game's menus.
  *
  * Call draw() between Gui::beginFrame() and Gui::endFrame().
  */
@@ -194,10 +181,11 @@ public:
    * @param stats What the renderer measured about the previous frame.
    * @param scene What the world contributed to the frame.
    * @param system What the engine knows about threads and the display.
-   * @return What the user asked for in the windows.
+   * @param showPerformance Whether the performance window is shown; its close button clears it.
+   * @param showThreads Whether the threads window is shown; its close button clears it.
    */
-  OverlayRequests draw(FrameTimings const &timings, RenderStats const &stats, SceneCounts const &scene,
-                       SystemReport const &system);
+  void draw(FrameTimings const &timings, RenderStats const &stats, SceneCounts const &scene,
+            SystemReport const &system, bool &showPerformance, bool &showThreads);
 
 private:
   static constexpr size_t HISTORY_SIZE = 120;
@@ -235,7 +223,7 @@ private:
   float mainCpuPercent = 0.0f;
 
   void updateThreadRows(SystemReport const &system);
-  void drawThreadsWindow(SystemReport const &system, float frameMs, float cpuWorkMs);
+  void drawThreadsWindow(SystemReport const &system, float frameMs, float cpuWorkMs, bool &show);
 
   bool showOcclusion = false; // draw the picture occlusion culling works from
   SmoothedValue frameMs;

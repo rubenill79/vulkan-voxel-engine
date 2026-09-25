@@ -36,8 +36,8 @@ void plotHistory(char const *id, std::array<float, 120> const &history, size_t o
 
 } // namespace
 
-OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, SceneCounts const &scene,
-                                   SystemReport const &system) {
+void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, SceneCounts const &scene,
+                        SystemReport const &system, bool &showPerformance, bool &showThreads) {
   static_assert(HISTORY_SIZE == 120, "plotHistory() takes arrays of 120");
 
   frameMs.add(timings.frameMs);
@@ -82,14 +82,16 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
   gpuBusyHistory[historyOffset] = gpuBusy;
   historyOffset = (historyOffset + 1) % HISTORY_SIZE;
 
-  OverlayRequests requests;
-
   // Position and size only apply the first time; after that the window is the user's to move, resize
   // and dock (a size of 0 fits the window to its content on that first frame).
-  ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSize(ImVec2(0.0f, 0.0f), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowBgAlpha(0.65f);
-  if (ImGui::Begin("Performance (F3 hides)")) {
+  // (The window's close button clears showPerformance, so whether to call End() is remembered from before Begin().)
+  bool const performanceDrawn = showPerformance;
+  if (performanceDrawn) {
+    ImGui::SetNextWindowPos(ImVec2(10.0f, 30.0f), ImGuiCond_FirstUseEver); // under the game's menu bar
+    ImGui::SetNextWindowSize(ImVec2(0.0f, 0.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(0.65f);
+  }
+  if (performanceDrawn && ImGui::Begin("Performance (F3 hides)", &showPerformance)) {
     float frame = frameMs.value;
     float fps = frame > 0.0f ? 1000.0f / frame : 0.0f;
     ImGui::Text("%.0f FPS  (%.2f ms)", fps, frame);
@@ -155,47 +157,17 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
       ImGui::TextUnformatted("GPU timing unavailable");
     }
 
-    // How finished frames reach the screen decides how long the GPU and the CPU wait for the display.
+    // How finished frames reach the screen decides how long the GPU and the CPU wait for the display. (These are set in
+    // the Graphics menu.)
     ImGui::SeparatorText("Presentation");
-    if (ImGui::BeginCombo("Present mode", presentModeLabel(system.presentMode))) {
-      for (vk::PresentModeKHR mode : system.presentModes) {
-        bool selected = mode == system.presentMode;
-        if (ImGui::Selectable(presentModeLabel(mode), selected) && !selected) {
-          requests.presentMode = mode;
-        }
-        if (selected) {
-          ImGui::SetItemDefaultFocus();
-        }
-      }
-      ImGui::EndCombo();
-    }
+    ImGui::Text("Present mode: %s", presentModeLabel(system.presentMode));
     ImGui::Text("%u swap chain images, %u frames in flight, %ux MSAA", system.swapchainImages, system.framesInFlight,
                 system.msaaSamples);
-
-    // The shadow pass draws every chunk that could cast a shadow; skipping the faces turned away from the sun halves
-    // its triangles without changing the shadow. If the shadows look wrong with one mode, try the other.
-    auto cullLabel = [](vk::CullModeFlagBits mode) {
-      return mode == vk::CullModeFlagBits::eFront  ? "Front (skip faces turned away from the sun)"
-             : mode == vk::CullModeFlagBits::eBack ? "Back (skip faces turned toward the sun)"
-                                                   : "None (draw every face)";
-    };
-    if (ImGui::BeginCombo("Shadow pass culling", cullLabel(system.shadowCullMode))) {
-      for (vk::CullModeFlagBits mode :
-           {vk::CullModeFlagBits::eFront, vk::CullModeFlagBits::eBack, vk::CullModeFlagBits::eNone}) {
-        bool selected = mode == system.shadowCullMode;
-        if (ImGui::Selectable(cullLabel(mode), selected) && !selected) {
-          requests.shadowCullMode = mode;
-        }
-      }
-      ImGui::EndCombo();
-    }
     ImGui::TextDisabled("Immediate shows the real speed: no waiting for the display.");
 
-    // Writes the numbers on this window to files, frame by frame, so that they can be read afterwards.
+    // Writes the numbers on this window to files, frame by frame, so that they can be read afterwards (Debug menu, or F2).
     ImGui::SeparatorText("Performance log");
-    if (ImGui::Button(system.logRecording ? "Stop recording (F2)" : "Start recording (F2)")) {
-      requests.toggleRecording = true;
-    }
+    ImGui::TextUnformatted(system.logRecording ? "Recording (F2 stops it)" : "Not recording (F2 starts it)");
     if (system.logRecording) {
       ImGui::Text("Recording: %llu frames, %.0f s", static_cast<unsigned long long>(system.logFrames),
                   system.logSeconds);
@@ -213,20 +185,9 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
 
     // Shows the triangles the GPU is given: how the mesher cut the chunks up (merged quads, one color per chunk).
     if (system.wireframeSupported) {
-      auto wireframeLabel = [](WireframeMode mode) {
-        return mode == WireframeMode::Overlay ? "Outlines over the scene"
-               : mode == WireframeMode::Only  ? "Outlines only (every triangle drawn)"
-                                              : "Off";
-      };
-      if (ImGui::BeginCombo("Wireframe (F1)", wireframeLabel(system.wireframeMode))) {
-        for (WireframeMode mode : {WireframeMode::Off, WireframeMode::Overlay, WireframeMode::Only}) {
-          bool selected = mode == system.wireframeMode;
-          if (ImGui::Selectable(wireframeLabel(mode), selected) && !selected) {
-            requests.wireframeMode = mode;
-          }
-        }
-        ImGui::EndCombo();
-      }
+      ImGui::Text("Wireframe: %s (F1)", system.wireframeMode == WireframeMode::Overlay ? "outlines over the scene"
+                                        : system.wireframeMode == WireframeMode::Only  ? "outlines only"
+                                                                                       : "off");
     } else {
       ImGui::TextDisabled("Wireframe: this GPU can't draw triangles as lines");
     }
@@ -303,11 +264,15 @@ OverlayRequests DebugOverlay::draw(FrameTimings const &timings, RenderStats cons
     }
     ImGui::TextWrapped("Limited by: %s", limitedBy);
   }
-  ImGui::End();
+  if (performanceDrawn) {
+    ImGui::End();
+  }
 
-  updateThreadRows(system);
-  drawThreadsWindow(system, frameMs.value, cpuWorkHistory[(historyOffset + HISTORY_SIZE - 1) % HISTORY_SIZE]);
-  return requests;
+  if (showThreads) {
+    updateThreadRows(system);
+    drawThreadsWindow(system, frameMs.value, cpuWorkHistory[(historyOffset + HISTORY_SIZE - 1) % HISTORY_SIZE],
+                      showThreads);
+  }
 }
 
 void DebugOverlay::updateThreadRows(SystemReport const &system) {
@@ -390,11 +355,11 @@ void DebugOverlay::updateThreadRows(SystemReport const &system) {
   previousSampledAt = system.sampledAt;
 }
 
-void DebugOverlay::drawThreadsWindow(SystemReport const &system, float frameMs, float cpuWorkMs) {
+void DebugOverlay::drawThreadsWindow(SystemReport const &system, float frameMs, float cpuWorkMs, bool &show) {
   ImGui::SetNextWindowPos(ImVec2(10.0f, 720.0f), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowSize(ImVec2(0.0f, 0.0f), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.65f);
-  if (!ImGui::Begin("Threads (F3 hides)")) {
+  if (!ImGui::Begin("Threads (F3 hides)", &show)) {
     ImGui::End();
     return;
   }

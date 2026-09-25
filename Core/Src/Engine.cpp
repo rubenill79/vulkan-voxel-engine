@@ -66,7 +66,10 @@ Engine::Engine(EngineConfig const &config)
   window.setResizeCallback([this](int, int) { renderer.notifyResized(); });
   window.setKeyCallback([this](int key, bool pressed) {
     if (pressed && key == static_cast<int>(Key::F3)) {
-      showOverlay = !showOverlay;
+      // Hides both diagnostic windows if either is shown, and shows both otherwise.
+      bool const anyShown = showPerformanceWindow || showThreadsWindow;
+      showPerformanceWindow = !anyShown;
+      showThreadsWindow = !anyShown;
     }
     if (pressed && key == static_cast<int>(Key::F4)) {
       cullingEnabled = !cullingEnabled;
@@ -201,6 +204,8 @@ void Engine::run() {
 
     processPendingRemovals();
     handleSaveRequests();
+    handleNewWorldRequest();
+    handleDisplayRequest();
 
     // The simulation runs first, in fixed steps of simulated time.
     auto tickStart = std::chrono::steady_clock::now();
@@ -238,25 +243,15 @@ void Engine::run() {
                               .shadowFitMs = lastShadowFitMs,
                               .cullMs = lastCullMs};
     bool recording = performanceLog.isRecording();
-    threadMonitor.setEnabled(showOverlay || recording);
-    if (showOverlay || recording) {
+    bool const overlayShown = showPerformanceWindow || showThreadsWindow;
+    threadMonitor.setEnabled(overlayShown || recording);
+    if (overlayShown || recording) {
       refreshSystemReport();
     }
     auto overlayStart = Clock::now();
-    if (showOverlay) {
-      OverlayRequests requests = debugOverlay.draw(frameTimings, renderer.getStats(), lastSceneCounts, systemReport);
-      if (requests.presentMode) {
-        renderer.setPresentMode(*requests.presentMode);
-      }
-      if (requests.shadowCullMode) {
-        renderer.setShadowCullMode(*requests.shadowCullMode);
-      }
-      if (requests.wireframeMode) {
-        renderer.setWireframeMode(*requests.wireframeMode);
-      }
-      if (requests.toggleRecording) {
-        logToggleRequested = true;
-      }
+    if (overlayShown) {
+      debugOverlay.draw(frameTimings, renderer.getStats(), lastSceneCounts, systemReport, showPerformanceWindow,
+                        showThreadsWindow);
     }
     if (logToggleRequested) {
       logToggleRequested = false;
@@ -431,6 +426,32 @@ void Engine::handleSaveRequests() {
     } catch (std::exception const &e) {
       saveStatus = std::string("Loading failed: ") + e.what();
     }
+  }
+}
+
+void Engine::handleNewWorldRequest() {
+  if (!pendingNewWorld) {
+    return;
+  }
+  std::function<void()> setUp = std::move(pendingNewWorld);
+  pendingNewWorld = nullptr;
+  world.clear();
+  setUp();
+}
+
+void Engine::handleDisplayRequest() {
+  if (!pendingDisplay) {
+    return;
+  }
+  DisplayRequest request = *pendingDisplay;
+  pendingDisplay.reset();
+  // The window's resize callback tells the renderer, which makes a swap chain of the new size.
+  if (request.fullscreen) {
+    window.enterFullscreen(request.mode);
+  } else if (window.isFullscreen()) {
+    window.leaveFullscreen(request.mode.width, request.mode.height);
+  } else {
+    window.setWindowedSize(request.mode.width, request.mode.height);
   }
 }
 

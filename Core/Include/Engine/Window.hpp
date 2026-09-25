@@ -11,6 +11,20 @@
 #include <GLFW/glfw3.h>
 
 /**
+ * @brief A size of the picture the display shows, as the monitor offers it.
+ */
+struct DisplayMode {
+  /** @brief The width, in pixels. */
+  int width = 0;
+  /** @brief The height, in pixels. */
+  int height = 0;
+  /** @brief How many times a second the monitor shows a new picture; 0 if it doesn't matter or isn't known. */
+  int refreshRate = 0;
+
+  bool operator==(DisplayMode const &other) const { return width == other.width && height == other.height; }
+};
+
+/**
  * @brief Owns a GLFW window and pushes its input/resize events out via callbacks.
  *
  * Callers register callbacks once instead of polling a "was it resized" flag.
@@ -56,6 +70,59 @@ public:
    * @return The framebuffer width and height, in pixels.
    */
   std::pair<int, int> getFramebufferSize() const;
+
+  /**
+   * @brief Ask for the window to close, as if its close button was pressed.
+   */
+  void requestClose();
+
+  /**
+   * @brief Check whether the window covers a whole monitor (as opposed to being a window on the desktop).
+   * @return True in fullscreen.
+   */
+  bool isFullscreen() const;
+
+  /**
+   * @brief Get the resolutions the monitor the window is on can show, largest first. Modes that differ only in refresh
+   * rate or color depth are one, with the highest refresh rate.
+   * @return The modes.
+   */
+  std::vector<DisplayMode> getVideoModes() const;
+
+  /**
+   * @brief Get the mode the monitor the window is on is using for the desktop: its own resolution, which is what
+   * fullscreen looks best at.
+   * @return The mode.
+   */
+  DisplayMode getDesktopMode() const;
+
+  /**
+   * @brief Get the size of what the window shows: in fullscreen the monitor's mode, otherwise the size of the window.
+   * @return The mode (its refresh rate is 0 in a window).
+   */
+  DisplayMode getDisplayMode() const;
+
+  /**
+   * @brief Cover the whole monitor the window is on, showing the picture at a resolution of the monitor's. Called while
+   * already in fullscreen, it changes the resolution. The window's own place and size are remembered for
+   * leaveFullscreen().
+   * @param mode The resolution (one of getVideoModes()).
+   */
+  void enterFullscreen(DisplayMode const &mode);
+
+  /**
+   * @brief Go back from fullscreen to a window on the desktop.
+   * @param width The window's width; 0 for what it was before fullscreen.
+   * @param height The window's height; 0 for what it was before fullscreen.
+   */
+  void leaveFullscreen(int width, int height);
+
+  /**
+   * @brief Resize the window (which must not be in fullscreen).
+   * @param width The new width, in screen coordinates.
+   * @param height The new height, in screen coordinates.
+   */
+  void setWindowedSize(int width, int height);
 
   /**
    * @brief Create a Vulkan surface presenting to this window.
@@ -112,6 +179,13 @@ public:
 
 private:
   GLFWwindow *window = nullptr;
+  // Where the window was and how big before it went fullscreen, to go back to.
+  int windowedX = 100;
+  int windowedY = 100;
+  int windowedWidth = 1280;
+  int windowedHeight = 720;
+
+  GLFWmonitor *currentMonitor() const;
 
   std::function<void(int, int)> resizeCallback;
   std::function<void(int, bool)> keyCallback;

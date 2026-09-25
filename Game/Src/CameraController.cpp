@@ -95,6 +95,12 @@ void CameraController::readState(BinaryReader &in) {
   groundKnown = true; // the saved height was on the ground
 }
 
+void CameraController::jumpTo(glm::vec3 newFocus) {
+  targetFocus = focus = newFocus;
+  dragAnchor.reset();
+  groundKnown = false; // the ground here isn't loaded yet: look for it, and stand on it once it is
+}
+
 float CameraController::axis(Key positive, Key negative) const {
   Input const &input = engine.getInput();
   return (input.isKeyDown(positive) ? 1.0f : 0.0f) - (input.isKeyDown(negative) ? 1.0f : 0.0f);
@@ -270,25 +276,16 @@ void CameraController::lookToward(glm::vec3 direction) {
   targetPitch = std::clamp(-elevation, MIN_PITCH, MAX_PITCH);
 }
 
-void CameraController::drawGui() {
-  ImGui::SetNextWindowPos(ImVec2(10.0f, 780.0f), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowBgAlpha(0.65f);
-  if (ImGui::Begin("Camera")) {
-    ImGui::TextUnformatted("WASD / arrows: move    Shift faster, Ctrl slower");
-    ImGui::TextUnformatted("Q / E: turn    R / F: raise / lower");
-    ImGui::TextUnformatted("Wheel: zoom to cursor");
-    ImGui::TextUnformatted("Middle drag: orbit    Shift + middle drag: grab ground");
-
-    ImGui::SeparatorText("Settings");
-    ImGui::Checkbox("Smooth movement", &smoothing);
-    if (smoothing) {
-      ImGui::SliderFloat("Responsiveness", &responsiveness, 4.0f, 40.0f, "%.0f");
-    }
-    ImGui::Checkbox("Follow terrain height", &followTerrain);
-    ImGui::Checkbox("Edge scrolling", &edgeScrolling);
-    ImGui::Checkbox("Invert tilt drag", &invertTilt);
-    ImGui::SliderFloat("Field of view", &fieldOfView, 20.0f, 90.0f, "%.0f deg");
-    ImGui::Text("Distance %.0f   Tilt %.0f deg", distance, glm::degrees(pitch));
+void CameraController::drawMenu() {
+  ImGui::Checkbox("Smooth movement", &smoothing);
+  if (smoothing) {
+    ImGui::SliderFloat("Responsiveness", &responsiveness, 4.0f, 40.0f, "%.0f");
   }
-  ImGui::End();
+  ImGui::Checkbox("Follow terrain height", &followTerrain);
+  ImGui::Checkbox("Edge scrolling", &edgeScrolling);
+  ImGui::Checkbox("Invert tilt drag", &invertTilt);
+  ImGui::SliderFloat("Field of view", &fieldOfView, 20.0f, 90.0f, "%.0f deg");
+  ImGui::Separator();
+  ImGui::TextDisabled("Distance %.0f   Tilt %.0f deg (negative: looking up)", static_cast<double>(distance),
+                      static_cast<double>(glm::degrees(pitch)));
 }

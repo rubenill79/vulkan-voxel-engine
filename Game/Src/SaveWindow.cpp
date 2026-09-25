@@ -32,12 +32,15 @@ void SaveWindow::refresh() {
 }
 
 void SaveWindow::drawGui() {
-  // Under the Build window, in the top right corner the first time; after that it is the user's to move.
+  if (!open) {
+    return;
+  }
+  // Under the menu bar, in the top right corner the first time; after that it is the user's to move.
   ImGuiViewport const *viewport = ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 10.0f, viewport->WorkPos.y + 260.0f),
+  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 10.0f, viewport->WorkPos.y + 10.0f),
                           ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
   ImGui::SetNextWindowBgAlpha(0.65f);
-  if (ImGui::Begin("Save / Load")) {
+  if (ImGui::Begin("Save / Load", &open)) {
     // The list of saves is read from disk once a second, not every frame.
     if (ImGui::GetTime() - lastRefresh > 1.0) {
       refresh();

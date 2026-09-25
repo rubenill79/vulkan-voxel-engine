@@ -117,6 +117,8 @@ void LightingController::apply() {
   float angle = glm::two_pi<float>() * (timeOfDay - 6.0f) / 24.0f;
   glm::vec3 direction = pathDirection(angle);
   glm::vec3 moonDirection = pathDirection(angle - glm::two_pi<float>() * moonPhase);
+  lastSunDirection = direction;
+  lastMoonDirection = moonDirection;
 
   // How far the sky has come from night to day, by how high the sun is (its height is the sine of its elevation): about
   // halfway with the sun on the horizon, still dark blue when it is ten degrees down, and all the way there when it is
@@ -154,38 +156,72 @@ void LightingController::apply() {
   renderer.setClouds(clouds);
 }
 
-void LightingController::drawGui() {
-  ImGui::SetNextWindowPos(ImVec2(10.0f, 600.0f), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowBgAlpha(0.65f);
-  if (ImGui::Begin("Lighting")) {
-    ImGui::SliderFloat("Time of day", &timeOfDay, 0.0f, 24.0f, "%.1f h");
-    ImGui::Checkbox("Day/night cycle", &cycle);
-    if (cycle) {
-      ImGui::SliderFloat("Day length", &dayLength, 10.0f, 600.0f, "%.0f s");
-    }
+void LightingController::lookAtSun() {
+  if (lookToward) {
+    lookToward(lastSunDirection);
+  }
+}
 
-    ImGui::SeparatorText("Sun");
+void LightingController::lookAtMoon() {
+  if (lookToward) {
+    lookToward(lastMoonDirection);
+  }
+}
+
+void LightingController::drawMenu() {
+  ImGui::SliderFloat("Time of day", &timeOfDay, 0.0f, 24.0f, "%.1f h");
+  ImGui::Checkbox("Day/night cycle", &cycle);
+  if (cycle) {
+    ImGui::SliderFloat("Day length", &dayLength, 10.0f, 600.0f, "%.0f s");
+  }
+  ImGui::Separator();
+
+  if (ImGui::BeginMenu("Sun")) {
     ImGui::SliderFloat("Height at noon", &maxElevation, 10.0f, 90.0f, "%.0f deg");
     ImGui::SliderFloat("Direction", &azimuth, -180.0f, 180.0f, "%.0f deg");
-    ImGui::ColorEdit3("Sun color", &sunColor.x);
-    ImGui::SliderFloat("Sun intensity", &sunIntensity, 0.0f, 2.0f);
+    ImGui::ColorEdit3("Color (high up)", &sunColor.x);
+    ImGui::SliderFloat("Intensity", &sunIntensity, 0.0f, 2.0f);
+    ImGui::SliderFloat("Size", &sky.sunSize, 2.0f, 30.0f, "%.0f deg");
+    ImGui::EndMenu();
+  }
 
-    ImGui::SeparatorText("Ambient");
+  if (ImGui::BeginMenu("Moon")) {
+    ImGui::SliderFloat("Phase", &moonPhase, 0.0f, 1.0f, "%.2f (0 new, 0.5 full)");
+    ImGui::ColorEdit3("Color (high up)", &sky.moonColor.x);
+    ImGui::SliderFloat("Size", &sky.moonSize, 2.0f, 30.0f, "%.0f deg");
+    ImGui::SliderFloat("Stars", &starLevel, 0.0f, 1.0f);
+    ImGui::EndMenu();
+  }
+
+  if (ImGui::BeginMenu("Sky")) {
+    ImGui::Checkbox("Draw sky", &sky.enabled);
+    ImGui::Checkbox("Square sun, moon and stars", &sky.blocky);
+    ImGui::ColorEdit3("Day sky (overhead)", &skyColor.x);
+    ImGui::ColorEdit3("Night sky (overhead)", &nightSkyColor.x);
+    ImGui::ColorEdit3("Day horizon", &horizonColor.x);
+    ImGui::ColorEdit3("Night horizon", &nightHorizonColor.x);
+    ImGui::SliderFloat("Sunrise and sunset glow", &sky.twilightGlow, 0.0f, 2.0f);
+    ImGui::EndMenu();
+  }
+
+  if (ImGui::BeginMenu("Ambient light")) {
     ImGui::ColorEdit3("Day color", &ambientColor.x);
     ImGui::SliderFloat("Day intensity", &ambientIntensity, 0.0f, 1.5f);
     ImGui::ColorEdit3("Night color", &nightAmbientColor.x);
     ImGui::SliderFloat("Night intensity", &nightAmbientIntensity, 0.0f, 1.0f);
+    ImGui::EndMenu();
+  }
 
-    ImGui::SeparatorText("Sky");
-    ImGui::ColorEdit3("Day sky", &skyColor.x);
-    ImGui::ColorEdit3("Night sky", &nightSkyColor.x);
-
-    ImGui::SeparatorText("Clouds");
+  if (ImGui::BeginMenu("Clouds")) {
     ImGui::Checkbox("Clouds", &clouds.enabled);
     if (clouds.enabled) {
       int style = clouds.blocky ? 1 : 0;
       if (ImGui::Combo("Style", &style, "Soft\0Blocky\0")) {
         clouds.blocky = style == 1;
+      }
+      if (clouds.blocky) {
+        ImGui::SliderFloat("Thickness", &clouds.thickness, 2.0f, 40.0f, "%.0f blocks");
+        ImGui::SliderFloat("Height variation", &clouds.variation, 0.0f, 0.9f);
       }
       ImGui::SliderFloat("Coverage", &clouds.coverage, 0.0f, 1.0f);
       ImGui::SliderFloat("Opacity", &clouds.opacity, 0.0f, 1.0f);
@@ -196,6 +232,15 @@ void LightingController::drawGui() {
       ImGui::SliderFloat("Wind speed", &windSpeed, 0.0f, 80.0f, "%.0f blocks/s");
       ImGui::SliderFloat("Wind direction", &windAngle, -180.0f, 180.0f, "%.0f deg");
     }
+    ImGui::EndMenu();
   }
-  ImGui::End();
+
+  if (ImGui::BeginMenu("Water")) {
+    ImGui::Checkbox("Reflections", &water.reflections);
+    if (water.reflections) {
+      ImGui::SliderFloat("Reflectivity", &water.reflectivity, 0.0f, 1.0f);
+    }
+    ImGui::SliderFloat("Ripples", &water.ripples, 0.0f, 1.0f);
+    ImGui::EndMenu();
+  }
 }

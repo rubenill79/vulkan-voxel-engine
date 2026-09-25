@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <glm/glm.hpp>
 
 #include "Engine/BinaryIO.hpp"
@@ -14,7 +16,7 @@
  * a slider or left to run as a day/night cycle. At night the sun goes out and the ambient light and the sky
  * dim to their night colors, and the stars come out. All the colors can be edited. The moon follows the same path as the
  * sun, a phase's share of a turn behind it, and the phase moves on a little each day of the cycle. The clouds', the sky's
- * and the water's settings live here too, since they go with the sky.
+ * and the water's settings live here too, since they go with the sky. Its settings are in the "Environment" menu.
  */
 class LightingController final : public Component {
 public:
@@ -30,9 +32,26 @@ public:
   void update(float deltaTime) override;
 
   /**
-   * @brief Add the "Lighting" window to the current ImGui frame.
+   * @brief Say how to turn the camera toward the sun and the moon (see lookAtSun()).
+   * @param function Called with the direction to look along, from the scene toward the body.
    */
-  void drawGui();
+  void setLookToward(std::function<void(glm::vec3)> function) { lookToward = std::move(function); }
+
+  /**
+   * @brief Turn the camera toward the sun (if setLookToward() was called).
+   */
+  void lookAtSun();
+
+  /**
+   * @brief Turn the camera toward the moon (if setLookToward() was called).
+   */
+  void lookAtMoon();
+
+  /**
+   * @brief Add the contents of the "Environment" menu (time of day, and submenus for the sun, moon, sky, ambient light,
+   * clouds and water) to the menu that is open.
+   */
+  void drawMenu();
 
   /**
    * @brief Write the time of day and all the lighting settings so that readState() can put them back.
@@ -84,6 +103,11 @@ private:
   float starLevel = 1.0f;
   float moonPhase = 0.5f;
   Water water;
+
+  // Where the sun and the moon were the last time apply() worked it out, and what the window's buttons do with them.
+  glm::vec3 lastSunDirection{0.0f, 0.0f, 1.0f};
+  glm::vec3 lastMoonDirection{0.0f, 0.0f, -1.0f};
+  std::function<void(glm::vec3)> lookToward;
 
   void apply();
 };

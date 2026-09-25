@@ -1,5 +1,6 @@
 #include "Engine/Window.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 Window::Window(std::string const &title, uint32_t width, uint32_t height) {
@@ -39,6 +40,108 @@ std::pair<int, int> Window::getFramebufferSize() const {
   int width = 0, height = 0;
   glfwGetFramebufferSize(window, &width, &height);
   return {width, height};
+}
+
+void Window::requestClose() {
+  glfwSetWindowShouldClose(window, GLFW_TRUE);
+}
+
+bool Window::isFullscreen() const {
+  return glfwGetWindowMonitor(window) != nullptr;
+}
+
+GLFWmonitor *Window::currentMonitor() const {
+  if (GLFWmonitor *monitor = glfwGetWindowMonitor(window)) {
+    return monitor;
+  }
+  // On the desktop: the monitor that has most of the window on it.
+  int windowX = 0, windowY = 0, windowWidth = 0, windowHeight = 0;
+  glfwGetWindowPos(window, &windowX, &windowY);
+  glfwGetWindowSize(window, &windowWidth, &windowHeight);
+  GLFWmonitor *best = glfwGetPrimaryMonitor();
+  long bestOverlap = -1;
+  int count = 0;
+  GLFWmonitor **monitors = glfwGetMonitors(&count);
+  for (int i = 0; i < count; ++i) {
+    GLFWvidmode const *mode = glfwGetVideoMode(monitors[i]);
+    if (!mode) {
+      continue;
+    }
+    int monitorX = 0, monitorY = 0;
+    glfwGetMonitorPos(monitors[i], &monitorX, &monitorY);
+    long overlapX = std::max(0, std::min(windowX + windowWidth, monitorX + mode->width) - std::max(windowX, monitorX));
+    long overlapY = std::max(0, std::min(windowY + windowHeight, monitorY + mode->height) - std::max(windowY, monitorY));
+    if (overlapX * overlapY > bestOverlap) {
+      bestOverlap = overlapX * overlapY;
+      best = monitors[i];
+    }
+  }
+  return best;
+}
+
+std::vector<DisplayMode> Window::getVideoModes() const {
+  GLFWmonitor *monitor = currentMonitor();
+  GLFWvidmode const *desktop = glfwGetVideoMode(monitor);
+  int count = 0;
+  GLFWvidmode const *modes = glfwGetVideoModes(monitor, &count);
+
+  // One entry per resolution, at the desktop's color depth, with the highest refresh rate it comes with.
+  std::vector<DisplayMode> result;
+  for (int i = 0; i < count; ++i) {
+    if (desktop && modes[i].redBits != desktop->redBits) {
+      continue;
+    }
+    auto same = std::ranges::find_if(result, [&](DisplayMode const &mode) {
+      return mode.width == modes[i].width && mode.height == modes[i].height;
+    });
+    if (same == result.end()) {
+      result.push_back(DisplayMode{modes[i].width, modes[i].height, modes[i].refreshRate});
+    } else {
+      same->refreshRate = std::max(same->refreshRate, modes[i].refreshRate);
+    }
+  }
+  std::ranges::sort(result, [](DisplayMode const &a, DisplayMode const &b) {
+    return a.width != b.width ? a.width > b.width : a.height > b.height;
+  });
+  return result;
+}
+
+DisplayMode Window::getDesktopMode() const {
+  GLFWvidmode const *mode = glfwGetVideoMode(currentMonitor());
+  return mode ? DisplayMode{mode->width, mode->height, mode->refreshRate} : DisplayMode{};
+}
+
+DisplayMode Window::getDisplayMode() const {
+  if (isFullscreen()) {
+    return getDesktopMode(); // the monitor is running the mode the window asked for
+  }
+  auto [width, height] = getSize();
+  return DisplayMode{width, height, 0};
+}
+
+void Window::enterFullscreen(DisplayMode const &mode) {
+  GLFWmonitor *monitor = glfwGetWindowMonitor(window);
+  if (!monitor) {
+    glfwGetWindowPos(window, &windowedX, &windowedY);
+    glfwGetWindowSize(window, &windowedWidth, &windowedHeight);
+    monitor = currentMonitor();
+  }
+  glfwSetWindowMonitor(window, monitor, 0, 0, mode.width, mode.height,
+                       mode.refreshRate > 0 ? mode.refreshRate : GLFW_DONT_CARE);
+}
+
+void Window::leaveFullscreen(int width, int height) {
+  if (!isFullscreen()) {
+    return;
+  }
+  glfwSetWindowMonitor(window, nullptr, windowedX, windowedY, width > 0 ? width : windowedWidth,
+                       height > 0 ? height : windowedHeight, GLFW_DONT_CARE);
+}
+
+void Window::setWindowedSize(int width, int height) {
+  if (!isFullscreen()) {
+    glfwSetWindowSize(window, width, height);
+  }
 }
 
 VkSurfaceKHR Window::createSurface(VkInstance instance) const {

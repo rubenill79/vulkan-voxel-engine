@@ -6,6 +6,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -26,8 +27,8 @@
 #include "Engine/TransformComponent.hpp"
 #include "Engine/World.hpp"
 #include "LightingController.hpp"
+#include "MainMenu.hpp"
 #include "SaveWindow.hpp"
-#include "WorldWindow.hpp"
 #include "WorldGenerator.hpp"
 
 namespace {
@@ -152,6 +153,7 @@ int main(int argc, char **argv) {
     // The sun, ambient light and sky follow a time of day that can be set by hand or left to cycle.
     Entity *sky = engine.createEntity("Lighting");
     auto *lightingController = sky->addComponent<LightingController>(engine.getRenderer());
+    lightingController->setLookToward([cameraController](glm::vec3 direction) { cameraController->lookToward(direction); });
 
     // How far the world is loaded around the camera also decides how far the camera can zoom out and see.
     auto setViewDistance = [&](int chunks) {
@@ -206,14 +208,24 @@ int main(int argc, char **argv) {
           }
         });
 
+    // A new world: another random seed (small enough to be given on the command line again), and the camera back at
+    // the start. The engine throws the old chunks away at the start of the next frame and then calls the lambda.
+    auto startNewWorld = [&] {
+      engine.requestNewWorld([&] {
+        uint32_t seed = std::random_device{}() & static_cast<uint32_t>(INT_MAX);
+        useGenerator(seed, worldConfig.layers);
+        cameraController->jumpTo(glm::vec3(0.0f, 0.0f, static_cast<float>(generator->getSeaLevel())));
+        std::cout << "New world: seed " << seed << std::endl;
+      });
+    };
+
+    // Every option lives in the menu bar along the top; the list of saves is the one window, opened from its File menu.
     SaveWindow saveWindow(engine);
-    WorldWindow worldWindow(engine, worldConfig.seed, setViewDistance);
-    engine.setGuiFunction([buildController, lightingController, cameraController, &saveWindow, &worldWindow] {
-      buildController->drawGui();
-      lightingController->drawGui();
-      cameraController->drawGui();
+    MainMenu mainMenu(engine, worldConfig.seed, *buildController, *cameraController, *lightingController, saveWindow,
+                      setViewDistance, startNewWorld);
+    engine.setGuiFunction([&mainMenu, &saveWindow] {
+      mainMenu.drawGui();
       saveWindow.drawGui();
-      worldWindow.drawGui();
     });
 
     engine.run();
