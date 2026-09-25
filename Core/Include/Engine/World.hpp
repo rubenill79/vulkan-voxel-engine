@@ -313,6 +313,8 @@ public:
    * it (the same draw item can be in the main pass too). Null draws none.
    * @param waterLevels Told the height of the water surfaces of the chunks the camera sees, and how much of them there is, so
    * that the next frame's mirrors can be chosen. Null skips it.
+   * @param shadowDirections The directions of faces the shadow map's pass draws (see directionsDrawnAlong()); the rest are left
+   * out of what a chunk adds to it, when direction culling is on (see setDirectionCulling()).
    * @return How many chunks are in each pass.
    *
    * With many chunks the work is shared with the world's worker threads (each takes ranges of the chunks one after another, and the
@@ -323,7 +325,8 @@ public:
                                   Frustum const *sunFrustum, std::optional<glm::vec3> const &eye = std::nullopt,
                                   OcclusionBuffer const *occlusion = nullptr, int occlusionMargin = 1,
                                   OcclusionBuffer const *shadowOcclusion = nullptr, int shadowOcclusionMargin = 1,
-                                  MirrorCulling const *mirror = nullptr, WaterLevels *waterLevels = nullptr) const;
+                                  MirrorCulling const *mirror = nullptr, WaterLevels *waterLevels = nullptr,
+                                  uint8_t shadowDirections = ALL_FACE_DIRECTIONS) const;
 
   /**
    * @brief Switch occlusion culling on or off (it starts on). appendDrawItems() skips the chunks that a picture of a recent
@@ -353,6 +356,35 @@ public:
    * @return True if it is.
    */
   bool isShadowOcclusionCullingEnabled() const { return shadowOcclusionCulling; }
+
+  /**
+   * @brief Switch direction culling on or off (it starts on). A chunk's opaque mesh keeps its faces grouped by the direction they
+   * look, and appendDrawItems() asks each pass to draw only the groups that look toward its viewer: the faces that look away
+   * would be culled after the vertex shader anyway, so this changes nothing on the screen and saves the GPU about half of
+   * its triangles.
+   * @param enabled True to leave out the faces that look away.
+   */
+  void setDirectionCulling(bool enabled) { directionCulling = enabled; }
+
+  /**
+   * @brief Check whether direction culling is on.
+   * @return True if it is.
+   */
+  bool isDirectionCullingEnabled() const { return directionCulling; }
+
+  /**
+   * @brief Set how small a group of faces has to be to be drawn anyway when it lies between two that are drawn. Each stretch of
+   * indices that is drawn costs the GPU a draw command, and a small group that looks away costs less than one: it is joined to
+   * its neighbours instead. Zero never joins; a very large number always does (every chunk is drawn in one piece, or not at all).
+   * @param indices A gap of fewer indices than this is drawn.
+   */
+  void setDirectionRunGap(uint32_t indices) { directionRunGap = indices; }
+
+  /**
+   * @brief Get the gap set by setDirectionRunGap().
+   * @return The number of indices.
+   */
+  uint32_t getDirectionRunGap() const { return directionRunGap; }
 
   /**
    * @brief Tell the world how far around the camera chunks can be loaded, and how tall the terrain is, so that it can
@@ -439,6 +471,8 @@ private:
     std::shared_ptr<Mesh const> translucent;
     MeshRange opaqueRange;
     MeshRange translucentRange;
+    // How the opaque mesh's indices are grouped by face direction (see ChunkMeshes::opaqueGroups); opaqueRange carries a copy.
+    FaceGroups opaqueGroups{};
   };
 
   MeshPool &meshPool;
@@ -467,6 +501,10 @@ private:
   bool caveCulling = true;
   bool occlusionCulling = true;
   bool shadowOcclusionCulling = true;
+  bool directionCulling = true;
+  // A gap of fewer indices between two groups of faces that are drawn is drawn too (see setDirectionRunGap()): about the
+  // triangles that cost as much as a draw command does.
+  uint32_t directionRunGap = 384;
 
   // Streaming: see setStreaming(). The loaded columns, and the modified chunks of columns that were unloaded.
   bool streaming = false;

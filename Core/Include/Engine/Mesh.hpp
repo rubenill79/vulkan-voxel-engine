@@ -133,6 +133,29 @@ struct MeshData {
   float positionUnit = 1.0f;
 };
 
+/**
+ * @brief The six directions a block's face can look, in the order a chunk's opaque mesh keeps its faces: all the faces of
+ * one direction are one run of the mesh's indices. The order nests the axes (+X, +Y, +Z, -Z, -Y, -X), so that the three
+ * directions a viewer can see, one along each axis, are two runs of indices on the average rather than three.
+ */
+enum FaceDirection : int {
+  FACE_POS_X = 0,
+  FACE_POS_Y = 1,
+  FACE_POS_Z = 2,
+  FACE_NEG_Z = 3,
+  FACE_NEG_Y = 4,
+  FACE_NEG_X = 5,
+};
+
+/** @brief How many face directions there are. */
+constexpr int FACE_DIRECTION_COUNT = 6;
+
+/** @brief A set of face directions: bit i is FaceDirection i. */
+constexpr uint8_t ALL_FACE_DIRECTIONS = 0x3F;
+
+/** @brief How many indices each face direction's run has, in FaceDirection order (see MeshRange::faceGroups). */
+using FaceGroups = std::array<uint16_t, FACE_DIRECTION_COUNT>;
+
 class MeshPool;
 
 /**
@@ -156,6 +179,12 @@ struct MeshRange {
    * folds it into the draw's model matrix.
    */
   float scale = 1.0f;
+  /**
+   * @brief For a mesh whose triangles are grouped by the direction their faces look (a chunk's opaque mesh): how many
+   * indices each direction has, in FaceDirection order, one group after the other from the first index. A draw can then
+   * leave out the groups that look away from the viewer. All zero: the mesh is not grouped, and is always drawn whole.
+   */
+  FaceGroups faceGroups{};
 };
 
 /**

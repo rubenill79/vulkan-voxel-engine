@@ -17,6 +17,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 
+#include "Engine/FaceDirections.hpp"
 #include "Engine/MeshComponent.hpp"
 #include "Engine/SaveFile.hpp"
 #include "Engine/ShadowFit.hpp"
@@ -180,6 +181,12 @@ void Engine::togglePerformanceLog() {
   context += std::format("Shadows: {}, map {}x{}, distance {} blocks, pass culling {}\n", shadowsEnabled ? "on" : "off",
                          shadowMapSize, shadowMapSize, shadowDistance > 0.0f ? std::to_string(static_cast<int>(shadowDistance)) : "unlimited",
                          vk::to_string(renderer.getShadowCullMode()));
+  context += std::format("Culling: caves {}, occlusion {}, faces that look away {}{}\n",
+                         world.isCaveCullingEnabled() ? "on" : "off", world.isOcclusionCullingEnabled() ? "on" : "off",
+                         world.isDirectionCullingEnabled() ? "left out" : "drawn",
+                         world.isDirectionCullingEnabled()
+                             ? std::format(" (runs joined across gaps under {} indices)", world.getDirectionRunGap())
+                             : std::string());
   if (performanceLog.start(logDirectory, context)) {
     systemReport.logPath = performanceLog.getPath();
   } else {
@@ -493,6 +500,8 @@ void Engine::saveSettings(Settings &out) const {
   out.setBool("culling.caves", world.isCaveCullingEnabled());
   out.setBool("culling.occlusion", world.isOcclusionCullingEnabled());
   out.setBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled());
+  out.setBool("culling.directions", world.isDirectionCullingEnabled());
+  out.setInt("culling.directionRunGap", static_cast<int>(world.getDirectionRunGap()));
   out.setFloat("world.streamingBudget", streamingBudgetMs);
 }
 
@@ -511,6 +520,9 @@ void Engine::loadSettings(Settings const &in) {
   world.setCaveCulling(in.getBool("culling.caves", world.isCaveCullingEnabled()));
   world.setOcclusionCulling(in.getBool("culling.occlusion", world.isOcclusionCullingEnabled()));
   world.setShadowOcclusionCulling(in.getBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled()));
+  world.setDirectionCulling(in.getBool("culling.directions", world.isDirectionCullingEnabled()));
+  world.setDirectionRunGap(static_cast<uint32_t>(
+      std::clamp(in.getInt("culling.directionRunGap", static_cast<int>(world.getDirectionRunGap())), 0, 100000)));
   setStreamingBudget(in.getFloat("world.streamingBudget", streamingBudgetMs));
 
   // The present mode only if this display offers it.
@@ -745,11 +757,20 @@ void Engine::render() {
   }
   lastMirrorCount = mirrors.count;
   WaterLevels seenWater;
+  // The faces the shadow map's pass draws are the ones that its projection and its culling let through (the rest are culled
+  // by the pipeline anyway, so the world leaves them out of what it adds to the pass).
+  uint8_t shadowDirections = ALL_FACE_DIRECTIONS;
+  if (sunFrustum) {
+    vk::CullModeFlagBits const shadowCull = renderer.getShadowCullMode();
+    shadowDirections = directionsDrawnAlong(shadow.viewProjection, false,
+                                            shadowCull == vk::CullModeFlagBits::eFront || shadowCull == vk::CullModeFlagBits::eFrontAndBack,
+                                            shadowCull == vk::CullModeFlagBits::eBack || shadowCull == vk::CullModeFlagBits::eFrontAndBack);
+  }
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
                                                       sunFrustum ? &*sunFrustum : nullptr, eye,
                                                       occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin,
                                                       shadowMargin >= 0 ? &shadowPicture : nullptr, shadowMargin,
-                                                      mirrors.count > 0 ? &mirrors : nullptr, &seenWater);
+                                                      mirrors.count > 0 ? &mirrors : nullptr, &seenWater, shadowDirections);
   farTerrain.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr, mirrors.count > 0 ? &mirrors : nullptr,
                              &seenWater);
   waterLevels = seenWater;

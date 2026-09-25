@@ -17,14 +17,18 @@ struct Face {
   std::array<glm::vec3, 4> corners;
 };
 
-const std::array<Face, 6> FACES = {{
+// In FaceDirection order: the faces of a direction are emitted together, and the mesh's groups follow this order.
+const std::array<Face, FACE_DIRECTION_COUNT> FACES = {{
     {{1, 0, 0}, {{{1, 0, 0}, {1, 1, 0}, {1, 1, 1}, {1, 0, 1}}}},   // +X
-    {{-1, 0, 0}, {{{0, 1, 0}, {0, 0, 0}, {0, 0, 1}, {0, 1, 1}}}},  // -X
     {{0, 1, 0}, {{{1, 1, 0}, {0, 1, 0}, {0, 1, 1}, {1, 1, 1}}}},   // +Y
-    {{0, -1, 0}, {{{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}}}},  // -Y
     {{0, 0, 1}, {{{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}}},   // +Z (top)
     {{0, 0, -1}, {{{0, 1, 0}, {1, 1, 0}, {1, 0, 0}, {0, 0, 0}}}},  // -Z (bottom)
+    {{0, -1, 0}, {{{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}}}},  // -Y
+    {{-1, 0, 0}, {{{0, 1, 0}, {0, 0, 0}, {0, 0, 1}, {0, 1, 1}}}},  // -X
 }};
+
+// A direction's group of indices is counted in 16 bits: at most every other block along an axis has a face looking that way.
+static_assert(CHUNK_VOLUME / 2 * 6 <= 0xFFFF, "a chunk's faces of one direction must have their indices counted in 16 bits");
 
 // One texture-tile UV per corner: v = 1 at the bottom of a side face, v = 0 at the top.
 const std::array<glm::vec2, 4> CORNER_UVS = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
@@ -210,7 +214,9 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   // One face direction at a time, one slice of blocks at a time (a slice is the blocks that are the same distance along the
   // face's axis, so their faces all lie in one plane): note which faces are visible in a 2D grid, then cover the grid with
   // as few quads as it takes, growing each from its first free face along u and then along v.
-  for (Face const &face : FACES) {
+  for (std::size_t direction = 0; direction < FACES.size(); ++direction) {
+    Face const &face = FACES[direction];
+    std::size_t const opaqueIndicesBefore = meshes.opaque.indices.size();
     int axis = face.normal.x != 0 ? 0 : face.normal.y != 0 ? 1 : 2;
     int u = (axis + 1) % 3;
     int v = (axis + 2) % 3;
@@ -308,6 +314,7 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
         }
       }
     }
+    meshes.opaqueGroups[direction] = static_cast<uint16_t>(meshes.opaque.indices.size() - opaqueIndicesBefore);
   }
 
   meshes.connectivity = chunkConnectivity(blocks, opaque);

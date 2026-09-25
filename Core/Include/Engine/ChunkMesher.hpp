@@ -99,8 +99,14 @@ struct ChunkBounds {
  * @brief A chunk's geometry, split by how it is drawn.
  */
 struct ChunkMeshes {
-  /** @brief The faces of opaque blocks. */
+  /** @brief The faces of opaque blocks, grouped by the direction they look (see opaqueGroups). */
   MeshData opaque;
+  /**
+   * @brief How many of the opaque mesh's indices belong to the faces of each direction, in FaceDirection order: the
+   * mesh's indices are those of the first direction, then the second, and so on. A draw that leaves out the directions
+   * that look away from the viewer draws less (see MeshRange::faceGroups).
+   */
+  FaceGroups opaqueGroups{};
   /** @brief The faces of translucent blocks (water, glass), which are drawn blended after the opaque ones. */
   MeshData translucent;
   /**

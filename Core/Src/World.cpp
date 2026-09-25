@@ -19,6 +19,7 @@
 
 #include "Engine/ChunkCodec.hpp"
 #include "Engine/ChunkMesher.hpp"
+#include "Engine/FaceDirections.hpp"
 
 namespace {
 
@@ -496,6 +497,7 @@ void World::applyMeshResult(MeshResult &result) {
   };
   meshes.opaque = make(result.meshes.opaque);
   meshes.translucent = make(result.meshes.translucent);
+  meshes.opaqueGroups = result.meshes.opaqueGroups;
   setMeshes(result.coord, entry, result.meshes.bounds, result.meshes.waterLevels, std::move(meshes));
 }
 
@@ -515,6 +517,14 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
   auto locate = [](RenderableMeshes &held) {
     held.opaqueRange = held.opaque ? held.opaque->getRange() : MeshRange{};
     held.translucentRange = held.translucent ? held.translucent->getRange() : MeshRange{};
+    // The groups of faces, if they account for all of the mesh's indices (else it is drawn whole).
+    uint32_t grouped = 0;
+    for (uint16_t size : held.opaqueGroups) {
+      grouped += size;
+    }
+    if (held.opaque && grouped == held.opaqueRange.indexCount) {
+      held.opaqueRange.faceGroups = held.opaqueGroups;
+    }
   };
   bool const drawable = meshes.opaque || meshes.translucent;
 
@@ -575,6 +585,10 @@ Chunk const *World::getChunk(glm::ivec3 const &coord) const {
 struct World::CullContext {
   Frustum const *cameraFrustum = nullptr;
   Frustum const *sunFrustum = nullptr;
+  bool directions = false; // leave out the faces that look away from whoever draws them (see setDirectionCulling())
+  std::optional<glm::vec3> eye;
+  uint8_t shadowDirections = ALL_FACE_DIRECTIONS;
+  uint32_t runGap = 0;
   int layers = 0;
   bool cullHidden = false;
   bool testOcclusion = false;
@@ -684,12 +698,41 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     RenderableMeshes const &meshes = renderableMeshes[index];
     MeshRange const &opaqueRange = meshes.opaqueRange;
     if (opaqueRange.indexCount > 0) {
-      DrawItem item{model, context.drawMaterial, opaqueRange,
-                    static_cast<uint8_t>((seen ? DRAW_MAIN : 0) | (casts ? DRAW_SHADOW : 0) |
-                                         (mirrored ? DRAW_MIRROR_OPAQUE : 0))};
-      item.mirrors = mirrored;
-      out.items.push_back(item);
-      counts.shadowCasters += casts;
+      bool drawMain = seen;
+      bool drawShadow = casts;
+      uint8_t drawMirrors = mirrored;
+      DrawItem item{model, context.drawMaterial, opaqueRange, 0};
+      FaceGroups const &groups = opaqueRange.faceGroups;
+      if (context.directions && faceGroupIndices(groups, ALL_FACE_DIRECTIONS) == opaqueRange.indexCount) {
+        // A face that looks away from whoever draws the chunk is culled by the pipeline after its corners have gone through the
+        // vertex shader: better not to draw it. Each pass keeps the groups of faces that look toward it, and a pass with
+        // none of them has nothing to draw.
+        auto choose = [&](uint8_t wanted) { return joinSmallGaps(wanted, groups, context.runGap); };
+        if (drawMain && context.eye) {
+          item.mainDirections = choose(directionsFacing(*context.eye, boxMin, boxMax));
+          drawMain = faceGroupIndices(groups, item.mainDirections) > 0;
+        }
+        if (drawShadow) {
+          item.shadowDirections = choose(context.shadowDirections);
+          drawShadow = faceGroupIndices(groups, item.shadowDirections) > 0;
+        }
+        for (int i = 0; i < context.mirrorCount; ++i) {
+          if (drawMirrors & (1u << i)) {
+            uint8_t const directions = choose(directionsFacing(context.mirror->views[static_cast<std::size_t>(i)].eye, boxMin, boxMax));
+            item.mirrorDirections[static_cast<std::size_t>(i)] = directions;
+            if (faceGroupIndices(groups, directions) == 0) {
+              drawMirrors = static_cast<uint8_t>(drawMirrors & ~(1u << i));
+            }
+          }
+        }
+      }
+      item.passes = static_cast<uint8_t>((drawMain ? DRAW_MAIN : 0) | (drawShadow ? DRAW_SHADOW : 0) |
+                                         (drawMirrors ? DRAW_MIRROR_OPAQUE : 0));
+      item.mirrors = drawMirrors;
+      if (item.passes != 0) {
+        out.items.push_back(item);
+      }
+      counts.shadowCasters += drawShadow;
     }
     // Water and glass are seen, but cast no shadow.
     MeshRange const &translucentRange = meshes.translucentRange;
@@ -707,7 +750,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
                                        Frustum const *sunFrustum, std::optional<glm::vec3> const &eye,
                                        OcclusionBuffer const *occlusion, int occlusionMargin,
                                        OcclusionBuffer const *shadowOcclusion, int shadowOcclusionMargin,
-                                       MirrorCulling const *mirror, WaterLevels *waterLevels) const {
+                                       MirrorCulling const *mirror, WaterLevels *waterLevels, uint8_t shadowDirections) const {
   if (!material) {
     return {};
   }
@@ -715,6 +758,12 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   CullContext context;
   context.cameraFrustum = cameraFrustum;
   context.sunFrustum = sunFrustum;
+  context.directions = directionCulling;
+  if (cameraFrustum) {
+    context.eye = eye; // (without culling, everything is drawn whole)
+  }
+  context.shadowDirections = shadowDirections;
+  context.runGap = directionRunGap;
   context.visibility = &visibility;
   context.drawMaterial = material.get();
   context.layers = visibility.getLayers();

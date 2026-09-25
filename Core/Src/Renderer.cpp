@@ -15,6 +15,7 @@
 #include <glm/glm.hpp>
 #include <vulkan/vulkan_raii.hpp>
 
+#include "Engine/FaceDirections.hpp"
 #include "Engine/Image.hpp"
 
 namespace {
@@ -582,6 +583,18 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     return static_cast<uint32_t>(last);
   };
 
+  // How many draw commands a pass makes of an item (one for every stretch of its faces that the pass draws, see faceRuns()),
+  // and how many indices they draw.
+  auto runsFor = [](DrawItem const &item, uint8_t directions, uint32_t &indices) {
+    std::array<IndexRun, MAX_INDEX_RUNS> runs;
+    int const count = faceRuns(item.mesh.faceGroups, item.mesh.indexCount, directions, runs);
+    indices = 0;
+    for (int run = 0; run < count; ++run) {
+      indices += runs[static_cast<std::size_t>(run)].count;
+    }
+    return static_cast<uint32_t>(count);
+  };
+
   size_t lastMainBatch = 0;
   size_t lastTranslucentBatch = 0;
   size_t lastShadowBatch = 0;
@@ -594,6 +607,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   uint32_t shadowCount = 0;
   uint32_t backdropCount = 0;
   uint32_t mirrorCount = 0;
+  uint32_t commandTotal = 0;
   uint64_t mirrorTriangles = 0;
   for (DrawItem const &item : drawList) {
     ItemPlacement placement{NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, {}};
@@ -601,24 +615,30 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     bool inMirror = false;
     if (item.mesh.indexCount > 0) {
       uint32_t page = item.mesh.page;
-      if ((item.passes & DRAW_MAIN) && item.material) {
+      uint32_t indices = 0;
+      uint32_t runs = 0;
+      if ((item.passes & DRAW_MAIN) && item.material && (runs = runsFor(item, item.mainDirections, indices)) > 0) {
         placement.mainBatch = findBatch(batches, lastMainBatch, item.material, page);
-        ++batches[placement.mainBatch].commandCount;
+        batches[placement.mainBatch].commandCount += runs;
+        commandTotal += runs;
         ++mainCount;
       }
       if ((item.passes & DRAW_TRANSLUCENT) && item.material) {
         placement.translucentBatch = findBatch(translucentBatches, lastTranslucentBatch, item.material, page);
         ++translucentBatches[placement.translucentBatch].commandCount;
+        ++commandTotal;
         ++translucentCount;
       }
-      if ((item.passes & DRAW_SHADOW) && sunShadow.enabled) {
+      if ((item.passes & DRAW_SHADOW) && sunShadow.enabled && (runs = runsFor(item, item.shadowDirections, indices)) > 0) {
         placement.shadowBatch = findBatch(shadowBatches, lastShadowBatch, nullptr, page);
-        ++shadowBatches[placement.shadowBatch].commandCount;
+        shadowBatches[placement.shadowBatch].commandCount += runs;
+        commandTotal += runs;
         ++shadowCount;
       }
       if ((item.passes & DRAW_BACKDROP) && item.material) {
         placement.backdropBatch = findBatch(backdropBatches, lastBackdropBatch, item.material, page, item.layer);
         ++backdropBatches[placement.backdropBatch].commandCount;
+        ++commandTotal;
         ++backdropCount;
       }
       // In each of the reflections it is in: what the item is (opaque, translucent, backdrop) says which list.
@@ -641,11 +661,16 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
             lastIndex = &last[2];
             layer = item.layer;
           }
+          runs = runsFor(item, item.mirrorDirections[static_cast<std::size_t>(i)], indices);
+          if (runs == 0) {
+            continue;
+          }
           uint32_t batch = findBatch(*list, *lastIndex, item.material, page, layer);
-          ++(*list)[batch].commandCount;
+          (*list)[batch].commandCount += runs;
           placement.mirrorBatch[static_cast<std::size_t>(i)] = batch;
+          commandTotal += runs;
           ++mirrorCount;
-          mirrorTriangles += item.mesh.indexCount / 3;
+          mirrorTriangles += indices / 3;
           inMirror = true;
         }
       }
@@ -658,6 +683,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   }
 
   stats.drawCalls = 0;
+  stats.drawCommands = commandTotal;
   stats.meshesDrawn = mainCount + translucentCount + backdropCount;
   stats.triangles = 0;
   stats.shadowDrawCalls = 0;
@@ -689,7 +715,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
 
   // The fence wait means the GPU is done with this frame slot's buffers, so they can be replaced. There are
   // never more instance slots than draw commands.
-  uint32_t commandCount = mainCount + translucentCount + shadowCount + backdropCount + mirrorCount;
+  uint32_t commandCount = commandTotal;
   if (commandCount > frame.drawCapacity) {
     uint32_t capacity = std::max({commandCount, frame.drawCapacity * 2, MIN_DRAW_CAPACITY});
     constexpr auto hostVisible = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
@@ -717,31 +743,35 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     }
     instances[placement.slot].model = model;
 
-    // A draw's firstInstance picks its element of the instance buffer, so both passes' commands for an item
-    // name the same slot.
-    auto writeCommand = [&](Batch &batch) {
-      commands[batch.firstCommand + batch.commandCount++] =
-          vk::DrawIndexedIndirectCommand{.indexCount = item.mesh.indexCount,
-                                         .instanceCount = 1,
-                                         .firstIndex = item.mesh.firstIndex,
-                                         .vertexOffset = item.mesh.vertexOffset,
-                                         .firstInstance = placement.slot};
+    // A draw's firstInstance picks its element of the instance buffer, so all the passes' commands for an item
+    // name the same slot. A pass that leaves some of the item's faces out draws the rest in a command for each stretch.
+    auto writeCommands = [&](Batch &batch, uint8_t directions) {
+      std::array<IndexRun, MAX_INDEX_RUNS> runs;
+      int const count = faceRuns(item.mesh.faceGroups, item.mesh.indexCount, directions, runs);
+      uint32_t indices = 0;
+      for (int run = 0; run < count; ++run) {
+        IndexRun const &stretch = runs[static_cast<std::size_t>(run)];
+        commands[batch.firstCommand + batch.commandCount++] =
+            vk::DrawIndexedIndirectCommand{.indexCount = stretch.count,
+                                           .instanceCount = 1,
+                                           .firstIndex = item.mesh.firstIndex + stretch.first,
+                                           .vertexOffset = item.mesh.vertexOffset,
+                                           .firstInstance = placement.slot};
+        indices += stretch.count;
+      }
+      return indices;
     };
     if (placement.mainBatch != NO_BATCH) {
-      writeCommand(batches[placement.mainBatch]);
-      stats.triangles += item.mesh.indexCount / 3;
+      stats.triangles += writeCommands(batches[placement.mainBatch], item.mainDirections) / 3;
     }
     if (placement.translucentBatch != NO_BATCH) {
-      writeCommand(translucentBatches[placement.translucentBatch]);
-      stats.triangles += item.mesh.indexCount / 3;
+      stats.triangles += writeCommands(translucentBatches[placement.translucentBatch], ALL_FACE_DIRECTIONS) / 3;
     }
     if (placement.shadowBatch != NO_BATCH) {
-      writeCommand(shadowBatches[placement.shadowBatch]);
-      stats.shadowTriangles += item.mesh.indexCount / 3;
+      stats.shadowTriangles += writeCommands(shadowBatches[placement.shadowBatch], item.shadowDirections) / 3;
     }
     if (placement.backdropBatch != NO_BATCH) {
-      writeCommand(backdropBatches[placement.backdropBatch]);
-      stats.triangles += item.mesh.indexCount / 3;
+      stats.triangles += writeCommands(backdropBatches[placement.backdropBatch], ALL_FACE_DIRECTIONS) / 3;
     }
     uint8_t const mirrorKind = item.passes & (DRAW_MIRROR_OPAQUE | DRAW_MIRROR_TRANSLUCENT | DRAW_MIRROR_BACKDROP);
     for (int mirror = 0; mirror < mirrorViews.count; ++mirror) {
@@ -750,9 +780,10 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
         continue;
       }
       MirrorBatches &mirrorLists = mirrorBatches[static_cast<std::size_t>(mirror)];
-      writeCommand((mirrorKind & DRAW_MIRROR_TRANSLUCENT) ? mirrorLists.translucent[batch]
-                   : (mirrorKind & DRAW_MIRROR_BACKDROP)  ? mirrorLists.backdrop[batch]
-                                                          : mirrorLists.opaque[batch]);
+      writeCommands((mirrorKind & DRAW_MIRROR_TRANSLUCENT) ? mirrorLists.translucent[batch]
+                    : (mirrorKind & DRAW_MIRROR_BACKDROP)  ? mirrorLists.backdrop[batch]
+                                                           : mirrorLists.opaque[batch],
+                    item.mirrorDirections[static_cast<std::size_t>(mirror)]);
     }
   }
 }

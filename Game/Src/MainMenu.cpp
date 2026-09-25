@@ -239,6 +239,19 @@ void MainMenu::drawGraphicsMenu() {
     if (ImGui::Checkbox("Leave chunks hidden from the sun out of the shadows", &shadowOcclusionCulling)) {
       world.setShadowOcclusionCulling(shadowOcclusionCulling);
     }
+    // The faces of a chunk that look away from the camera (or the sun, or a reflection) are culled after the vertex shader anyway:
+    // not sending them saves the GPU about half its triangles, and changes nothing on the screen.
+    bool directionCulling = world.isDirectionCullingEnabled();
+    if (ImGui::Checkbox("Leave out the faces that look away", &directionCulling)) {
+      world.setDirectionCulling(directionCulling);
+    }
+    if (directionCulling) {
+      // Each stretch of a chunk's faces that is drawn is a draw command; a small group between two that are drawn is drawn too.
+      int gap = static_cast<int>(world.getDirectionRunGap());
+      if (ImGui::SliderInt("Join runs across gaps under", &gap, 0, 4096, "%d indices")) {
+        world.setDirectionRunGap(static_cast<uint32_t>(gap));
+      }
+    }
     ImGui::EndMenu();
   }
 }

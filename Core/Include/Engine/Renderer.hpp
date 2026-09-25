@@ -85,6 +85,14 @@ struct DrawItem {
   uint8_t layer = 0;
   /** @brief For the DRAW_MIRROR_* passes: which mirrors it is in (bit i is the i-th of the frame's mirrors). */
   uint8_t mirrors = 0;
+  /**
+   * @brief For a mesh with grouped faces (MeshRange::faceGroups): the directions of faces each pass draws (a set of
+   * FaceDirection, see ALL_FACE_DIRECTIONS). The pass draws only the groups in its set; a mesh that isn't grouped is always
+   * drawn whole. The main pass, the shadow pass, and each mirror have a set of their own.
+   */
+  uint8_t mainDirections = ALL_FACE_DIRECTIONS;
+  uint8_t shadowDirections = ALL_FACE_DIRECTIONS;
+  std::array<uint8_t, MAX_MIRRORS> mirrorDirections = {ALL_FACE_DIRECTIONS, ALL_FACE_DIRECTIONS, ALL_FACE_DIRECTIONS};
 };
 
 /**
@@ -137,6 +145,11 @@ struct RenderStats {
   uint32_t drawCalls = 0;
   /** @brief Meshes drawn in the frame (opaque and translucent ones). */
   uint32_t meshesDrawn = 0;
+  /**
+   * @brief Draw commands in the frame's indirect buffer, in all the passes: a mesh is one for each stretch of its faces that a pass
+   * draws (see DrawItem::mainDirections), so a chunk with the faces that look away left out can be more than one.
+   */
+  uint32_t drawCommands = 0;
   /** @brief Triangles submitted in the frame. */
   uint32_t triangles = 0;
   /** @brief Meshes drawn into the shadow map in the frame. */
@@ -159,8 +172,9 @@ enum class WireframeMode : int {
    */
   Overlay,
   /**
-   * @brief Only the outlines, on a dark background: every triangle that is drawn, the far terrain too, whichever way it
-   * faces and whatever is in front of it. Shows what the GPU is given to draw, hidden caves and all.
+   * @brief Only the outlines, on a dark background: every triangle that is drawn, the far terrain too, whatever is in front
+   * of it. Shows what the GPU is given to draw, hidden caves and all; the faces of a chunk that look away from the camera are
+   * not in it unless direction culling is off (see World::setDirectionCulling()).
    */
   Only,
 };

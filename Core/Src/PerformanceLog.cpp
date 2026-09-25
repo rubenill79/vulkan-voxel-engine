@@ -189,6 +189,7 @@ void PerformanceLog::recordFrame(FrameTimings const &timings, RenderStats const 
       .add("gpu_idle_gap_ms", stats.gpuIdleGapMs)
       .add("draw_calls", asCount(stats.drawCalls))
       .add("meshes_drawn", asCount(stats.meshesDrawn))
+      .add("draw_commands", asCount(stats.drawCommands))
       .add("triangles", asCount(stats.triangles))
       .add("shadow_meshes", asCount(stats.shadowMeshes))
       .add("shadow_draw_calls", asCount(stats.shadowDrawCalls))

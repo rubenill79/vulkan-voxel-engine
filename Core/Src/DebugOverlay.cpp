@@ -179,7 +179,8 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     }
 
     ImGui::SeparatorText("Scene");
-    ImGui::Text("%u draw calls for %u meshes, %u triangles", stats.drawCalls, stats.meshesDrawn, stats.triangles);
+    ImGui::Text("%u draw calls (%u commands) for %u meshes, %u triangles", stats.drawCalls, stats.drawCommands,
+                stats.meshesDrawn, stats.triangles);
     ImGui::Text("Shadows: %u meshes in %u draw calls, %u triangles", stats.shadowMeshes, stats.shadowDrawCalls,
                 stats.shadowTriangles);
     ImGui::Text("Water reflections: %u drawn, %llu triangles", stats.mirrorPasses,
