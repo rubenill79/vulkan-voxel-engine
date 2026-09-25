@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include <vulkan/vulkan_raii.hpp>
 
@@ -59,6 +60,13 @@ public:
    * @return The MSAA sample count.
    */
   vk::SampleCountFlagBits getMsaaSamples() const { return msaaSamples; }
+
+  /**
+   * @brief List the sample counts the scene's attachments can have on this GPU (2 and more: the scene is resolved from
+   * multisampled images).
+   * @return The counts, lowest first.
+   */
+  std::vector<uint32_t> getSupportedSampleCounts() const;
 
   /**
    * @brief Check whether the GPU can draw triangles as lines (the fillModeNonSolid feature), which the wireframe debug

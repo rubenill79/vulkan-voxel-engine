@@ -29,6 +29,7 @@
 #include "LightingController.hpp"
 #include "MainMenu.hpp"
 #include "SaveWindow.hpp"
+#include "SettingsFile.hpp"
 #include "WorldGenerator.hpp"
 
 namespace {
@@ -50,11 +51,11 @@ struct WorldConfig {
   uint32_t msaaSamples = 0;
 };
 
-WorldConfig parseWorldConfig(int argc, char **argv) {
+// What is on the command line, over `config`, which already has what the saved settings say.
+WorldConfig parseWorldConfig(int argc, char **argv, WorldConfig config) {
   auto argument = [&](int index, int fallback, int minimum, int maximum) {
     return index < argc ? std::clamp(std::atoi(argv[index]), minimum, maximum) : fallback;
   };
-  WorldConfig config;
   config.viewRadius = argument(1, config.viewRadius, 4, ChunkStreamer::MAX_VIEW_RADIUS);
   config.layers = argument(2, config.layers, 1, 16);
   config.meshesPerFrame = static_cast<uint32_t>(argument(3, static_cast<int>(config.meshesPerFrame), 1, 4096));
@@ -67,12 +68,20 @@ WorldConfig parseWorldConfig(int argc, char **argv) {
 
 int main(int argc, char **argv) {
   try {
-    WorldConfig worldConfig = parseWorldConfig(argc, argv);
+    // The settings kept from the last run come first: the window's size and the anti-aliasing can only be chosen before the
+    // engine exists, and the command line, if it says something, wins over them.
+    SettingsFile settingsFile("settings.ini");
+    EngineConfig engineConfig;
+    Engine::applyStartupSettings(settingsFile.get(), engineConfig);
+    WorldConfig savedConfig;
+    savedConfig.viewRadius = std::clamp(settingsFile.get().getInt("graphics.viewDistance", savedConfig.viewRadius), 4,
+                                        ChunkStreamer::MAX_VIEW_RADIUS);
+    savedConfig.msaaSamples = engineConfig.msaaSamples;
+    WorldConfig worldConfig = parseWorldConfig(argc, argv, savedConfig);
     std::cout << "World: seed " << worldConfig.seed << ", " << worldConfig.layers << " chunks tall, view distance "
               << worldConfig.viewRadius << " chunks, picking up " << worldConfig.meshesPerFrame
               << " meshes per frame\n";
 
-    EngineConfig engineConfig;
     engineConfig.maxChunkMeshesPerFrame = worldConfig.meshesPerFrame;
     engineConfig.msaaSamples = worldConfig.msaaSamples;
     Engine engine(engineConfig);
@@ -223,12 +232,23 @@ int main(int argc, char **argv) {
     SaveWindow saveWindow(engine);
     MainMenu mainMenu(engine, worldConfig.seed, *buildController, *cameraController, *lightingController, saveWindow,
                       setViewDistance, startNewWorld);
-    engine.setGuiFunction([&mainMenu, &saveWindow] {
+    // The settings kept from the last run are put back now that everything they are about exists; from here on the file is
+    // kept up to date as they change (checked once a second, from the GUI function, which runs every frame).
+    engine.loadSettings(settingsFile.get());
+    lightingController->loadSettings(settingsFile.get());
+    settingsFile.setCollector([&engine, lightingController](Settings &out) {
+      engine.saveSettings(out);
+      lightingController->saveSettings(out);
+      out.setInt("graphics.viewDistance", engine.getStreamer().getViewRadius());
+    });
+    engine.setGuiFunction([&mainMenu, &saveWindow, &settingsFile] {
       mainMenu.drawGui();
       saveWindow.drawGui();
+      settingsFile.update();
     });
 
     engine.run();
+    settingsFile.flush();
   } catch (std::exception const &e) {
     std::cerr << e.what() << std::endl;
     return EXIT_FAILURE;

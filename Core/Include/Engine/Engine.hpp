@@ -27,6 +27,7 @@
 #include "Engine/PerformanceLog.hpp"
 #include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
+#include "Engine/Settings.hpp"
 #include "Engine/Window.hpp"
 #include "Engine/World.hpp"
 
@@ -466,6 +467,42 @@ public:
    * @return The message; empty before the first one.
    */
   std::string const &getSaveStatus() const { return saveStatus; }
+
+  /**
+   * @brief Fill in what can only be chosen when the engine starts (the window's size and the anti-aliasing) from saved
+   * settings. Call it before creating the engine; whatever the settings don't have is left as it is.
+   * @param in The saved settings.
+   * @param config The configuration to change.
+   */
+  static void applyStartupSettings(Settings const &in, EngineConfig &config);
+
+  /**
+   * @brief Put the settings the menus offer for the display, the graphics and the culling into `out`, to be kept in a file
+   * (see loadSettings()). It leaves the other settings in `out` alone.
+   * @param out Where to put them.
+   */
+  void saveSettings(Settings &out) const;
+
+  /**
+   * @brief Apply saved settings. What they don't have, or have wrongly (an edited file, a monitor or GPU that is gone), is
+   * left as it is. Call it before run(): the display is changed at the start of the first frame.
+   * @param in The saved settings.
+   */
+  void loadSettings(Settings const &in);
+
+  /**
+   * @brief Get how many anti-aliasing samples the next start will ask for (0: as many as the GPU has). What is in use
+   * (Device::getMsaaSamples()) can't change while the game runs: the pipelines and the images are made for it.
+   * @return The samples per pixel.
+   */
+  uint32_t getRequestedMsaaSamples() const { return requestedMsaaSamples; }
+
+  /**
+   * @brief Choose how many anti-aliasing samples the next start asks for; it is kept with the settings.
+   * @param samples 0 for as many as the GPU has, else a count from Device::getSupportedSampleCounts().
+   */
+  void setRequestedMsaaSamples(uint32_t samples) { requestedMsaaSamples = samples; }
+
 private:
   // Declared in creation order: C++ destroys members in reverse declaration order, so the entities
   // and the world (and the meshes/materials they reference) go before the GUI, the GUI before the
@@ -504,6 +541,7 @@ private:
   bool shadowsEnabled = true;
   uint32_t shadowMapSize = 0;
   float shadowDistance = 0.0f;
+  uint32_t requestedMsaaSamples = 0;
   // The fixed-rate simulation: it runs as many ticks per frame as the real time that passed calls for.
   uint32_t ticksPerSecond = 60;
   uint32_t maxTicksPerFrame = 5;

@@ -173,8 +173,7 @@ void MainMenu::drawGraphicsMenu() {
     ImGui::TextDisabled("Off shows the real speed: no waiting for the display.");
     ImGui::EndMenu();
   }
-  ImGui::TextDisabled("Anti-aliasing %ux (chosen when the game starts)",
-                      static_cast<uint32_t>(engine.getDevice().getMsaaSamples()));
+  drawAntiAliasingMenu();
   ImGui::Separator();
 
   bool shadows = engine.isShadowsEnabled();
@@ -242,6 +241,47 @@ void MainMenu::drawGraphicsMenu() {
     }
     ImGui::EndMenu();
   }
+}
+
+void MainMenu::drawAntiAliasingMenu() {
+  // The samples per pixel are built into the pipelines and the images the scene is drawn into, so a change is kept with
+  // the settings and takes effect the next time the game starts.
+  Device const &device = engine.getDevice();
+  std::vector<uint32_t> const supported = device.getSupportedSampleCounts();
+  uint32_t const inUse = static_cast<uint32_t>(device.getMsaaSamples());
+  if (supported.empty()) {
+    ImGui::TextDisabled("Anti-aliasing %ux", inUse);
+    return;
+  }
+  if (!ImGui::BeginMenu("Anti-aliasing")) {
+    return;
+  }
+  uint32_t const requested = engine.getRequestedMsaaSamples();
+  ImGui::TextDisabled("Now %ux", inUse);
+  ImGui::Separator();
+  if (ImGui::MenuItem("Most the GPU has", nullptr, requested == 0)) {
+    engine.setRequestedMsaaSamples(0);
+  }
+  for (uint32_t samples : supported) {
+    char label[16];
+    std::snprintf(label, sizeof(label), "%ux", samples);
+    if (ImGui::MenuItem(label, nullptr, requested == samples)) {
+      engine.setRequestedMsaaSamples(samples);
+    }
+  }
+  // What the next start will use (the most the GPU has that is within what was asked for: see Device), if it is not what
+  // is in use now.
+  uint32_t next = supported.front();
+  for (uint32_t samples : supported) {
+    if (requested == 0 || samples <= std::max(requested, 2u)) {
+      next = samples;
+    }
+  }
+  if (next != inUse) {
+    ImGui::Separator();
+    ImGui::TextDisabled("%ux from the next start of the game", next);
+  }
+  ImGui::EndMenu();
 }
 
 void MainMenu::drawPerformanceMenu() {

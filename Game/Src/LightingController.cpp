@@ -99,6 +99,100 @@ void LightingController::readState(BinaryReader &in) {
   apply();
 }
 
+void LightingController::saveSettings(Settings &out) const {
+  out.setBool("env.cycle", cycle);
+  out.setFloat("env.dayLength", dayLength);
+  out.setFloat("env.sunHeightAtNoon", maxElevation);
+  out.setFloat("env.sunDirection", azimuth);
+  out.setVec3("env.sunColor", sunColor);
+  out.setFloat("env.sunIntensity", sunIntensity);
+  out.setVec3("env.ambientColor", ambientColor);
+  out.setFloat("env.ambientIntensity", ambientIntensity);
+  out.setVec3("env.nightAmbientColor", nightAmbientColor);
+  out.setFloat("env.nightAmbientIntensity", nightAmbientIntensity);
+  out.setVec3("env.skyColor", skyColor);
+  out.setVec3("env.nightSkyColor", nightSkyColor);
+  out.setVec3("env.horizonColor", horizonColor);
+  out.setVec3("env.nightHorizonColor", nightHorizonColor);
+
+  out.setBool("sky.enabled", sky.enabled);
+  out.setBool("sky.blocky", sky.blocky);
+  out.setFloat("sky.sunSize", sky.sunSize);
+  out.setFloat("sky.moonSize", sky.moonSize);
+  out.setVec3("sky.moonColor", sky.moonColor);
+  out.setFloat("sky.twilightGlow", sky.twilightGlow);
+  out.setFloat("sky.stars", starLevel);
+
+  out.setBool("clouds.enabled", clouds.enabled);
+  out.setBool("clouds.blocky", clouds.blocky);
+  out.setFloat("clouds.thickness", clouds.thickness);
+  out.setFloat("clouds.variation", clouds.variation);
+  out.setFloat("clouds.coverage", clouds.coverage);
+  out.setFloat("clouds.opacity", clouds.opacity);
+  out.setFloat("clouds.shadowStrength", clouds.shadowStrength);
+  out.setFloat("clouds.altitude", clouds.altitude);
+  out.setFloat("clouds.layerSpacing", clouds.layerSpacing);
+  out.setFloat("clouds.scale", clouds.scale);
+  out.setFloat("clouds.windSpeed", windSpeed);
+  out.setFloat("clouds.windAngle", windAngle);
+
+  out.setBool("water.reflections", water.reflections);
+  out.setFloat("water.reflectivity", water.reflectivity);
+  out.setFloat("water.ripples", water.ripples);
+}
+
+void LightingController::loadSettings(Settings const &in) {
+  // Each number is kept to the range of its slider in the menu: a file edited by hand must not be able to put the shaders
+  // out of their range (a cloud size of zero is a division by zero).
+  auto number = [&in](char const *name, float current, float lowest, float highest) {
+    return std::clamp(in.getFloat(name, current), lowest, highest);
+  };
+  auto color = [&in](char const *name, glm::vec3 const &current) {
+    return glm::clamp(in.getVec3(name, current), glm::vec3(0.0f), glm::vec3(4.0f));
+  };
+
+  cycle = in.getBool("env.cycle", cycle);
+  dayLength = number("env.dayLength", dayLength, 10.0f, 600.0f);
+  maxElevation = number("env.sunHeightAtNoon", maxElevation, 10.0f, 90.0f);
+  azimuth = number("env.sunDirection", azimuth, -180.0f, 180.0f);
+  sunColor = color("env.sunColor", sunColor);
+  sunIntensity = number("env.sunIntensity", sunIntensity, 0.0f, 2.0f);
+  ambientColor = color("env.ambientColor", ambientColor);
+  ambientIntensity = number("env.ambientIntensity", ambientIntensity, 0.0f, 1.5f);
+  nightAmbientColor = color("env.nightAmbientColor", nightAmbientColor);
+  nightAmbientIntensity = number("env.nightAmbientIntensity", nightAmbientIntensity, 0.0f, 1.0f);
+  skyColor = color("env.skyColor", skyColor);
+  nightSkyColor = color("env.nightSkyColor", nightSkyColor);
+  horizonColor = color("env.horizonColor", horizonColor);
+  nightHorizonColor = color("env.nightHorizonColor", nightHorizonColor);
+
+  sky.enabled = in.getBool("sky.enabled", sky.enabled);
+  sky.blocky = in.getBool("sky.blocky", sky.blocky);
+  sky.sunSize = number("sky.sunSize", sky.sunSize, 2.0f, 30.0f);
+  sky.moonSize = number("sky.moonSize", sky.moonSize, 2.0f, 30.0f);
+  sky.moonColor = color("sky.moonColor", sky.moonColor);
+  sky.twilightGlow = number("sky.twilightGlow", sky.twilightGlow, 0.0f, 2.0f);
+  starLevel = number("sky.stars", starLevel, 0.0f, 1.0f);
+
+  clouds.enabled = in.getBool("clouds.enabled", clouds.enabled);
+  clouds.blocky = in.getBool("clouds.blocky", clouds.blocky);
+  clouds.thickness = number("clouds.thickness", clouds.thickness, 2.0f, 40.0f);
+  clouds.variation = number("clouds.variation", clouds.variation, 0.0f, 0.9f);
+  clouds.coverage = number("clouds.coverage", clouds.coverage, 0.0f, 1.0f);
+  clouds.opacity = number("clouds.opacity", clouds.opacity, 0.0f, 1.0f);
+  clouds.shadowStrength = number("clouds.shadowStrength", clouds.shadowStrength, 0.0f, 1.0f);
+  clouds.altitude = number("clouds.altitude", clouds.altitude, 40.0f, 800.0f);
+  clouds.layerSpacing = number("clouds.layerSpacing", clouds.layerSpacing, 10.0f, 200.0f);
+  clouds.scale = number("clouds.scale", clouds.scale, 100.0f, 2000.0f);
+  windSpeed = number("clouds.windSpeed", windSpeed, 0.0f, 80.0f);
+  windAngle = number("clouds.windAngle", windAngle, -180.0f, 180.0f);
+
+  water.reflections = in.getBool("water.reflections", water.reflections);
+  water.reflectivity = number("water.reflectivity", water.reflectivity, 0.0f, 1.0f);
+  water.ripples = number("water.ripples", water.ripples, 0.0f, 1.0f);
+  apply();
+}
+
 void LightingController::apply() {
   float tilt = glm::radians(90.0f - maxElevation);
   float turn = glm::radians(azimuth);

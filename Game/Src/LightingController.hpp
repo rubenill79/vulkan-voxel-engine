@@ -7,6 +7,7 @@
 #include "Engine/BinaryIO.hpp"
 #include "Engine/Entity.hpp"
 #include "Engine/Renderer.hpp"
+#include "Engine/Settings.hpp"
 
 /**
  * @brief Drives the scene's lighting from a time of day, and offers a "Lighting" window to change it.
@@ -64,6 +65,21 @@ public:
    * @param in The saved state. All of it is read before anything changes.
    */
   void readState(BinaryReader &in);
+
+  /**
+   * @brief Put the settings of the "Environment" menu (the sun's path, the colors, the sky, the clouds and the water) into
+   * `out`, to be kept in a file. The time of day and the moon's phase are not among them: they belong to the world, and a
+   * save holds them.
+   * @param out Where to put them; the other settings in it are left alone.
+   */
+  void saveSettings(Settings &out) const;
+
+  /**
+   * @brief Apply settings saved with saveSettings(). What they don't have, or have wrongly (a file edited by hand), is left
+   * as it is, and numbers are kept to the range the menu's sliders allow.
+   * @param in The saved settings.
+   */
+  void loadSettings(Settings const &in);
 
 private:
   Renderer &renderer;

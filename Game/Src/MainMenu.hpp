@@ -69,6 +69,7 @@ private:
   void drawWorldMenu();
   void drawCameraMenu();
   void drawGraphicsMenu();
+  void drawAntiAliasingMenu();
   void drawPerformanceMenu();
   void drawDebugMenu();
   void drawHelpMenu();

@@ -105,6 +105,12 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches
 automatically based on `CMAKE_BUILD_TYPE`, no manual editing needed.
 
+The game keeps what the menus change for the display, graphics, culling and environment (sky, clouds, water, colors) in
+`settings.ini`, in the working directory (`build/Game`): plain `name = value` lines, written by the game within a second of
+a change and read at startup (`Engine::applyStartupSettings()` before the engine exists, for the window's size and the
+anti-aliasing; `Engine::loadSettings()` and `LightingController::loadSettings()` after). Delete the file to reset. The
+command line still wins over it for what it can set.
+
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for
 `find_package(Vulkan)` and to locate `slangc` for shader compilation.
 

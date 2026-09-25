@@ -33,6 +33,7 @@ Engine::Engine(EngineConfig const &config)
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
   setStreamingBudget(config.streamingBudgetMs);
   shadowMapSize = config.shadowMapSize;
+  requestedMsaaSamples = config.msaaSamples;
   setShadowDistance(config.shadowDistance);
   chunkBorderRadius = config.chunkBorderRadius;
   ticksPerSecond = std::max(1u, config.ticksPerSecond);
@@ -452,6 +453,90 @@ void Engine::handleDisplayRequest() {
     window.leaveFullscreen(request.mode.width, request.mode.height);
   } else {
     window.setWindowedSize(request.mode.width, request.mode.height);
+  }
+}
+
+void Engine::applyStartupSettings(Settings const &in, EngineConfig &config) {
+  // A size the window can't sensibly have (an edited file) is ignored.
+  int width = in.getInt("display.width", static_cast<int>(config.width));
+  int height = in.getInt("display.height", static_cast<int>(config.height));
+  if (width >= 320 && width <= 16384 && height >= 240 && height <= 16384) {
+    config.width = static_cast<uint32_t>(width);
+    config.height = static_cast<uint32_t>(height);
+  }
+  config.msaaSamples = static_cast<uint32_t>(std::clamp(in.getInt("graphics.msaa", static_cast<int>(config.msaaSamples)), 0, 64));
+}
+
+void Engine::saveSettings(Settings &out) const {
+  // The window's size is kept while it is a window, and the fullscreen mode apart from it, so that leaving fullscreen
+  // brings back the size the window had.
+  DisplayMode const mode = window.getDisplayMode();
+  bool const fullscreen = window.isFullscreen();
+  out.setBool("display.fullscreen", fullscreen);
+  if (mode.width > 0 && mode.height > 0) { // (a minimized window has no size)
+    out.setInt(fullscreen ? "display.modeWidth" : "display.width", mode.width);
+    out.setInt(fullscreen ? "display.modeHeight" : "display.height", mode.height);
+    if (fullscreen) {
+      out.setInt("display.modeRefreshRate", mode.refreshRate);
+    }
+  }
+  out.setString("display.presentMode", vk::to_string(renderer.getPresentMode()));
+
+  out.setInt("graphics.msaa", static_cast<int>(requestedMsaaSamples));
+  out.setBool("graphics.shadows", shadowsEnabled);
+  out.setFloat("graphics.shadowDistance", shadowDistance);
+  vk::CullModeFlagBits const shadowCull = renderer.getShadowCullMode();
+  out.setString("graphics.shadowPassCulling", shadowCull == vk::CullModeFlagBits::eFront  ? "front"
+                                              : shadowCull == vk::CullModeFlagBits::eBack ? "back"
+                                                                                          : "none");
+  out.setBool("graphics.farTerrain", farTerrain.isEnabled());
+  out.setBool("culling.caves", world.isCaveCullingEnabled());
+  out.setBool("culling.occlusion", world.isOcclusionCullingEnabled());
+  out.setBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled());
+  out.setFloat("world.streamingBudget", streamingBudgetMs);
+}
+
+void Engine::loadSettings(Settings const &in) {
+  shadowsEnabled = in.getBool("graphics.shadows", shadowsEnabled);
+  setShadowDistance(std::min(in.getFloat("graphics.shadowDistance", shadowDistance), 8192.0f));
+  std::string const shadowCull = in.getString("graphics.shadowPassCulling", "");
+  if (shadowCull == "front") {
+    renderer.setShadowCullMode(vk::CullModeFlagBits::eFront);
+  } else if (shadowCull == "back") {
+    renderer.setShadowCullMode(vk::CullModeFlagBits::eBack);
+  } else if (shadowCull == "none") {
+    renderer.setShadowCullMode(vk::CullModeFlagBits::eNone);
+  }
+  farTerrain.setEnabled(in.getBool("graphics.farTerrain", farTerrain.isEnabled()));
+  world.setCaveCulling(in.getBool("culling.caves", world.isCaveCullingEnabled()));
+  world.setOcclusionCulling(in.getBool("culling.occlusion", world.isOcclusionCullingEnabled()));
+  world.setShadowOcclusionCulling(in.getBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled()));
+  setStreamingBudget(in.getFloat("world.streamingBudget", streamingBudgetMs));
+
+  // The present mode only if this display offers it.
+  std::string const presentMode = in.getString("display.presentMode", "");
+  for (vk::PresentModeKHR supported : renderer.getSupportedPresentModes()) {
+    if (vk::to_string(supported) == presentMode) {
+      if (supported != renderer.getPresentMode()) {
+        renderer.setPresentMode(supported);
+      }
+      break;
+    }
+  }
+
+  // Fullscreen at the saved resolution if the monitor still has it, else at its own. (The window's size was already used
+  // to create it, see applyStartupSettings().)
+  if (in.getBool("display.fullscreen", false)) {
+    DisplayMode mode{in.getInt("display.modeWidth", 0), in.getInt("display.modeHeight", 0),
+                     in.getInt("display.modeRefreshRate", 0)};
+    std::vector<DisplayMode> const modes = window.getVideoModes();
+    DisplayMode const *found = nullptr;
+    for (DisplayMode const &candidate : modes) {
+      if (candidate == mode && (found == nullptr || candidate.refreshRate == mode.refreshRate)) {
+        found = &candidate;
+      }
+    }
+    requestDisplay(true, found != nullptr ? *found : window.getDesktopMode());
   }
 }
 

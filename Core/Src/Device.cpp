@@ -29,6 +29,19 @@ void Device::pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::Su
   msaaSamples = getMaxUsableSampleCount(maxMsaaSamples);
 }
 
+std::vector<uint32_t> Device::getSupportedSampleCounts() const {
+  vk::PhysicalDeviceLimits const limits = physicalDevice.getProperties().limits;
+  vk::SampleCountFlags const counts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
+  std::vector<uint32_t> supported;
+  for (auto candidate : {vk::SampleCountFlagBits::e2, vk::SampleCountFlagBits::e4, vk::SampleCountFlagBits::e8,
+                         vk::SampleCountFlagBits::e16, vk::SampleCountFlagBits::e32, vk::SampleCountFlagBits::e64}) {
+    if (counts & candidate) {
+      supported.push_back(static_cast<uint32_t>(candidate));
+    }
+  }
+  return supported;
+}
+
 vk::SampleCountFlagBits Device::getMaxUsableSampleCount(uint32_t limit) const {
   vk::PhysicalDeviceProperties physicalDeviceProperties = physicalDevice.getProperties();
 
