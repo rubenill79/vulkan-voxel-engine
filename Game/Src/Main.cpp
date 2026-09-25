@@ -42,7 +42,7 @@ struct WorldConfig {
   /** @brief How many chunks around the camera are loaded, meshed and drawn. */
   int viewRadius = 24;
   /** @brief How many chunks tall the terrain is (the world is endless sideways). */
-  int layers = 4;
+  int layers = 8;
   /** @brief How many finished chunk meshes the engine may pick up per frame. */
   uint32_t meshesPerFrame = 64;
   /** @brief Which world to generate. */

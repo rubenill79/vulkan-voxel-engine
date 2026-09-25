@@ -18,9 +18,20 @@ namespace {
 // The numbers that shape the world. Distances are in blocks, and noise frequencies are per block (so 0.01 is a
 // feature about a hundred blocks across).
 
-// How much of the world's height the sea reaches, and above which the ground turns to bare rock.
+// The height the lowlands, the sea and the hills are shaped for: a world this tall or taller has them as they always were
+// (a world shorter than this squeezes them into its height). What the world has above that is room for the mountain ranges,
+// which rise into it: adding layers to the world makes taller peaks, not a stretched landscape.
+constexpr int BASE_HEIGHT = 64;
+
+// How much of the base height the sea reaches, and above which the ground turns to bare rock.
 constexpr float SEA_LEVEL_FRACTION = 0.40f;
 constexpr float ROCK_LEVEL_FRACTION = 0.80f;
+
+// How the mountain ranges rise into the room above the base height: from where the mountain value passes MOUNTAIN_LIFT_START
+// the ground is lifted by a smooth curve of it (raised to MOUNTAIN_LIFT_SHARPNESS, below 1 spreads the foothills wider), up to
+// all of the room at the crest of the highest ranges.
+constexpr float MOUNTAIN_LIFT_START = 0.10f;
+constexpr float MOUNTAIN_LIFT_SHARPNESS = 0.8f;
 
 // Ground this close to the sea is beach (and the sea floor is sand), and a slope this steep between
 // neighbouring columns is a cliff of bare stone.
@@ -103,6 +114,11 @@ constexpr int TREE_REACH = 2;
 constexpr int TREE_SPACING = 2;
 constexpr int MARGIN = TREE_REACH + TREE_SPACING;
 constexpr int EXTENT = CHUNK_SIZE + 2 * MARGIN;
+
+// Where the ground turns to bare rock: a fraction of the base height, so the mountains of a taller world are rock all the way up.
+int rockLevelFor(int heightInBlocks) {
+  return static_cast<int>(std::lround(ROCK_LEVEL_FRACTION * static_cast<float>(std::min(heightInBlocks, BASE_HEIGHT))));
+}
 
 int floorDivide(int value, int divisor) {
   int quotient = value / divisor;
@@ -397,8 +413,9 @@ struct WorldGenerator::Terrain {
 
 WorldGenerator::WorldGenerator(uint32_t seed, int heightInBlocks)
     : seed(seed), heightInBlocks(heightInBlocks),
-      seaLevel(std::clamp(static_cast<int>(std::lround(SEA_LEVEL_FRACTION * static_cast<float>(heightInBlocks))), 1,
-                          heightInBlocks - 1)) {}
+      seaLevel(std::clamp(static_cast<int>(std::lround(SEA_LEVEL_FRACTION *
+                                                       static_cast<float>(std::min(heightInBlocks, BASE_HEIGHT)))),
+                          1, heightInBlocks - 1)) {}
 
 WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
   float fx = static_cast<float>(x);
@@ -417,7 +434,10 @@ WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
   float inland = glm::smoothstep(0.0f, 0.5f, continent);
   float mountain = inland * ranges;
   float height = 0.46f + 0.30f * continent + 0.07f * hills + 0.28f * mountain + 0.015f * detail;
-  float ground = 1.0f + std::clamp(height, 0.0f, 1.0f) * static_cast<float>(heightInBlocks - 2);
+  float ground = 1.0f + std::clamp(height, 0.0f, 1.0f) * static_cast<float>(std::min(heightInBlocks, BASE_HEIGHT) - 2);
+  // The ranges rise beyond the base height, into the room a taller world has: the crests of the highest reach nearly to the top.
+  float room = static_cast<float>(std::max(0, heightInBlocks - BASE_HEIGHT));
+  ground += room * std::pow(glm::smoothstep(MOUNTAIN_LIFT_START, 1.0f, mountain), MOUNTAIN_LIFT_SHARPNESS);
 
   float temperature = 0.5f + 1.2f * noise::fractal(fx * 0.0017f, fy * 0.0017f, 2, seed + 10);
   Climate climate = biomeClimate(fx, fy, seed);
@@ -504,7 +524,7 @@ FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
     return {sea, glm::mix(toLinear({0.14f, 0.40f, 0.66f}), toLinear({0.05f, 0.19f, 0.42f}), depth), true};
   }
 
-  int rockLevel = static_cast<int>(std::lround(ROCK_LEVEL_FRACTION * static_cast<float>(heightInBlocks)));
+  int rockLevel = rockLevelFor(heightInBlocks);
   int height = std::clamp(static_cast<int>(std::lround(column.height)), 1, heightInBlocks);
   // Steep mountain sides are bare rock (their slope isn't known from one sample, but the ranges are what make it).
   int slope = column.mountain > 0.55f ? CLIFF_SLOPE : 0;
@@ -668,7 +688,7 @@ void WorldGenerator::carveCaves(Terrain const &terrain, std::vector<BlockId> &bl
 // Turn the top of the ground into what the biome says (grass on dirt, sand, snow, ...) and lay the ore patches
 // on it.
 void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> &blocks) const {
-  int rockLevel = static_cast<int>(std::lround(ROCK_LEVEL_FRACTION * static_cast<float>(heightInBlocks)));
+  int rockLevel = rockLevelFor(heightInBlocks);
   for (int y = 0; y < CHUNK_SIZE; ++y) {
     for (int x = 0; x < CHUNK_SIZE; ++x) {
       int height = terrain.heightAt(x, y);
@@ -709,7 +729,7 @@ void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> 
 
 // Plant the trees that stand in, or reach into, the column.
 void WorldGenerator::plantTrees(Terrain const &terrain, std::vector<BlockId> &blocks) const {
-  int rockLevel = static_cast<int>(std::lround(ROCK_LEVEL_FRACTION * static_cast<float>(heightInBlocks)));
+  int rockLevel = rockLevelFor(heightInBlocks);
 
   // A block column is a candidate for a tree when its hash is under the chance the climate gives; among the
   // candidates within TREE_SPACING of each other, the one with the smallest hash is planted.
