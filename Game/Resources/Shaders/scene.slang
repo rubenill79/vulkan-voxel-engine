@@ -81,6 +81,27 @@ VSOutput vertMain(VSInput input)
     return output;
 }
 
+// Two random numbers from 0 to 1 for each whole-number position: hash21's work, once, for both.
+float2 hash22(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.xx + p3.yz) * p3.zy);
+}
+
+// valueNoise for two independent numbers at once, for the cost of one.
+float2 valueNoise2(float2 p)
+{
+    float2 cell = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float2 a = hash22(cell);
+    float2 b = hash22(cell + float2(1.0, 0.0));
+    float2 c = hash22(cell + float2(0.0, 1.0));
+    float2 d = hash22(cell + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
 // The direction the top of the water faces at a place: straight up, tipped a little by ripples that drift along, fewer of
 // them the farther away it is (they would only shimmer). In blocky style the ripples are in little squares, a quarter of a
 // block across, that each tip their own way, like the pixels of the world's textures.
@@ -99,8 +120,7 @@ float3 waterNormal(float3 world, float cameraDistance)
     }
     float2 a = place * 0.9 + float2(time * 0.35, time * 0.21);
     float2 b = place * 1.7 - float2(time * 0.27, -time * 0.40) + 11.3;
-    float2 tilt = float2(valueNoise(a) - 0.5, valueNoise(a + 5.2) - 0.5) +
-                  0.6 * float2(valueNoise(b) - 0.5, valueNoise(b + 9.7) - 0.5);
+    float2 tilt = (valueNoise2(a) - 0.5) + 0.6 * (valueNoise2(b) - 0.5);
     return normalize(float3(tilt * (amount * 2.0), 1.0));
 }
 
