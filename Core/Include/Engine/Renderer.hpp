@@ -501,6 +501,7 @@ private:
   void createDescriptorPool();
   void createGlobalUniforms();
   void createSyncObjects();
+  void recreateSwapchain();
   void createTimestampQueries();
   void readGpuTime(FrameData &frame);
   void buildDraws(FrameData &frame, std::vector<DrawItem> const &drawList);

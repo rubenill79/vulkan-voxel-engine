@@ -134,5 +134,4 @@ private:
   void createImageViews(Device const &device);
   void createColorResources(Device const &device);
   void createDepthResources(Device const &device);
-  void cleanupSwapChain();
 };

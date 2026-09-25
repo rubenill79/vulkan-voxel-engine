@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -80,10 +81,12 @@ Swapchain::Swapchain(Device const &device, Context const &context, Window const 
 }
 
 void Swapchain::recreate(Device const &device, Context const &context, Window const &window) {
+  // Only a window with no size (minimized) is waited on until it has one; any other doesn't wait for anything.
   int width = 0, height = 0;
+  std::tie(width, height) = window.getFramebufferSize();
   while ((width == 0 || height == 0) && !window.shouldClose()) {
-    std::tie(width, height) = window.getFramebufferSize();
     Window::waitEvents();
+    std::tie(width, height) = window.getFramebufferSize();
   }
   if (window.shouldClose()) {
     return;
@@ -91,7 +94,10 @@ void Swapchain::recreate(Device const &device, Context const &context, Window co
 
   device.waitIdle();
 
-  cleanupSwapChain();
+  // The image views belong to the old swap chain's images. The old swap chain itself stays until the new one exists, and is
+  // handed to it (see createSwapChain()): that is how the driver is told this is the same swap chain changing, e.g. to
+  // another present mode or size.
+  swapChainImageViews.clear();
   createSwapChain(device, context, window);
   createImageViews(device);
   createColorResources(device);
@@ -123,10 +129,15 @@ void Swapchain::createSwapChain(Device const &device, Context const &context, Wi
                                                  .preTransform = surfaceCapabilities.currentTransform,
                                                  .compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque,
                                                  .presentMode = presentMode,
-                                                 .clipped = true};
+                                                 .clipped = true,
+                                                 .oldSwapchain = *swapChain}; // null the first time
 
+  // Assigning the new swap chain destroys the old one, now that the new one has been made from it.
   swapChain = vk::raii::SwapchainKHR(device.getDevice(), swapChainCreateInfo);
   swapChainImages = swapChain.getImages();
+  std::cout << "Swap chain: " << swapChainImages.size() << " images of " << swapChainExtent.width << "x"
+            << swapChainExtent.height << ", present mode " << vk::to_string(presentMode) << " (asked for "
+            << vk::to_string(preferredPresentMode) << ")" << std::endl;
 }
 
 void Swapchain::createImageViews(Device const &device) {
@@ -166,9 +177,4 @@ void Swapchain::createDepthResources(Device const &device) {
                              depthFormat, vk::ImageTiling::eOptimal,
                              vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled,
                              vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eDepth);
-}
-
-void Swapchain::cleanupSwapChain() {
-  swapChainImageViews.clear();
-  swapChain = nullptr;
 }

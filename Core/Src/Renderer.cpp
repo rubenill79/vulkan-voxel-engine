@@ -192,6 +192,15 @@ void Renderer::createSyncObjects() {
   }
 }
 
+void Renderer::recreateSwapchain() {
+  swapchain.recreate(device, context, window);
+  // The new swap chain can have more images than the one before (a driver may want more for another present mode), and
+  // each image is submitted with a semaphore of its own. Nothing is in flight, so making more is safe.
+  while (renderFinishedSemaphores.size() < swapchain.getImages().size()) {
+    renderFinishedSemaphores.emplace_back(device.getDevice(), vk::SemaphoreCreateInfo());
+  }
+}
+
 void Renderer::createTimestampQueries() {
   vk::PhysicalDeviceProperties properties = device.getPhysicalDevice().getProperties();
   std::vector<vk::QueueFamilyProperties> queueFamilies = device.getPhysicalDevice().getQueueFamilyProperties();
@@ -309,7 +318,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   // checked as a result here and does not need to be caught by an exception.
   if (result == vk::Result::eErrorOutOfDateKHR) {
     debugVertices.clear();
-    swapchain.recreate(device, context, window);
+    recreateSwapchain();
     return;
   }
   // On other success codes than eSuccess and eSuboptimalKHR we just throw an exception.
@@ -392,7 +401,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   // checked as a result here and does not need to be caught by an exception.
   if ((result == vk::Result::eSuboptimalKHR) || (result == vk::Result::eErrorOutOfDateKHR) || framebufferResized) {
     framebufferResized = false;
-    swapchain.recreate(device, context, window);
+    recreateSwapchain();
   } else {
     // There are no other success codes than eSuccess; on any error code, presentKHR already threw an
     // exception.
