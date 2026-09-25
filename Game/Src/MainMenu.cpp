@@ -241,6 +241,12 @@ void MainMenu::drawGraphicsMenu() {
     }
     // The faces of a chunk that look away from the camera (or the sun, or a reflection) are culled after the vertex shader anyway:
     // not sending them saves the GPU about half its triangles, and changes nothing on the screen.
+    // Drawing the nearest chunks first lets the depth test stop what is behind them before it is shaded: same picture, less
+    // shading.
+    bool nearestFirst = world.isNearestFirstEnabled();
+    if (ImGui::Checkbox("Draw the nearest chunks first", &nearestFirst)) {
+      world.setNearestFirst(nearestFirst);
+    }
     bool directionCulling = world.isDirectionCullingEnabled();
     if (ImGui::Checkbox("Leave out the faces that look away", &directionCulling)) {
       world.setDirectionCulling(directionCulling);

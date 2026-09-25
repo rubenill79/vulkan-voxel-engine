@@ -373,6 +373,20 @@ public:
   bool isDirectionCullingEnabled() const { return directionCulling; }
 
   /**
+   * @brief Switch drawing the nearest chunks first on or off (it starts on). appendDrawItems() puts each chunk in a ring by how
+   * far it is from the camera (DrawItem::depthBucket), and the renderer draws the nearest ring first, so that the depth test
+   * stops what is behind the ground and the hills in front before it is shaded. Nothing on the screen changes.
+   * @param enabled True to draw the nearest first.
+   */
+  void setNearestFirst(bool enabled) { nearestFirst = enabled; }
+
+  /**
+   * @brief Check whether the nearest chunks are drawn first.
+   * @return True if they are.
+   */
+  bool isNearestFirstEnabled() const { return nearestFirst; }
+
+  /**
    * @brief Set how small a group of faces has to be to be drawn anyway when it lies between two that are drawn. Each stretch of
    * indices that is drawn costs the GPU a draw command, and a small group that looks away costs less than one: it is joined to
    * its neighbours instead. Zero never joins; a very large number always does (every chunk is drawn in one piece, or not at all).
@@ -502,6 +516,10 @@ private:
   bool occlusionCulling = true;
   bool shadowOcclusionCulling = true;
   bool directionCulling = true;
+  bool nearestFirst = true;
+  // How far around the camera chunks can be loaded (see setVisibilityRange()), in chunks: the rings that chunks are sorted into
+  // by distance cover it.
+  int visibilityRadius = 0;
   // A gap of fewer indices between two groups of faces that are drawn is drawn too (see setDirectionRunGap()): about the
   // triangles that cost as much as a draw command does.
   uint32_t directionRunGap = 384;

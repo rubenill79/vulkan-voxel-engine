@@ -140,6 +140,7 @@ void World::removeColumn(glm::ivec2 const &column) {
 }
 
 void World::setVisibilityRange(int radius, int layers) {
+  visibilityRadius = radius;
   if (!visibility.configure(radius, layers)) {
     return;
   }
@@ -589,6 +590,8 @@ struct World::CullContext {
   std::optional<glm::vec3> eye;
   uint8_t shadowDirections = ALL_FACE_DIRECTIONS;
   uint32_t runGap = 0;
+  bool nearestFirst = false; // put each chunk in a ring by its distance from the eye (see DrawItem::depthBucket)
+  float ringScale = 0.0f;    // one over the width of a ring, in blocks
   int layers = 0;
   bool cullHidden = false;
   bool testOcclusion = false;
@@ -728,6 +731,11 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       }
       item.passes = static_cast<uint8_t>((drawMain ? DRAW_MAIN : 0) | (drawShadow ? DRAW_SHADOW : 0) |
                                          (drawMirrors ? DRAW_MIRROR_OPAQUE : 0));
+      if (drawMain && context.nearestFirst) {
+        // How far the box is from the eye (the nearest point of it, which is what would hide what is behind it).
+        glm::vec3 const away = glm::max(glm::max(boxMin - *context.eye, *context.eye - boxMax), glm::vec3(0.0f));
+        item.depthBucket = static_cast<uint8_t>(std::min(static_cast<int>(glm::length(away) * context.ringScale), DEPTH_BUCKETS - 1));
+      }
       item.mirrors = drawMirrors;
       if (item.passes != 0) {
         out.items.push_back(item);
@@ -764,6 +772,9 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   }
   context.shadowDirections = shadowDirections;
   context.runGap = directionRunGap;
+  // The rings that the chunks are drawn in, nearest first, reach as far as chunks are loaded (at least 32 blocks wide each).
+  context.nearestFirst = nearestFirst && context.eye && visibilityRadius > 0;
+  context.ringScale = 1.0f / std::max(32.0f, static_cast<float>(visibilityRadius * CHUNK_SIZE) / static_cast<float>(DEPTH_BUCKETS));
   context.visibility = &visibility;
   context.drawMaterial = material.get();
   context.layers = visibility.getLayers();

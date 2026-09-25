@@ -67,6 +67,11 @@ enum DrawPass : uint8_t {
 };
 
 /**
+ * @brief How many depth buckets the main pass sorts what it draws into (see DrawItem::depthBucket).
+ */
+constexpr int DEPTH_BUCKETS = 12;
+
+/**
  * @brief One thing to draw this frame: where its mesh is, the material to draw it with, and where it is.
  *
  * Plain data, so that building and consuming thousands of them a frame costs no reference counting. Their
@@ -91,6 +96,12 @@ struct DrawItem {
    * drawn whole. The main pass, the shadow pass, and each mirror have a set of their own.
    */
   uint8_t mainDirections = ALL_FACE_DIRECTIONS;
+  /**
+   * @brief For the main pass: how far from the camera the item is, in rings from 0 (the nearest) to DEPTH_BUCKETS - 1. The
+   * pass draws the nearest ring first, so that the depth test stops what lies behind it before the fragment shader has
+   * been run for it. Items that don't say are in the nearest.
+   */
+  uint8_t depthBucket = 0;
   uint8_t shadowDirections = ALL_FACE_DIRECTIONS;
   std::array<uint8_t, MAX_MIRRORS> mirrorDirections = {ALL_FACE_DIRECTIONS, ALL_FACE_DIRECTIONS, ALL_FACE_DIRECTIONS};
 };
@@ -541,7 +552,7 @@ private:
     // Where the batch's draw commands start in the frame's indirect buffer, and how many there are.
     uint32_t firstCommand;
     uint32_t commandCount;
-    // The backdrop layer, for batches of the backdrop.
+    // The backdrop layer, for batches of the backdrop; the depth bucket (DrawItem::depthBucket), for those of the main pass.
     uint32_t layer = 0;
   };
   std::vector<Batch> batches;

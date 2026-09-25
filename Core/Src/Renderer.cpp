@@ -595,6 +595,31 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     return static_cast<uint32_t>(count);
   };
 
+  // The main pass's batches are one for each pool page and depth bucket. Items of one bucket are not next to each other in the
+  // list, so they are found by a table of where each is (its batch index plus one; zero: none yet) rather than by searching.
+  uint32_t const pageCount = meshPool.getPageCount();
+  std::vector<uint32_t> mainLookup(static_cast<std::size_t>(DEPTH_BUCKETS) * pageCount, 0);
+  auto findMainBatch = [&](Material const *material, uint32_t page, uint32_t bucket) {
+    bucket = std::min<uint32_t>(bucket, DEPTH_BUCKETS - 1);
+    std::size_t const slot = static_cast<std::size_t>(bucket) * pageCount + page;
+    uint32_t const known = page < pageCount ? mainLookup[slot] : 0;
+    if (known != 0 && batches[known - 1].material == material) {
+      return known - 1;
+    }
+    auto found = std::ranges::find_if(batches, [&](Batch const &batch) {
+      return batch.material == material && batch.page == page && batch.layer == bucket;
+    });
+    if (found == batches.end()) {
+      batches.push_back(Batch{.material = material, .page = page, .firstCommand = 0, .commandCount = 0, .layer = bucket});
+      found = batches.end() - 1;
+    }
+    auto const index = static_cast<uint32_t>(found - batches.begin());
+    if (known == 0 && page < pageCount) {
+      mainLookup[slot] = index + 1;
+    }
+    return index;
+  };
+
   size_t lastMainBatch = 0;
   size_t lastTranslucentBatch = 0;
   size_t lastShadowBatch = 0;
@@ -618,7 +643,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
       uint32_t indices = 0;
       uint32_t runs = 0;
       if ((item.passes & DRAW_MAIN) && item.material && (runs = runsFor(item, item.mainDirections, indices)) > 0) {
-        placement.mainBatch = findBatch(batches, lastMainBatch, item.material, page);
+        placement.mainBatch = findMainBatch(item.material, page, item.depthBucket);
         batches[placement.mainBatch].commandCount += runs;
         commandTotal += runs;
         ++mainCount;
@@ -680,6 +705,29 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
       }
     }
     placements.push_back(placement);
+  }
+
+  // The main pass draws the nearest batches first: what they cover is not shaded again for what lies behind. (A stable sort by
+  // depth bucket; the items' batch indices are put right.)
+  if (batches.size() > 1) {
+    std::vector<uint32_t> order(batches.size());
+    for (uint32_t i = 0; i < order.size(); ++i) {
+      order[i] = i;
+    }
+    std::ranges::stable_sort(order, [this](uint32_t a, uint32_t b) { return batches[a].layer < batches[b].layer; });
+    std::vector<uint32_t> newIndex(batches.size());
+    std::vector<Batch> sorted;
+    sorted.reserve(batches.size());
+    for (uint32_t i = 0; i < order.size(); ++i) {
+      newIndex[order[i]] = i;
+      sorted.push_back(batches[order[i]]);
+    }
+    batches = std::move(sorted);
+    for (ItemPlacement &placement : placements) {
+      if (placement.mainBatch != NO_BATCH) {
+        placement.mainBatch = newIndex[placement.mainBatch];
+      }
+    }
   }
 
   stats.drawCalls = 0;

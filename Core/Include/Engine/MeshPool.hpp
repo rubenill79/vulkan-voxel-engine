@@ -122,6 +122,12 @@ public:
   MeshPool &operator=(MeshPool const &) = delete;
 
   /**
+   * @brief Get how many pages there are (a Mesh's page index is below it).
+   * @return The number of pages.
+   */
+  uint32_t getPageCount() const { return static_cast<uint32_t>(pages.size()); }
+
+  /**
    * @brief Get a page's vertex buffer.
    * @param page The page index, from Mesh::getPage().
    * @return The buffer; a mesh's vertices start at Mesh::getFirstVertex() vertices into it.

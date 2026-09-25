@@ -181,8 +181,9 @@ void Engine::togglePerformanceLog() {
   context += std::format("Shadows: {}, map {}x{}, distance {} blocks, pass culling {}\n", shadowsEnabled ? "on" : "off",
                          shadowMapSize, shadowMapSize, shadowDistance > 0.0f ? std::to_string(static_cast<int>(shadowDistance)) : "unlimited",
                          vk::to_string(renderer.getShadowCullMode()));
-  context += std::format("Culling: caves {}, occlusion {}, faces that look away {}{}\n",
+  context += std::format("Culling: caves {}, occlusion {}, nearest chunks first {}, faces that look away {}{}\n",
                          world.isCaveCullingEnabled() ? "on" : "off", world.isOcclusionCullingEnabled() ? "on" : "off",
+                         world.isNearestFirstEnabled() ? "on" : "off",
                          world.isDirectionCullingEnabled() ? "left out" : "drawn",
                          world.isDirectionCullingEnabled()
                              ? std::format(" (runs joined across gaps under {} indices)", world.getDirectionRunGap())
@@ -501,6 +502,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setBool("culling.occlusion", world.isOcclusionCullingEnabled());
   out.setBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled());
   out.setBool("culling.directions", world.isDirectionCullingEnabled());
+  out.setBool("culling.nearestFirst", world.isNearestFirstEnabled());
   out.setInt("culling.directionRunGap", static_cast<int>(world.getDirectionRunGap()));
   out.setFloat("world.streamingBudget", streamingBudgetMs);
 }
@@ -521,6 +523,7 @@ void Engine::loadSettings(Settings const &in) {
   world.setOcclusionCulling(in.getBool("culling.occlusion", world.isOcclusionCullingEnabled()));
   world.setShadowOcclusionCulling(in.getBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled()));
   world.setDirectionCulling(in.getBool("culling.directions", world.isDirectionCullingEnabled()));
+  world.setNearestFirst(in.getBool("culling.nearestFirst", world.isNearestFirstEnabled()));
   world.setDirectionRunGap(static_cast<uint32_t>(
       std::clamp(in.getInt("culling.directionRunGap", static_cast<int>(world.getDirectionRunGap())), 0, 100000)));
   setStreamingBudget(in.getFloat("world.streamingBudget", streamingBudgetMs));
