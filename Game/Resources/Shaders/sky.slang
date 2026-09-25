@@ -26,5 +26,6 @@ float4 skyFragMain(SkyVertexOutput input) : SV_TARGET
     float3 direction = normalize(input.direction);
     // How many radians a pixel covers here: it keeps the stars and the edges of the sun and moon from being thinner than that.
     float pixel = length(fwidth(direction));
-    return float4(skyColorAt(direction, pixel, 1.0), 1.0);
+    // In a reflection of the terrain the sky has no alpha: that is how the water knows where the sun and the moon are not hidden.
+    return float4(skyColorAt(direction, pixel, 1.0), globals.waterParams.w > 0.5 ? 0.0 : 1.0);
 }

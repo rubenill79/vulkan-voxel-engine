@@ -66,6 +66,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     gpuMs.add(stats.gpuMs);
     gpuUploadsMs.add(stats.gpuUploadsMs);
     gpuShadowMs.add(stats.gpuShadowMs);
+    gpuMirrorMs.add(stats.gpuMirrorMs);
     gpuImageWaitMs.add(stats.gpuImageWaitMs);
     gpuSceneMs.add(stats.gpuSceneMs);
     gpuOverlayMs.add(stats.gpuOverlayMs);
@@ -143,6 +144,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
       ImGui::Text("Busy                    %6.2f ms  %3.0f%%", gpuBusySmoothed, percentOfFrame(gpuBusySmoothed));
       ImGui::Text("  copying meshes        %6.2f ms", gpuUploadsMs.value);
       ImGui::Text("  shadow pass           %6.2f ms", gpuShadowMs.value);
+      ImGui::Text("  reflections + clouds  %6.2f ms", gpuMirrorMs.value);
       ImGui::Text("  scene                 %6.2f ms", gpuSceneMs.value);
       ImGui::Text("  GUI                   %6.2f ms", gpuOverlayMs.value);
       ImGui::Text("Waiting for the image   %6.2f ms  %3.0f%%", gpuImageWaitMs.value,
@@ -180,6 +182,8 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     ImGui::Text("%u draw calls for %u meshes, %u triangles", stats.drawCalls, stats.meshesDrawn, stats.triangles);
     ImGui::Text("Shadows: %u meshes in %u draw calls, %u triangles", stats.shadowMeshes, stats.shadowDrawCalls,
                 stats.shadowTriangles);
+    ImGui::Text("Water reflections: %u drawn, %llu triangles", stats.mirrorPasses,
+                static_cast<unsigned long long>(stats.mirrorTriangles));
     ImGui::Text("Frustum culling: %s (F4)   Sun shadows: %s (F5)", scene.culling ? "on" : "off",
                 scene.shadows ? "on" : "off");
 

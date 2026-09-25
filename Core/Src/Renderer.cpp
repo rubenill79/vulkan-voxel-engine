@@ -53,6 +53,13 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 waterParams;
   alignas(16) glm::vec4 moonColor;
   alignas(16) glm::vec4 cloudShape;
+  // xyz: the heights of the surfaces that have a reflection this frame.
+  alignas(16) glm::vec4 mirrorHeights;
+  // x: how many there are, yz: one over the size of the picture the water is in, in pixels, w: how much the ripples move a
+  // reflection.
+  alignas(16) glm::vec4 mirrorParams;
+  // x: 1 while a reflection is being drawn, y: the height it is cut off at (what is under it is not drawn).
+  alignas(16) glm::vec4 mirrorClip;
 };
 
 // How far along its normal, in shadow map texels, a surface is moved before the shadow lookup, and how much
@@ -68,13 +75,19 @@ constexpr uint32_t OCCLUSION_HEIGHT = 144;
 constexpr uint32_t SHADOW_OCCLUSION_SIZE = 256;
 
 // The GPU clock is read at these points of a frame's commands, in this order.
-constexpr uint32_t TIMESTAMPS_PER_FRAME = 6;
+constexpr uint32_t TIMESTAMPS_PER_FRAME = 7;
 constexpr uint32_t STAMP_START = 0;
 constexpr uint32_t STAMP_UPLOADS_DONE = 1;
 constexpr uint32_t STAMP_SHADOW_DONE = 2;
-constexpr uint32_t STAMP_IMAGE_READY = 3; // written at the stage that waits for the swap chain image
-constexpr uint32_t STAMP_SCENE_DONE = 4;
-constexpr uint32_t STAMP_END = 5;
+constexpr uint32_t STAMP_MIRROR_DONE = 3; // after the clouds' pattern and the reflections of the water
+constexpr uint32_t STAMP_IMAGE_READY = 4; // written at the stage that waits for the swap chain image
+constexpr uint32_t STAMP_SCENE_DONE = 5;
+constexpr uint32_t STAMP_END = 6;
+
+// How far above a mirror's plane the reflection is cut off: the top of the water is exactly at the plane, and must not be in it.
+constexpr float MIRROR_CLIP_MARGIN = 0.02f;
+// How much a ripple moves the reflection in it, in fractions of the picture, for a surface normal that leans one unit sideways (they lean a fraction of that).
+constexpr float MIRROR_RIPPLE_MOVE = 0.25f;
 
 } // namespace
 
@@ -83,13 +96,15 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
     : window(window), context(context), device(device), shadowMapSize(shadowMapSize),
       swapchain(device, context, window), pipeline(device, swapchain, shaderDirectory),
       cloudMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
-      meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
+      mirrorMap(device, MAX_FRAMES_IN_FLIGHT), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
       occlusionReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, OCCLUSION_WIDTH, OCCLUSION_HEIGHT, false, true),
       shadowReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, SHADOW_OCCLUSION_SIZE, SHADOW_OCCLUSION_SIZE, true, false),
       occlusion(OcclusionBuffer::Kind::Camera, OCCLUSION_WIDTH, OCCLUSION_HEIGHT),
       shadowOcclusion(OcclusionBuffer::Kind::Sun, SHADOW_OCCLUSION_SIZE, SHADOW_OCCLUSION_SIZE) {
   maxDrawIndirectCount = device.getPhysicalDevice().getProperties().limits.maxDrawIndirectCount;
   createDescriptorPool();
+  mirrorScale = std::clamp(water.resolution, 0.25f, 1.0f);
+  mirrorMap.create(swapchain.getExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
   createGlobalUniforms();
   createSyncObjects();
   createTimestampQueries();
@@ -124,24 +139,32 @@ Renderer::~Renderer() {
 }
 
 void Renderer::createDescriptorPool() {
+  // A global descriptor set for the camera and one for each mirror, in each frame slot; each has the uniforms, the shadow
+  // map and the reflections (both combined image samplers) and the clouds' pattern.
+  constexpr uint32_t GLOBAL_SETS = MAX_FRAMES_IN_FLIGHT * (1 + MAX_MIRRORS);
   std::array<vk::DescriptorPoolSize, 3> poolSize{
-      {{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = MAX_FRAMES_IN_FLIGHT},
-       {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + MAX_FRAMES_IN_FLIGHT},
-       {.type = vk::DescriptorType::eSampledImage, .descriptorCount = MAX_FRAMES_IN_FLIGHT}}};
+      {{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = GLOBAL_SETS},
+       {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + 2 * GLOBAL_SETS},
+       {.type = vk::DescriptorType::eSampledImage, .descriptorCount = GLOBAL_SETS}}};
   vk::DescriptorPoolCreateInfo poolInfo{.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-                                        .maxSets = MAX_FRAMES_IN_FLIGHT + MAX_MATERIALS,
+                                        .maxSets = GLOBAL_SETS + MAX_MATERIALS,
                                         .poolSizeCount = static_cast<uint32_t>(poolSize.size()),
                                         .pPoolSizes = poolSize.data()};
   descriptorPool = vk::raii::DescriptorPool(device.getDevice(), poolInfo);
 }
 
 void Renderer::createGlobalUniforms() {
+  constexpr auto hostVisible = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
   for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
     globalUniformBuffers.emplace_back(device, sizeof(GlobalUniforms), vk::BufferUsageFlagBits::eUniformBuffer,
-                                      vk::MemoryPropertyFlagBits::eHostVisible |
-                                          vk::MemoryPropertyFlagBits::eHostCoherent);
+                                      hostVisible);
     globalUniformBuffers.back().map();
     shadowMaps.emplace_back(device, shadowMapSize);
+  }
+  for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT * MAX_MIRRORS; i++) {
+    mirrorUniformBuffers.emplace_back(device, sizeof(GlobalUniforms), vk::BufferUsageFlagBits::eUniformBuffer,
+                                      hostVisible);
+    mirrorUniformBuffers.back().map();
   }
 
   std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, *pipeline.getGlobalSetLayout());
@@ -149,11 +172,17 @@ void Renderer::createGlobalUniforms() {
                                           .descriptorSetCount = static_cast<uint32_t>(layouts.size()),
                                           .pSetLayouts = layouts.data()};
   globalDescriptorSets = device.getDevice().allocateDescriptorSets(allocInfo);
+  std::vector<vk::DescriptorSetLayout> mirrorLayouts(MAX_FRAMES_IN_FLIGHT * MAX_MIRRORS, *pipeline.getGlobalSetLayout());
+  vk::DescriptorSetAllocateInfo mirrorAllocInfo{.descriptorPool = descriptorPool,
+                                                .descriptorSetCount = static_cast<uint32_t>(mirrorLayouts.size()),
+                                                .pSetLayouts = mirrorLayouts.data()};
+  mirrorDescriptorSets = device.getDevice().allocateDescriptorSets(mirrorAllocInfo);
 
-  for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-    vk::DescriptorBufferInfo bufferInfo{
-        .buffer = globalUniformBuffers[i].getBuffer(), .offset = 0, .range = sizeof(GlobalUniforms)};
-    vk::WriteDescriptorSet descriptorWrite{.dstSet = *globalDescriptorSets[i],
+  // What a global descriptor set holds: the uniforms, the shadow map of the frame slot, the clouds' pattern and the
+  // reflections (a mirror's own set names a stand-in for them: what it draws has no water that shows them).
+  auto write = [&](vk::DescriptorSet set, Buffer const &uniforms, size_t frame, vk::ImageView reflections) {
+    vk::DescriptorBufferInfo bufferInfo{.buffer = uniforms.getBuffer(), .offset = 0, .range = sizeof(GlobalUniforms)};
+    vk::WriteDescriptorSet descriptorWrite{.dstSet = set,
                                            .dstBinding = 0,
                                            .dstArrayElement = 0,
                                            .descriptorCount = 1,
@@ -161,10 +190,10 @@ void Renderer::createGlobalUniforms() {
                                            .pBufferInfo = &bufferInfo};
 
     // The shadow map is left in this layout by the shadow pass, before the scene samples it.
-    vk::DescriptorImageInfo shadowInfo{.sampler = shadowMaps[i].getSampler(),
-                                       .imageView = shadowMaps[i].getImageView(),
+    vk::DescriptorImageInfo shadowInfo{.sampler = shadowMaps[frame].getSampler(),
+                                       .imageView = shadowMaps[frame].getImageView(),
                                        .imageLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal};
-    vk::WriteDescriptorSet shadowWrite{.dstSet = *globalDescriptorSets[i],
+    vk::WriteDescriptorSet shadowWrite{.dstSet = set,
                                        .dstBinding = 1,
                                        .dstArrayElement = 0,
                                        .descriptorCount = 1,
@@ -172,15 +201,52 @@ void Renderer::createGlobalUniforms() {
                                        .pImageInfo = &shadowInfo};
 
     // The clouds' pattern is baked at the start of the frame, and stays in the General layout.
-    vk::DescriptorImageInfo cloudMapInfo{.imageView = cloudMap.getImageView(static_cast<uint32_t>(i)),
+    vk::DescriptorImageInfo cloudMapInfo{.imageView = cloudMap.getImageView(static_cast<uint32_t>(frame)),
                                          .imageLayout = vk::ImageLayout::eGeneral};
-    vk::WriteDescriptorSet cloudMapWrite{.dstSet = *globalDescriptorSets[i],
+    vk::WriteDescriptorSet cloudMapWrite{.dstSet = set,
                                          .dstBinding = 2,
                                          .dstArrayElement = 0,
                                          .descriptorCount = 1,
                                          .descriptorType = vk::DescriptorType::eSampledImage,
                                          .pImageInfo = &cloudMapInfo};
-    device.getDevice().updateDescriptorSets({descriptorWrite, shadowWrite, cloudMapWrite}, {});
+
+    // The reflections are read in the ShaderReadOnly layout: they are put there when they have been drawn.
+    vk::DescriptorImageInfo mirrorInfo{.sampler = mirrorMap.getSampler(),
+                                       .imageView = reflections,
+                                       .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+    vk::WriteDescriptorSet mirrorWrite{.dstSet = set,
+                                       .dstBinding = 3,
+                                       .dstArrayElement = 0,
+                                       .descriptorCount = 1,
+                                       .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                       .pImageInfo = &mirrorInfo};
+    device.getDevice().updateDescriptorSets({descriptorWrite, shadowWrite, cloudMapWrite, mirrorWrite}, {});
+  };
+  for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+    write(*globalDescriptorSets[i], globalUniformBuffers[i], i, mirrorMap.getArrayView(static_cast<uint32_t>(i)));
+    for (size_t k = 0; k < MAX_MIRRORS; k++) {
+      size_t index = i * MAX_MIRRORS + k;
+      write(*mirrorDescriptorSets[index], mirrorUniformBuffers[index], i, mirrorMap.getStandInView());
+    }
+  }
+}
+
+void Renderer::createMirrorTargets() {
+  device.waitIdle(); // the pictures may be in use, if the swap chain was not recreated in a state that waited for that
+  mirrorScale = std::clamp(water.resolution, 0.25f, 1.0f);
+  mirrorMap.create(swapchain.getExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
+  // The pictures are new: the camera's descriptor sets name them again. (The device is idle, so nothing is using them.)
+  for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+    vk::DescriptorImageInfo mirrorInfo{.sampler = mirrorMap.getSampler(),
+                                       .imageView = mirrorMap.getArrayView(static_cast<uint32_t>(i)),
+                                       .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+    device.getDevice().updateDescriptorSets(vk::WriteDescriptorSet{.dstSet = *globalDescriptorSets[i],
+                                                                   .dstBinding = 3,
+                                                                   .dstArrayElement = 0,
+                                                                   .descriptorCount = 1,
+                                                                   .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                                                   .pImageInfo = &mirrorInfo},
+                                            {});
   }
 }
 
@@ -207,6 +273,8 @@ void Renderer::createSyncObjects() {
 
 void Renderer::recreateSwapchain() {
   swapchain.recreate(device, context, window);
+  // (Swapchain::recreate() waited for the device to be idle.) The reflections' pictures follow the screen's size.
+  createMirrorTargets();
   // The new swap chain can have more images than the one before (a driver may want more for another present mode), and
   // each image is submitted with a semaphore of its own. Nothing is in flight, so making more is safe.
   while (renderFinishedSemaphores.size() < swapchain.getImages().size()) {
@@ -279,7 +347,8 @@ void Renderer::readGpuTime(FrameData &frame) {
   stats.gpuMs = between(STAMP_START, STAMP_END);
   stats.gpuUploadsMs = between(STAMP_START, STAMP_UPLOADS_DONE);
   stats.gpuShadowMs = between(STAMP_UPLOADS_DONE, STAMP_SHADOW_DONE);
-  stats.gpuImageWaitMs = between(STAMP_SHADOW_DONE, STAMP_IMAGE_READY);
+  stats.gpuMirrorMs = between(STAMP_SHADOW_DONE, STAMP_MIRROR_DONE);
+  stats.gpuImageWaitMs = between(STAMP_MIRROR_DONE, STAMP_IMAGE_READY);
   stats.gpuSceneMs = between(STAMP_IMAGE_READY, STAMP_SCENE_DONE);
   stats.gpuOverlayMs = between(STAMP_SCENE_DONE, STAMP_END);
 
@@ -294,7 +363,7 @@ void Renderer::readGpuTime(FrameData &frame) {
 }
 
 void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &view, glm::mat4 const &proj,
-                      SunShadow const &shadow) {
+                      SunShadow const &shadow, MirrorCulling const &mirrors) {
   using Clock = std::chrono::steady_clock;
   auto elapsedMs = [](Clock::time_point from, Clock::time_point to) {
     return std::chrono::duration<float, std::milli>(to - from).count();
@@ -346,39 +415,68 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   sunShadow = shadow;
   frameViewProjection = proj * view;
   frameProjection = proj;
-  // The camera's axes in the world (the columns of the inverse view), scaled so that a ray through the picture's corner is
-  // forward + right * x + up * y for x and y from -1 to 1: that is how the sky shader finds what each pixel looks at.
-  glm::mat4 const cameraToWorld = glm::inverse(view);
-  eyePosition = glm::vec3(cameraToWorld[3]);
-  GlobalUniforms uniforms{
-      .view = view,
-      .proj = proj,
-      .sunDirection = glm::vec4(sunDirection, 0.0f),
-      .sunColor = glm::vec4(lighting.sunColor, 0.0f),
-      .ambientColor = glm::vec4(lighting.ambientColor, 0.0f),
-      .sunViewProjection = shadow.viewProjection,
-      .shadowParams = glm::vec4(shadow.texelSize * SHADOW_NORMAL_OFFSET_TEXELS,
-                                1.0f / static_cast<float>(shadowMapSize),
-                                shadow.texelSize * SHADOW_DEPTH_BIAS_TEXELS / shadow.depthRange,
-                                shadow.enabled ? 1.0f : 0.0f),
-      .cameraPosition = glm::vec4(eyePosition, 1.0f),
-      .skyColor = glm::vec4(lighting.skyColor, 0.0f),
-      .fogParams = glm::vec4(fog.center, fog.fadeStart, fog.fadeEnd),
-      .cloudParams = glm::vec4(clouds.time, clouds.coverage, clouds.blocky ? 1.0f : 0.0f,
-                               clouds.enabled ? clouds.opacity : 0.0f),
-      .cloudLayout = glm::vec4(clouds.altitude, clouds.layerSpacing, clouds.wind.x, clouds.wind.y),
-      .cloudMore = glm::vec4(clouds.scale, clouds.fadeStart, clouds.fadeEnd, clouds.shadowStrength),
-      .cameraRight = glm::vec4(glm::vec3(cameraToWorld[0]) / proj[0][0], 0.0f),
-      .cameraUp = glm::vec4(glm::vec3(cameraToWorld[1]) / proj[1][1], 0.0f),
-      .cameraForward = glm::vec4(-glm::vec3(cameraToWorld[2]), 0.0f),
-      .skyHorizon = glm::vec4(sky.horizonColor, sky.twilightGlow),
-      .moonDirection = glm::vec4(moonDirection, 0.0f),
-      .skyParams = glm::vec4(glm::radians(sky.sunSize) * 0.5f, glm::radians(sky.moonSize) * 0.5f,
-                             sky.starBrightness, sky.blocky ? 1.0f : 0.0f),
-      .waterParams = glm::vec4(water.reflectivity, water.ripples, water.reflections ? 1.0f : 0.0f, 0.0f),
-      .moonColor = glm::vec4(sky.moonColor, 0.0f),
-      .cloudShape = glm::vec4(clouds.thickness, glm::clamp(clouds.variation, 0.0f, 0.9f), 0.0f, 0.0f)};
+  mirrorViews = mirrors;
+  eyePosition = glm::vec3(glm::inverse(view)[3]);
+
+  // The uniforms of a camera: the real one (mirror -1), or the mirrored one of a reflection.
+  auto makeUniforms = [&](glm::mat4 const &cameraView, glm::mat4 const &cameraProj, int mirror) {
+    // The camera's axes in the world (the columns of the inverse view), scaled so that a ray through the picture's corner is
+    // forward + right * x + up * y for x and y from -1 to 1: that is how the sky shader finds what each pixel looks at.
+    glm::mat4 const cameraToWorld = glm::inverse(cameraView);
+    glm::vec3 const eye(cameraToWorld[3]);
+    bool const reflection = mirror >= 0;
+    glm::vec4 heights(0.0f);
+    for (int i = 0; i < mirrors.count; ++i) {
+      heights[i] = mirrors.views[static_cast<std::size_t>(i)].height;
+    }
+    return GlobalUniforms{
+        .view = cameraView,
+        .proj = cameraProj,
+        .sunDirection = glm::vec4(sunDirection, 0.0f),
+        .sunColor = glm::vec4(lighting.sunColor, 0.0f),
+        .ambientColor = glm::vec4(lighting.ambientColor, 0.0f),
+        .sunViewProjection = shadow.viewProjection,
+        .shadowParams = glm::vec4(shadow.texelSize * SHADOW_NORMAL_OFFSET_TEXELS,
+                                  1.0f / static_cast<float>(shadowMapSize),
+                                  shadow.texelSize * SHADOW_DEPTH_BIAS_TEXELS / shadow.depthRange,
+                                  shadow.enabled ? 1.0f : 0.0f),
+        .cameraPosition = glm::vec4(eye, 1.0f),
+        .skyColor = glm::vec4(lighting.skyColor, 0.0f),
+        .fogParams = glm::vec4(fog.center, fog.fadeStart, fog.fadeEnd),
+        .cloudParams = glm::vec4(clouds.time, clouds.coverage, clouds.blocky ? 1.0f : 0.0f,
+                                 clouds.enabled ? clouds.opacity : 0.0f),
+        .cloudLayout = glm::vec4(clouds.altitude, clouds.layerSpacing, clouds.wind.x, clouds.wind.y),
+        .cloudMore = glm::vec4(clouds.scale, clouds.fadeStart, clouds.fadeEnd, clouds.shadowStrength),
+        .cameraRight = glm::vec4(glm::vec3(cameraToWorld[0]) / cameraProj[0][0], 0.0f),
+        .cameraUp = glm::vec4(glm::vec3(cameraToWorld[1]) / cameraProj[1][1], 0.0f),
+        .cameraForward = glm::vec4(-glm::vec3(cameraToWorld[2]), 0.0f),
+        .skyHorizon = glm::vec4(sky.horizonColor, sky.twilightGlow),
+        .moonDirection = glm::vec4(moonDirection, 0.0f),
+        .skyParams = glm::vec4(glm::radians(sky.sunSize) * 0.5f, glm::radians(sky.moonSize) * 0.5f,
+                               sky.starBrightness, sky.blocky ? 1.0f : 0.0f),
+        // A reflection has no water that mirrors it, and draws the sky without the sun and the moon: the water in front of
+        // the reflection adds them, brighter than a picture can hold, where nothing in it hides them.
+        .waterParams = glm::vec4(water.reflectivity, water.ripples, water.reflections && !reflection ? 1.0f : 0.0f,
+                                 reflection ? 1.0f : 0.0f),
+        .moonColor = glm::vec4(sky.moonColor, 0.0f),
+        .cloudShape = glm::vec4(clouds.thickness, glm::clamp(clouds.variation, 0.0f, 0.9f), 0.0f, 0.0f),
+        .mirrorHeights = heights,
+        .mirrorParams = glm::vec4(reflection ? 0.0f : static_cast<float>(mirrors.count),
+                                  1.0f / static_cast<float>(swapchain.getExtent().width),
+                                  1.0f / static_cast<float>(swapchain.getExtent().height), MIRROR_RIPPLE_MOVE),
+        .mirrorClip = glm::vec4(reflection ? 1.0f : 0.0f,
+                                reflection ? mirrors.views[static_cast<std::size_t>(mirror)].height + MIRROR_CLIP_MARGIN
+                                           : 0.0f,
+                                0.0f, 0.0f)};
+  };
+  GlobalUniforms uniforms = makeUniforms(view, proj, -1);
   std::memcpy(globalUniformBuffers[frameIndex].map(), &uniforms, sizeof(uniforms));
+  for (int i = 0; i < mirrors.count; ++i) {
+    MirrorView const &mirrorView = mirrors.views[static_cast<std::size_t>(i)];
+    GlobalUniforms mirrorUniforms = makeUniforms(mirrorView.view, mirrorView.proj, i);
+    std::memcpy(mirrorUniformBuffers[frameIndex * MAX_MIRRORS + static_cast<uint32_t>(i)].map(), &mirrorUniforms,
+                sizeof(mirrorUniforms));
+  }
 
   // Only reset the fence if we are submitting work
   vulkanDevice.resetFences(*frame.inFlightFence);
@@ -428,6 +526,11 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   translucentBatches.clear();
   shadowBatches.clear();
   backdropBatches.clear();
+  for (MirrorBatches &mirror : mirrorBatches) {
+    mirror.opaque.clear();
+    mirror.translucent.clear();
+    mirror.backdrop.clear();
+  }
   placements.clear();
   placements.reserve(drawList.size());
 
@@ -455,13 +558,19 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   size_t lastTranslucentBatch = 0;
   size_t lastShadowBatch = 0;
   size_t lastBackdropBatch = 0;
+  // The same for each mirror's three lists.
+  std::array<std::array<size_t, 3>, MAX_MIRRORS> lastMirrorBatch{};
   uint32_t slotCount = 0;
   uint32_t mainCount = 0;
   uint32_t translucentCount = 0;
   uint32_t shadowCount = 0;
   uint32_t backdropCount = 0;
+  uint32_t mirrorCount = 0;
+  uint64_t mirrorTriangles = 0;
   for (DrawItem const &item : drawList) {
-    ItemPlacement placement{NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH};
+    ItemPlacement placement{NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, {}};
+    placement.mirrorBatch.fill(NO_BATCH);
+    bool inMirror = false;
     if (item.mesh.indexCount > 0) {
       uint32_t page = item.mesh.page;
       if ((item.passes & DRAW_MAIN) && item.material) {
@@ -484,8 +593,36 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
         ++backdropBatches[placement.backdropBatch].commandCount;
         ++backdropCount;
       }
+      // In each of the reflections it is in: what the item is (opaque, translucent, backdrop) says which list.
+      uint8_t const mirrorKind = item.passes & (DRAW_MIRROR_OPAQUE | DRAW_MIRROR_TRANSLUCENT | DRAW_MIRROR_BACKDROP);
+      if (mirrorKind != 0 && item.material) {
+        for (int i = 0; i < mirrorViews.count; ++i) {
+          if (!(item.mirrors & (1u << i))) {
+            continue;
+          }
+          MirrorBatches &lists = mirrorBatches[static_cast<std::size_t>(i)];
+          auto &last = lastMirrorBatch[static_cast<std::size_t>(i)];
+          std::vector<Batch> *list = &lists.opaque;
+          size_t *lastIndex = &last[0];
+          uint32_t layer = 0;
+          if (mirrorKind & DRAW_MIRROR_TRANSLUCENT) {
+            list = &lists.translucent;
+            lastIndex = &last[1];
+          } else if (mirrorKind & DRAW_MIRROR_BACKDROP) {
+            list = &lists.backdrop;
+            lastIndex = &last[2];
+            layer = item.layer;
+          }
+          uint32_t batch = findBatch(*list, *lastIndex, item.material, page, layer);
+          ++(*list)[batch].commandCount;
+          placement.mirrorBatch[static_cast<std::size_t>(i)] = batch;
+          ++mirrorCount;
+          mirrorTriangles += item.mesh.indexCount / 3;
+          inMirror = true;
+        }
+      }
       if (placement.mainBatch != NO_BATCH || placement.translucentBatch != NO_BATCH ||
-          placement.shadowBatch != NO_BATCH || placement.backdropBatch != NO_BATCH) {
+          placement.shadowBatch != NO_BATCH || placement.backdropBatch != NO_BATCH || inMirror) {
         placement.slot = slotCount++;
       }
     }
@@ -498,15 +635,23 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   stats.shadowDrawCalls = 0;
   stats.shadowMeshes = shadowCount;
   stats.shadowTriangles = 0;
+  stats.mirrorPasses = static_cast<uint32_t>(mirrorViews.count);
+  stats.mirrorTriangles = mirrorTriangles;
   if (slotCount == 0) {
     return;
   }
 
   // Every batch gets a contiguous run of the frame's draw commands: the opaque ones first, then the
-  // translucent, then the shadow pass's. commandCount is reused as the running fill position below, and ends
-  // up as the batch's size again.
+  // translucent, then the shadow pass's, then the backdrop's, then the reflections'. commandCount is reused as the
+  // running fill position below, and ends up as the batch's size again.
+  std::vector<std::vector<Batch> *> lists = {&batches, &translucentBatches, &shadowBatches, &backdropBatches};
+  for (MirrorBatches &mirror : mirrorBatches) {
+    lists.push_back(&mirror.opaque);
+    lists.push_back(&mirror.translucent);
+    lists.push_back(&mirror.backdrop);
+  }
   uint32_t nextCommand = 0;
-  for (auto *list : {&batches, &translucentBatches, &shadowBatches, &backdropBatches}) {
+  for (auto *list : lists) {
     for (Batch &batch : *list) {
       batch.firstCommand = nextCommand;
       nextCommand += batch.commandCount;
@@ -516,7 +661,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
 
   // The fence wait means the GPU is done with this frame slot's buffers, so they can be replaced. There are
   // never more instance slots than draw commands.
-  uint32_t commandCount = mainCount + translucentCount + shadowCount + backdropCount;
+  uint32_t commandCount = mainCount + translucentCount + shadowCount + backdropCount + mirrorCount;
   if (commandCount > frame.drawCapacity) {
     uint32_t capacity = std::max({commandCount, frame.drawCapacity * 2, MIN_DRAW_CAPACITY});
     constexpr auto hostVisible = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
@@ -569,6 +714,17 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     if (placement.backdropBatch != NO_BATCH) {
       writeCommand(backdropBatches[placement.backdropBatch]);
       stats.triangles += item.mesh.indexCount / 3;
+    }
+    uint8_t const mirrorKind = item.passes & (DRAW_MIRROR_OPAQUE | DRAW_MIRROR_TRANSLUCENT | DRAW_MIRROR_BACKDROP);
+    for (int mirror = 0; mirror < mirrorViews.count; ++mirror) {
+      uint32_t batch = placement.mirrorBatch[static_cast<std::size_t>(mirror)];
+      if (batch == NO_BATCH) {
+        continue;
+      }
+      MirrorBatches &mirrorLists = mirrorBatches[static_cast<std::size_t>(mirror)];
+      writeCommand((mirrorKind & DRAW_MIRROR_TRANSLUCENT) ? mirrorLists.translucent[batch]
+                   : (mirrorKind & DRAW_MIRROR_BACKDROP)  ? mirrorLists.backdrop[batch]
+                                                          : mirrorLists.opaque[batch]);
     }
   }
 }
@@ -682,7 +838,7 @@ void Renderer::recordBatches(FrameData const &frame, std::vector<Batch> const &l
   }
 }
 
-void Renderer::recordClouds(FrameData const &frame) {
+void Renderer::recordClouds(FrameData const &frame, float eyeHeight) {
   if (!clouds.enabled || clouds.opacity <= 0.0f) {
     return;
   }
@@ -700,7 +856,7 @@ void Renderer::recordClouds(FrameData const &frame) {
   // (A blocky cloud is a slab: its middle is what counts.)
   float const middle = clouds.blocky ? 0.5f * clouds.thickness : 0.0f;
   auto distanceFromCamera = [&](uint32_t sheet) {
-    return std::abs(clouds.altitude + middle + static_cast<float>(sheet) * clouds.layerSpacing - eyePosition.z);
+    return std::abs(clouds.altitude + middle + static_cast<float>(sheet) * clouds.layerSpacing - eyeHeight);
   };
   std::ranges::sort(order, [&](uint32_t a, uint32_t b) { return distanceFromCamera(a) > distanceFromCamera(b); });
   for (uint32_t sheet : order) {
@@ -718,13 +874,99 @@ void Renderer::recordSky(FrameData const &frame) {
   commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPipeline());
 }
 
-void Renderer::recordBackdrop(FrameData const &frame) {
-  if (backdropBatches.empty()) {
+void Renderer::recordMirrors(FrameData const &frame) {
+  int const count = mirrorViews.count;
+  if (count == 0) {
+    return; // the pictures stay as they were: in the layout the water's descriptors say they are in
+  }
+  vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+  vk::Extent2D const extent = mirrorMap.getExtent();
+
+  // This frame slot's pictures were last read by a frame that is finished (its fence was waited on), so their contents can
+  // be thrown away. Every layer becomes something to draw into (the layers of mirrors there are not this frame are never
+  // drawn, and are read by no water).
+  transitionImageLayout(commandBuffer, mirrorMap.getImage(frameIndex), vk::ImageLayout::eUndefined,
+                        vk::ImageLayout::eColorAttachmentOptimal, {}, vk::AccessFlagBits2::eColorAttachmentWrite,
+                        vk::PipelineStageFlagBits2::eNone, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                        vk::ImageAspectFlagBits::eColor, MAX_MIRRORS);
+
+  // What is not covered by anything is the sky, which has no alpha: the water uses that to know where to add the sun and the
+  // moon (see the scene shader).
+  vk::ClearValue clearColor =
+      vk::ClearColorValue(lighting.skyColor.r, lighting.skyColor.g, lighting.skyColor.b, 0.0f);
+  vk::ClearValue clearDepth = vk::ClearDepthStencilValue(1.0f, 0);
+
+  for (int mirror = 0; mirror < count; ++mirror) {
+    // The multisampled pictures are shared by the reflections in turn, and thrown away after each: this one waits for the
+    // one before to be finished with them.
+    transitionImageLayout(commandBuffer, mirrorMap.getColorImage().getImage(), vk::ImageLayout::eUndefined,
+                          vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite,
+                          vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
+    transitionImageLayout(commandBuffer, mirrorMap.getDepthImage().getImage(), vk::ImageLayout::eUndefined,
+                          vk::ImageLayout::eDepthAttachmentOptimal, vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+                          vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+                          vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
+                          vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
+                          vk::ImageAspectFlagBits::eDepth);
+
+    vk::RenderingAttachmentInfo colorAttachmentInfo = {.imageView = mirrorMap.getColorImage().getImageView(),
+                                                       .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                                                       .resolveMode = vk::ResolveModeFlagBits::eAverage,
+                                                       .resolveImageView = mirrorMap.getLayerView(frameIndex, mirror),
+                                                       .resolveImageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                                                       .loadOp = vk::AttachmentLoadOp::eClear,
+                                                       .storeOp = vk::AttachmentStoreOp::eDontCare,
+                                                       .clearValue = clearColor};
+    vk::RenderingAttachmentInfo depthAttachmentInfo = {.imageView = mirrorMap.getDepthImage().getImageView(),
+                                                       .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
+                                                       .loadOp = vk::AttachmentLoadOp::eClear,
+                                                       .storeOp = vk::AttachmentStoreOp::eDontCare,
+                                                       .clearValue = clearDepth};
+    vk::RenderingInfo renderingInfo = {.renderArea = {.offset = {0, 0}, .extent = extent},
+                                       .layerCount = 1,
+                                       .colorAttachmentCount = 1,
+                                       .pColorAttachments = &colorAttachmentInfo,
+                                       .pDepthAttachment = &depthAttachmentInfo};
+    commandBuffer.beginRendering(renderingInfo);
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPipeline());
+    commandBuffer.setViewport(0, vk::Viewport(0.0f, static_cast<float>(extent.height), static_cast<float>(extent.width),
+                                              -static_cast<float>(extent.height), 0.0f, 1.0f));
+    commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), extent));
+    // This mirror's own uniforms: the mirrored camera, and the cut at the water's plane.
+    commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 0,
+                                     *mirrorDescriptorSets[frameIndex * MAX_MIRRORS + static_cast<uint32_t>(mirror)],
+                                     nullptr);
+
+    // The same as the main pass, in the same order: the sky, the far terrain, the chunks, what is see-through, the clouds.
+    MirrorBatches const &lists = mirrorBatches[static_cast<std::size_t>(mirror)];
+    if (sky.enabled) {
+      recordSky(frame);
+    }
+    recordBackdrop(frame, lists.backdrop, extent);
+    recordBatches(frame, lists.opaque);
+    if (!lists.translucent.empty()) {
+      commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline());
+      recordBatches(frame, lists.translucent);
+    }
+    recordClouds(frame, mirrorViews.views[static_cast<std::size_t>(mirror)].eye.z);
+    commandBuffer.endRendering();
+  }
+
+  // The water reads the pictures next.
+  transitionImageLayout(commandBuffer, mirrorMap.getImage(frameIndex), vk::ImageLayout::eColorAttachmentOptimal,
+                        vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eColorAttachmentWrite,
+                        vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                        vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor, MAX_MIRRORS);
+}
+
+void Renderer::recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Extent2D extent) {
+  if (list.empty()) {
     return;
   }
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
   uint32_t highest = 0;
-  for (Batch const &batch : backdropBatches) {
+  for (Batch const &batch : list) {
     highest = std::max(highest, batch.layer);
   }
 
@@ -734,7 +976,7 @@ void Renderer::recordBackdrop(FrameData const &frame) {
   Material const *boundMaterial = nullptr;
   for (uint32_t layer = highest + 1; layer-- > 0;) {
     bool drawn = false;
-    for (Batch const &batch : backdropBatches) {
+    for (Batch const &batch : list) {
       if (batch.layer == layer) {
         recordBatch(frame, batch, boundMaterial);
         drawn = true;
@@ -743,7 +985,7 @@ void Renderer::recordBackdrop(FrameData const &frame) {
     if (drawn) {
       vk::ClearAttachment clear{.aspectMask = vk::ImageAspectFlagBits::eDepth,
                                 .clearValue = vk::ClearDepthStencilValue(1.0f, 0)};
-      vk::ClearRect area{.rect = {.offset = {0, 0}, .extent = swapchain.getExtent()}, .baseArrayLayer = 0, .layerCount = 1};
+      vk::ClearRect area{.rect = {.offset = {0, 0}, .extent = extent}, .baseArrayLayer = 0, .layerCount = 1};
       commandBuffer.clearAttachments(clear, area);
     }
   }
@@ -788,6 +1030,10 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   // Nothing reads it unless the clouds are drawn, blocky.
   cloudMap.record(commandBuffer, frameIndex, *globalDescriptorSets[frameIndex],
                   clouds.enabled && clouds.opacity > 0.0f && clouds.blocky);
+
+  // The reflections of the water: the world seen from the other side of each water plane, for the scene's water to show.
+  recordMirrors(frame);
+  stamp(STAMP_MIRROR_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
   // Before starting rendering, transition the swapchain image to vk::ImageLayout::eColorAttachmentOptimal
   transitionImageLayout(commandBuffer, swapchain.getImages()[imageIndex], vk::ImageLayout::eUndefined,
@@ -884,7 +1130,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   if (!wireOnly && sky.enabled) {
     recordSky(frame);
   }
-  recordBackdrop(frame);
+  recordBackdrop(frame, backdropBatches, swapchain.getExtent());
   if (wireOnly) {
     // The outlines write no depth, and occlusion culling works from the depth of what was drawn: draw the chunks' depth
     // invisibly first, so that what is outlined is what is left after every kind of culling, as in the normal view.
@@ -904,7 +1150,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     recordBatches(frame, translucentBatches);
   }
   if (!wireOnly) {
-    recordClouds(frame);
+    recordClouds(frame, eyePosition.z);
   }
   if (wireOverlay) {
     // The outlines of what was drawn, over it. The far terrain isn't outlined: it is drawn in layers with the depth

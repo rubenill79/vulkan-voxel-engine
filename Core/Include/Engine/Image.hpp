@@ -65,8 +65,10 @@ private:
  * @param src_stage_mask Pipeline stages that must complete before the transition.
  * @param dst_stage_mask Pipeline stages that must wait for the transition.
  * @param image_aspect_flags Which aspects (color/depth) of the image to transition.
+ * @param layer_count How many array layers, from the first, to transition (1 for an image that isn't an array).
  */
 void transitionImageLayout(vk::raii::CommandBuffer const &commandBuffer, vk::Image image, vk::ImageLayout old_layout,
                            vk::ImageLayout new_layout, vk::AccessFlags2 src_access_mask,
                            vk::AccessFlags2 dst_access_mask, vk::PipelineStageFlags2 src_stage_mask,
-                           vk::PipelineStageFlags2 dst_stage_mask, vk::ImageAspectFlags image_aspect_flags);
+                           vk::PipelineStageFlags2 dst_stage_mask, vk::ImageAspectFlags image_aspect_flags,
+                           uint32_t layer_count = 1);

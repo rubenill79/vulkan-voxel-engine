@@ -56,11 +56,19 @@ struct GlobalUniforms
     // x: the sun's angular radius, y: the moon's (radians), z: how many stars there are (0..1), w: 1 if the sun, the
     // moon and the stars are square
     float4 skyParams;
-    // x: how much sky shows in water seen from above (0..1), y: how much it ripples (0..1), z: 1 if water mirrors the sky
+    // x: how much sky shows in water seen from above (0..1), y: how much it ripples (0..1), z: 1 if water mirrors the sky,
+    // w: 1 while a reflection is drawn, whose sky has no sun and moon (the water adds them: see skyBodiesOver())
     float4 waterParams;
     float4 moonColor;      // rgb: the color of the moon
     // x: how thick a blocky cloud is, y: how much its columns vary in height (0..0.9)
     float4 cloudShape;
+    // xyz: the heights of the water surfaces that have a reflection of the terrain this frame
+    float4 mirrorHeights;
+    // x: how many of them there are (0 while a reflection is drawn), yz: one over the size of the picture, in pixels, w: how
+    // much the ripples move a reflection, in fractions of the picture
+    float4 mirrorParams;
+    // x: 1 while a reflection is drawn, y: the height it is cut off at: nothing below it is drawn
+    float4 mirrorClip;
 };
 [[vk::binding(0, 0)]] ConstantBuffer<GlobalUniforms> globals;
 
@@ -383,10 +391,36 @@ float3 moonSurface(float2 offset, float3 right)
     return albedo * (0.06 + lit); // the part in the dark is a little lit by the Earth
 }
 
+// The moon and the sun over a color (the sky without them): their discs, and the moon's phase and the reddening of both. `visibility`
+// says how much of them shows, 1 where nothing is in front of them. See skyColorAt() for `pixel` and `gain`.
+float3 skyBodiesOver(float3 color, float3 dir, float pixel, float gain, float visibility)
+{
+    float3 sun = globals.sunDirection.xyz;
+    float3 toMoon = globals.moonDirection.xyz;
+    float aboveHorizon = smoothstep(-0.02, 0.04, dir.z);
+
+    // The moon's disc, over the stars.
+    float moonRadius = globals.skyParams.y;
+    float3 moonRight = bodyRight(toMoon);
+    float2 moonOffset = bodyOffset(dir, toMoon, moonRight, moonRadius);
+    float moonCover = bodyCoverage(moonOffset, pixel / moonRadius) * step(0.0, dot(dir, toMoon)) * aboveHorizon * visibility;
+    if (moonCover > 0.0)
+    {
+        color = lerp(color, moonSurface(moonOffset, moonRight) * gain, moonCover);
+    }
+
+    // The sun's disc, over everything.
+    float sunRadius = globals.skyParams.x;
+    float2 sunOffset = bodyOffset(dir, sun, bodyRight(sun), sunRadius);
+    float sunCover = bodyCoverage(sunOffset, pixel / sunRadius) * step(0.0, dot(dir, sun)) * aboveHorizon * sunShows() * visibility;
+    return lerp(color, sunHue() * (1.35 * gain), sunCover);
+}
+
 // Everything in the sky in a direction: the gradient, the stars, the moon and the sun with their glow. `pixel` is how many
 // radians a pixel covers there (it keeps the stars and the edges of the discs from being thinner than one), and `gain` how much
 // brighter than the sky the sun and the moon are drawn: a picture can't hold much more than 1, but when the water mirrors them
-// only part of them is seen, and they need to start out brighter to still show.
+// only part of them is seen, and they need to start out brighter to still show. In a reflection of the terrain (waterParams.w)
+// the discs are left out, to be added by the water.
 float3 skyColorAt(float3 dir, float pixel, float gain)
 {
     float3 sun = globals.sunDirection.xyz;
@@ -401,22 +435,13 @@ float3 skyColorAt(float3 dir, float pixel, float gain)
         color += stars(dir, pixel) * (starLight * smoothstep(0.0, 0.15, dir.z));
     }
 
-    // The moon: a faint glow around it at night, and then its disc over the stars.
+    // A faint glow around the moon at night.
     float moonLit = 0.5 - 0.5 * dot(sun, toMoon);
     color += globals.moonColor.rgb * float3(0.5, 0.6, 0.85) * (0.1 * moonLit * pow(saturate(dot(dir, toMoon)), 60.0) * (1.0 - sunShows()) * aboveHorizon);
-    float moonRadius = globals.skyParams.y;
-    float3 moonRight = bodyRight(toMoon);
-    float2 moonOffset = bodyOffset(dir, toMoon, moonRight, moonRadius);
-    float moonCover = bodyCoverage(moonOffset, pixel / moonRadius) * step(0.0, dot(dir, toMoon)) * aboveHorizon;
-    if (moonCover > 0.0)
-    {
-        color = lerp(color, moonSurface(moonOffset, moonRight) * gain, moonCover);
-    }
 
-    // The sun's disc, over everything.
-    float sunRadius = globals.skyParams.x;
-    float2 sunOffset = bodyOffset(dir, sun, bodyRight(sun), sunRadius);
-    float sunCover = bodyCoverage(sunOffset, pixel / sunRadius) * step(0.0, dot(dir, sun)) * aboveHorizon * sunShows();
-    color = lerp(color, sunHue() * (1.35 * gain), sunCover);
-    return color;
+    if (globals.waterParams.w > 0.5)
+    {
+        return color;
+    }
+    return skyBodiesOver(color, dir, pixel, gain, 1.0);
 }

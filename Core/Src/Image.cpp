@@ -37,7 +37,8 @@ Image::Image(Device const &device, uint32_t width, uint32_t height, uint32_t mip
 void transitionImageLayout(vk::raii::CommandBuffer const &commandBuffer, vk::Image image, vk::ImageLayout old_layout,
                            vk::ImageLayout new_layout, vk::AccessFlags2 src_access_mask,
                            vk::AccessFlags2 dst_access_mask, vk::PipelineStageFlags2 src_stage_mask,
-                           vk::PipelineStageFlags2 dst_stage_mask, vk::ImageAspectFlags image_aspect_flags) {
+                           vk::PipelineStageFlags2 dst_stage_mask, vk::ImageAspectFlags image_aspect_flags,
+                           uint32_t layer_count) {
   vk::ImageMemoryBarrier2 barrier = {.srcStageMask = src_stage_mask,
                                      .srcAccessMask = src_access_mask,
                                      .dstStageMask = dst_stage_mask,
@@ -51,7 +52,7 @@ void transitionImageLayout(vk::raii::CommandBuffer const &commandBuffer, vk::Ima
                                                           .baseMipLevel = 0,
                                                           .levelCount = 1,
                                                           .baseArrayLayer = 0,
-                                                          .layerCount = 1}};
+                                                          .layerCount = layer_count}};
   vk::DependencyInfo dependency_info = {
       .dependencyFlags = {}, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier};
   commandBuffer.pipelineBarrier2(dependency_info);

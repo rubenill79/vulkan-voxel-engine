@@ -76,7 +76,7 @@ void World::removeChunk(glm::ivec3 const &coord) {
     // The edits must outlive the chunk being unloaded.
     editedChunks[coord] = std::move(entry.chunk);
   }
-  setMeshes(coord, entry, ChunkBounds{}, nullptr, nullptr); // drops its meshes and its place in the draw order
+  setMeshes(coord, entry, ChunkBounds{}, 0, nullptr, nullptr); // drops its meshes and its place in the draw order
   setEntryState(entry, false, false);
   chunks.erase(it);
   visibility.remove(coord);
@@ -496,11 +496,12 @@ void World::applyMeshResult(MeshResult &result) {
   if (!result.meshes.translucent.indices.empty()) {
     translucent = std::make_shared<Mesh const>(meshPool, result.meshes.translucent);
   }
-  setMeshes(result.coord, entry, result.meshes.bounds, std::move(opaque), std::move(translucent));
+  setMeshes(result.coord, entry, result.meshes.bounds, result.meshes.waterLevels, std::move(opaque),
+            std::move(translucent));
 }
 
-void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, std::shared_ptr<Mesh const> opaque,
-                      std::shared_ptr<Mesh const> translucent) {
+void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint16_t waterLevels,
+                      std::shared_ptr<Mesh const> opaque, std::shared_ptr<Mesh const> translucent) {
   auto count = [this](Renderable const &renderable, bool add) {
     for (std::shared_ptr<Mesh const> const &mesh : {renderable.mesh, renderable.translucentMesh}) {
       if (mesh) {
@@ -533,13 +534,14 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
     renderable.mesh = std::move(opaque);
     renderable.translucentMesh = std::move(translucent);
     renderable.bounds = bounds;
+    renderable.waterLevels = waterLevels;
   } else if (opaque || translucent) {
     boundsDirty = true;
     entry.renderable = static_cast<uint32_t>(renderables.size());
     MeshRange opaqueRange = opaque ? opaque->getRange() : MeshRange{};
     MeshRange translucentRange = translucent ? translucent->getRange() : MeshRange{};
     renderables.push_back(Renderable{coord, glm::vec3(coord * CHUNK_SIZE), std::move(opaque), std::move(translucent),
-                                     opaqueRange, translucentRange, bounds});
+                                     opaqueRange, translucentRange, bounds, waterLevels});
   } else {
     return;
   }
@@ -567,11 +569,20 @@ Chunk const *World::getChunk(glm::ivec3 const &coord) const {
 ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
                                        Frustum const *sunFrustum, std::optional<glm::vec3> const &eye,
                                        OcclusionBuffer const *occlusion, int occlusionMargin,
-                                       OcclusionBuffer const *shadowOcclusion, int shadowOcclusionMargin) const {
+                                       OcclusionBuffer const *shadowOcclusion, int shadowOcclusionMargin,
+                                       MirrorCulling const *mirror, WaterLevels *waterLevels) const {
   if (!material) {
     return {};
   }
   drawList.reserve(drawList.size() + renderables.size());
+
+  // What each mirror sees: the same cull as the camera's, from where the mirrored camera is.
+  int const mirrorCount = mirror ? mirror->count : 0;
+  std::vector<Frustum> mirrorFrustums;
+  for (int i = 0; i < mirrorCount; ++i) {
+    mirrorFrustums.emplace_back(mirror->views[static_cast<std::size_t>(i)].proj *
+                                mirror->views[static_cast<std::size_t>(i)].view);
+  }
 
   // Which chunks can be seen into from the camera: found by searching outwards from the chunk it is in (or from the
   // sky layer, if it is above the terrain). If that can't be done (the chunk isn't loaded), nothing is skipped.
@@ -608,20 +619,50 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
       casts = false; // the sun sees something nearer wherever this is: it can't change the shadow map
       ++counts.shadowOccluded;
     }
-    if (!seen && !casts) {
+    // The mirrors see chunks that are above their plane, near the point details are wanted around, and in their view. They
+    // do their own culling: what is hidden from the camera (a cave, the ground under a hill) can be in view of a mirror.
+    uint8_t mirrored = 0;
+    if (mirrorCount > 0) {
+      glm::vec3 const middle = 0.5f * (boxMin + boxMax);
+      glm::vec3 const half = 0.5f * (boxMax - boxMin);
+      if (std::abs(middle.x - mirror->center.x) <= mirror->radius + half.x &&
+          std::abs(middle.y - mirror->center.y) <= mirror->radius + half.y) {
+        for (int i = 0; i < mirrorCount; ++i) {
+          if (boxMax.z > mirror->views[static_cast<std::size_t>(i)].height &&
+              mirrorFrustums[static_cast<std::size_t>(i)].intersectsBox(boxMin, boxMax)) {
+            mirrored = static_cast<uint8_t>(mirrored | (1u << i));
+          }
+        }
+      }
+    }
+    // Where the water the camera sees is, to choose the next frame's mirrors from.
+    if (seen && waterLevels && renderable.waterLevels != 0) {
+      for (int bit = 0; bit < CHUNK_SIZE; ++bit) {
+        if (renderable.waterLevels & (1u << bit)) {
+          waterLevels->add(renderable.origin.z + static_cast<float>(bit + 1), 1.0f);
+        }
+      }
+    }
+    if (!seen && !casts && !mirrored) {
       continue;
     }
     // A translation by the chunk's origin, built directly rather than through glm::translate.
     glm::mat4 model(1.0f);
     model[3] = glm::vec4(renderable.origin, 1.0f);
     if (renderable.meshRange.indexCount > 0) {
-      drawList.push_back(DrawItem{model, drawMaterial, renderable.meshRange,
-                                  static_cast<uint8_t>((seen ? DRAW_MAIN : 0) | (casts ? DRAW_SHADOW : 0))});
+      DrawItem item{model, drawMaterial, renderable.meshRange,
+                    static_cast<uint8_t>((seen ? DRAW_MAIN : 0) | (casts ? DRAW_SHADOW : 0) |
+                                         (mirrored ? DRAW_MIRROR_OPAQUE : 0))};
+      item.mirrors = mirrored;
+      drawList.push_back(item);
       counts.shadowCasters += casts;
     }
     // Water and glass are seen, but cast no shadow.
-    if (renderable.translucentRange.indexCount > 0 && seen) {
-      drawList.push_back(DrawItem{model, drawMaterial, renderable.translucentRange, DRAW_TRANSLUCENT});
+    if (renderable.translucentRange.indexCount > 0 && (seen || mirrored)) {
+      DrawItem item{model, drawMaterial, renderable.translucentRange,
+                    static_cast<uint8_t>((seen ? DRAW_TRANSLUCENT : 0) | (mirrored ? DRAW_MIRROR_TRANSLUCENT : 0))};
+      item.mirrors = mirrored;
+      drawList.push_back(item);
     }
     counts.seen += seen;
   }

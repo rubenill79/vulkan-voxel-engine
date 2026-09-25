@@ -5,6 +5,11 @@
 // Set 0 binding 1: the sun's shadow map, compared against.
 [[vk::binding(1, 0)]] Sampler2DShadow shadowMap;
 
+// Set 0 binding 3: the reflections of the terrain in the water, a layer for each mirror: what the world looks like from the
+// other side of the water's plane, at half the screen's size or so, mirrored left to right (see MirrorView). Alpha is 0 where
+// there is only sky.
+[[vk::binding(3, 0)]] Sampler2DArray mirrorMap;
+
 // Set 1: per-material texture array (a plain texture is an array with one layer).
 [[vk::binding(0, 1)]] Sampler2DArray albedo;
 
@@ -20,6 +25,7 @@ struct VSOutput
     float3 fragFogColor;    // what it fades into: the sky where the vertex is
     float3 fragWorld;
     nointerpolation float fragMirror; // 1 on the top of water, which mirrors the sky
+    float clipDistance : SV_ClipDistance; // negative where a reflection cuts the geometry off: under the water's plane
 };
 
 [shader("vertex")]
@@ -69,6 +75,7 @@ VSOutput vertMain(VSInput input)
     output.fragShadowCoord = float3(shadowClip.xy * 0.5 + 0.5, shadowClip.z - globals.shadowParams.z);
     output.fragWorld = world.xyz;
     output.fragMirror = mirror;
+    output.clipDistance = globals.mirrorClip.x > 0.5 ? world.z - globals.mirrorClip.y : 1.0;
 
     // Far terrain fades into the sky towards its edge, so that it never shows as a cut-off line. It depends on how far
     // the point is from the fog's center on the ground, not on how far from the camera it is; and it fades into the sky
@@ -124,14 +131,48 @@ float3 waterNormal(float3 world, float cameraDistance)
     return normalize(float3(tilt * (amount * 2.0), 1.0));
 }
 
-// What the water mirrors when it is seen along `viewDirection` (from the camera toward it): the sky in the mirrored direction,
-// with the clouds over it.
-float3 waterReflection(float3 world, float3 viewDirection, float3 normal)
+// The direction the water mirrors when it is seen along `viewDirection` (from the camera toward it).
+float3 reflectedDirection(float3 viewDirection, float3 normal)
 {
     float3 reflected = reflect(viewDirection, normal);
     // A ripple must not tip the mirror image below the horizon, where the water would be looking at itself.
     reflected.z = max(abs(reflected.z), 0.02);
-    reflected = normalize(reflected);
+    return normalize(reflected);
+}
+
+// Which of the frame's reflections of the terrain the water at a height shows, or -1 for none: the water on a slope (the shore of
+// the far terrain) is close enough to its plane.
+int mirrorPlaneAt(float height)
+{
+    int count = int(globals.mirrorParams.x + 0.5);
+    for (int i = 0; i < 3; ++i)
+    {
+        if (i < count && abs(height - globals.mirrorHeights[i]) < 0.55)
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// What the water mirrors where there is a reflection of the terrain: the picture of the world drawn from the other side of the
+// plane, with its sky and its clouds. `pixel` is where the water is on the screen.
+float3 terrainReflection(float2 pixel, int plane, float3 viewDirection, float3 normal)
+{
+    // The same place in the picture, mirrored left to right, and moved a little by the ripples.
+    float2 uv = float2(1.0 - pixel.x * globals.mirrorParams.y, pixel.y * globals.mirrorParams.z);
+    uv += float2(-normal.x, normal.y) * globals.mirrorParams.w;
+    float4 picture = mirrorMap.SampleLevel(float3(uv, float(plane)), 0.0);
+    // The sun and the moon are left out of the picture (they are brighter than one holds); they are added here, where nothing
+    // in it (its alpha) is in front of them.
+    return skyBodiesOver(picture.rgb, reflectedDirection(viewDirection, normal), 0.004, 3.0, 1.0 - picture.a);
+}
+
+// What the water mirrors when it is seen along `viewDirection` (from the camera toward it) and there is no reflection of the
+// terrain for it: the sky in the mirrored direction, with the clouds over it.
+float3 waterReflection(float3 world, float3 viewDirection, float3 normal)
+{
+    float3 reflected = reflectedDirection(viewDirection, normal);
     float3 color = skyColorAt(reflected, 0.004, 3.0);
 
     if (globals.cloudParams.w > 0.0)
@@ -199,7 +240,10 @@ float4 fragMain(VSOutput vertIn) : SV_TARGET
         float3 normal = waterNormal(vertIn.fragWorld, cameraDistance);
         float facing = saturate(dot(-viewDirection, normal));
         float fresnel = globals.waterParams.x + (1.0 - globals.waterParams.x) * pow(1.0 - facing, 5.0);
-        color.rgb = lerp(color.rgb, waterReflection(vertIn.fragWorld, viewDirection, normal), fresnel);
+        int plane = mirrorPlaneAt(vertIn.fragWorld.z);
+        float3 reflection = plane >= 0 ? terrainReflection(vertIn.pos.xy, plane, viewDirection, normal)
+                                       : waterReflection(vertIn.fragWorld, viewDirection, normal);
+        color.rgb = lerp(color.rgb, reflection, fresnel);
         color.a = lerp(color.a, 1.0, fresnel);
     }
     color.rgb = lerp(color.rgb, vertIn.fragFogColor, vertIn.fragFog);

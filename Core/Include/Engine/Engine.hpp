@@ -542,6 +542,11 @@ private:
   uint32_t shadowMapSize = 0;
   float shadowDistance = 0.0f;
   uint32_t requestedMsaaSamples = 0;
+  // The heights of the water the camera saw in the last frame: which of them get a reflection in this one. The ones that
+  // had one in the last frame count for a little more, so that two that are seen about equally don't take turns.
+  WaterLevels waterLevels;
+  std::array<float, MAX_MIRRORS> lastMirrorHeights{};
+  int lastMirrorCount = 0;
   // The fixed-rate simulation: it runs as many ticks per frame as the real time that passed calls for.
   uint32_t ticksPerSecond = 60;
   uint32_t maxTicksPerFrame = 5;

@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -23,6 +25,8 @@
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/MeshPool.hpp"
+#include "Engine/Mirror.hpp"
+#include "Engine/MirrorMap.hpp"
 #include "Engine/OcclusionBuffer.hpp"
 #include "Engine/OcclusionReducer.hpp"
 #include "Engine/Pipeline.hpp"
@@ -51,6 +55,14 @@ enum DrawPass : uint8_t {
    * FarTerrain), which the chunks and the finer terrain overlap.
    */
   DRAW_BACKDROP = 8,
+  /**
+   * @brief The reflections of the water: the scene as one or more mirrors (DrawItem::mirrors) see it, drawn into their own
+   * pictures before the main pass. What an item is in a mirror (opaque, translucent or backdrop, drawn with the same pipeline
+   * as in the main pass) is which of these three it has.
+   */
+  DRAW_MIRROR_OPAQUE = 16,
+  DRAW_MIRROR_TRANSLUCENT = 32,
+  DRAW_MIRROR_BACKDROP = 64,
 };
 
 /**
@@ -70,6 +82,8 @@ struct DrawItem {
   uint8_t passes = DRAW_MAIN | DRAW_SHADOW;
   /** @brief For DRAW_BACKDROP items: which layer of the backdrop it is in (higher layers are drawn first). */
   uint8_t layer = 0;
+  /** @brief For the DRAW_MIRROR_* passes: which mirrors it is in (bit i is the i-th of the frame's mirrors). */
+  uint8_t mirrors = 0;
 };
 
 /**
@@ -94,6 +108,15 @@ struct RenderStats {
   float gpuUploadsMs = 0.0f;
   /** @brief The part of gpuMs spent drawing the sun's shadow map. */
   float gpuShadowMs = 0.0f;
+  /**
+   * @brief The part of gpuMs spent drawing the reflections of the water, and the pattern of the clouds that they and the scene
+   * use.
+   */
+  float gpuMirrorMs = 0.0f;
+  /** @brief How many reflections were drawn in the frame. */
+  uint32_t mirrorPasses = 0;
+  /** @brief The triangles drawn into those reflections (in every one), counted from the draw list. */
+  uint64_t mirrorTriangles = 0;
   /**
    * @brief The part of gpuMs spent waiting for the swap chain image to be free to draw into. The GPU has work
    * ready and nothing to do until the display lets go of the image, which is how vsync and the window system show
@@ -242,10 +265,16 @@ public:
   Sky const &getSky() const { return sky; }
 
   /**
-   * @brief Set how the water looks; takes effect from the next frame.
+   * @brief Set how the water looks; takes effect from the next frame. A new size for the reflections' pictures makes them
+   * again at the end of the next frame, like a resize of the window does.
    * @param newWater The water.
    */
-  void setWater(Water const &newWater) { water = newWater; }
+  void setWater(Water const &newWater) {
+    water = newWater;
+    if (std::abs(std::clamp(water.resolution, 0.25f, 1.0f) - mirrorScale) > 1e-3f) {
+      framebufferResized = true;
+    }
+  }
 
   /**
    * @brief Get how the water looks.
@@ -279,9 +308,12 @@ public:
    * @param proj The camera's projection matrix.
    * @param shadow How the sun's shadow map is set up. If it isn't enabled, the shadow pass draws nothing and
    * nothing is in shadow.
+   * @param mirrors The reflections to draw before the scene: for each of its views, the draw items with that bit set in
+   * DrawItem::mirrors are drawn as the mirrored camera sees them, and the water at that height shows the picture. The
+   * chunk-detail center and radius in it are only for whoever built the draw list.
    */
   void render(std::vector<DrawItem> const &drawList, glm::mat4 const &view, glm::mat4 const &proj,
-              SunShadow const &shadow);
+              SunShadow const &shadow, MirrorCulling const &mirrors = MirrorCulling{});
 
   /**
    * @brief Choose how finished frames are shown; the swap chain is recreated at the end of the frame.
@@ -429,6 +461,7 @@ private:
   Swapchain swapchain;
   Pipeline pipeline;
   CloudMap cloudMap; // the blocky clouds' pattern, baked once a frame for the scene's shaders to read
+  MirrorMap mirrorMap; // the pictures of the reflections of the water
   MeshPool meshPool;
   OcclusionReducer occlusionReducer; // shrinks each frame's depth for occlusion culling; see getOcclusion()
   OcclusionReducer shadowReducer;    // and each frame's shadow map, see getShadowOcclusion()
@@ -445,6 +478,12 @@ private:
   std::vector<ShadowMap> shadowMaps; // one per frame in flight, so frames never share one
   std::vector<Buffer> globalUniformBuffers;
   std::vector<vk::raii::DescriptorSet> globalDescriptorSets;
+  // The same for each mirror of each frame slot (frame * MAX_MIRRORS + mirror): a reflection is drawn from where the
+  // mirrored camera is, so it has uniforms of its own.
+  std::vector<Buffer> mirrorUniformBuffers;
+  std::vector<vk::raii::DescriptorSet> mirrorDescriptorSets;
+  MirrorCulling mirrorViews; // the reflections of the frame being drawn
+  float mirrorScale = 0.5f;  // how big their pictures are, compared with the screen's, as they were last made
   std::vector<vk::raii::Semaphore> renderFinishedSemaphores;
   std::vector<FrameData> frames;
   vk::raii::QueryPool timestampQueryPool = nullptr;
@@ -483,6 +522,13 @@ private:
   std::vector<Batch> translucentBatches;
   // And for the backdrop, which is drawn before everything, a layer at a time.
   std::vector<Batch> backdropBatches;
+  // And for each reflection: the opaque items, the translucent ones and the backdrop, drawn like the main pass's.
+  struct MirrorBatches {
+    std::vector<Batch> opaque;
+    std::vector<Batch> translucent;
+    std::vector<Batch> backdrop;
+  };
+  std::array<MirrorBatches, MAX_MIRRORS> mirrorBatches;
   // Where each draw item of the frame went: its slot in the instance buffer, and its batch in each pass.
   struct ItemPlacement {
     uint32_t slot;
@@ -490,6 +536,8 @@ private:
     uint32_t translucentBatch;
     uint32_t shadowBatch;
     uint32_t backdropBatch;
+    // The batch in each mirror it is in (NO_BATCH for the others): which list it is in depends on what the item is.
+    std::array<uint32_t, MAX_MIRRORS> mirrorBatch;
   };
   std::vector<ItemPlacement> placements; // scratch, reused every frame
   SunShadow sunShadow;
@@ -511,9 +559,11 @@ private:
   void recordShadowPass(FrameData const &frame);
   void recordBatch(FrameData const &frame, Batch const &batch, Material const *&boundMaterial);
   void recordBatches(FrameData const &frame, std::vector<Batch> const &list);
-  void recordBackdrop(FrameData const &frame);
-  void recordClouds(FrameData const &frame);
+  void recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Extent2D extent);
+  void recordClouds(FrameData const &frame, float eyeHeight);
   void recordSky(FrameData const &frame);
+  void recordMirrors(FrameData const &frame);
   void createClouds();
+  void createMirrorTargets();
   void recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::vector<DrawItem> const &drawList);
 };

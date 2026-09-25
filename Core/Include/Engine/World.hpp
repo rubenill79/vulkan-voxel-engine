@@ -22,6 +22,7 @@
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/MeshPool.hpp"
+#include "Engine/Mirror.hpp"
 #include "Engine/OcclusionBuffer.hpp"
 #include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
@@ -308,12 +309,17 @@ public:
    * chunks that were hidden behind nearer surfaces from the sun are not drawn into the shadow map; see
    * setShadowOcclusionCulling(). Null skips nothing.
    * @param shadowOcclusionMargin The same widening for that picture (see OcclusionBuffer::sunMotion()).
+   * @param mirror The reflections of the water: chunks above a mirror's plane, near its center and in its view are drawn into
+   * it (the same draw item can be in the main pass too). Null draws none.
+   * @param waterLevels Told the height of the water surfaces of the chunks the camera sees, and how much of them there is, so
+   * that the next frame's mirrors can be chosen. Null skips it.
    * @return How many chunks are in each pass.
    */
   ChunkDrawCounts appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
                                   Frustum const *sunFrustum, std::optional<glm::vec3> const &eye = std::nullopt,
                                   OcclusionBuffer const *occlusion = nullptr, int occlusionMargin = 1,
-                                  OcclusionBuffer const *shadowOcclusion = nullptr, int shadowOcclusionMargin = 1) const;
+                                  OcclusionBuffer const *shadowOcclusion = nullptr, int shadowOcclusionMargin = 1,
+                                  MirrorCulling const *mirror = nullptr, WaterLevels *waterLevels = nullptr) const;
 
   /**
    * @brief Switch occlusion culling on or off (it starts on). appendDrawItems() skips the chunks that a picture of a recent
@@ -421,6 +427,8 @@ private:
     MeshRange translucentRange;
     // The box around the meshes, from the chunk's origin (the culling tests use it).
     ChunkBounds bounds;
+    // The heights of the water surfaces in the chunk (see ChunkMeshes::waterLevels).
+    uint16_t waterLevels = 0;
   };
 
   MeshPool &meshPool;
@@ -478,6 +486,6 @@ private:
   bool neighbourColumnsLoaded(glm::ivec3 const &coord) const;
   void dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry);
   void applyMeshResult(MeshResult &result);
-  void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, std::shared_ptr<Mesh const> opaque,
-                 std::shared_ptr<Mesh const> translucent);
+  void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint16_t waterLevels,
+                 std::shared_ptr<Mesh const> opaque, std::shared_ptr<Mesh const> translucent);
 };

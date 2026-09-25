@@ -73,6 +73,18 @@ struct Water {
   float reflectivity = 0.25f;
   /** @brief How much the surface ripples, from 0 (a still mirror) to 1 (choppy). */
   float ripples = 0.5f;
+  /**
+   * @brief Whether the water also mirrors the terrain (the far terrain, the chunks near, the sky and the clouds behind them),
+   * by drawing the world again as the water's plane reflects it. That costs a pass for each height of water that is in view.
+   * Water it isn't done for (see planes) mirrors only the sky, the clouds, the sun and the moon. Needs reflections.
+   */
+  bool terrain = true;
+  /** @brief How big those pictures are, compared with the screen's, from 0.25 to 1: smaller is cheaper and blurrier. */
+  float resolution = 0.5f;
+  /** @brief How far around what the camera looks at, in blocks, chunks are drawn in them; beyond that only the far terrain is. */
+  float distance = 160.0f;
+  /** @brief How many different heights of water in view get their own reflection at most, from 1 to MAX_MIRRORS. */
+  int planes = 2;
 };
 
 /**

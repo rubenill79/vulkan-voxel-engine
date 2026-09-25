@@ -136,8 +136,13 @@ public:
    * @brief Add the tiles that could be on screen to a draw list.
    * @param drawList The list to add to.
    * @param frustum What the camera sees, or nullptr to add every tile.
+   * @param mirror The reflections of the water: tiles above a mirror's plane and in its view are drawn into it (the same
+   * draw item can be in the main pass too). Null draws none.
+   * @param waterLevels Told the height of the water surface of the tiles the camera sees, and how much of it there is, so
+   * that the next frame's mirrors can be chosen. Null skips it.
    */
-  void appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum) const;
+  void appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum, MirrorCulling const *mirror = nullptr,
+                       WaterLevels *waterLevels = nullptr) const;
 
   /**
    * @brief Get what the far terrain is doing.
@@ -148,6 +153,9 @@ public:
 private:
   enum class State : uint8_t { Requested, Ready };
 
+  // The height of the water in a tile that has none.
+  static constexpr float NO_WATER = -1.0e30f;
+
   // A tile is named by its position in its ring's grid of tiles (x and y) and its ring (z).
   struct Tile {
     State state = State::Requested;
@@ -155,12 +163,15 @@ private:
     MeshRange range;
     glm::vec3 boxMin{0.0f};
     glm::vec3 boxMax{0.0f};
+    float waterHeight = NO_WATER;
   };
 
   struct BuiltTile {
     MeshData mesh;
     float minHeight = 0.0f;
     float maxHeight = 0.0f;
+    // The height of its surface that mirrors the sky (the sea), if it has one.
+    float waterHeight = NO_WATER;
   };
 
   struct Result {

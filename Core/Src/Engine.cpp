@@ -725,11 +725,34 @@ void Engine::render() {
   // The same for the sun's shadow map, which is fitted anew every frame.
   OcclusionBuffer const &shadowPicture = renderer.getShadowOcclusion();
   int shadowMargin = sunFrustum ? shadowPicture.sunMotion(shadow.viewProjection) : -1;
+  // The reflections of the water. Which heights get one is decided from the water that was in view a frame ago (the
+  // culling below is what finds out which water is in view, and it needs the mirrored cameras to cull for them).
+  Water const &water = renderer.getWater();
+  MirrorCulling mirrors;
+  if (water.reflections && water.terrain) {
+    std::array<float, MAX_MIRRORS> heights{};
+    for (int i = 0; i < lastMirrorCount; ++i) {
+      waterLevels.scale(lastMirrorHeights[static_cast<std::size_t>(i)], 1.25f);
+    }
+    mirrors.count = chooseMirrorHeights(waterLevels, view, projection, std::clamp(water.planes, 1, MAX_MIRRORS), heights);
+    lastMirrorHeights = heights;
+    for (int i = 0; i < mirrors.count; ++i) {
+      mirrors.views[static_cast<std::size_t>(i)] = makeMirrorView(view, projection, heights[static_cast<std::size_t>(i)]);
+    }
+    glm::vec3 const target = activeCamera->getTarget();
+    mirrors.center = glm::vec2(target.x, target.y);
+    mirrors.radius = std::max(water.distance, 0.0f);
+  }
+  lastMirrorCount = mirrors.count;
+  WaterLevels seenWater;
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
                                                       sunFrustum ? &*sunFrustum : nullptr, eye,
                                                       occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin,
-                                                      shadowMargin >= 0 ? &shadowPicture : nullptr, shadowMargin);
-  farTerrain.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr);
+                                                      shadowMargin >= 0 ? &shadowPicture : nullptr, shadowMargin,
+                                                      mirrors.count > 0 ? &mirrors : nullptr, &seenWater);
+  farTerrain.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr, mirrors.count > 0 ? &mirrors : nullptr,
+                             &seenWater);
+  waterLevels = seenWater;
   lastCullMs = elapsedMs(shadowFitDone, Clock::now());
   lastSceneCounts = SceneCounts{.simulation = {.tickCount = tickCount,
                                                .ticksPerSecond = ticksPerSecond,
@@ -769,5 +792,5 @@ void Engine::render() {
     addChunkBorders();
   }
 
-  renderer.render(drawList, view, projection, shadow);
+  renderer.render(drawList, view, projection, shadow, mirrors);
 }

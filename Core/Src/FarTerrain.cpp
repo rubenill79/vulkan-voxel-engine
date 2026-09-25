@@ -6,6 +6,8 @@
 #include <cmath>
 #include <limits>
 
+#include "Engine/Chunk.hpp"
+
 namespace {
 
 constexpr int GRID = FarTerrain::CELLS + 1;   // the corners along one edge of a tile
@@ -119,6 +121,9 @@ FarTerrain::BuiltTile FarTerrain::buildTile(Sampler const &sample, uint32_t plai
                                                  reflective[static_cast<std::size_t>(j * GRID + i)]));
       built.minHeight = std::min(built.minHeight, height);
       built.maxHeight = std::max(built.maxHeight, height);
+      if (reflective[static_cast<std::size_t>(j * GRID + i)]) {
+        built.waterHeight = std::max(built.waterHeight, height);
+      }
     }
   }
 
@@ -185,6 +190,7 @@ void FarTerrain::update(glm::vec3 const &focus, float budgetMs) {
     glm::vec2 origin = glm::vec2(result.key.x, result.key.y) * size;
     tile.boxMin = {origin.x, origin.y, result.tile.minHeight};
     tile.boxMax = {origin.x + size, origin.y + size, result.tile.maxHeight};
+    tile.waterHeight = result.tile.waterHeight;
     tile.state = State::Ready;
     ++added;
   }
@@ -258,20 +264,46 @@ void FarTerrain::update(glm::vec3 const &focus, float budgetMs) {
   }
 }
 
-void FarTerrain::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum) const {
+void FarTerrain::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum, MirrorCulling const *mirror,
+                                 WaterLevels *waterLevels) const {
   if (!enabled || !material) {
     return;
+  }
+  int const mirrorCount = mirror ? mirror->count : 0;
+  std::vector<Frustum> mirrorFrustums;
+  for (int i = 0; i < mirrorCount; ++i) {
+    mirrorFrustums.emplace_back(mirror->views[static_cast<std::size_t>(i)].proj *
+                                mirror->views[static_cast<std::size_t>(i)].view);
   }
   Material const *drawMaterial = material.get();
   for (auto const &[key, tile] : tiles) {
     if (tile.state != State::Ready || tile.range.indexCount == 0) {
       continue;
     }
-    if (frustum && !frustum->intersectsBox(tile.boxMin, tile.boxMax)) {
+    bool const seen = !frustum || frustum->intersectsBox(tile.boxMin, tile.boxMax);
+    // The reflections show every tile that is in view of a mirror, above its plane; the fine detail near the camera is
+    // added by the chunks, over these.
+    uint8_t mirrored = 0;
+    for (int i = 0; i < mirrorCount; ++i) {
+      if (tile.boxMax.z > mirror->views[static_cast<std::size_t>(i)].height &&
+          mirrorFrustums[static_cast<std::size_t>(i)].intersectsBox(tile.boxMin, tile.boxMax)) {
+        mirrored = static_cast<uint8_t>(mirrored | (1u << i));
+      }
+    }
+    if (seen && waterLevels && tile.waterHeight > NO_WATER) {
+      // A tile is as much water as it is ground, in chunk-sized units.
+      float const size = tile.boxMax.x - tile.boxMin.x;
+      waterLevels->add(tile.waterHeight, size * size / static_cast<float>(CHUNK_SIZE * CHUNK_SIZE));
+    }
+    if (!seen && !mirrored) {
       continue;
     }
     glm::mat4 model(1.0f);
     model[3] = glm::vec4(tile.boxMin.x, tile.boxMin.y, 0.0f, 1.0f);
-    drawList.push_back(DrawItem{model, drawMaterial, tile.range, DRAW_BACKDROP, static_cast<uint8_t>(key.z)});
+    DrawItem item{model, drawMaterial, tile.range,
+                  static_cast<uint8_t>((seen ? DRAW_BACKDROP : 0) | (mirrored ? DRAW_MIRROR_BACKDROP : 0)),
+                  static_cast<uint8_t>(key.z)};
+    item.mirrors = mirrored;
+    drawList.push_back(item);
   }
 }

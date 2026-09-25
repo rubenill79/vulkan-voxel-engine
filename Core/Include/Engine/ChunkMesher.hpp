@@ -111,6 +111,11 @@ struct ChunkMeshes {
   uint16_t connectivity = ALL_FACES_CONNECTED;
   /** @brief The box around both meshes' vertices (the whole chunk if there are none). */
   ChunkBounds bounds;
+  /**
+   * @brief The heights at which the chunk has a surface that mirrors the sky (the top of water): bit i is set if there is one
+   * i + 1 blocks above the chunk's floor. The reflections are drawn for the heights that are seen.
+   */
+  uint16_t waterLevels = 0;
 };
 
 /**

@@ -84,10 +84,13 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
                      vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>
       featureChain = {
           // vk::PhysicalDeviceFeatures2; the indirect draw features let one call draw many meshes
+          // (shaderClipDistance lets the scene's vertex shader cut geometry off at a plane: the reflections in the water
+          // are drawn without what is under the surface.)
           {.features = {.multiDrawIndirect = true,
                         .drawIndirectFirstInstance = true,
                         .fillModeNonSolid = wireframeSupported ? vk::True : vk::False,
-                        .samplerAnisotropy = true}},
+                        .samplerAnisotropy = true,
+                        .shaderClipDistance = true}},
           {.synchronization2 = true, .dynamicRendering = true},              // vk::PhysicalDeviceVulkan13Features
           {.extendedDynamicState = true}                                     // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
       };
@@ -175,6 +178,7 @@ bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice, vk
   vk::PhysicalDeviceFeatures const &baseFeatures = features.template get<vk::PhysicalDeviceFeatures2>().features;
   bool supportsRequiredFeatures =
       baseFeatures.samplerAnisotropy && baseFeatures.multiDrawIndirect && baseFeatures.drawIndirectFirstInstance &&
+      baseFeatures.shaderClipDistance &&
       features.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering &&
       features.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>().extendedDynamicState;
 

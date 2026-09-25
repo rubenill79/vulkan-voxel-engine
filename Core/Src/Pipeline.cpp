@@ -29,8 +29,8 @@ Pipeline::Pipeline(Device const &device, Swapchain const &swapchain, std::filesy
 
 void Pipeline::createDescriptorSetLayouts(Device const &device) {
   // The uniforms are also read by the compute shader that bakes the clouds' pattern (see CloudMap), and that pattern is read
-  // by the scene's shaders (binding 2).
-  std::array<vk::DescriptorSetLayoutBinding, 3> globalBindings{
+  // by the scene's shaders (binding 2). Binding 3 holds the reflections of the water (see MirrorMap), which the water reads.
+  std::array<vk::DescriptorSetLayoutBinding, 4> globalBindings{
       {{.binding = 0,
         .descriptorType = vk::DescriptorType::eUniformBuffer,
         .descriptorCount = 1,
@@ -43,7 +43,11 @@ void Pipeline::createDescriptorSetLayouts(Device const &device) {
        {.binding = 2,
         .descriptorType = vk::DescriptorType::eSampledImage,
         .descriptorCount = 1,
-        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment}}};
+        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment},
+       {.binding = 3,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eFragment}}};
   vk::DescriptorSetLayoutCreateInfo globalLayoutInfo{.bindingCount = static_cast<uint32_t>(globalBindings.size()),
                                                      .pBindings = globalBindings.data()};
   globalSetLayout = vk::raii::DescriptorSetLayout(device.getDevice(), globalLayoutInfo);

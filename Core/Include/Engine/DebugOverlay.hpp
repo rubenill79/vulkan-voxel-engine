@@ -251,6 +251,7 @@ private:
   SmoothedValue gpuMs;
   SmoothedValue gpuUploadsMs;
   SmoothedValue gpuShadowMs;
+  SmoothedValue gpuMirrorMs;
   SmoothedValue gpuImageWaitMs;
   SmoothedValue gpuSceneMs;
   SmoothedValue gpuOverlayMs;

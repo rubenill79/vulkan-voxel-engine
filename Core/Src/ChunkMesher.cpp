@@ -196,6 +196,7 @@ ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes,
 }
 
 ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> blockTypes) {
+  static_assert(CHUNK_SIZE <= 16, "ChunkMeshes::waterLevels has a bit for each height in the chunk");
   ChunkMeshes meshes;
 
   // What each block id is: opaque blocks hide whatever is behind them, translucent ones let it show.
@@ -300,6 +301,9 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           BlockType const &type = first.id < blockTypes.size() ? blockTypes[first.id] : UNKNOWN_BLOCK;
           emitQuad(translucent[first.id] ? meshes.translucent : meshes.opaque, face, axis, u, v, origin, width, height,
                    type, first);
+          if (type.reflective && face.normal.z > 0) {
+            meshes.waterLevels = static_cast<uint16_t>(meshes.waterLevels | (1u << slice)); // the top of the block at `slice`
+          }
           i += width;
         }
       }

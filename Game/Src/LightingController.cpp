@@ -1,6 +1,7 @@
 #include "LightingController.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include <glm/glm.hpp>
@@ -49,6 +50,9 @@ glm::vec3 readColor(BinaryReader &in) {
   color.b = in.readF32();
   return color;
 }
+
+// The sizes of the water's reflections the menu offers, compared with the screen's.
+constexpr std::array<float, 4> REFLECTION_SIZES = {0.25f, 0.5f, 0.75f, 1.0f};
 
 } // namespace
 
@@ -139,6 +143,10 @@ void LightingController::saveSettings(Settings &out) const {
   out.setBool("water.reflections", water.reflections);
   out.setFloat("water.reflectivity", water.reflectivity);
   out.setFloat("water.ripples", water.ripples);
+  out.setBool("water.terrain", water.terrain);
+  out.setFloat("water.reflectionSize", water.resolution);
+  out.setFloat("water.reflectionDistance", water.distance);
+  out.setInt("water.reflectedHeights", water.planes);
 }
 
 void LightingController::loadSettings(Settings const &in) {
@@ -190,6 +198,10 @@ void LightingController::loadSettings(Settings const &in) {
   water.reflections = in.getBool("water.reflections", water.reflections);
   water.reflectivity = number("water.reflectivity", water.reflectivity, 0.0f, 1.0f);
   water.ripples = number("water.ripples", water.ripples, 0.0f, 1.0f);
+  water.terrain = in.getBool("water.terrain", water.terrain);
+  water.resolution = number("water.reflectionSize", water.resolution, 0.25f, 1.0f);
+  water.distance = number("water.reflectionDistance", water.distance, 0.0f, 640.0f);
+  water.planes = std::clamp(in.getInt("water.reflectedHeights", water.planes), 1, MAX_MIRRORS);
   apply();
 }
 
@@ -333,6 +345,24 @@ void LightingController::drawMenu() {
     ImGui::Checkbox("Reflections", &water.reflections);
     if (water.reflections) {
       ImGui::SliderFloat("Reflectivity", &water.reflectivity, 0.0f, 1.0f);
+      // The world drawn again as the water mirrors it: mountains, trees and buildings, with the sky and the clouds behind.
+      ImGui::Checkbox("Reflect the terrain", &water.terrain);
+      if (water.terrain) {
+        int size = 0;
+        for (int i = 0; i < static_cast<int>(REFLECTION_SIZES.size()); ++i) {
+          if (std::abs(REFLECTION_SIZES[static_cast<std::size_t>(i)] - water.resolution) <
+              std::abs(REFLECTION_SIZES[static_cast<std::size_t>(size)] - water.resolution)) {
+            size = i;
+          }
+        }
+        if (ImGui::Combo("Reflection size", &size, "A quarter of the screen\0Half\0Three quarters\0As big as the screen\0")) {
+          water.resolution = REFLECTION_SIZES[static_cast<std::size_t>(size)];
+        }
+        ImGui::SliderFloat("Reflection detail distance", &water.distance, 0.0f, 640.0f, "%.0f blocks");
+        ImGui::SliderInt("Water heights reflected", &water.planes, 1, MAX_MIRRORS);
+        ImGui::TextDisabled("Each height of water in view costs a pass. Beyond the detail distance only the far");
+        ImGui::TextDisabled("terrain is reflected. Other water shows only the sky, the sun, the moon and the clouds.");
+      }
     }
     ImGui::SliderFloat("Ripples", &water.ripples, 0.0f, 1.0f);
     ImGui::EndMenu();
