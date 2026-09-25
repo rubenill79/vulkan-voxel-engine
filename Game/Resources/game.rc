@@ -1,0 +1,3 @@
+// The executable's icon: what Explorer, shortcuts and the taskbar's pinned entries show. (The running window's own icon is set from
+// the PNGs next to it, see Window::setIcon().)
+1 ICON "Icons/game.ico"

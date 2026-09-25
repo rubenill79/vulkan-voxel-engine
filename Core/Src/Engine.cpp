@@ -34,6 +34,7 @@ Engine::Engine(EngineConfig const &config)
   setCurrentThreadName("Main");
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
   setStreamingBudget(config.streamingBudgetMs);
+  window.setIcon(config.windowIcons);
   shadowMapSize = config.shadowMapSize;
   requestedMsaaSamples = config.msaaSamples;
   setShadowDistance(config.shadowDistance);

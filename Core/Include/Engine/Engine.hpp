@@ -36,6 +36,8 @@
  */
 struct EngineConfig {
   std::string appName = "Vulkan Voxel Engine";
+  /** @brief Picture files of the window's icon, in a few sizes (see Window::setIcon()), relative to the working directory. */
+  std::vector<std::filesystem::path> windowIcons;
   uint32_t width = 1280;
   uint32_t height = 720;
   /** @brief Where the compiled shaders (scene.spv, shadow.spv, lines.spv) are, relative to the working directory. */

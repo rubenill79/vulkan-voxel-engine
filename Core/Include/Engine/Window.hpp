@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <utility>
@@ -46,6 +47,13 @@ public:
 
   Window(Window const &) = delete;
   Window &operator=(Window const &) = delete;
+
+  /**
+   * @brief Set the window's icon (what the title bar and the taskbar show) from picture files, in the sizes offered so that the
+   * system can pick the one that fits. A file that can't be read is skipped; with none, the icon is the default one.
+   * @param files The pictures (PNG, or anything stb_image reads), for instance 16, 32, 48 and 256 pixels square.
+   */
+  void setIcon(std::vector<std::filesystem::path> const &files);
 
   /**
    * @brief Get the underlying GLFW window, for libraries that need it directly (e.g. Dear ImGui).

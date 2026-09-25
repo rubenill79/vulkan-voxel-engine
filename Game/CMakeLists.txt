@@ -13,6 +13,21 @@ target_include_directories(Game PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Include/")
 
 target_link_libraries(Game PRIVATE Core)
 
+# The icon. On Windows it is built into the executable (what Explorer and shortcuts show); the window's own icon, for the title bar
+# and the taskbar, is set when the game starts from the PNGs, which are copied next to the executable (see Window::setIcon()).
+if(WIN32)
+    enable_language(RC)
+    target_sources(Game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/game.rc")
+    target_include_directories(Game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/Resources/game.rc" PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Icons/game.ico")
+endif()
+add_custom_command(TARGET Game POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Icons" "$<TARGET_FILE_DIR:Game>/icons"
+    COMMENT "Copying the icon"
+    VERBATIM
+)
+
 # Slang shaders
 find_program(SLANGC_EXECUTABLE slangc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
 

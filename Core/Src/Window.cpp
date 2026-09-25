@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include <stb_image.h>
+
 Window::Window(std::string const &title, uint32_t width, uint32_t height) {
   glfwInit();
 
@@ -19,6 +21,23 @@ Window::Window(std::string const &title, uint32_t width, uint32_t height) {
   glfwSetMouseButtonCallback(window, mouseButtonCallbackTrampoline);
   glfwSetCursorPosCallback(window, cursorPosCallbackTrampoline);
   glfwSetScrollCallback(window, scrollCallbackTrampoline);
+}
+
+void Window::setIcon(std::vector<std::filesystem::path> const &files) {
+  std::vector<GLFWimage> images;
+  for (std::filesystem::path const &file : files) {
+    int width = 0, height = 0, channels = 0;
+    unsigned char *pixels = stbi_load(file.string().c_str(), &width, &height, &channels, 4);
+    if (pixels) {
+      images.push_back(GLFWimage{.width = width, .height = height, .pixels = pixels});
+    }
+  }
+  if (!images.empty()) {
+    glfwSetWindowIcon(window, static_cast<int>(images.size()), images.data());
+  }
+  for (GLFWimage const &image : images) {
+    stbi_image_free(image.pixels);
+  }
 }
 
 Window::~Window() {

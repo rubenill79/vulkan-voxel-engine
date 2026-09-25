@@ -131,7 +131,10 @@ There are no tests or linters configured in this repo yet.
   to one SPIR-V module each at build time via `slangc` (found via `VULKAN_SDK`), output to
   `<build-dir>/Game/Shaders/<name>.spv`. Textures and models
   (`Game/Resources/Textures/`, `Game/Resources/Models/`) get a plain copy step (no compilation) to
-  `<build-dir>/Game/textures/` and `<build-dir>/Game/models/`.
+  `<build-dir>/Game/textures/` and `<build-dir>/Game/models/`. The app icon (a grass block drawn with the game's own tiles) is
+  `Game/Resources/Icons/` (PNGs in several sizes, plus `game.ico`): the PNGs are copied to `<build-dir>/Game/icons/` and set as the
+  window's icon at startup (`Window::setIcon()`, `EngineConfig::windowIcons`), and on Windows `Game/Resources/game.rc` builds `game.ico`
+  into the executable (CMake's `RC` language, via `windres`) for Explorer and shortcuts.
 - **`Core/Dependencies/`**: git submodules, wired up in `Core/Dependencies.cmake` — `glfw`
   (windowing/input), `glm` (math), `imgui-docking/imgui` (Dear ImGui, docking branch), `stb/stb`
   (`nothings/stb`, only `stb_image.h` is actually used), `tinyobjloader/tinyobjloader`

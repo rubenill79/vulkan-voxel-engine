@@ -84,6 +84,10 @@ int main(int argc, char **argv) {
 
     engineConfig.maxChunkMeshesPerFrame = worldConfig.meshesPerFrame;
     engineConfig.msaaSamples = worldConfig.msaaSamples;
+    // The game's icon: a block of grass, drawn with the game's own tiles (copied next to the executable by the build).
+    for (int size : {16, 24, 32, 48, 64, 128, 256}) {
+      engineConfig.windowIcons.push_back("icons/icon-" + std::to_string(size) + ".png");
+    }
     Engine engine(engineConfig);
 
     // Nearest magnification keeps the pixel art crisp when zoomed in; mipmaps smooth it when far away.
