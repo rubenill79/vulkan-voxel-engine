@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <limits>
 #include <memory>
@@ -76,7 +77,7 @@ void World::removeChunk(glm::ivec3 const &coord) {
     // The edits must outlive the chunk being unloaded.
     editedChunks[coord] = std::move(entry.chunk);
   }
-  setMeshes(coord, entry, ChunkBounds{}, 0, nullptr, nullptr); // drops its meshes and its place in the draw order
+  setMeshes(coord, entry, ChunkBounds{}, 0, RenderableMeshes{}); // drops its meshes and its place in the draw order
   setEntryState(entry, false, false);
   chunks.erase(it);
   visibility.remove(coord);
@@ -174,8 +175,8 @@ std::optional<std::pair<glm::vec3, glm::vec3>> World::getBounds() const {
     glm::vec3 lowest(std::numeric_limits<float>::max());
     glm::vec3 highest(std::numeric_limits<float>::lowest());
     for (Renderable const &renderable : renderables) {
-      lowest = glm::min(lowest, renderable.origin);
-      highest = glm::max(highest, renderable.origin);
+      lowest = glm::min(lowest, renderable.origin());
+      highest = glm::max(highest, renderable.origin());
     }
     cachedBounds = {lowest, highest + glm::vec3(CHUNK_SIZE)};
     boundsDirty = false;
@@ -197,6 +198,7 @@ void World::clear() {
 
   chunks.clear();
   renderables.clear();
+  renderableMeshes.clear();
   dirtyQueue.clear();
   urgentQueue.clear();
   pendingCount = 0;
@@ -488,22 +490,19 @@ void World::applyMeshResult(MeshResult &result) {
   visibility.setChunk(result.coord, entry.connectivity);
 
   // Creating a mesh copies its data into the staging buffer; the GPU copy is recorded with the next frame.
-  std::shared_ptr<Mesh const> opaque;
-  if (!result.meshes.opaque.indices.empty()) {
-    opaque = std::make_shared<Mesh const>(meshPool, result.meshes.opaque);
-  }
-  std::shared_ptr<Mesh const> translucent;
-  if (!result.meshes.translucent.indices.empty()) {
-    translucent = std::make_shared<Mesh const>(meshPool, result.meshes.translucent);
-  }
-  setMeshes(result.coord, entry, result.meshes.bounds, result.meshes.waterLevels, std::move(opaque),
-            std::move(translucent));
+  RenderableMeshes meshes;
+  auto make = [this](MeshData const &data) {
+    return data.indices.empty() ? std::shared_ptr<Mesh const>() : std::make_shared<Mesh const>(meshPool, data);
+  };
+  meshes.opaque = make(result.meshes.opaque);
+  meshes.translucent = make(result.meshes.translucent);
+  setMeshes(result.coord, entry, result.meshes.bounds, result.meshes.waterLevels, std::move(meshes));
 }
 
 void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint16_t waterLevels,
-                      std::shared_ptr<Mesh const> opaque, std::shared_ptr<Mesh const> translucent) {
-  auto count = [this](Renderable const &renderable, bool add) {
-    for (std::shared_ptr<Mesh const> const &mesh : {renderable.mesh, renderable.translucentMesh}) {
+                      RenderableMeshes meshes) {
+  auto count = [this](RenderableMeshes const &held, bool add) {
+    for (std::shared_ptr<Mesh const> const &mesh : {held.opaque, held.translucent}) {
       if (mesh) {
         std::size_t vertices = mesh->getVertexCount();
         std::size_t indices = mesh->getIndexCount();
@@ -512,41 +511,46 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
       }
     }
   };
+  // Where the meshes are, kept beside them.
+  auto locate = [](RenderableMeshes &held) {
+    held.opaqueRange = held.opaque ? held.opaque->getRange() : MeshRange{};
+    held.translucentRange = held.translucent ? held.translucent->getRange() : MeshRange{};
+  };
+  bool const drawable = meshes.opaque || meshes.translucent;
 
   if (entry.renderable != NO_RENDERABLE) {
-    count(renderables[entry.renderable], false);
+    count(renderableMeshes[entry.renderable], false);
 
-    if (!opaque && !translucent) {
+    if (!drawable) {
       // Remove it by moving the last renderable into its place, and tell that renderable's chunk.
       uint32_t index = entry.renderable;
       entry.renderable = NO_RENDERABLE;
       if (index != renderables.size() - 1) {
         renderables[index] = std::move(renderables.back());
+        renderableMeshes[index] = std::move(renderableMeshes.back());
         chunks.find(renderables[index].coord)->second.renderable = index;
       }
       renderables.pop_back();
+      renderableMeshes.pop_back();
       boundsDirty = true;
       return;
     }
+    locate(meshes);
     Renderable &renderable = renderables[entry.renderable];
-    renderable.meshRange = opaque ? opaque->getRange() : MeshRange{};
-    renderable.translucentRange = translucent ? translucent->getRange() : MeshRange{};
-    renderable.mesh = std::move(opaque);
-    renderable.translucentMesh = std::move(translucent);
     renderable.bounds = bounds;
     renderable.waterLevels = waterLevels;
-  } else if (opaque || translucent) {
+    renderableMeshes[entry.renderable] = std::move(meshes);
+  } else if (drawable) {
     boundsDirty = true;
     entry.renderable = static_cast<uint32_t>(renderables.size());
-    MeshRange opaqueRange = opaque ? opaque->getRange() : MeshRange{};
-    MeshRange translucentRange = translucent ? translucent->getRange() : MeshRange{};
-    renderables.push_back(Renderable{coord, glm::vec3(coord * CHUNK_SIZE), std::move(opaque), std::move(translucent),
-                                     opaqueRange, translucentRange, bounds, waterLevels});
+    locate(meshes);
+    renderables.push_back(Renderable{coord, bounds, waterLevels});
+    renderableMeshes.push_back(std::move(meshes));
   } else {
     return;
   }
 
-  count(renderables[entry.renderable], true);
+  count(renderableMeshes[entry.renderable], true);
 }
 
 WorldStats World::getStats() const {
@@ -566,80 +570,108 @@ Chunk const *World::getChunk(glm::ivec3 const &coord) const {
   return it != chunks.end() ? &it->second.chunk : nullptr;
 }
 
-ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
-                                       Frustum const *sunFrustum, std::optional<glm::vec3> const &eye,
-                                       OcclusionBuffer const *occlusion, int occlusionMargin,
-                                       OcclusionBuffer const *shadowOcclusion, int shadowOcclusionMargin,
-                                       MirrorCulling const *mirror, WaterLevels *waterLevels) const {
-  if (!material) {
-    return {};
-  }
-  drawList.reserve(drawList.size() + renderables.size());
-
-  // What each mirror sees: the same cull as the camera's, from where the mirrored camera is.
-  int const mirrorCount = mirror ? mirror->count : 0;
-  std::vector<Frustum> mirrorFrustums;
-  for (int i = 0; i < mirrorCount; ++i) {
-    mirrorFrustums.emplace_back(mirror->views[static_cast<std::size_t>(i)].proj *
-                                mirror->views[static_cast<std::size_t>(i)].view);
-  }
-
-  // Which chunks can be seen into from the camera: found by searching outwards from the chunk it is in (or from the
-  // sky layer, if it is above the terrain). If that can't be done (the chunk isn't loaded), nothing is skipped.
-  int const layers = visibility.getLayers();
+// Everything a thread needs to cull a range of the renderables: what the frame sees, and the rest of the arguments of
+// appendDrawItems(), worked out once.
+struct World::CullContext {
+  Frustum const *cameraFrustum = nullptr;
+  Frustum const *sunFrustum = nullptr;
+  int layers = 0;
   bool cullHidden = false;
-  if (streaming && caveCulling && cameraFrustum && eye && layers > 0) {
-    cullHidden = visibility.search(chunkCoordOf(glm::ivec3(glm::floor(*eye))), *cameraFrustum);
-  }
+  bool testOcclusion = false;
+  OcclusionBuffer const *occlusion = nullptr;
+  int occlusionMargin = 1;
+  bool testShadowOcclusion = false;
+  OcclusionBuffer const *shadowOcclusion = nullptr;
+  int shadowOcclusionMargin = 1;
+  int mirrorCount = 0;
+  MirrorCulling const *mirror = nullptr;
+  std::vector<Frustum> mirrorFrustums;
+  bool collectWater = false;
+  Material const *drawMaterial = nullptr;
+  ChunkVisibility const *visibility = nullptr;
+};
 
-  bool const testOcclusion = occlusionCulling && cameraFrustum && occlusion && occlusion->isValid();
-  bool const testShadowOcclusion =
-      shadowOcclusionCulling && sunFrustum && shadowOcclusion && shadowOcclusion->isValid();
-
-  Material const *drawMaterial = material.get();
+// What culling one range of renderables made: their draw items, and what it counted along the way.
+struct World::CullSlice {
+  std::vector<DrawItem> items;
   ChunkDrawCounts counts;
-  for (Renderable const &renderable : renderables) {
+  WaterLevels waterLevels;
+};
+
+// A frame's culling as a job that any number of threads share (see appendDrawItems()). It is owned by shared pointer, and by the
+// threads that were asked to help as well as by the caller, because a helper can start after the caller is done: it then finds no
+// range left to take, and touches nothing but the job.
+struct World::CullJob {
+  World const *world = nullptr;
+  CullContext const *context = nullptr; // only used to work on a range that was taken, which the caller waits for
+  std::vector<CullSlice> slices;
+  std::size_t rangeSize = 0;
+  std::size_t total = 0;
+  std::atomic<std::size_t> next{0};
+  std::atomic<std::size_t> done{0};
+
+  void work() {
+    while (true) {
+      std::size_t range = next.fetch_add(1, std::memory_order_relaxed);
+      if (range >= slices.size()) {
+        return;
+      }
+      std::size_t first = range * rangeSize;
+      world->cullRange(*context, first, std::min(total, first + rangeSize), slices[range]);
+      done.fetch_add(1, std::memory_order_release);
+    }
+  }
+};
+
+void World::cullRange(CullContext const &context, std::size_t first, std::size_t last, CullSlice &out) const {
+  Frustum const *cameraFrustum = context.cameraFrustum;
+  Frustum const *sunFrustum = context.sunFrustum;
+  ChunkDrawCounts &counts = out.counts;
+  out.items.reserve((last - first) / 2);
+  for (std::size_t index = first; index < last; ++index) {
+    Renderable const &renderable = renderables[index];
+    glm::vec3 const origin = renderable.origin();
+
     // The box around the chunk's geometry, not the whole chunk: a cave's mesh is only as tall as the cave.
-    glm::vec3 const boxMin = renderable.origin + glm::vec3(renderable.bounds.min[0], renderable.bounds.min[1],
-                                                           renderable.bounds.min[2]);
-    glm::vec3 const boxMax = renderable.origin + glm::vec3(renderable.bounds.max[0], renderable.bounds.max[1],
-                                                           renderable.bounds.max[2]);
+    glm::vec3 const boxMin = origin + glm::vec3(renderable.bounds.min[0], renderable.bounds.min[1], renderable.bounds.min[2]);
+    glm::vec3 const boxMax = origin + glm::vec3(renderable.bounds.max[0], renderable.bounds.max[1], renderable.bounds.max[2]);
     bool seen = !cameraFrustum || cameraFrustum->intersectsBox(boxMin, boxMax);
-    if (seen && cullHidden && renderable.coord.z >= 0 && renderable.coord.z < layers &&
-        !visibility.isVisible(renderable.coord)) {
+    if (seen && context.cullHidden && renderable.coord.z >= 0 && renderable.coord.z < context.layers &&
+        !context.visibility->isVisible(renderable.coord)) {
       seen = false; // in view, but closed off from the camera: it may still cast a shadow
       ++counts.hidden;
     }
-    if (seen && testOcclusion && occlusion->isOccluded(boxMin, boxMax, occlusionMargin)) {
+    if (seen && context.testOcclusion && context.occlusion->isOccluded(boxMin, boxMax, context.occlusionMargin)) {
       seen = false; // in view, but behind nearer surfaces (the ground over it): it may still cast a shadow
       ++counts.occluded;
     }
     bool casts = sunFrustum && sunFrustum->intersectsBox(boxMin, boxMax);
-    if (casts && testShadowOcclusion && shadowOcclusion->isOccluded(boxMin, boxMax, shadowOcclusionMargin)) {
+    if (casts && context.testShadowOcclusion &&
+        context.shadowOcclusion->isOccluded(boxMin, boxMax, context.shadowOcclusionMargin)) {
       casts = false; // the sun sees something nearer wherever this is: it can't change the shadow map
       ++counts.shadowOccluded;
     }
     // The mirrors see chunks that are above their plane, near the point details are wanted around, and in their view. They
     // do their own culling: what is hidden from the camera (a cave, the ground under a hill) can be in view of a mirror.
     uint8_t mirrored = 0;
-    if (mirrorCount > 0) {
+    if (context.mirrorCount > 0) {
       glm::vec3 const middle = 0.5f * (boxMin + boxMax);
       glm::vec3 const half = 0.5f * (boxMax - boxMin);
-      if (std::abs(middle.x - mirror->center.x) <= mirror->radius + half.x &&
-          std::abs(middle.y - mirror->center.y) <= mirror->radius + half.y) {
-        for (int i = 0; i < mirrorCount; ++i) {
-          if (boxMax.z > mirror->views[static_cast<std::size_t>(i)].height &&
-              mirrorFrustums[static_cast<std::size_t>(i)].intersectsBox(boxMin, boxMax)) {
+      if (std::abs(middle.x - context.mirror->center.x) <= context.mirror->radius + half.x &&
+          std::abs(middle.y - context.mirror->center.y) <= context.mirror->radius + half.y) {
+        for (int i = 0; i < context.mirrorCount; ++i) {
+          if (boxMax.z > context.mirror->views[static_cast<std::size_t>(i)].height &&
+              context.mirrorFrustums[static_cast<std::size_t>(i)].intersectsBox(boxMin, boxMax)) {
             mirrored = static_cast<uint8_t>(mirrored | (1u << i));
           }
         }
       }
     }
     // Where the water the camera sees is, to choose the next frame's mirrors from.
-    if (seen && waterLevels && renderable.waterLevels != 0) {
+    if (seen && context.collectWater && renderable.waterLevels != 0) {
       for (int bit = 0; bit < CHUNK_SIZE; ++bit) {
         if (renderable.waterLevels & (1u << bit)) {
-          waterLevels->add(renderable.origin.z + static_cast<float>(bit + 1), 1.0f);
+          out.waterLevels.add(origin.z + static_cast<float>(bit + 1), 1.0f);
         }
       }
     }
@@ -648,23 +680,107 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
     }
     // A translation by the chunk's origin, built directly rather than through glm::translate.
     glm::mat4 model(1.0f);
-    model[3] = glm::vec4(renderable.origin, 1.0f);
-    if (renderable.meshRange.indexCount > 0) {
-      DrawItem item{model, drawMaterial, renderable.meshRange,
+    model[3] = glm::vec4(origin, 1.0f);
+    RenderableMeshes const &meshes = renderableMeshes[index];
+    MeshRange const &opaqueRange = meshes.opaqueRange;
+    if (opaqueRange.indexCount > 0) {
+      DrawItem item{model, context.drawMaterial, opaqueRange,
                     static_cast<uint8_t>((seen ? DRAW_MAIN : 0) | (casts ? DRAW_SHADOW : 0) |
                                          (mirrored ? DRAW_MIRROR_OPAQUE : 0))};
       item.mirrors = mirrored;
-      drawList.push_back(item);
+      out.items.push_back(item);
       counts.shadowCasters += casts;
     }
     // Water and glass are seen, but cast no shadow.
-    if (renderable.translucentRange.indexCount > 0 && (seen || mirrored)) {
-      DrawItem item{model, drawMaterial, renderable.translucentRange,
+    MeshRange const &translucentRange = meshes.translucentRange;
+    if (translucentRange.indexCount > 0 && (seen || mirrored)) {
+      DrawItem item{model, context.drawMaterial, translucentRange,
                     static_cast<uint8_t>((seen ? DRAW_TRANSLUCENT : 0) | (mirrored ? DRAW_MIRROR_TRANSLUCENT : 0))};
       item.mirrors = mirrored;
-      drawList.push_back(item);
+      out.items.push_back(item);
     }
     counts.seen += seen;
+  }
+}
+
+ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
+                                       Frustum const *sunFrustum, std::optional<glm::vec3> const &eye,
+                                       OcclusionBuffer const *occlusion, int occlusionMargin,
+                                       OcclusionBuffer const *shadowOcclusion, int shadowOcclusionMargin,
+                                       MirrorCulling const *mirror, WaterLevels *waterLevels) const {
+  if (!material) {
+    return {};
+  }
+
+  CullContext context;
+  context.cameraFrustum = cameraFrustum;
+  context.sunFrustum = sunFrustum;
+  context.visibility = &visibility;
+  context.drawMaterial = material.get();
+  context.layers = visibility.getLayers();
+  context.occlusion = occlusion;
+  context.occlusionMargin = occlusionMargin;
+  context.shadowOcclusion = shadowOcclusion;
+  context.shadowOcclusionMargin = shadowOcclusionMargin;
+  context.collectWater = waterLevels != nullptr;
+
+  // What each mirror sees: the same cull as the camera's, from where the mirrored camera is.
+  context.mirrorCount = mirror ? mirror->count : 0;
+  context.mirror = mirror;
+  for (int i = 0; i < context.mirrorCount; ++i) {
+    context.mirrorFrustums.emplace_back(mirror->views[static_cast<std::size_t>(i)].proj *
+                                        mirror->views[static_cast<std::size_t>(i)].view);
+  }
+
+  // Which chunks can be seen into from the camera: found by searching outwards from the chunk it is in (or from the
+  // sky layer, if it is above the terrain). If that can't be done (the chunk isn't loaded), nothing is skipped.
+  if (streaming && caveCulling && cameraFrustum && eye && context.layers > 0) {
+    context.cullHidden = visibility.search(chunkCoordOf(glm::ivec3(glm::floor(*eye))), *cameraFrustum);
+  }
+  context.testOcclusion = occlusionCulling && cameraFrustum && occlusion && occlusion->isValid();
+  context.testShadowOcclusion = shadowOcclusionCulling && sunFrustum && shadowOcclusion && shadowOcclusion->isValid();
+
+  // The chunks are culled in ranges that the calling thread and the workers take one after another (an atomic counter hands them
+  // out), each making its draw items in a slice of its own, which are put together in order afterwards: the list comes out as it
+  // would from one thread. A job that starts late finds nothing left to take; the caller waits for the ranges that were taken.
+  constexpr std::size_t RANGE_SIZE = 2048;
+  std::size_t const total = renderables.size();
+  std::size_t const rangeCount = (total + RANGE_SIZE - 1) / RANGE_SIZE;
+  auto job = std::make_shared<CullJob>();
+  job->world = this;
+  job->context = &context;
+  job->slices.resize(rangeCount);
+  job->rangeSize = RANGE_SIZE;
+  job->total = total;
+  if (rangeCount > 1) {
+    std::size_t helpers = std::min<std::size_t>(rangeCount - 1, workers.getThreadCount());
+    for (std::size_t i = 0; i < helpers; ++i) {
+      workers.submit([job] { job->work(); }, JobPriority::Immediate, "cull chunks");
+    }
+  }
+  job->work();
+  while (job->done.load(std::memory_order_acquire) < rangeCount) {
+    std::this_thread::yield();
+  }
+
+  ChunkDrawCounts counts;
+  std::size_t itemCount = drawList.size();
+  for (CullSlice const &slice : job->slices) {
+    itemCount += slice.items.size();
+  }
+  drawList.reserve(itemCount);
+  for (CullSlice &slice : job->slices) {
+    drawList.insert(drawList.end(), slice.items.begin(), slice.items.end());
+    counts.seen += slice.counts.seen;
+    counts.shadowCasters += slice.counts.shadowCasters;
+    counts.hidden += slice.counts.hidden;
+    counts.occluded += slice.counts.occluded;
+    counts.shadowOccluded += slice.counts.shadowOccluded;
+    if (waterLevels) {
+      for (int i = 0; i < slice.waterLevels.size(); ++i) {
+        waterLevels->add(slice.waterLevels[i].height, slice.waterLevels[i].weight);
+      }
+    }
   }
   return counts;
 }

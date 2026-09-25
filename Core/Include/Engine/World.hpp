@@ -314,6 +314,10 @@ public:
    * @param waterLevels Told the height of the water surfaces of the chunks the camera sees, and how much of them there is, so
    * that the next frame's mirrors can be chosen. Null skips it.
    * @return How many chunks are in each pass.
+   *
+   * With many chunks the work is shared with the world's worker threads (each takes ranges of the chunks one after another, and the
+   * calling thread takes ranges too): the draw list comes out in the same order as if one thread had done it all. Call it from one
+   * thread only, and don't change the world while it runs.
    */
   ChunkDrawCounts appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *cameraFrustum,
                                   Frustum const *sunFrustum, std::optional<glm::vec3> const &eye = std::nullopt,
@@ -368,6 +372,7 @@ public:
    */
   void setCaveCulling(bool enabled) { caveCulling = enabled; }
 
+
   /**
    * @brief Check whether cave culling is on.
    * @return True if it is.
@@ -413,22 +418,27 @@ private:
     ChunkMeshes meshes;
   };
 
-  // What drawing a chunk needs. These are kept in one contiguous array, apart from the chunks' 4 KB of
-  // voxel data, so that walking every drawable chunk each frame streams through a small block of memory.
+  // What culling a chunk needs, for every drawable chunk each frame: kept in one small contiguous array (24 bytes each), apart from
+  // the chunks' 4 KB of voxel data and from what drawing one needs (renderableMeshes), so that walking them all streams through a
+  // small block of memory.
   struct Renderable {
     glm::ivec3 coord;
-    glm::vec3 origin;
-    // The faces of opaque blocks and of translucent blocks; either can be null, but not both.
-    std::shared_ptr<Mesh const> mesh;
-    std::shared_ptr<Mesh const> translucentMesh;
-    // Where those meshes are, kept here so that a draw list can be built without touching the meshes (an
-    // indexCount of zero means there is none).
-    MeshRange meshRange;
-    MeshRange translucentRange;
-    // The box around the meshes, from the chunk's origin (the culling tests use it).
+    // The box around the chunk's meshes, from the chunk's origin (the culling tests use it).
     ChunkBounds bounds;
     // The heights of the water surfaces in the chunk (see ChunkMeshes::waterLevels).
     uint16_t waterLevels = 0;
+
+    glm::vec3 origin() const { return glm::vec3(coord * CHUNK_SIZE); }
+  };
+
+  // The meshes of a chunk: the faces of opaque blocks and of translucent blocks; either can be null, but not both. Where they are is
+  // kept beside them, so that a draw list can be built without touching the meshes (an indexCount of zero means there is none).
+  // renderableMeshes[i] belongs to renderables[i].
+  struct RenderableMeshes {
+    std::shared_ptr<Mesh const> opaque;
+    std::shared_ptr<Mesh const> translucent;
+    MeshRange opaqueRange;
+    MeshRange translucentRange;
   };
 
   MeshPool &meshPool;
@@ -437,6 +447,7 @@ private:
   std::shared_ptr<Material const> material;
   std::unordered_map<glm::ivec3, ChunkEntry> chunks;
   std::vector<Renderable> renderables;
+  std::vector<RenderableMeshes> renderableMeshes;
   // Chunks to re-mesh: edits go through urgentQueue, which update() empties first. A chunk can be in both;
   // the dirty flag makes sure it is only meshed once.
   std::deque<glm::ivec3> dirtyQueue;
@@ -487,5 +498,12 @@ private:
   void dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry);
   void applyMeshResult(MeshResult &result);
   void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint16_t waterLevels,
-                 std::shared_ptr<Mesh const> opaque, std::shared_ptr<Mesh const> translucent);
+                 RenderableMeshes meshes);
+
+  // Culling the chunks into a draw list is shared between threads: each takes ranges of the renderables one after another, and
+  // makes the draw items of its range in a CullSlice of its own (see appendDrawItems()).
+  struct CullContext;
+  struct CullSlice;
+  struct CullJob;
+  void cullRange(CullContext const &context, std::size_t first, std::size_t last, CullSlice &out) const;
 };

@@ -51,6 +51,7 @@ ThreadPool::~ThreadPool() {
   {
     std::lock_guard lock(mutex);
     stopping = true;
+    immediateJobs.clear();
     normalJobs.clear();
     backgroundJobs.clear();
   }
@@ -68,7 +69,8 @@ unsigned ThreadPool::recommendedThreadCount() {
 void ThreadPool::submit(std::function<void()> job, JobPriority priority, char const *label) {
   {
     std::lock_guard lock(mutex);
-    (priority == JobPriority::Normal ? normalJobs : backgroundJobs).push_back(Job{std::move(job), label});
+    (priority == JobPriority::Immediate ? immediateJobs : priority == JobPriority::Normal ? normalJobs : backgroundJobs)
+        .push_back(Job{std::move(job), label});
   }
   wake.notify_one();
 }
@@ -118,11 +120,13 @@ void ThreadPool::work(unsigned index, bool lowerPriority) {
     Job job;
     {
       std::unique_lock lock(mutex);
-      wake.wait(lock, [this] { return stopping || !normalJobs.empty() || !backgroundJobs.empty(); });
+      wake.wait(lock, [this] {
+        return stopping || !immediateJobs.empty() || !normalJobs.empty() || !backgroundJobs.empty();
+      });
       if (stopping) {
         return;
       }
-      std::deque<Job> &queue = normalJobs.empty() ? backgroundJobs : normalJobs;
+      std::deque<Job> &queue = !immediateJobs.empty() ? immediateJobs : normalJobs.empty() ? backgroundJobs : normalJobs;
       job = std::move(queue.front());
       queue.pop_front();
     }

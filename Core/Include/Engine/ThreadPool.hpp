@@ -16,6 +16,8 @@
  * @brief How urgent a job is: a worker always takes a waiting Normal job before a Background one.
  */
 enum class JobPriority {
+  /** @brief Work the caller is waiting for right now, that must not queue behind the rest (a share of a frame's culling). */
+  Immediate,
   /** @brief Work someone is waiting for (meshing a chunk, so that it shows up). */
   Normal,
   /** @brief Work that can wait for the rest to finish (generating terrain far away). */
@@ -137,6 +139,7 @@ private:
 
   std::mutex mutex;
   std::condition_variable wake;
+  std::deque<Job> immediateJobs;
   std::deque<Job> normalJobs;
   std::deque<Job> backgroundJobs;
   bool stopping = false;
