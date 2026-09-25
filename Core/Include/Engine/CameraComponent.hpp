@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -47,19 +49,27 @@ public:
   glm::vec3 const &getTarget() const { return target; }
 
   /**
+   * @brief Aim the view somewhere other than at the target. The target stays what the game is centered on (it is what the
+   * world is loaded around), while the view looks at this point instead, e.g. up at the sky.
+   * @param newAim The world-space point to look at, or nothing to look at the target.
+   */
+  void setAim(std::optional<glm::vec3> const &newAim) { aim = newAim; }
+
+  /**
    * @brief Set the camera's up vector.
    * @param newUp The world-space up direction.
    */
   void setUp(glm::vec3 const &newUp) { up = newUp; }
 
   /**
-   * @brief Get the view matrix, from the owner's TransformComponent position toward the target.
+   * @brief Get the view matrix, from the owner's TransformComponent position toward the aim point if there is one, or
+   * else the target.
    * @return The view matrix (identity-positioned at the origin if the owner has no transform).
    */
   glm::mat4 getViewMatrix() const {
     auto *transform = getOwner()->getComponent<TransformComponent>();
     glm::vec3 position = transform ? transform->getPosition() : glm::vec3(0.0f);
-    return glm::lookAt(position, target, up);
+    return glm::lookAt(position, aim.value_or(target), up);
   }
 
   /**
@@ -91,5 +101,6 @@ private:
   float nearPlane = 0.1f;
   float farPlane = 100.0f;
   glm::vec3 target = {0.0f, 0.0f, 0.0f};
+  std::optional<glm::vec3> aim;
   glm::vec3 up = {0.0f, 1.0f, 0.0f};
 };

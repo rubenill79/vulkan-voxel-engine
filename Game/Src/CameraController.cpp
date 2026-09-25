@@ -4,12 +4,16 @@
 #include <cmath>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/constants.hpp>
 #include <imgui.h>
 
 namespace {
 
 constexpr float DEFAULT_PITCH = glm::radians(47.0f);
-constexpr float MIN_PITCH = glm::radians(12.0f);
+// The tilt is the angle the camera looks down at, so a negative one looks up. The camera swings around the focus down to
+// the lowest orbit; tilted past that it stays where it is and turns to look up at the sky, almost straight up at the least.
+constexpr float LOWEST_ORBIT_PITCH = glm::radians(12.0f);
+constexpr float MIN_PITCH = glm::radians(-85.0f);
 constexpr float MAX_PITCH = glm::radians(89.0f);
 constexpr float MIN_DISTANCE = 4.0f;
 
@@ -238,10 +242,32 @@ void CameraController::update(float deltaTime) {
 
 void CameraController::apply() {
   glm::vec2 forward{-std::sin(yaw), std::cos(yaw)};
-  glm::vec3 offset{-forward * (distance * std::cos(pitch)), distance * std::sin(pitch)};
-  transform->setPosition(focus + offset);
+  // Down to the lowest orbit the camera swings around the focus and looks at it; lower than that it stays at the lowest
+  // orbit and only turns, to look level and then up. The focus stays the camera's target either way, since that is what
+  // the world is loaded around.
+  float orbitPitch = std::max(pitch, LOWEST_ORBIT_PITCH);
+  glm::vec3 eye = focus + glm::vec3{-forward * (distance * std::cos(orbitPitch)), distance * std::sin(orbitPitch)};
+  transform->setPosition(eye);
   camera->setTarget(focus);
+  if (pitch < LOWEST_ORBIT_PITCH) {
+    glm::vec3 viewDirection{forward * std::cos(pitch), -std::sin(pitch)};
+    camera->setAim(eye + viewDirection * distance);
+  } else {
+    camera->setAim(std::nullopt);
+  }
   camera->setFieldOfView(fieldOfView);
+}
+
+void CameraController::lookToward(glm::vec3 direction) {
+  glm::vec2 flat{direction.x, direction.y};
+  if (glm::length(flat) > 1e-4f) {
+    // The nearest way around, so that turning to the other side of the sky doesn't spin the long way.
+    float newYaw = std::atan2(-flat.x, flat.y);
+    targetYaw = yaw + std::remainder(newYaw - yaw, glm::two_pi<float>());
+  }
+  // Something below the horizon is looked for on the horizon, where it will come up or has gone down.
+  float elevation = std::max(std::asin(std::clamp(direction.z / glm::length(direction), -1.0f, 1.0f)), 0.0f);
+  targetPitch = std::clamp(-elevation, MIN_PITCH, MAX_PITCH);
 }
 
 void CameraController::drawGui() {

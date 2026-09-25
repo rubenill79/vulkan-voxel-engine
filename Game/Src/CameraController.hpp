@@ -17,7 +17,8 @@
  *
  * - WASD / arrow keys move the focus over the ground (relative to the view direction); Shift is faster,
  *   Ctrl slower. The focus follows the terrain's height.
- * - Q / E turn the view around the focus; R / F raise / lower the camera (tilt).
+ * - Q / E turn the view around the focus; R / F raise / lower the camera (tilt). Lowered past the lowest orbit, the
+ *   camera stays put and looks level and then up at the sky, to see the sun, the moon and the stars.
  * - The mouse wheel zooms toward the point under the cursor, which stays where it is on screen.
  * - Holding the middle mouse button and dragging orbits (left / right turns, up / down tilts); with Shift held
  *   it drags the ground under the cursor instead.
@@ -62,6 +63,13 @@ public:
    * @param in The saved state. All of it is read before anything changes.
    */
   void readState(BinaryReader &in);
+
+  /**
+   * @brief Turn the view toward a direction, e.g. the sun or the moon. The camera stays where it is and eases round; a
+   * direction below the horizon is turned to on the horizon.
+   * @param direction The world-space direction to look along (it needn't be a unit vector).
+   */
+  void lookToward(glm::vec3 direction);
 
   /**
    * @brief Add the "Camera" window (settings and controls) to the current ImGui frame.
