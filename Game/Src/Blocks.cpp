@@ -117,7 +117,8 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_DIRT, .sideTile = TILE_DIRT, .bottomTile = TILE_DIRT},            // DIRT
       {.topTile = TILE_GRASS_TOP, .sideTile = TILE_GRASS_SIDE, .bottomTile = TILE_DIRT}, // GRASS
       {.topTile = TILE_SAND, .sideTile = TILE_SAND, .bottomTile = TILE_SAND},            // SAND
-      {.topTile = TILE_WATER, .sideTile = TILE_WATER, .bottomTile = TILE_WATER, .translucent = true, .fluid = true},
+      {.topTile = TILE_WATER, .sideTile = TILE_WATER, .bottomTile = TILE_WATER, .translucent = true, .fluid = true,
+       .reflective = true},
       {.topTile = TILE_GLASS, .sideTile = TILE_GLASS, .bottomTile = TILE_GLASS, .translucent = true}, // GLASS
       {.topTile = TILE_SNOW, .sideTile = TILE_SNOW_SIDE, .bottomTile = TILE_DIRT},                    // SNOW
       {.topTile = TILE_IRON_ORE, .sideTile = TILE_IRON_ORE, .bottomTile = TILE_IRON_ORE},             // IRON_ORE

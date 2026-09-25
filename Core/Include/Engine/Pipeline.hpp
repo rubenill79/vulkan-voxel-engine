@@ -99,7 +99,7 @@ public:
    * @param device The device to create them on.
    * @param swapchain Supplies the color/depth attachment formats the pipeline renders to.
    * @param shaderDirectory Where the compiled SPIR-V shaders are: scene.spv (vertMain / fragMain), shadow.spv
-   * (shadowVertMain), lines.spv (lineVertMain / lineFragMain), cloud.spv (cloudVertMain / cloudFragMain) and, if the
+   * (shadowVertMain), lines.spv (lineVertMain / lineFragMain), cloud.spv (cloudVertMain / cloudFragMain), sky.spv (skyVertMain / skyFragMain) and, if the
    * device supports wireframes, wireframe.spv (wireVertMain / wireFragMain).
    */
   Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory);
@@ -132,6 +132,14 @@ public:
    * @return The pipeline.
    */
   vk::raii::Pipeline const &getCloudPipeline() const { return cloudPipeline; }
+
+  /**
+   * @brief Get the pipeline that draws the sky: a single triangle that covers the whole picture, drawn with
+   * draw(3, 1, 0, 0) and no vertex buffer (see sky.slang). Nothing is blended or depth tested; draw it first, before
+   * anything else in the scene.
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getSkyPipeline() const { return skyPipeline; }
 
   /**
    * @brief Check whether the wireframe pipelines exist (the GPU can draw triangles as lines).
@@ -197,6 +205,7 @@ private:
   vk::raii::Pipeline translucentPipeline = nullptr;
   vk::raii::Pipeline linePipeline = nullptr;
   vk::raii::Pipeline cloudPipeline = nullptr;
+  vk::raii::Pipeline skyPipeline = nullptr;
   vk::raii::Pipeline shadowPipeline = nullptr;
   vk::raii::Pipeline wireframeOverlayPipeline = nullptr;
   vk::raii::Pipeline wireframeOnlyPipeline = nullptr;

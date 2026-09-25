@@ -39,11 +39,20 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 shadowParams;
   // See common.slang for what these hold.
   alignas(16) glm::vec4 cameraPosition;
-  alignas(16) glm::vec4 fogColor;
+  alignas(16) glm::vec4 skyColor;
   alignas(16) glm::vec4 fogParams;
   alignas(16) glm::vec4 cloudParams;
   alignas(16) glm::vec4 cloudLayout;
   alignas(16) glm::vec4 cloudMore;
+  alignas(16) glm::vec4 cameraRight;
+  alignas(16) glm::vec4 cameraUp;
+  alignas(16) glm::vec4 cameraForward;
+  alignas(16) glm::vec4 skyHorizon;
+  alignas(16) glm::vec4 moonDirection;
+  alignas(16) glm::vec4 skyParams;
+  alignas(16) glm::vec4 waterParams;
+  alignas(16) glm::vec4 moonColor;
+  alignas(16) glm::vec4 cloudShape;
 };
 
 // How far along its normal, in shadow map texels, a surface is moved before the shadow lookup, and how much
@@ -223,6 +232,13 @@ void Renderer::setLighting(Lighting const &newLighting) {
   sunDirection = length > 1e-6f ? lighting.sunDirection / length : glm::vec3(0.0f, 0.0f, 1.0f);
 }
 
+void Renderer::setSky(Sky const &newSky) {
+  sky = newSky;
+  // As with the sun, a zero-length direction would turn the dot products into NaN; keep the moon below the horizon.
+  float length = glm::length(sky.moonDirection);
+  moonDirection = length > 1e-6f ? sky.moonDirection / length : glm::vec3(0.0f, 0.0f, -1.0f);
+}
+
 void Renderer::readGpuTime(FrameData &frame) {
   if (!frame.timestampsPending) {
     return;
@@ -308,7 +324,10 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   sunShadow = shadow;
   frameViewProjection = proj * view;
   frameProjection = proj;
-  eyePosition = glm::vec3(glm::inverse(view)[3]);
+  // The camera's axes in the world (the columns of the inverse view), scaled so that a ray through the picture's corner is
+  // forward + right * x + up * y for x and y from -1 to 1: that is how the sky shader finds what each pixel looks at.
+  glm::mat4 const cameraToWorld = glm::inverse(view);
+  eyePosition = glm::vec3(cameraToWorld[3]);
   GlobalUniforms uniforms{
       .view = view,
       .proj = proj,
@@ -321,12 +340,22 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
                                 shadow.texelSize * SHADOW_DEPTH_BIAS_TEXELS / shadow.depthRange,
                                 shadow.enabled ? 1.0f : 0.0f),
       .cameraPosition = glm::vec4(eyePosition, 1.0f),
-      .fogColor = glm::vec4(lighting.skyColor, 0.0f),
+      .skyColor = glm::vec4(lighting.skyColor, 0.0f),
       .fogParams = glm::vec4(fog.center, fog.fadeStart, fog.fadeEnd),
       .cloudParams = glm::vec4(clouds.time, clouds.coverage, clouds.blocky ? 1.0f : 0.0f,
                                clouds.enabled ? clouds.opacity : 0.0f),
       .cloudLayout = glm::vec4(clouds.altitude, clouds.layerSpacing, clouds.wind.x, clouds.wind.y),
-      .cloudMore = glm::vec4(clouds.scale, clouds.fadeStart, clouds.fadeEnd, clouds.shadowStrength)};
+      .cloudMore = glm::vec4(clouds.scale, clouds.fadeStart, clouds.fadeEnd, clouds.shadowStrength),
+      .cameraRight = glm::vec4(glm::vec3(cameraToWorld[0]) / proj[0][0], 0.0f),
+      .cameraUp = glm::vec4(glm::vec3(cameraToWorld[1]) / proj[1][1], 0.0f),
+      .cameraForward = glm::vec4(-glm::vec3(cameraToWorld[2]), 0.0f),
+      .skyHorizon = glm::vec4(sky.horizonColor, sky.twilightGlow),
+      .moonDirection = glm::vec4(moonDirection, 0.0f),
+      .skyParams = glm::vec4(glm::radians(sky.sunSize) * 0.5f, glm::radians(sky.moonSize) * 0.5f,
+                             sky.starBrightness, sky.blocky ? 1.0f : 0.0f),
+      .waterParams = glm::vec4(water.reflectivity, water.ripples, water.reflections ? 1.0f : 0.0f, 0.0f),
+      .moonColor = glm::vec4(sky.moonColor, 0.0f),
+      .cloudShape = glm::vec4(clouds.thickness, glm::clamp(clouds.variation, 0.0f, 0.9f), 0.0f, 0.0f)};
   std::memcpy(globalUniformBuffers[frameIndex].map(), &uniforms, sizeof(uniforms));
 
   // Only reset the fence if we are submitting work
@@ -646,14 +675,25 @@ void Renderer::recordClouds(FrameData const &frame) {
   for (uint32_t sheet = 0; sheet < order.size(); ++sheet) {
     order[sheet] = sheet;
   }
+  // (A blocky cloud is a slab: its middle is what counts.)
+  float const middle = clouds.blocky ? 0.5f * clouds.thickness : 0.0f;
   auto distanceFromCamera = [&](uint32_t sheet) {
-    return std::abs(clouds.altitude + static_cast<float>(sheet) * clouds.layerSpacing - eyePosition.z);
+    return std::abs(clouds.altitude + middle + static_cast<float>(sheet) * clouds.layerSpacing - eyePosition.z);
   };
   std::ranges::sort(order, [&](uint32_t a, uint32_t b) { return distanceFromCamera(a) > distanceFromCamera(b); });
   for (uint32_t sheet : order) {
     commandBuffer.drawIndexed(6, 1, sheet * 6, 0, 0);
     stats.drawCalls++;
   }
+}
+
+void Renderer::recordSky(FrameData const &frame) {
+  vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getSkyPipeline());
+  commandBuffer.draw(3, 1, 0, 0);
+  stats.drawCalls++;
+  // What is drawn next (the backdrop, the chunks) expects the scene pipeline to be bound.
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPipeline());
 }
 
 void Renderer::recordBackdrop(FrameData const &frame) {
@@ -814,6 +854,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
                                    *globalDescriptorSets[frameIndex], nullptr);
 
   stats.overlayMs = 0.0f;
+  if (!wireOnly && sky.enabled) {
+    recordSky(frame);
+  }
   recordBackdrop(frame);
   if (wireOnly) {
     // The outlines write no depth, and occlusion culling works from the depth of what was drawn: draw the chunks' depth

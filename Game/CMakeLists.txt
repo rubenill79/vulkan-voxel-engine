@@ -50,6 +50,7 @@ add_slang_shader(scene vertMain fragMain)          # the lit, textured, shadowed
 add_slang_shader(shadow shadowVertMain)            # the sun's shadow map
 add_slang_shader(lines lineVertMain lineFragMain)  # debug lines
 add_slang_shader(cloud cloudVertMain cloudFragMain) # the clouds
+add_slang_shader(sky skyVertMain skyFragMain)      # the sky: gradient, sun, moon and stars
 add_slang_shader(wireframe wireVertMain wireFragMain) # the wireframe debug view
 add_slang_shader(occlusion depthReduceMain)            # shrinks the depth buffer for occlusion culling (compute)
 

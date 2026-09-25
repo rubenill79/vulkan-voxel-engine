@@ -12,8 +12,9 @@
  * The sun rises in the east at 6:00, is highest at 12:00 and sets in the west at 18:00; its path can be
  * tilted (how high it climbs) and turned (which way the shadows-to-be point). It can be moved by hand with
  * a slider or left to run as a day/night cycle. At night the sun goes out and the ambient light and the sky
- * dim to their night colors. All the colors can be edited. The clouds' settings live here too, since they are part of
- * the sky.
+ * dim to their night colors, and the stars come out. All the colors can be edited. The moon follows the same path as the
+ * sun, a phase's share of a turn behind it, and the phase moves on a little each day of the cycle. The clouds', the sky's
+ * and the water's settings live here too, since they go with the sky.
  */
 class LightingController final : public Component {
 public:
@@ -67,11 +68,22 @@ private:
   float nightAmbientIntensity = 0.10f;
   glm::vec3 skyColor{0.25f, 0.45f, 0.80f};
   glm::vec3 nightSkyColor{0.005f, 0.01f, 0.03f};
+  // The sky overhead is the two above; these are at the horizon.
+  glm::vec3 horizonColor{0.57f, 0.75f, 0.93f};
+  glm::vec3 nightHorizonColor{0.02f, 0.03f, 0.07f};
 
-  // The clouds (see Clouds), and their wind as a speed and a direction to edit it by. They are not part of a save.
+  // The clouds (see Clouds), and their wind as a speed and a direction to edit it by. They are not part of a save, and
+  // neither are the sky's and the water's settings that follow.
   Clouds clouds;
   float windSpeed = 8.5f;
   float windAngle = 20.0f;
+
+  // The sky's sun and moon (see Sky; its colors and the moon's place are worked out from the time of day), how many stars
+  // there are at night, and where the moon is in its phases: 0 is new, 0.5 full and 1 new again.
+  Sky sky;
+  float starLevel = 1.0f;
+  float moonPhase = 0.5f;
+  Water water;
 
   void apply();
 };

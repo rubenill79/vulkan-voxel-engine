@@ -228,6 +228,31 @@ public:
   Clouds const &getClouds() const { return clouds; }
 
   /**
+   * @brief Set the sky (its horizon, the moon, the stars); takes effect from the next frame. The color overhead and the
+   * sun are the lighting's.
+   * @param newSky The sky.
+   */
+  void setSky(Sky const &newSky);
+
+  /**
+   * @brief Get the sky as it is set.
+   * @return The sky.
+   */
+  Sky const &getSky() const { return sky; }
+
+  /**
+   * @brief Set how the water looks; takes effect from the next frame.
+   * @param newWater The water.
+   */
+  void setWater(Water const &newWater) { water = newWater; }
+
+  /**
+   * @brief Get how the water looks.
+   * @return The water.
+   */
+  Water const &getWater() const { return water; }
+
+  /**
    * @brief Add a line to draw in the next frame (immediate mode: lines are forgotten once that frame is
    * rendered, so submit them again every frame). One pixel wide, unlit, drawn on top of the scene.
    * @param from One end, in world coordinates.
@@ -432,6 +457,9 @@ private:
   WireframeMode wireframeMode = WireframeMode::Off;
   Fog fog;
   Clouds clouds;
+  Sky sky;
+  Water water;
+  glm::vec3 moonDirection = glm::normalize(Sky{}.moonDirection); // sky.moonDirection, normalized
   glm::vec3 eyePosition{0.0f}; // where the camera was in the frame being drawn
   Buffer cloudVertexBuffer;    // the cloud sheets' corners, and the indices to draw each sheet on its own
   Buffer cloudIndexBuffer;
@@ -482,6 +510,7 @@ private:
   void recordBatches(FrameData const &frame, std::vector<Batch> const &list);
   void recordBackdrop(FrameData const &frame);
   void recordClouds(FrameData const &frame);
+  void recordSky(FrameData const &frame);
   void createClouds();
   void recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::vector<DrawItem> const &drawList);
 };

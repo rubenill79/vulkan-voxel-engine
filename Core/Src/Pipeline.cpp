@@ -68,6 +68,7 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   vk::raii::ShaderModule shadowModule = createShaderModule(device, readFile(shaderDirectory / "shadow.spv"));
   vk::raii::ShaderModule lineModule = createShaderModule(device, readFile(shaderDirectory / "lines.spv"));
   vk::raii::ShaderModule cloudModule = createShaderModule(device, readFile(shaderDirectory / "cloud.spv"));
+  vk::raii::ShaderModule skyModule = createShaderModule(device, readFile(shaderDirectory / "sky.spv"));
 
   vk::PipelineShaderStageCreateInfo vertShaderStageInfo{
       .stage = vk::ShaderStageFlagBits::eVertex, .module = sceneModule, .pName = "vertMain"};
@@ -318,6 +319,36 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
       {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
   cloudPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                      cloudCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // The sky pipeline: one triangle that covers the whole picture, with no vertex input (the shader makes its corners from
+  // the vertex number). It paints every pixel it covers, so nothing is blended, and it neither tests nor writes depth:
+  // it is drawn first, and everything else paints over it.
+  vk::PipelineShaderStageCreateInfo skyStages[] = {
+      {.stage = vk::ShaderStageFlagBits::eVertex, .module = skyModule, .pName = "skyVertMain"},
+      {.stage = vk::ShaderStageFlagBits::eFragment, .module = skyModule, .pName = "skyFragMain"}};
+  vk::PipelineVertexInputStateCreateInfo skyVertexInput{};
+  vk::PipelineRasterizationStateCreateInfo skyRasterizer = rasterizer;
+  skyRasterizer.cullMode = vk::CullModeFlagBits::eNone;
+  vk::PipelineDepthStencilStateCreateInfo skyDepthStencil{.depthTestEnable = vk::False,
+                                                          .depthWriteEnable = vk::False,
+                                                          .depthBoundsTestEnable = vk::False,
+                                                          .stencilTestEnable = vk::False};
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> skyCreateInfoChain = {
+      {.stageCount = 2,
+       .pStages = skyStages,
+       .pVertexInputState = &skyVertexInput,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &skyRasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &skyDepthStencil,
+       .pColorBlendState = &colorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  skyPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
+                                   skyCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 
   if (!device.supportsWireframe()) {
     return;

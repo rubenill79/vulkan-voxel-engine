@@ -86,12 +86,14 @@ FarTerrain::BuiltTile FarTerrain::buildTile(Sampler const &sample, uint32_t plai
   // the slopes at the tile's edges are worked out from the same points as its neighbours' are.
   std::array<float, PADDED * PADDED> heights;
   std::array<glm::vec3, GRID * GRID> colors;
+  std::array<bool, GRID * GRID> reflective;
   for (int j = -1; j <= CELLS + 1; ++j) {
     for (int i = -1; i <= CELLS + 1; ++i) {
       FarTerrainSample terrain = sample(origin.x + i * cell, origin.y + j * cell);
       heights[static_cast<std::size_t>((j + 1) * PADDED + (i + 1))] = terrain.height;
       if (i >= 0 && i <= CELLS && j >= 0 && j <= CELLS) {
         colors[static_cast<std::size_t>(j * GRID + i)] = terrain.color;
+        reflective[static_cast<std::size_t>(j * GRID + i)] = terrain.reflective;
       }
     }
   }
@@ -113,7 +115,8 @@ FarTerrain::BuiltTile FarTerrain::buildTile(Sampler const &sample, uint32_t plai
       // texture coordinates point at the middle of the plain tile, well away from its edges.
       built.mesh.vertices.push_back(Vertex::make({static_cast<float>(i * cell), static_cast<float>(j * cell), height},
                                                  built.mesh.positionUnit, colors[static_cast<std::size_t>(j * GRID + i)],
-                                                 {0.5f, 0.5f}, plainTile, Vertex::packLighting(normal, 1.0f)));
+                                                 {0.5f, 0.5f}, plainTile, Vertex::packLighting(normal, 1.0f),
+                                                 reflective[static_cast<std::size_t>(j * GRID + i)]));
       built.minHeight = std::min(built.minHeight, height);
       built.maxHeight = std::max(built.maxHeight, height);
     }

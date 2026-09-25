@@ -34,16 +34,33 @@ struct GlobalUniforms
     // w: 1 if the sun casts shadows
     float4 shadowParams;
     float4 cameraPosition; // xyz: where the camera is
-    float4 fogColor;       // rgb: what distant terrain fades into (the sky)
+    float4 skyColor;       // rgb: the color of the sky overhead
     // xy: the point distances are measured from, z: where the fade starts, w: where it is complete
     float4 fogParams;
-    // x: time in seconds, y: coverage (0..1), z: 1 for blocky clouds, w: opacity (0 = no clouds)
+    // x: time in seconds (it also moves the water and the stars), y: coverage (0..1), z: 1 for blocky clouds,
+    // w: opacity (0 = no clouds)
     float4 cloudParams;
     // x: height of the lowest layer, y: distance between layers, zw: the wind, in blocks per second
     float4 cloudLayout;
     // x: size of the biggest cloud shapes, yz: the distances from the camera where clouds fade out, w: how much
     // of the sun's light a solid cloud blocks (0 = the clouds cast no shadows)
     float4 cloudMore;
+    // The camera's axes in the world, scaled so that the ray through the point (x, y) of the picture, with x and y from
+    // -1 to 1, is forward + right * x + up * y.
+    float4 cameraRight;
+    float4 cameraUp;
+    float4 cameraForward;
+    // rgb: the color of the sky at the horizon, a: how strongly the sky glows at sunrise and sunset
+    float4 skyHorizon;
+    float4 moonDirection;  // xyz: unit vector from the scene toward the moon
+    // x: the sun's angular radius, y: the moon's (radians), z: how many stars there are (0..1), w: 1 if the sun, the
+    // moon and the stars are square
+    float4 skyParams;
+    // x: how much sky shows in water seen from above (0..1), y: how much it ripples (0..1), z: 1 if water mirrors the sky
+    float4 waterParams;
+    float4 moonColor;      // rgb: the color of the moon
+    // x: how thick a blocky cloud is, y: how much its columns vary in height (0..0.9)
+    float4 cloudShape;
 };
 [[vk::binding(0, 0)]] ConstantBuffer<GlobalUniforms> globals;
 
@@ -94,20 +111,39 @@ float cloudNoise(float2 p)
     return sum / 0.9375;
 }
 
-// How dense a sheet of cloud is above a place on the ground, before it is cut off at the coverage: each sheet has a
-// pattern of its own and drifts a little differently from the others (which gives depth as the camera moves). In
-// blocky clouds it is the same all over a square.
+// How far a sheet's pattern has drifted with the wind, in blocks: the pattern at a place is what was at that place
+// minus this. Each sheet drifts a little differently from the others, which gives depth as the camera moves.
+float2 cloudDrift(float sheet)
+{
+    return globals.cloudLayout.zw * (1.0 + 0.3 * sheet) * globals.cloudParams.x;
+}
+
+// How dense a blocky sheet is in the square with this whole-number position in its pattern (which drifts with the wind),
+// before it is cut off at the coverage.
+float cloudCellDensity(float2 cell, float sheet)
+{
+    float2 center = (cell + 0.5) * CLOUD_CELL;
+    return cloudNoise(center / globals.cloudMore.x + float2(37.2, 11.7) * sheet);
+}
+
+// How dense a sheet of cloud is above a place on the ground, before it is cut off at the coverage. In blocky clouds it is
+// the same all over a square.
 float cloudDensityAt(float2 worldXY, float sheet)
 {
-    float scale = globals.cloudMore.x;
-    float2 wind = globals.cloudLayout.zw * (1.0 + 0.3 * sheet);
-    float2 sheetOffset = float2(37.2, 11.7) * sheet;
-    float2 position = worldXY - wind * globals.cloudParams.x;
+    float2 position = worldXY - cloudDrift(sheet);
     if (globals.cloudParams.z > 0.5)
     {
-        position = (floor(position / CLOUD_CELL) + 0.5) * CLOUD_CELL;
+        return cloudCellDensity(floor(position / CLOUD_CELL), sheet);
     }
-    return cloudNoise(position / scale + sheetOffset);
+    return cloudNoise(position / globals.cloudMore.x + float2(37.2, 11.7) * sheet);
+}
+
+// The height a sheet is taken to be at when a line crosses it (to the sun, or a mirrored ray): its height, or in blocky
+// clouds, which are slabs, the middle of it.
+float cloudSheetHeight(float sheet)
+{
+    float bottom = globals.cloudLayout.x + sheet * globals.cloudLayout.y;
+    return globals.cloudParams.z > 0.5 ? bottom + 0.5 * globals.cloudShape.x : bottom;
 }
 
 // Where the density turns into cloud: more coverage lowers it.
@@ -145,7 +181,7 @@ float cloudSunTransmittance(float3 world, float3 towardSun)
     float transmittance = 1.0;
     for (int sheet = 0; sheet < CLOUD_SHEETS; ++sheet)
     {
-        float altitude = globals.cloudLayout.x + float(sheet) * globals.cloudLayout.y;
+        float altitude = cloudSheetHeight(float(sheet));
         if (altitude <= world.z)
         {
             continue; // the sheet is not above the point
@@ -155,4 +191,195 @@ float cloudSunTransmittance(float3 world, float3 towardSun)
         transmittance *= 1.0 - cloud * strength;
     }
     return transmittance;
+}
+
+// ---- The sky. What is in it is worked out here, because the sky itself (sky.slang), the far terrain that fades into it
+// and the water that mirrors it (scene.slang) all have to agree on it. ----
+
+static const float MOON_CELLS = 8.0; // how many squares across the moon is, in blocky style
+
+// The unit vector along a flat direction; a zero one stays zero instead of turning into NaN.
+float2 flatDirection(float2 v)
+{
+    return v * rsqrt(max(dot(v, v), 1e-8));
+}
+
+// The sun's color without its brightness (which is zero at night): what its disc and its glow are tinted with.
+float3 sunHue()
+{
+    float3 color = globals.sunColor.rgb;
+    return color / max(max(color.r, max(color.g, color.b)), 0.001);
+}
+
+// How much of the sun there is to see as it sets: 1 while it is up, 0 once it is down.
+float sunShows()
+{
+    return smoothstep(-0.12, 0.05, globals.sunDirection.z);
+}
+
+// The color of the sky's glow at sunrise and sunset, by how high the sun is (its height, the sine of its elevation): purple
+// once the sun is well below the horizon, then pink, red where it touches the horizon, orange as it climbs, and gold.
+float3 twilightColor(float sunHeight)
+{
+    float3 color = lerp(float3(0.30, 0.12, 0.45), float3(0.95, 0.30, 0.38), smoothstep(-0.20, -0.06, sunHeight));
+    color = lerp(color, float3(1.0, 0.36, 0.10), smoothstep(-0.06, 0.02, sunHeight));
+    color = lerp(color, float3(1.0, 0.62, 0.25), smoothstep(0.02, 0.12, sunHeight));
+    return lerp(color, float3(1.0, 0.82, 0.55), smoothstep(0.12, 0.30, sunHeight));
+}
+
+// How strong that glow is: none in the night, growing as the sun sets, most around the horizon, and gone once the sun is
+// well up.
+float twilightStrength(float sunHeight)
+{
+    return smoothstep(-0.32, -0.04, sunHeight) * (1.0 - smoothstep(0.02, 0.36, sunHeight)) * globals.skyHorizon.w;
+}
+
+// The color clouds are lit to: white in daylight and dark at night, like the surfaces they hang over; at sunrise and
+// sunset they catch the glow of the sky, which makes them pink and orange.
+float3 cloudLightColor()
+{
+    float sunHeight = globals.sunDirection.z;
+    float3 sunLight = globals.sunColor.rgb * saturate(sunHeight + 0.1);
+    float3 glow = twilightColor(sunHeight) * (twilightStrength(sunHeight) * 0.45);
+    return saturate(globals.ambientColor.rgb * 1.5 + sunLight + glow);
+}
+
+// The sky's color in a direction, without the sun, moon and stars in it: a gradient from the horizon up to the color
+// overhead, with the glow of sunrise and sunset (around the sun, and a fainter one opposite it) and a glow around the sun.
+// It is also what the far terrain fades into, so it is the same everywhere below the horizon as at it (there is no darker
+// ground to see).
+float3 skyGradient(float3 dir)
+{
+    float3 sun = globals.sunDirection.xyz;
+    float height = max(dir.z, 0.0);
+    float3 color = lerp(globals.skyHorizon.rgb, globals.skyColor.rgb, sqrt(height));
+
+    // The glow of the sky when the sun is at the horizon: bright toward the sun, and low down. Opposite the sun there is a
+    // fainter, pinker band of it (the shadow of the Earth on the air, with the light it lets through above).
+    float glowStrength = twilightStrength(sun.z);
+    if (glowStrength > 0.0)
+    {
+        float3 glow = twilightColor(sun.z);
+        float sameSide = saturate(dot(flatDirection(sun.xy), flatDirection(dir.xy)) * 0.5 + 0.5);
+        color += glow * (glowStrength * exp(-height * 4.0) * (0.12 + 0.88 * pow(sameSide, 3.0)) * 0.8);
+        color += lerp(glow, float3(0.85, 0.45, 0.60), 0.5) *
+                 (glowStrength * exp(-height * 9.0) * pow(1.0 - sameSide, 3.0) * 0.3);
+    }
+
+    // The glow around the sun: a wide soft one, and a tight bright one.
+    float towardSun = saturate(dot(dir, sun));
+    color += sunHue() * ((0.22 * pow(towardSun, 6.0) + 0.5 * pow(towardSun, 60.0)) * sunShows());
+    return color;
+}
+
+// The stars: a point in some of the cells of a grid laid over the sky (rows of elevation, each cut into as many cells
+// around as fit at that height, so that they are all about the same size), each star a little different, and twinkling.
+// `pixel` is how many radians a pixel covers: a star is never thinner than that.
+float3 stars(float3 dir, float pixel)
+{
+    const float CELL = 0.0087; // radians: half a degree
+    const float TURN = 6.2831853;
+    float elevation = asin(clamp(dir.z, -1.0, 1.0));
+    float row = floor(elevation / CELL);
+    float cellsAround = max(1.0, floor(TURN * cos((row + 0.5) * CELL) / CELL));
+    float azimuth = atan2(dir.y, dir.x) + 0.5 * TURN;
+    float2 cell = float2(row, floor(azimuth / TURN * cellsAround));
+    if (hash21(cell) < 0.965)
+    {
+        return float3(0.0, 0.0, 0.0);
+    }
+    // Where in the cell the star is: kept off the edges, so that they don't cut it off.
+    float2 inside = float2(hash21(cell + 17.1), hash21(cell + 41.7)) * 0.6 + 0.2;
+    float2 offset = float2((azimuth - (cell.y + inside.x) / cellsAround * TURN) * cos(elevation),
+                           elevation - (row + inside.y) * CELL);
+    float gap = globals.skyParams.w > 0.5 ? max(abs(offset.x), abs(offset.y)) : length(offset);
+    float radius = max(0.0009, pixel);
+    float shine = saturate(1.0 - gap / radius) * saturate(0.0009 / radius);
+    float twinkle = 0.75 + 0.25 * sin(globals.cloudParams.x * (1.5 + 3.0 * hash21(cell + 5.7)) + 40.0 * hash21(cell + 9.3));
+    float3 tint = lerp(float3(0.75, 0.85, 1.0), float3(1.0, 0.9, 0.72), hash21(cell + 3.9));
+    return tint * (shine * twinkle * (0.35 + 0.65 * hash21(cell + 21.5)));
+}
+
+// The unit vector that points to the right of a body in the sky (the sun or the moon) as it is seen; up is
+// cross(right, toBody). `toBody` is the unit vector to its middle.
+float3 bodyRight(float3 toBody)
+{
+    float3 axis = abs(toBody.z) < 0.99 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+    return normalize(cross(toBody, axis));
+}
+
+// Where a direction is on a body in the sky: its offset from the body's middle to its right and up, in radii (so that its
+// edge is at 1).
+float2 bodyOffset(float3 dir, float3 toBody, float3 right, float radius)
+{
+    float3 up = cross(right, toBody);
+    return float2(dot(dir, right), dot(dir, up)) / radius;
+}
+
+// How much of a pixel a body covers: 1 inside its edge, 0 outside, blended over one pixel (`pixel` is how many radii that
+// is). The body is a disc, or in blocky style a square.
+float bodyCoverage(float2 offset, float pixel)
+{
+    float edgeDistance = globals.skyParams.w > 0.5 ? max(abs(offset.x), abs(offset.y)) : length(offset);
+    return saturate((1.0 - edgeDistance) / max(pixel, 1e-5) + 0.5);
+}
+
+// The moon at a place on its disc. Its lit part faces the sun, wherever the sun is compared with it (so the phase is the
+// sun's and the moon's places in the sky, not a setting); it has dark patches, and in blocky style it is a few coarse squares.
+float3 moonSurface(float2 offset, float3 right)
+{
+    float3 toMoon = globals.moonDirection.xyz;
+    float3 up = cross(right, toMoon);
+    float2 spot = offset;
+    if (globals.skyParams.w > 0.5)
+    {
+        spot = (floor((offset * 0.5 + 0.5) * MOON_CELLS) + 0.5) / MOON_CELLS * 2.0 - 1.0;
+    }
+    // The surface faces the viewer, so its normal is (spot, out of the disc), and the sun's direction is given in the same
+    // axes (right, up, and toward the viewer, which is away from the moon).
+    float3 normal = normalize(float3(spot, sqrt(max(1.0 - dot(spot, spot), 0.0))));
+    float3 sun = globals.sunDirection.xyz;
+    float3 lightDirection = float3(dot(sun, right), dot(sun, up), dot(sun, -toMoon));
+    float lit = smoothstep(-0.05, 0.2, dot(normal, lightDirection));
+    float maria = smoothstep(0.45, 0.6, valueNoise(spot * 2.4 + 7.3));
+    float3 albedo = globals.moonColor.rgb * (1.0 - 0.38 * maria);
+    return albedo * (0.06 + lit); // the part in the dark is a little lit by the Earth
+}
+
+// Everything in the sky in a direction: the gradient, the stars, the moon and the sun with their glow. `pixel` is how many
+// radians a pixel covers there (it keeps the stars and the edges of the discs from being thinner than one), and `gain` how much
+// brighter than the sky the sun and the moon are drawn: a picture can't hold much more than 1, but when the water mirrors them
+// only part of them is seen, and they need to start out brighter to still show.
+float3 skyColorAt(float3 dir, float pixel, float gain)
+{
+    float3 sun = globals.sunDirection.xyz;
+    float3 toMoon = globals.moonDirection.xyz;
+    float3 color = skyGradient(dir);
+    float aboveHorizon = smoothstep(-0.02, 0.04, dir.z);
+
+    // The stars: hidden by daylight, and thinning out toward the horizon.
+    float starLight = globals.skyParams.z;
+    if (starLight > 0.001 && dir.z > 0.0)
+    {
+        color += stars(dir, pixel) * (starLight * smoothstep(0.0, 0.15, dir.z));
+    }
+
+    // The moon: a faint glow around it at night, and then its disc over the stars.
+    float moonLit = 0.5 - 0.5 * dot(sun, toMoon);
+    color += globals.moonColor.rgb * float3(0.5, 0.6, 0.85) * (0.1 * moonLit * pow(saturate(dot(dir, toMoon)), 60.0) * (1.0 - sunShows()) * aboveHorizon);
+    float moonRadius = globals.skyParams.y;
+    float3 moonRight = bodyRight(toMoon);
+    float2 moonOffset = bodyOffset(dir, toMoon, moonRight, moonRadius);
+    float moonCover = bodyCoverage(moonOffset, pixel / moonRadius) * step(0.0, dot(dir, toMoon)) * aboveHorizon;
+    if (moonCover > 0.0)
+    {
+        color = lerp(color, moonSurface(moonOffset, moonRight) * gain, moonCover);
+    }
+
+    // The sun's disc, over everything.
+    float sunRadius = globals.skyParams.x;
+    float2 sunOffset = bodyOffset(dir, sun, bodyRight(sun), sunRadius);
+    float sunCover = bodyCoverage(sunOffset, pixel / sunRadius) * step(0.0, dot(dir, sun)) * aboveHorizon * sunShows();
+    color = lerp(color, sunHue() * (1.35 * gain), sunCover);
+    return color;
 }

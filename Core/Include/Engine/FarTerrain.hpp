@@ -27,6 +27,8 @@ struct FarTerrainSample {
   float height = 0.0f;
   /** @brief The color of the surface, in linear RGB. */
   glm::vec3 color{1.0f};
+  /** @brief The surface mirrors the sky, as the water of the chunks does (see Water). */
+  bool reflective = false;
 };
 
 /**

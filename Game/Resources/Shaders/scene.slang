@@ -17,6 +17,9 @@ struct VSOutput
     nointerpolation uint fragTextureLayer;
     float3 fragShadowCoord; // xy: texture coordinates in the shadow map, z: depth in it
     float fragFog;          // 0 up close, 1 where the terrain has faded into the sky
+    float3 fragFogColor;    // what it fades into: the sky where the vertex is
+    float3 fragWorld;
+    nointerpolation float fragMirror; // 1 on the top of water, which mirrors the sky
 };
 
 [shader("vertex")]
@@ -38,10 +41,13 @@ VSOutput vertMain(VSInput input)
     float3 sun = float3(0.0, 0.0, 0.0);
     float3 shadowPosition = world.xyz;
     float3 normal = input.inLighting.xyz;
+    float mirror = 0.0;
     if (dot(normal, normal) > 0.01)
     {
         float3 worldNormal = normalize(input.inModelColumn0.xyz * normal.x + input.inModelColumn1.xyz * normal.y +
                                        input.inModelColumn2.xyz * normal.z);
+        // Bit 14 of the texture coordinates marks a surface that mirrors the sky (water); only its top does.
+        mirror = ((input.inPosition.w >> 14) & 1) != 0 && worldNormal.z > 0.5 ? 1.0 : 0.0;
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
         ambient = color * globals.ambientColor.rgb * input.inLighting.w;
         // The clouds between the surface and the sun take their share of its light (their shadows). A surface turned
@@ -61,13 +67,72 @@ VSOutput vertMain(VSInput input)
     output.fragTexCoord = texCoord;
     output.fragTextureLayer = layer;
     output.fragShadowCoord = float3(shadowClip.xy * 0.5 + 0.5, shadowClip.z - globals.shadowParams.z);
+    output.fragWorld = world.xyz;
+    output.fragMirror = mirror;
 
     // Far terrain fades into the sky towards its edge, so that it never shows as a cut-off line. It depends on how far
-    // the point is from the fog's center on the ground, not on how far from the camera it is.
+    // the point is from the fog's center on the ground, not on how far from the camera it is; and it fades into the sky
+    // as it is in that direction (lit orange toward a setting sun).
     float fadeSpan = max(globals.fogParams.w - globals.fogParams.z, 1.0);
     float fade = saturate((distance(world.xy, globals.fogParams.xy) - globals.fogParams.z) / fadeSpan);
     output.fragFog = fade * fade * (3.0 - 2.0 * fade);
+    // (Only the far terrain has any fog, so that is all that needs the sky's color.)
+    output.fragFogColor = fade > 0.0 ? skyGradient(normalize(world.xyz - globals.cameraPosition.xyz)) : float3(0.0, 0.0, 0.0);
     return output;
+}
+
+// The direction the top of the water faces at a place: straight up, tipped a little by ripples that drift along, fewer of
+// them the farther away it is (they would only shimmer). In blocky style the ripples are in little squares, a quarter of a
+// block across, that each tip their own way, like the pixels of the world's textures.
+float3 waterNormal(float3 world, float cameraDistance)
+{
+    float amount = globals.waterParams.y * 0.28 * (1.0 - smoothstep(40.0, 500.0, cameraDistance));
+    if (amount <= 0.0)
+    {
+        return float3(0.0, 0.0, 1.0);
+    }
+    float time = globals.cloudParams.x;
+    float2 place = world.xy;
+    if (globals.skyParams.w > 0.5)
+    {
+        place = (floor(place * 4.0) + 0.5) * 0.25;
+    }
+    float2 a = place * 0.9 + float2(time * 0.35, time * 0.21);
+    float2 b = place * 1.7 - float2(time * 0.27, -time * 0.40) + 11.3;
+    float2 tilt = float2(valueNoise(a) - 0.5, valueNoise(a + 5.2) - 0.5) +
+                  0.6 * float2(valueNoise(b) - 0.5, valueNoise(b + 9.7) - 0.5);
+    return normalize(float3(tilt * (amount * 2.0), 1.0));
+}
+
+// What the water mirrors when it is seen along `viewDirection` (from the camera toward it): the sky in the mirrored direction,
+// with the clouds over it.
+float3 waterReflection(float3 world, float3 viewDirection, float3 normal)
+{
+    float3 reflected = reflect(viewDirection, normal);
+    // A ripple must not tip the mirror image below the horizon, where the water would be looking at itself.
+    reflected.z = max(abs(reflected.z), 0.02);
+    reflected = normalize(reflected);
+    float3 color = skyColorAt(reflected, 0.004, 3.0);
+
+    if (globals.cloudParams.w > 0.0)
+    {
+        // The clouds are sheets at fixed heights: where the mirrored ray crosses each is a place in that sheet's pattern.
+        // They are seen from below, and the farthest (the highest) is laid down first.
+        float3 cloudColor = cloudLightColor() * 0.72;
+        for (int sheet = CLOUD_SHEETS - 1; sheet >= 0; --sheet)
+        {
+            float altitude = cloudSheetHeight(float(sheet));
+            if (altitude <= world.z)
+            {
+                continue;
+            }
+            float2 crossing = world.xy + reflected.xy * ((altitude - world.z) / reflected.z);
+            float cloud = cloudAlphaFromDensity(cloudDensityAt(crossing, float(sheet))) * cloudSheetOpacity(float(sheet));
+            cloud *= 1.0 - smoothstep(globals.cloudMore.y, globals.cloudMore.z, distance(crossing, globals.cameraPosition.xy));
+            color = lerp(color, cloudColor, cloud);
+        }
+    }
+    return color;
 }
 
 // How much of the sun reaches a point, from 0 (in shadow) to 1: the average of a 3x3 block of shadow map
@@ -104,6 +169,19 @@ float4 fragMain(VSOutput vertIn) : SV_TARGET
     float3 texCoord = float3(vertIn.fragTexCoord, float(vertIn.fragTextureLayer));
     float3 light = vertIn.fragAmbient + vertIn.fragSun * sunVisibility(vertIn.fragShadowCoord);
     float4 color = albedo.Sample(texCoord) * float4(light, 1.0);
-    color.rgb = lerp(color.rgb, globals.fogColor.rgb, vertIn.fragFog);
+    if (vertIn.fragMirror > 0.5 && globals.waterParams.z > 0.5)
+    {
+        // The top of the water: what it looks like is more and more the sky's mirror image the lower the angle it is seen
+        // from (Fresnel), and where it is all mirror it is not see-through any more.
+        float3 toSurface = vertIn.fragWorld - globals.cameraPosition.xyz;
+        float cameraDistance = length(toSurface);
+        float3 viewDirection = toSurface / max(cameraDistance, 1e-4);
+        float3 normal = waterNormal(vertIn.fragWorld, cameraDistance);
+        float facing = saturate(dot(-viewDirection, normal));
+        float fresnel = globals.waterParams.x + (1.0 - globals.waterParams.x) * pow(1.0 - facing, 5.0);
+        color.rgb = lerp(color.rgb, waterReflection(vertIn.fragWorld, viewDirection, normal), fresnel);
+        color.a = lerp(color.a, 1.0, fresnel);
+    }
+    color.rgb = lerp(color.rgb, vertIn.fragFogColor, vertIn.fragFog);
     return color;
 }

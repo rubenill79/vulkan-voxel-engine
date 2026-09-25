@@ -26,8 +26,11 @@ struct Vertex {
   /**
    * @brief The texture coordinates: two 7-bit numbers in eighths of a texture tile (so from 0 to 15 and seven eighths), the
    * first (u) in the low bits and the second (v) above it. A repeated tile (a merged quad of blocks) counts up past 1.
+   * REFLECTIVE_BIT, above them, marks a vertex of a surface that mirrors the sky (water).
    */
   uint16_t texCoord = 0;
+  /** @brief The bit of texCoord that says the surface is reflective (see Water). */
+  static constexpr uint16_t REFLECTIVE_BIT = 1u << 14;
   /**
    * @brief The surface normal (xyz) and ambient occlusion factor (w, 1 = fully lit) as four signed
    * normalized bytes; see packLighting(). All zero, the default, means the vertex is unlit: it is drawn at
@@ -60,10 +63,12 @@ struct Vertex {
    * @param texCoord The texture coordinates, from 0 to 15.875; rounded to eighths of a tile.
    * @param textureLayer The layer of the material's texture array to sample, up to 255.
    * @param lighting The packed normal and occlusion (see packLighting()); all zero for an unlit vertex.
+   * @param reflective Whether the surface mirrors the sky (water); only its faces that point up do.
    * @return The vertex.
    */
   static Vertex make(glm::vec3 const &position, float positionUnit, glm::vec3 const &color, glm::vec2 const &texCoord,
-                     uint32_t textureLayer, std::array<int8_t, 4> const &lighting = {0, 0, 0, 0}) {
+                     uint32_t textureLayer, std::array<int8_t, 4> const &lighting = {0, 0, 0, 0},
+                     bool reflective = false) {
     auto toPosition = [positionUnit](float value) {
       return static_cast<int16_t>(std::clamp(std::lround(value * positionUnit), -32767L, 32767L));
     };
@@ -73,7 +78,8 @@ struct Vertex {
     };
     Vertex vertex;
     vertex.position = {toPosition(position.x), toPosition(position.y), toPosition(position.z)};
-    vertex.texCoord = static_cast<uint16_t>(toTexCoord(texCoord.x) | (toTexCoord(texCoord.y) << 7));
+    vertex.texCoord = static_cast<uint16_t>(toTexCoord(texCoord.x) | (toTexCoord(texCoord.y) << 7) |
+                                            (reflective ? REFLECTIVE_BIT : 0));
     vertex.lighting = lighting;
     vertex.colorLayer = {toColor(color.r), toColor(color.g), toColor(color.b),
                          static_cast<uint8_t>(std::min(textureLayer, 255u))};

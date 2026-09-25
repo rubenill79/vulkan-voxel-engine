@@ -17,8 +17,62 @@ struct Lighting {
   glm::vec3 sunColor = glm::vec3(0.65f);
   /** @brief The light that reaches every surface from every direction. */
   glm::vec3 ambientColor = glm::vec3(0.35f);
-  /** @brief The color of the sky, i.e. of the background where nothing is drawn. */
+  /** @brief The color of the sky overhead (see Sky for the rest of it); also what the frame is cleared to. */
   glm::vec3 skyColor = glm::vec3(0.1f, 0.2f, 0.4f);
+};
+
+/**
+ * @brief The rest of the sky, which is drawn behind everything: a gradient from the horizon up to Lighting::skyColor
+ * overhead, warmed around the sun at sunrise and sunset, with the sun and the moon in it and, at night, stars.
+ *
+ * The far terrain fades into the sky at the horizon, and the water mirrors it (see Water), so both use the same colors.
+ */
+struct Sky {
+  /** @brief Whether the sky is drawn; if not, the frame is just cleared to Lighting::skyColor. */
+  bool enabled = true;
+  /** @brief The color of the sky at the horizon, in linear RGB. */
+  glm::vec3 horizonColor = glm::vec3(0.57f, 0.75f, 0.93f);
+  /**
+   * @brief The color of the moon as it is now, in linear RGB (pale high in the sky, and orange near the horizon, where
+   * its light crosses more air).
+   */
+  glm::vec3 moonColor = glm::vec3(0.92f, 0.93f, 0.98f);
+  /**
+   * @brief How strongly the sky glows around a rising or setting sun: 0 for none, 1 for the usual. What color the glow
+   * is follows from how high the sun is: red at the horizon, pink and purple once it has set, gold as it climbs.
+   */
+  float twilightGlow = 1.0f;
+  /**
+   * @brief The unit vector from the scene toward the moon. The moon's phase is not set: it follows from where the moon is
+   * compared with the sun (opposite it, the moon is full; beside it, a half; in the same place, new).
+   */
+  glm::vec3 moonDirection = glm::normalize(glm::vec3(-0.4f, -0.3f, -0.85f));
+  /** @brief How big the sun looks, as the angle across it in degrees. */
+  float sunSize = 9.0f;
+  /** @brief How big the moon looks, as the angle across it in degrees. */
+  float moonSize = 7.0f;
+  /** @brief How many stars there are, from 0 (none) to 1 (the whole night sky); the game brings it down by day. */
+  float starBrightness = 0.0f;
+  /** @brief Whether the sun, the moon and the stars are square (to suit the world) instead of round. */
+  bool blocky = true;
+};
+
+/**
+ * @brief The water: its top surface mirrors the sky (the sun, the moon, the stars and the clouds), more the lower the
+ * angle you look at it from, and ripples.
+ *
+ * Only surfaces marked as reflective (BlockType::reflective, FarTerrainSample::reflective) are affected.
+ */
+struct Water {
+  /** @brief Whether the water mirrors the sky. */
+  bool reflections = true;
+  /**
+   * @brief How much of the sky shows in the water when looking straight down at it, from 0 to 1; at a low angle the
+   * water is a mirror whatever this is.
+   */
+  float reflectivity = 0.25f;
+  /** @brief How much the surface ripples, from 0 (a still mirror) to 1 (choppy). */
+  float ripples = 0.5f;
 };
 
 /**
@@ -52,8 +106,18 @@ struct Clouds {
   float coverage = 0.5f;
   /** @brief How solid the clouds are, from 0 to 1. */
   float opacity = 0.9f;
-  /** @brief Whether the clouds are made of square blocks (to suit the world) instead of soft. */
-  bool blocky = false;
+  /**
+   * @brief Whether the clouds are made of square blocks (to suit the world) instead of soft. Blocky clouds are slabs
+   * with a thickness, seen from every side; soft ones are flat sheets.
+   */
+  bool blocky = true;
+  /** @brief How thick a blocky cloud is, in blocks. */
+  float thickness = 12.0f;
+  /**
+   * @brief How much taller and shorter than that the columns of a blocky cloud are, from 0 (all the same) to about 0.9:
+   * a column is between thickness * (1 - variation) and thickness * (1 + variation) tall.
+   */
+  float variation = 0.5f;
   /**
    * @brief How much of the sun's light a solid cloud blocks, from 0 (the clouds cast no shadows) to 1 (a solid cloud's
    * shadow is black, apart from the ambient light).

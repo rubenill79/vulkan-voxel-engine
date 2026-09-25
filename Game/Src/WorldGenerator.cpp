@@ -501,7 +501,7 @@ FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
   if (column.height < sea) {
     // The sea: its surface, darker where the water is deep.
     float depth = std::clamp((sea - column.height) / (sea * 0.5f), 0.0f, 1.0f);
-    return {sea, glm::mix(toLinear({0.14f, 0.40f, 0.66f}), toLinear({0.05f, 0.19f, 0.42f}), depth)};
+    return {sea, glm::mix(toLinear({0.14f, 0.40f, 0.66f}), toLinear({0.05f, 0.19f, 0.42f}), depth), true};
   }
 
   int rockLevel = static_cast<int>(std::lround(ROCK_LEVEL_FRACTION * static_cast<float>(heightInBlocks)));

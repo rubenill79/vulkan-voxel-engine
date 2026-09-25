@@ -54,6 +54,11 @@ struct BlockType {
    * can be placed into its space.
    */
   bool fluid = false;
+  /**
+   * @brief The block's top face mirrors the sky (water): see Water. Only worth setting on translucent blocks, whose
+   * alpha the mirror image raises where the view is at a low angle.
+   */
+  bool reflective = false;
 };
 
 /**

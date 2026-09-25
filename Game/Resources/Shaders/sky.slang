@@ -1,0 +1,30 @@
+// The sky: one triangle that covers the whole picture, drawn first, and shaded by looking up which way each pixel points. What
+// is in the sky (the gradient, the sun, the moon, the stars) is in common.slang, since the water mirrors it too.
+#include "common.slang"
+
+struct SkyVertexOutput
+{
+    float4 pos : SV_Position;
+    float3 direction; // the way the pixel looks, in the world (not a unit vector until it has been normalized)
+};
+
+[shader("vertex")]
+SkyVertexOutput skyVertMain(uint vertexIndex : SV_VertexID)
+{
+    // Vertices 0, 1 and 2 are the corners (-1, -1), (3, -1) and (-1, 3): a triangle that covers the square from -1 to 1
+    // and a lot more.
+    float2 corner = float2(float((vertexIndex << 1) & 2), float(vertexIndex & 2)) * 2.0 - 1.0;
+    SkyVertexOutput output;
+    output.pos = float4(corner, 1.0, 1.0);
+    output.direction = globals.cameraForward.xyz + globals.cameraRight.xyz * corner.x + globals.cameraUp.xyz * corner.y;
+    return output;
+}
+
+[shader("fragment")]
+float4 skyFragMain(SkyVertexOutput input) : SV_TARGET
+{
+    float3 direction = normalize(input.direction);
+    // How many radians a pixel covers here: it keeps the stars and the edges of the sun and moon from being thinner than that.
+    float pixel = length(fwidth(direction));
+    return float4(skyColorAt(direction, pixel, 1.0), 1.0);
+}

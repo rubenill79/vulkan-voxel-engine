@@ -84,7 +84,7 @@ void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ive
     mesh.vertices.push_back(Vertex::make(
         position, mesh.positionUnit, type.tint,
         {CORNER_UVS[corner].x * textureSpanX, CORNER_UVS[corner].y * textureSpanY}, tile,
-        Vertex::packLighting(glm::vec3(face.normal), CORNER_BRIGHTNESS[pending.occlusion[corner]])));
+        Vertex::packLighting(glm::vec3(face.normal), CORNER_BRIGHTNESS[pending.occlusion[corner]]), type.reflective));
   }
 
   // The quad is two triangles; split it along the diagonal that joins its two brighter corners, so
