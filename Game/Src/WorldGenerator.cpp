@@ -25,7 +25,7 @@ constexpr int BASE_HEIGHT = 64;
 
 // How much of the base height the sea reaches, and above which the ground turns to bare rock.
 constexpr float SEA_LEVEL_FRACTION = 0.40f;
-constexpr float ROCK_LEVEL_FRACTION = 0.80f;
+constexpr float ROCK_LEVEL_FRACTION = 0.86f;
 
 // How the mountain ranges rise into the room above the base height: from where the mountain value passes MOUNTAIN_LIFT_START
 // the ground is lifted by a smooth curve of it (raised to MOUNTAIN_LIFT_SHARPNESS, below 1 spreads the foothills wider), up to
@@ -66,6 +66,17 @@ constexpr float WET_MOISTURE = 0.60f;
 // cell's, so it doesn't jump at a biome border.
 constexpr float SNOW_LINE_BASE = 0.30f;
 constexpr float SNOW_LINE_WARMTH = 0.80f;
+
+// Neither the rock nor the snow starts at one height, or the mountains would be cut by a level line. How high they start
+// wavers from place to place: ROCK_WAVER blocks up and down for the rock and SNOW_LINE_WAVER of the way to the top for the snow
+// (by smooth noise, LINE_WAVE_FREQUENCY per block, with a little jitter for each block column so that the edge is ragged), and the
+// rock starts up to ROCK_MOUNTAIN_DROP blocks lower on the mountain ranges, which are bare above their foothills.
+constexpr float ROCK_WAVER = 12.0f;
+constexpr float ROCK_MOUNTAIN_DROP = 16.0f;
+constexpr float SNOW_LINE_WAVER = 0.05f;
+constexpr float LINE_WAVE_FREQUENCY = 0.012f;
+constexpr float LINE_JITTER = 0.25f; // how much of the wavering is each block column's own
+constexpr float LINE_WAVE_GAIN = 2.2f; // the smooth noise seldom goes beyond half of its range: this brings it to the full one
 
 // Craggy mountains: where the mountain value is above CRAG_START, the ground's surface is pushed in and out by
 // 3D noise, by up to CRAG_AMPLITUDE blocks, which makes ledges, pockets and overhangs. CRAG_REACH is how far
@@ -229,14 +240,14 @@ float coldness(float heat) {
 
 // The surface of the ground where it is `height` blocks high on a slope of `slope`, in a place with this climate.
 Surface surfaceFor(float temperature, float heat, float moisture, float patchiness, int height, int slope,
-                   int seaLevel, int rockLevel, int worldHeight) {
+                   int seaLevel, int rockLevel, int worldHeight, float lineNoise) {
   if (height <= seaLevel + BEACH_HEIGHT) {
     return {SAND, SAND, 4};
   }
   float altitude =
       std::clamp(static_cast<float>(height - seaLevel) / static_cast<float>(std::max(1, worldHeight - seaLevel)), 0.0f,
                  1.0f);
-  bool freezing = altitude > SNOW_LINE_BASE + SNOW_LINE_WARMTH * temperature;
+  bool freezing = altitude > SNOW_LINE_BASE + SNOW_LINE_WARMTH * temperature + SNOW_LINE_WAVER * lineNoise;
   if (slope >= CLIFF_SLOPE || height >= rockLevel) {
     return freezing ? Surface{SNOW, STONE, 1} : Surface{STONE, STONE, 1};
   }
@@ -444,6 +455,20 @@ WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
   return {ground, mountain, std::clamp(temperature, 0.0f, 1.0f), climate.heat, climate.moisture};
 }
 
+float WorldGenerator::lineWaver(int x, int y) const {
+  float smooth = noise::fractal(static_cast<float>(x) * LINE_WAVE_FREQUENCY, static_cast<float>(y) * LINE_WAVE_FREQUENCY, 2,
+                                seed + 95);
+  float jitter = noise::unit(x, y, seed + 96) * 2.0f - 1.0f;
+  return std::clamp(smooth * LINE_WAVE_GAIN * (1.0f - LINE_JITTER) + jitter * LINE_JITTER, -1.0f, 1.0f);
+}
+
+int WorldGenerator::rockLevelAt(float mountain, float lineNoise) const {
+  float level = static_cast<float>(rockLevelFor(heightInBlocks));
+  level -= ROCK_MOUNTAIN_DROP * glm::smoothstep(0.15f, 0.75f, mountain);
+  level += ROCK_WAVER * lineNoise;
+  return static_cast<int>(std::lround(level));
+}
+
 bool WorldGenerator::isCaveEntrance(int x, int y) const {
   return noise::gradient(static_cast<float>(x) * ENTRANCE_FREQUENCY, static_cast<float>(y) * ENTRANCE_FREQUENCY,
                          seed + 40) > ENTRANCE_THRESHOLD;
@@ -524,12 +549,13 @@ FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
     return {sea, glm::mix(toLinear({0.14f, 0.40f, 0.66f}), toLinear({0.05f, 0.19f, 0.42f}), depth), true};
   }
 
-  int rockLevel = rockLevelFor(heightInBlocks);
+  float lineNoise = lineWaver(x, y);
+  int rockLevel = rockLevelAt(column.mountain, lineNoise);
   int height = std::clamp(static_cast<int>(std::lround(column.height)), 1, heightInBlocks);
   // Steep mountain sides are bare rock (their slope isn't known from one sample, but the ranges are what make it).
   int slope = column.mountain > 0.55f ? CLIFF_SLOPE : 0;
   Surface surface = surfaceFor(column.temperature, column.heat, column.moisture, 0.0f, height, slope, seaLevel,
-                               rockLevel, heightInBlocks);
+                               rockLevel, heightInBlocks, lineNoise);
 
   glm::vec3 color = farColor(surface.top);
   if (surface.top == GRASS) {
@@ -688,15 +714,15 @@ void WorldGenerator::carveCaves(Terrain const &terrain, std::vector<BlockId> &bl
 // Turn the top of the ground into what the biome says (grass on dirt, sand, snow, ...) and lay the ore patches
 // on it.
 void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> &blocks) const {
-  int rockLevel = rockLevelFor(heightInBlocks);
   for (int y = 0; y < CHUNK_SIZE; ++y) {
     for (int x = 0; x < CHUNK_SIZE; ++x) {
       int height = terrain.heightAt(x, y);
       Sample const &column = terrain.sampleAt(x, y);
       int slope = terrain.slopeAt(x, y);
       float patchiness = speckle(terrain.origin.x + x, terrain.origin.y + y, seed);
+      float lineNoise = lineWaver(terrain.origin.x + x, terrain.origin.y + y);
       Surface surface = surfaceFor(column.temperature, column.heat, column.moisture, patchiness, height, slope,
-                                   seaLevel, rockLevel, heightInBlocks);
+                                   seaLevel, rockLevelAt(column.mountain, lineNoise), heightInBlocks, lineNoise);
       Ore ore;
       if (height > seaLevel + BEACH_HEIGHT) {
         ore = oreAt(terrain.origin.x + x, terrain.origin.y + y);
@@ -729,8 +755,6 @@ void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> 
 
 // Plant the trees that stand in, or reach into, the column.
 void WorldGenerator::plantTrees(Terrain const &terrain, std::vector<BlockId> &blocks) const {
-  int rockLevel = rockLevelFor(heightInBlocks);
-
   // A block column is a candidate for a tree when its hash is under the chance the climate gives; among the
   // candidates within TREE_SPACING of each other, the one with the smallest hash is planted.
   auto candidateKey = [&](int x, int y) -> std::optional<uint32_t> {
@@ -775,8 +799,9 @@ void WorldGenerator::plantTrees(Terrain const &terrain, std::vector<BlockId> &bl
         continue;
       }
       float patchiness = speckle(worldX, worldY, seed);
+      float lineNoise = lineWaver(worldX, worldY);
       Surface surface = surfaceFor(column.temperature, column.heat, column.moisture, patchiness, height, 0, seaLevel,
-                                   rockLevel, heightInBlocks);
+                                   rockLevelAt(column.mountain, lineNoise), heightInBlocks, lineNoise);
       uint32_t variation = noise::hash(worldX, worldY, seed + 81) >> 8;
       if (surface.under == DIRT) {
         // Grass or snow over dirt: conifers where there is snow and, more and more, as the climate gets colder;

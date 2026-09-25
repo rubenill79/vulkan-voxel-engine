@@ -13,7 +13,7 @@
  * @brief Which terrain the generator makes, saved with a world: raise it whenever a change to the generator
  * would make a seed produce different terrain, so that a save made before can be told from one made after.
  */
-constexpr uint32_t WORLD_GENERATOR_VERSION = 4;
+constexpr uint32_t WORLD_GENERATOR_VERSION = 5;
 
 /**
  * @brief Makes the terrain: continents and a sea, hills and mountain ranges, biomes, caves, ore patches and trees.
@@ -96,6 +96,11 @@ private:
   int seaLevel;
 
   Sample sample(int x, int y) const;
+  // A number from -1 to 1 that varies from place to place (smoothly, with a little jitter for each block column): where the rock and
+  // the snow start is moved up and down by it, so that they are not cut off at one height.
+  float lineWaver(int x, int y) const;
+  // The height the ground turns to bare rock at, in a place on a mountain range of this strength (0 to 1) and this lineWaver().
+  int rockLevelAt(float mountain, float lineNoise) const;
   bool isCaveEntrance(int x, int y) const;
   Ore oreAt(int x, int y) const;
   std::optional<Patch> cellPatch(int cellX, int cellY) const;
