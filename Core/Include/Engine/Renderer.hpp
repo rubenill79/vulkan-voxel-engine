@@ -114,6 +114,11 @@ struct DrawItem {
    * blended over what is already drawn, so they are drawn from the farthest to the nearest: what is behind a surface has to be under it.
    */
   float eyeDistance = 0.0f;
+  /**
+   * @brief For DRAW_MIRROR_TRANSLUCENT items: the same, from the mirrored camera of each mirror the item is in (a reflection blends its
+   * see-through surfaces in the same way, so it draws them from the farthest to the nearest as seen from where it is).
+   */
+  std::array<float, MAX_MIRRORS> mirrorEyeDistance = {0.0f, 0.0f, 0.0f};
 };
 
 /**

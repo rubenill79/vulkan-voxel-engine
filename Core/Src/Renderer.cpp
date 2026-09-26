@@ -643,6 +643,13 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   uint64_t mirrorTriangles = 0;
   // The see-through items (their places in the draw list): they are put in batches below, once they are in order.
   std::vector<uint32_t> translucentOrder;
+  // The same for each reflection: an item, how many draw commands it makes there, and its batch.
+  struct MirrorTranslucent {
+    uint32_t item;
+    uint32_t runs;
+    uint32_t batch;
+  };
+  std::array<std::vector<MirrorTranslucent>, MAX_MIRRORS> mirrorTranslucentOrder;
   for (DrawItem const &item : drawList) {
     ItemPlacement placement{NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, {}};
     placement.mirrorBatch.fill(NO_BATCH);
@@ -683,15 +690,24 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
           if (!(item.mirrors & (1u << i))) {
             continue;
           }
+          if (mirrorKind & DRAW_MIRROR_TRANSLUCENT) {
+            // The see-through items of a reflection are put in batches below, once they are in order.
+            runs = runsFor(item, item.mirrorDirections[static_cast<std::size_t>(i)], indices);
+            if (runs > 0) {
+              mirrorTranslucentOrder[static_cast<std::size_t>(i)].push_back({static_cast<uint32_t>(placements.size()), runs, 0});
+              commandTotal += runs;
+              ++mirrorCount;
+              mirrorTriangles += indices / 3;
+              inMirror = true;
+            }
+            continue;
+          }
           MirrorBatches &lists = mirrorBatches[static_cast<std::size_t>(i)];
           auto &last = lastMirrorBatch[static_cast<std::size_t>(i)];
           std::vector<Batch> *list = &lists.opaque;
           size_t *lastIndex = &last[0];
           uint32_t layer = 0;
-          if (mirrorKind & DRAW_MIRROR_TRANSLUCENT) {
-            list = &lists.translucent;
-            lastIndex = &last[1];
-          } else if (mirrorKind & DRAW_MIRROR_BACKDROP) {
+          if (mirrorKind & DRAW_MIRROR_BACKDROP) {
             list = &lists.backdrop;
             lastIndex = &last[2];
             layer = item.layer;
@@ -754,6 +770,23 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     ++translucentBatches.back().commandCount;
     placements[i].translucentBatch = static_cast<uint32_t>(translucentBatches.size() - 1);
   }
+  // Each reflection blends its see-through items the same way, so it draws them from the farthest to the nearest of its own camera.
+  for (int mirror = 0; mirror < mirrorViews.count; ++mirror) {
+    auto const index = static_cast<std::size_t>(mirror);
+    std::vector<MirrorTranslucent> &order = mirrorTranslucentOrder[index];
+    std::ranges::stable_sort(order, [&](MirrorTranslucent const &a, MirrorTranslucent const &b) {
+      return drawList[a.item].mirrorEyeDistance[index] > drawList[b.item].mirrorEyeDistance[index];
+    });
+    std::vector<Batch> &list = mirrorBatches[index].translucent;
+    for (MirrorTranslucent &entry : order) {
+      DrawItem const &item = drawList[entry.item];
+      if (list.empty() || list.back().material != item.material || list.back().page != item.mesh.page) {
+        list.push_back(Batch{.material = item.material, .page = item.mesh.page, .firstCommand = 0, .commandCount = 0});
+      }
+      list.back().commandCount += entry.runs;
+      entry.batch = static_cast<uint32_t>(list.size() - 1);
+    }
+  }
 
   stats.drawCalls = 0;
   stats.drawCommands = commandTotal;
@@ -801,6 +834,24 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
 
   auto *commands = static_cast<vk::DrawIndexedIndirectCommand *>(frame.indirectBuffer.map());
   auto *instances = static_cast<InstanceData *>(frame.instanceBuffer.map());
+  // A draw's firstInstance picks its element of the instance buffer, so all the passes' commands for an item
+  // name the same slot. A pass that leaves some of the item's faces out draws the rest in a command for each stretch.
+  auto writeRuns = [&](DrawItem const &item, uint32_t slot, Batch &batch, uint8_t directions) {
+    std::array<IndexRun, MAX_INDEX_RUNS> runs;
+    int const count = faceRuns(item.mesh.faceGroups, item.mesh.indexCount, directions, runs);
+    uint32_t indices = 0;
+    for (int run = 0; run < count; ++run) {
+      IndexRun const &stretch = runs[static_cast<std::size_t>(run)];
+      commands[batch.firstCommand + batch.commandCount++] =
+          vk::DrawIndexedIndirectCommand{.indexCount = stretch.count,
+                                         .instanceCount = 1,
+                                         .firstIndex = item.mesh.firstIndex + stretch.first,
+                                         .vertexOffset = item.mesh.vertexOffset,
+                                         .firstInstance = slot};
+      indices += stretch.count;
+    }
+    return indices;
+  };
   for (size_t i = 0; i < drawList.size(); ++i) {
     ItemPlacement const &placement = placements[i];
     if (placement.slot == NO_BATCH) {
@@ -816,24 +867,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     }
     instances[placement.slot].model = model;
 
-    // A draw's firstInstance picks its element of the instance buffer, so all the passes' commands for an item
-    // name the same slot. A pass that leaves some of the item's faces out draws the rest in a command for each stretch.
-    auto writeCommands = [&](Batch &batch, uint8_t directions) {
-      std::array<IndexRun, MAX_INDEX_RUNS> runs;
-      int const count = faceRuns(item.mesh.faceGroups, item.mesh.indexCount, directions, runs);
-      uint32_t indices = 0;
-      for (int run = 0; run < count; ++run) {
-        IndexRun const &stretch = runs[static_cast<std::size_t>(run)];
-        commands[batch.firstCommand + batch.commandCount++] =
-            vk::DrawIndexedIndirectCommand{.indexCount = stretch.count,
-                                           .instanceCount = 1,
-                                           .firstIndex = item.mesh.firstIndex + stretch.first,
-                                           .vertexOffset = item.mesh.vertexOffset,
-                                           .firstInstance = placement.slot};
-        indices += stretch.count;
-      }
-      return indices;
-    };
+    auto writeCommands = [&](Batch &batch, uint8_t directions) { return writeRuns(item, placement.slot, batch, directions); };
     if (placement.mainBatch != NO_BATCH) {
       stats.triangles += writeCommands(batches[placement.mainBatch], item.mainDirections) / 3;
     }
@@ -850,9 +884,8 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
         continue;
       }
       MirrorBatches &mirrorLists = mirrorBatches[static_cast<std::size_t>(mirror)];
-      writeCommands((mirrorKind & DRAW_MIRROR_TRANSLUCENT) ? mirrorLists.translucent[batch]
-                    : (mirrorKind & DRAW_MIRROR_BACKDROP)  ? mirrorLists.backdrop[batch]
-                                                           : mirrorLists.opaque[batch],
+      // (The see-through items of a reflection are written below, in their order.)
+      writeCommands((mirrorKind & DRAW_MIRROR_BACKDROP) ? mirrorLists.backdrop[batch] : mirrorLists.opaque[batch],
                     item.mirrorDirections[static_cast<std::size_t>(mirror)]);
     }
   }
@@ -869,6 +902,14 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
                                        .vertexOffset = item.mesh.vertexOffset,
                                        .firstInstance = placement.slot};
     stats.triangles += item.mesh.indexCount / 3;
+  }
+  // The same for the reflections'.
+  for (int mirror = 0; mirror < mirrorViews.count; ++mirror) {
+    auto const index = static_cast<std::size_t>(mirror);
+    for (MirrorTranslucent const &entry : mirrorTranslucentOrder[index]) {
+      DrawItem const &item = drawList[entry.item];
+      writeRuns(item, placements[entry.item].slot, mirrorBatches[index].translucent[entry.batch], item.mirrorDirections[index]);
+    }
   }
 }
 
