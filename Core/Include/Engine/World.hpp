@@ -504,9 +504,9 @@ private:
     uint32_t jobVersion = 0;
     // True if the chunk differs from what a generator would make: it is saved, and kept when unloaded.
     bool modified = false;
-    // Which faces can be seen through to which others (see ChunkMeshes::connectivity); everything is assumed
-    // see-through until the chunk has been meshed.
-    uint16_t connectivity = ALL_FACES_CONNECTED;
+    // The see-through space of the chunk in regions (see ChunkMeshes::regions); it is all assumed to be one until the chunk has been
+    // meshed.
+    ChunkRegions regions = ChunkRegions::unknown();
   };
 
   // A mesh a worker has finished, on its way back to the main thread.
@@ -530,6 +530,14 @@ private:
     glm::vec3 origin() const { return glm::vec3(coord * CHUNK_SIZE); }
   };
 
+  // The faces of opaque blocks that look into one region of a chunk's see-through space (see ChunkMeshes::regionParts); the mesh is null if
+  // there are none.
+  struct RegionPart {
+    std::shared_ptr<Mesh const> mesh;
+    MeshRange range;
+    FaceGroups groups{};
+  };
+
   // The meshes of a chunk: the faces of opaque blocks and of translucent blocks; either can be null, but not both. Where they are is
   // kept beside them, so that a draw list can be built without touching the meshes (an indexCount of zero means there is none).
   // renderableMeshes[i] belongs to renderables[i].
@@ -537,6 +545,9 @@ private:
     std::shared_ptr<Mesh const> opaque;
     std::shared_ptr<Mesh const> translucent;
     std::shared_ptr<Mesh const> plants;
+    // For a chunk with more than one region of see-through space: what looks into each (the region of that number), apart from
+    // `opaque`, which is what looks out of the chunk. Empty for the others.
+    std::vector<RegionPart> parts;
     MeshRange opaqueRange;
     MeshRange translucentRange;
     MeshRange plantRange;

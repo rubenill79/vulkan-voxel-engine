@@ -99,6 +99,16 @@ struct ChunkBounds {
 /**
  * @brief A chunk's geometry, split by how it is drawn.
  */
+/**
+ * @brief The faces of opaque blocks that look into one region of the see-through space of a chunk (see ChunkMeshes::regionParts).
+ */
+struct OpaquePart {
+  /** @brief The faces, grouped by the direction they look (see groups). */
+  MeshData mesh;
+  /** @brief How many of the mesh's indices belong to the faces of each direction, in FaceDirection order (see ChunkMeshes::opaqueGroups). */
+  FaceGroups groups{};
+};
+
 struct ChunkMeshes {
   /** @brief The faces of opaque blocks, grouped by the direction they look (see opaqueGroups). */
   MeshData opaque;
@@ -116,11 +126,19 @@ struct ChunkMeshes {
    */
   MeshData plants;
   /**
-   * @brief Which faces of the chunk can be seen through to which others, by paths of see-through blocks (air, water,
-   * glass) inside the chunk; see ALL_FACES_CONNECTED. The world uses it to skip chunks that no line of sight can
-   * reach, such as caves that are closed off.
+   * @brief The faces of the opaque blocks that look into a region of the chunk's see-through space, a part of the opaque mesh for each
+   * region (in the order of `regions`), when the chunk has more than one region; empty if it has one or none, and all of its opaque
+   * faces are in `opaque`. Then `opaque` has only the faces that look out of the chunk, into the chunk beside it (and the few that
+   * look into no region). The world draws a part if the region it looks into can be seen from the camera, so the faces of a cave that
+   * nothing can see into are left out even when the chunk is drawn.
    */
-  uint16_t connectivity = ALL_FACES_CONNECTED;
+  std::vector<OpaquePart> regionParts;
+  /**
+   * @brief The see-through space of the chunk (air, water, glass, plants, a layer of snow) in regions, and which tiles of the faces of
+   * the chunk each touches; see ChunkRegions. The world searches through it for what can be seen from the camera, and skips the
+   * chunks and the regions that no line of sight can reach, such as caves that are closed off.
+   */
+  ChunkRegions regions;
   /** @brief The box around all three meshes' vertices, rounded out to whole blocks (the whole chunk if there are none). */
   ChunkBounds bounds;
   /**

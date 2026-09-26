@@ -60,11 +60,15 @@ struct PendingFace {
   uint8_t high = 16;
   // Whether the top of water mirrors the sky: not where a see-through block (ice) lies over it, which does the mirroring.
   bool mirror = true;
+  // Which part of the opaque mesh it goes in: 0 for the faces that look out of the chunk, else the region it looks into, plus one
+  // (see ChunkMeshes::regionParts).
+  uint8_t part = 0;
 };
 
 bool canMerge(PendingFace const &a, PendingFace const &b) {
   return a.id == b.id && a.uniform && b.uniform && a.occlusion[0] == b.occlusion[0] && a.low == b.low && a.high == b.high &&
-         a.mirror == b.mirror;
+         a.mirror == b.mirror &&
+         a.part == b.part;
 }
 
 // Which axis a quad's edge between two corners runs along.
@@ -212,56 +216,68 @@ void emitPlant(MeshData &mesh, glm::ivec3 const &origin, BlockType const &type, 
   }
 }
 
-// Work out which faces of the chunk can be seen through to which others: flood the chunk's see-through blocks (the ones
-// that are not opaque) region by region, and note which faces of the chunk each region touches.
-uint16_t chunkConnectivity(PaddedBlocks const &blocks, std::array<bool, 256> const &opaque) {
+// The see-through space of a chunk in regions: flood the blocks that don't fill their whole space (see `full`) region by region, then
+// put the regions in order of size and note which tiles of the chunk's faces each touches. `label` says which region each block is in
+// (-1: none; it fills its space).
+struct RegionMap {
+  std::array<int8_t, CHUNK_VOLUME> label;
+  ChunkRegions regions;
+  // How many blocks each region has (the ones counted as the last, together).
+  std::array<uint32_t, MAX_CHUNK_REGIONS> cells{};
+};
+
+// A region of see-through space that has fewer blocks than this is too small for its faces to be worth a draw of their own: they are
+// drawn with the chunk's (whenever the chunk is), which is never wrong, only a little more than needed.
+constexpr uint32_t MIN_PART_CELLS = 64;
+
+RegionMap chunkRegions(PaddedBlocks const &blocks, std::array<bool, 256> const &full) {
   constexpr int SIZE = CHUNK_SIZE;
   constexpr std::size_t VOLUME = CHUNK_VOLUME;
   static_assert(VOLUME <= 65536, "the flood fill's cell numbers are 16 bits");
 
+  RegionMap map;
+  map.label.fill(-1);
   std::array<bool, VOLUME> passable;
   std::size_t passableCount = 0;
   for (int z = 0; z < SIZE; ++z) {
     for (int y = 0; y < SIZE; ++y) {
       for (int x = 0; x < SIZE; ++x) {
-        bool passes = !opaque[blocks.at({x, y, z})];
+        bool passes = !full[blocks.at({x, y, z})];
         passable[static_cast<std::size_t>(x + SIZE * (y + SIZE * z))] = passes;
         passableCount += passes;
       }
     }
   }
   if (passableCount == 0) {
-    return 0; // solid rock: nothing can be seen through it
-  }
-  if (passableCount == VOLUME) {
-    return ALL_FACES_CONNECTED;
+    return map; // solid rock: nothing can be seen through it
   }
 
-  std::array<bool, VOLUME> visited{};
+  // Number the regions as they are found (raster order), and count their blocks.
+  std::array<int16_t, VOLUME> found;
+  found.fill(-1);
+  std::vector<uint32_t> sizes;
   std::array<uint16_t, VOLUME> stack;
-  uint16_t connectivity = 0;
-  for (std::size_t start = 0; start < VOLUME && connectivity != ALL_FACES_CONNECTED; ++start) {
-    if (!passable[start] || visited[start]) {
+  for (std::size_t start = 0; start < VOLUME; ++start) {
+    if (!passable[start] || found[start] >= 0) {
       continue;
     }
-    unsigned touched = 0;
-    std::size_t size = 0;
-    stack[size++] = static_cast<uint16_t>(start);
-    visited[start] = true;
+    auto const number = static_cast<int16_t>(sizes.size());
+    uint32_t size = 0;
+    std::size_t depth = 0;
+    stack[depth++] = static_cast<uint16_t>(start);
+    found[start] = number;
     auto visit = [&](std::size_t cell) {
-      if (passable[cell] && !visited[cell]) {
-        visited[cell] = true;
-        stack[size++] = static_cast<uint16_t>(cell);
+      if (passable[cell] && found[cell] < 0) {
+        found[cell] = number;
+        stack[depth++] = static_cast<uint16_t>(cell);
       }
     };
-    while (size > 0) {
-      std::size_t cell = stack[--size];
+    while (depth > 0) {
+      std::size_t cell = stack[--depth];
+      ++size;
       int x = static_cast<int>(cell % SIZE);
       int y = static_cast<int>(cell / SIZE % SIZE);
       int z = static_cast<int>(cell / (SIZE * SIZE));
-      // The face bits are numbered like FACE_DIRECTIONS: +X, -X, +Y, -Y, +Z, -Z.
-      touched |= (x == SIZE - 1 ? 1u : 0u) | (x == 0 ? 2u : 0u) | (y == SIZE - 1 ? 4u : 0u) | (y == 0 ? 8u : 0u) |
-                 (z == SIZE - 1 ? 16u : 0u) | (z == 0 ? 32u : 0u);
       if (x < SIZE - 1) {
         visit(cell + 1);
       }
@@ -281,9 +297,39 @@ uint16_t chunkConnectivity(PaddedBlocks const &blocks, std::array<bool, 256> con
         visit(cell - SIZE * SIZE);
       }
     }
-    connectivity = static_cast<uint16_t>(connectivity | connectivityOfFaces(touched));
+    sizes.push_back(size);
   }
-  return connectivity;
+
+  // The biggest first (a tie goes to the one found first); those past the last one that is told apart are counted as it.
+  std::vector<int> order(sizes.size());
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    order[i] = static_cast<int>(i);
+  }
+  std::ranges::stable_sort(order, [&](int a, int b) { return sizes[static_cast<std::size_t>(a)] > sizes[static_cast<std::size_t>(b)]; });
+  std::vector<int8_t> rank(sizes.size());
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    rank[static_cast<std::size_t>(order[i])] = static_cast<int8_t>(std::min<std::size_t>(i, MAX_CHUNK_REGIONS - 1));
+  }
+  map.regions.count = static_cast<uint8_t>(std::min<std::size_t>(sizes.size(), MAX_CHUNK_REGIONS));
+  for (int z = 0; z < SIZE; ++z) {
+    for (int y = 0; y < SIZE; ++y) {
+      for (int x = 0; x < SIZE; ++x) {
+        auto cell = static_cast<std::size_t>(x + SIZE * (y + SIZE * z));
+        if (found[cell] < 0) {
+          continue;
+        }
+        int8_t region = rank[static_cast<std::size_t>(found[cell])];
+        map.label[cell] = region;
+        ++map.cells[static_cast<std::size_t>(region)];
+        for (int face = 0; face < 6; ++face) {
+          if (blockOnFace(face, x, y, z)) {
+            map.regions.faceTiles[static_cast<std::size_t>(region)][static_cast<std::size_t>(face)] |= uint64_t{1} << faceTile(face, x, y, z);
+          }
+        }
+      }
+    }
+  }
+  return map;
 }
 
 } // namespace
@@ -345,12 +391,36 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     return fluid[id] && above != BLOCK_AIR ? 16 : height[id];
   };
 
+  // The see-through space in regions; a chunk with more than one gets the faces of its opaque blocks divided among parts by the region
+  // they look into, so that the ones of a region that can't be seen are left out (see ChunkMeshes::regionParts).
+  RegionMap const regionMap = chunkRegions(blocks, full);
+  meshes.regions = regionMap.regions;
+  std::array<uint8_t, MAX_CHUNK_REGIONS> partOfRegion{}; // (0: its faces are with the chunk's)
+  int bigRegions = 0;
+  for (int region = 0; region < regionMap.regions.count; ++region) {
+    if (regionMap.cells[static_cast<std::size_t>(region)] >= MIN_PART_CELLS) {
+      partOfRegion[static_cast<std::size_t>(region)] = static_cast<uint8_t>(region + 1);
+      ++bigRegions;
+    }
+  }
+  bool const divided = regionMap.regions.count > 1 && bigRegions > 0;
+  if (divided) {
+    meshes.regionParts.resize(regionMap.regions.count);
+    for (OpaquePart &part : meshes.regionParts) {
+      part.mesh.positionUnit = POSITION_UNIT;
+    }
+  }
+  auto opaquePart = [&](std::size_t part) -> MeshData & { return part == 0 ? meshes.opaque : meshes.regionParts[part - 1].mesh; };
+
   // One face direction at a time, one slice of blocks at a time (a slice is the blocks that are the same distance along the
   // face's axis, so their faces all lie in one plane): note which faces are visible in a 2D grid, then cover the grid with
   // as few quads as it takes, growing each from its first free face along u and then along v.
   for (std::size_t direction = 0; direction < FACES.size(); ++direction) {
     Face const &face = FACES[direction];
-    std::size_t const opaqueIndicesBefore = meshes.opaque.indices.size();
+    std::array<std::size_t, MAX_CHUNK_REGIONS + 1> partIndicesBefore{};
+    for (std::size_t part = 0; part <= meshes.regionParts.size(); ++part) {
+      partIndicesBefore[part] = opaquePart(part).indices.size();
+    }
     int axis = face.normal.x != 0 ? 0 : face.normal.y != 0 ? 1 : 2;
     int u = (axis + 1) % 3;
     int v = (axis + 2) % 3;
@@ -430,6 +500,13 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           cell.low = static_cast<uint8_t>(low);
           cell.high = static_cast<uint8_t>(high);
           cell.mirror = !(reflective[id] && face.normal.z > 0 && neighbour != BLOCK_AIR);
+          // The part of the opaque mesh: the region the face looks into, if it is one inside this chunk.
+          cell.part = 0;
+          if (divided && !translucent[id] && front.x >= 0 && front.y >= 0 && front.z >= 0 && front.x < CHUNK_SIZE && front.y < CHUNK_SIZE &&
+              front.z < CHUNK_SIZE) {
+            int8_t region = regionMap.label[static_cast<std::size_t>(front.x + CHUNK_SIZE * (front.y + CHUNK_SIZE * front.z))];
+            cell.part = region >= 0 ? partOfRegion[static_cast<std::size_t>(region)] : uint8_t{0};
+          }
           anyFace = true;
         }
       }
@@ -480,7 +557,7 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           origin[u] = i;
           origin[v] = j;
           BlockType const &type = first.id < blockTypes.size() ? blockTypes[first.id] : UNKNOWN_BLOCK;
-          emitQuad(translucent[first.id] ? meshes.translucent : meshes.opaque, face, axis, u, v, origin, width, height,
+          emitQuad(translucent[first.id] ? meshes.translucent : opaquePart(first.part), face, axis, u, v, origin, width, height,
                    type, first, landTints);
           if (type.reflective && face.normal.z > 0 && first.mirror) {
             meshes.waterLevels |= 1u << slice; // the top of the water in the block at `slice`
@@ -492,7 +569,11 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
         }
       }
     }
-    meshes.opaqueGroups[direction] = static_cast<uint16_t>(meshes.opaque.indices.size() - opaqueIndicesBefore);
+    meshes.opaqueGroups[direction] = static_cast<uint16_t>(meshes.opaque.indices.size() - partIndicesBefore[0]);
+    for (std::size_t part = 0; part < meshes.regionParts.size(); ++part) {
+      meshes.regionParts[part].groups[direction] =
+          static_cast<uint16_t>(meshes.regionParts[part].mesh.indices.size() - partIndicesBefore[part + 1]);
+    }
   }
 
   // The plants, in a mesh of their own.
@@ -507,14 +588,15 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     }
   }
 
-  // What can be seen through is what does not fill its whole space.
-  meshes.connectivity = chunkConnectivity(blocks, full);
-
   // The box around what was made, rounded out to whole blocks.
-  if (!meshes.opaque.vertices.empty() || !meshes.translucent.vertices.empty() || !meshes.plants.vertices.empty()) {
+  std::vector<MeshData const *> all = {&meshes.opaque, &meshes.translucent, &meshes.plants};
+  for (OpaquePart const &part : meshes.regionParts) {
+    all.push_back(&part.mesh);
+  }
+  if (std::ranges::any_of(all, [](MeshData const *mesh) { return !mesh->vertices.empty(); })) {
     std::array<int, 3> lowest = {CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE};
     std::array<int, 3> highest = {0, 0, 0};
-    for (MeshData const *mesh : {&meshes.opaque, &meshes.translucent, &meshes.plants}) {
+    for (MeshData const *mesh : all) {
       for (Vertex const &vertex : mesh->vertices) {
         for (std::size_t axis = 0; axis < 3; ++axis) {
           int const position = vertex.position[axis];

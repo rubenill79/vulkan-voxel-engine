@@ -56,8 +56,8 @@ void World::insertChunk(glm::ivec3 const &coord, Chunk chunk, bool modified) {
     it->second.chunk = std::move(chunk);
   }
   it->second.modified = modified;
-  it->second.connectivity = ALL_FACES_CONNECTED;
-  visibility.setChunk(coord, ALL_FACES_CONNECTED);
+  it->second.regions = ChunkRegions::unknown();
+  visibility.setChunk(coord, it->second.regions);
   seenMinZ = std::min(seenMinZ, coord.z);
   seenMaxZ = std::max(seenMaxZ, coord.z);
 
@@ -146,7 +146,7 @@ void World::setVisibilityRange(int radius, int layers) {
   }
   // The grid was rebuilt empty: put back what the world holds.
   for (auto const &[coord, entry] : chunks) {
-    visibility.setChunk(coord, entry.connectivity);
+    visibility.setChunk(coord, entry.regions);
   }
   for (glm::ivec2 const &column : loadedColumns) {
     for (int z = 0; z <= layers; ++z) {
@@ -374,8 +374,8 @@ bool World::setBlock(glm::ivec3 const &position, BlockId id) {
   }
   it->second.chunk.setBlock(local, id);
   it->second.modified = true;
-  it->second.connectivity = ALL_FACES_CONNECTED; // until it is meshed again, it may have been opened up
-  visibility.setChunk(coord, ALL_FACES_CONNECTED);
+  it->second.regions = ChunkRegions::unknown(); // until it is meshed again, it may have been opened up
+  visibility.setChunk(coord, it->second.regions);
   seenMinZ = std::min(seenMinZ, coord.z);
   seenMaxZ = std::max(seenMaxZ, coord.z);
 
@@ -500,8 +500,8 @@ void World::applyMeshResult(MeshResult &result) {
     // The chunk changed while it was being meshed. It is dirty again and queued, so a new mesh is coming.
     return;
   }
-  entry.connectivity = result.meshes.connectivity;
-  visibility.setChunk(result.coord, entry.connectivity);
+  entry.regions = result.meshes.regions;
+  visibility.setChunk(result.coord, entry.regions);
 
   // Creating a mesh copies its data into the staging buffer; the GPU copy is recorded with the next frame.
   RenderableMeshes meshes;
@@ -512,19 +512,31 @@ void World::applyMeshResult(MeshResult &result) {
   meshes.translucent = make(result.meshes.translucent);
   meshes.plants = make(result.meshes.plants);
   meshes.opaqueGroups = result.meshes.opaqueGroups;
+  for (OpaquePart const &part : result.meshes.regionParts) {
+    RegionPart held;
+    held.mesh = make(part.mesh);
+    held.groups = part.groups;
+    meshes.parts.push_back(std::move(held)); // (also an empty one: the parts are numbered like the regions)
+  }
   setMeshes(result.coord, entry, result.meshes.bounds, result.meshes.waterLevels, std::move(meshes));
 }
 
 void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint32_t waterLevels,
                       RenderableMeshes meshes) {
   auto count = [this](RenderableMeshes const &held, bool add) {
-    for (std::shared_ptr<Mesh const> const &mesh : {held.opaque, held.translucent, held.plants}) {
+    auto countMesh = [&](std::shared_ptr<Mesh const> const &mesh) {
       if (mesh) {
         std::size_t vertices = mesh->getVertexCount();
         std::size_t indices = mesh->getIndexCount();
         meshVertices = add ? meshVertices + vertices : meshVertices - vertices;
         meshIndices = add ? meshIndices + indices : meshIndices - indices;
       }
+    };
+    for (std::shared_ptr<Mesh const> const &mesh : {held.opaque, held.translucent, held.plants}) {
+      countMesh(mesh);
+    }
+    for (RegionPart const &part : held.parts) {
+      countMesh(part.mesh);
     }
   };
   // Where the meshes are, kept beside them.
@@ -540,8 +552,19 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
     if (held.opaque && grouped == held.opaqueRange.indexCount) {
       held.opaqueRange.faceGroups = held.opaqueGroups;
     }
+    for (RegionPart &part : held.parts) {
+      part.range = part.mesh ? part.mesh->getRange() : MeshRange{};
+      uint32_t partGrouped = 0;
+      for (uint16_t size : part.groups) {
+        partGrouped += size;
+      }
+      if (part.mesh && partGrouped == part.range.indexCount) {
+        part.range.faceGroups = part.groups;
+      }
+    }
   };
-  bool const drawable = meshes.opaque || meshes.translucent || meshes.plants;
+  bool const drawable = meshes.opaque || meshes.translucent || meshes.plants ||
+                        std::ranges::any_of(meshes.parts, [](RegionPart const &part) { return static_cast<bool>(part.mesh); });
 
   if (entry.renderable != NO_RENDERABLE) {
     count(renderableMeshes[entry.renderable], false);
@@ -763,9 +786,14 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     glm::mat4 model(1.0f);
     model[3] = glm::vec4(origin, 1.0f);
     RenderableMeshes const &meshes = renderableMeshes[index];
-    MeshRange const &opaqueRange = meshes.opaqueRange;
-    if (opaqueRange.indexCount > 0) {
-      bool drawMain = drawnByCamera;
+    // The faces of opaque blocks: what looks out of the chunk, and the parts that look into a region of its see-through space, which are
+    // drawn only if the search for what can be seen reached the region (`partSeen`: the ones of a cave that nothing can see into are left out
+    // of the picture; the shadows and the reflections have them all).
+    auto addOpaque = [&](MeshRange const &opaqueRange, bool partSeen) {
+      if (opaqueRange.indexCount == 0) {
+        return;
+      }
+      bool drawMain = drawnByCamera && partSeen;
       bool drawShadow = casts;
       uint8_t drawMirrors = mirrored;
       DrawItem item{model, context.drawMaterial, opaqueRange, 0};
@@ -805,6 +833,16 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
         out.items.push_back(item);
       }
       counts.shadowCasters += drawShadow;
+    };
+    addOpaque(meshes.opaqueRange, true);
+    if (!meshes.parts.empty()) {
+      uint8_t reached = 0xFF;
+      if (drawnByCamera && context.cullHidden && renderable.coord.z >= 0 && renderable.coord.z < context.layers) {
+        reached = context.visibility->reachedRegions(renderable.coord);
+      }
+      for (std::size_t region = 0; region < meshes.parts.size(); ++region) {
+        addOpaque(meshes.parts[region].range, ((reached >> region) & 1u) != 0);
+      }
     }
     // The plants are seen, out to a distance, and cast no shadow and are not in the reflections.
     MeshRange const &plantRange = meshes.plantRange;
