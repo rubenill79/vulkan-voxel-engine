@@ -45,6 +45,8 @@ constexpr BlockId DARK_LEAVES = 33;
 // The colors of the land that blocks follow (BlockType::landTint): which of the colors the generator gives for a place each one is.
 constexpr uint8_t LAND_TINT_GRASS = 1;
 constexpr uint8_t LAND_TINT_SAND = 2;
+constexpr uint8_t LAND_TINT_FOLIAGE = 3; // the leaves of the oak, the jungle tree and the dark oak
+constexpr uint8_t LAND_TINT_WATER = 4;
 
 // The block tiles are the layers of one texture array; block types refer to them by these indices. The tiles of the blocks that follow
 // the land's colors are pale, so that the tint makes their colors, and their alpha says where it applies (1) and where it does not (0).
@@ -87,9 +89,7 @@ constexpr uint32_t TILE_DARK_END = 34;
 constexpr uint32_t TILE_BIRCH_LEAVES = 35;
 constexpr uint32_t TILE_SPRUCE_LEAVES = 36;
 constexpr uint32_t TILE_ACACIA_LEAVES = 37;
-constexpr uint32_t TILE_JUNGLE_LEAVES = 38;
-constexpr uint32_t TILE_DARK_LEAVES = 39;
-constexpr uint32_t TILE_COUNT = 40;
+constexpr uint32_t TILE_COUNT = 38;
 
 /**
  * @brief Describe every block: which tiles it shows, and whether it is see-through or a fluid.

@@ -250,6 +250,8 @@ float badlandsOf(float hotDry, float variant) {
 // TILE_GRASS_TOP); the tint is what the vertices hold: linear light.
 constexpr float GRASS_LIGHTEST = 1.2f;
 constexpr float SAND_LIGHTEST = 1.08f;
+constexpr float FOLIAGE_LIGHTEST = 1.25f;
+constexpr float WATER_LIGHTEST = 1.5f;
 
 glm::vec3 tintOfColor(glm::vec3 color, float lightest) {
   return glm::pow(glm::min(color * lightest, glm::vec3(1.0f)), glm::vec3(2.2f));
@@ -298,6 +300,37 @@ glm::vec3 sandColorOf(float heat, float redness) {
   return glm::mix(color, glm::vec3(0.74f, 0.39f, 0.20f), redness);
 }
 
+// The color of the leaves of oaks in a climate (the other kinds are tinted by how far theirs is from this, see leavesTint() in Blocks.cpp): a
+// deep green, that dries to olive in the drought, goes blue-green in the cold and darkens where it is wet.
+glm::vec3 foliageColorOf(float heat, float moisture) {
+  static constexpr float HEATS[5] = {0.10f, 0.30f, 0.50f, 0.70f, 0.90f};
+  static constexpr float MOISTURES[4] = {0.15f, 0.40f, 0.60f, 0.85f};
+  static const glm::vec3 COLORS[5][4] = {
+      {{0.20f, 0.42f, 0.30f}, {0.20f, 0.42f, 0.30f}, {0.20f, 0.42f, 0.30f}, {0.19f, 0.41f, 0.30f}}, // cold
+      {{0.30f, 0.46f, 0.16f}, {0.22f, 0.44f, 0.22f}, {0.18f, 0.42f, 0.22f}, {0.14f, 0.40f, 0.18f}}, // cool
+      {{0.32f, 0.48f, 0.13f}, {0.17f, 0.46f, 0.15f}, {0.14f, 0.42f, 0.12f}, {0.10f, 0.36f, 0.10f}}, // mild
+      {{0.42f, 0.46f, 0.10f}, {0.30f, 0.46f, 0.10f}, {0.14f, 0.46f, 0.09f}, {0.09f, 0.44f, 0.08f}}, // warm
+      {{0.44f, 0.44f, 0.10f}, {0.36f, 0.44f, 0.10f}, {0.14f, 0.44f, 0.08f}, {0.08f, 0.42f, 0.08f}}, // hot
+  };
+  int row = 0;
+  int column = 0;
+  float alongRow = 0.0f;
+  float alongColumn = 0.0f;
+  locateNode(HEATS, heat, row, alongRow);
+  locateNode(MOISTURES, moisture, column, alongColumn);
+  return glm::mix(glm::mix(COLORS[row][column], COLORS[row][column + 1], alongColumn),
+                  glm::mix(COLORS[row + 1][column], COLORS[row + 1][column + 1], alongColumn), alongRow);
+}
+
+// The color of water in a climate: deep blue in the cold, blue, turquoise in the heat, and murky green where it is very wet and mild (the
+// swamps, and the seas by them). As the water tile shows it, over the ground under it.
+glm::vec3 waterColorOf(float heat, float moisture) {
+  glm::vec3 color = glm::mix(glm::vec3(0.07f, 0.25f, 0.52f), glm::vec3(0.10f, 0.33f, 0.62f), glm::smoothstep(0.15f, 0.45f, heat));
+  color = glm::mix(color, glm::vec3(0.09f, 0.50f, 0.60f), glm::smoothstep(0.62f, 0.85f, heat));
+  float murk = glm::smoothstep(0.56f, 0.86f, moisture) * glm::smoothstep(0.35f, 0.50f, heat) * (1.0f - glm::smoothstep(0.72f, 0.85f, heat));
+  return glm::mix(color, glm::vec3(0.18f, 0.32f, 0.26f), 0.85f * murk);
+}
+
 // The colors of the land for a place, from its climate.
 LandTints landTintsOf(float heat, float moisture, float variant) {
   LandTints tints;
@@ -308,6 +341,8 @@ LandTints landTintsOf(float heat, float moisture, float variant) {
   float redness = glm::smoothstep(0.0f, 0.9f, hotDry * glm::smoothstep(0.25f, 0.75f, variant));
   tints[LAND_TINT_GRASS - 1] = tintOfColor(grassColorOf(heat, moisture), GRASS_LIGHTEST);
   tints[LAND_TINT_SAND - 1] = tintOfColor(sandColorOf(heat, redness), SAND_LIGHTEST);
+  tints[LAND_TINT_FOLIAGE - 1] = tintOfColor(foliageColorOf(heat, moisture), FOLIAGE_LIGHTEST);
+  tints[LAND_TINT_WATER - 1] = tintOfColor(waterColorOf(heat, moisture), WATER_LIGHTEST);
   return tints;
 }
 
@@ -672,8 +707,11 @@ FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
       return {sea, farColor(ICE) * 1.1f, false};
     }
     float depth = std::clamp((sea - column.height) / (sea * 0.5f), 0.0f, 1.0f);
-    glm::vec3 shallow = column.biome == Biome::WarmOcean ? toLinear({0.10f, 0.58f, 0.66f}) : toLinear({0.14f, 0.40f, 0.66f});
-    glm::vec3 deep = column.biome == Biome::ColdOcean ? toLinear({0.04f, 0.15f, 0.36f}) : toLinear({0.05f, 0.19f, 0.42f});
+    // The color of the water there, as it looks from far away (lighter than the tile, with the sky mirrored in it), and darker where it is deep.
+    Climate climate = biomeClimate(static_cast<float>(x), static_cast<float>(y), seed, 0.0f);
+    glm::vec3 water = waterColorOf(climate.heat, climate.moisture);
+    glm::vec3 shallow = toLinear(glm::min(water * glm::vec3(1.4f, 1.21f, 1.06f), glm::vec3(1.0f)));
+    glm::vec3 deep = toLinear(water * glm::vec3(0.5f, 0.58f, 0.68f));
     // (The top of the water in the chunks is not a whole block tall.)
     return {sea - (1.0f - WATER_SURFACE_HEIGHT), glm::mix(shallow, deep, depth), true};
   }
@@ -684,17 +722,23 @@ FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
   int slope = column.mountain > 0.55f ? CLIFF_SLOPE : 0;
   Surface surface = surfaceOf(info, column.temperature, patchNoise(x, y, seed), height, slope, seaLevel, rockLevel, heightInBlocks, lineNoise);
 
-  glm::vec3 color = farColor(surface.top);
-  if (uint8_t channel = farTintChannel(surface.top)) {
-    color *= landTints(x, y)[channel - 1]; // grass and sand take the color of the land
-  }
+  // Grass, sand and leaves take the color of the land.
+  LandTints const tints = landTints(x, y);
+  auto colorOf = [&](BlockId block) {
+    glm::vec3 blockColor = farColor(block);
+    if (uint8_t channel = farTintChannel(block)) {
+      blockColor *= tints[channel - 1];
+    }
+    return blockColor;
+  };
+  glm::vec3 color = colorOf(surface.top);
   if (column.biome == Biome::Badlands) {
     color = glm::mix(color, farColor(TERRACOTTA_ORANGE), 0.35f); // its cliffs are layered
   }
   // The trees hide some of the ground: more where they are thick.
   if (info.canopyBlock != BLOCK_AIR && info.treeChance > 0.0f && surface.top != info.cliff) {
     float thickness = std::clamp(column.treeChance / info.treeChance, 0.2f, 1.5f);
-    color = glm::mix(color, farColor(info.canopyBlock), std::clamp(info.canopy * thickness, 0.0f, 0.9f));
+    color = glm::mix(color, colorOf(info.canopyBlock), std::clamp(info.canopy * thickness, 0.0f, 0.9f));
   }
   // Snow lies on the tops of the ground, which is what is seen from far away.
   if (surface.snow) {

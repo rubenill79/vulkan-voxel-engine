@@ -83,10 +83,11 @@ glm::vec4 tilePixel(uint32_t tile, uint32_t x, uint32_t y) {
     return glm::vec4(noise(x, y, 104) > 0.93f ? color * 0.85f : color, 1.0f);
   }
   case TILE_WATER: {
-    // Blue and half see-through, with the odd lighter ripple.
+    // Half see-through, with the odd lighter ripple; the color is the land's (the grain goes up to 1.5, and the tile can't go past 1: see
+    // TILE_GRASS_TOP).
     bool ripple = noise(x, y, 105) > 0.93f;
-    glm::vec3 color = glm::vec3(0.10f, 0.33f, 0.62f) * (0.9f + 0.2f * noise(x, y, 106));
-    return glm::vec4(ripple ? color * 1.35f : color, ripple ? 0.75f : 0.62f);
+    float shade = (0.9f + 0.2f * noise(x, y, 106)) * (ripple ? 1.35f : 1.0f);
+    return glm::vec4(glm::vec3(shade / 1.5f), ripple ? 0.75f : 0.62f);
   }
   case TILE_GLASS: {
     // An almost clear pane with a pale frame and a diagonal glint.
@@ -124,9 +125,9 @@ glm::vec4 tilePixel(uint32_t tile, uint32_t x, uint32_t y) {
     // Dark, with streaks running up the trunk.
     return glm::vec4(glm::vec3(0.40f, 0.28f, 0.16f) * (0.7f + 0.6f * noise(x, y >> 2, 111)), 1.0f);
   case TILE_LEAVES: {
-    // Dark green, in chunky clumps of darker and lighter leaves.
-    glm::vec3 color = glm::vec3(0.17f, 0.46f, 0.15f) * (0.75f + 0.5f * noise(x, y, 109));
-    return glm::vec4(noise(x >> 1, y >> 1, 110) > 0.8f ? color * 0.6f : color, 1.0f);
+    // Chunky clumps of darker and lighter leaves; the color is the land's (the grain goes up to 1.25: see TILE_GRASS_TOP).
+    float color = (0.75f + 0.5f * noise(x, y, 109)) / 1.25f;
+    return glm::vec4(glm::vec3(noise(x >> 1, y >> 1, 110) > 0.8f ? color * 0.6f : color), 1.0f);
   }
   case TILE_GRAVEL: {
     // Grey pebbles, lighter and darker ones in clumps of a pixel or two.
@@ -204,12 +205,18 @@ glm::vec4 tilePixel(uint32_t tile, uint32_t x, uint32_t y) {
     return leavesPixel(x, y, {0.10f, 0.32f, 0.22f}, 157);
   case TILE_ACACIA_LEAVES:
     return leavesPixel(x, y, {0.40f, 0.50f, 0.12f}, 159);
-  case TILE_JUNGLE_LEAVES:
-    return leavesPixel(x, y, {0.12f, 0.52f, 0.10f}, 161);
-  case TILE_DARK_LEAVES:
-    return leavesPixel(x, y, {0.10f, 0.30f, 0.10f}, 163);
   }
   return {1.0f, 0.0f, 1.0f, 1.0f};
+}
+
+} // namespace
+
+namespace {
+
+// The tint of a kind of leaves that is that color where the oak's leaves (the land's foliage color, which is theirs) are the color of the
+// foliage: the ratio of the two, in the linear light that tints are in.
+glm::vec3 leavesTint(glm::vec3 color) {
+  return glm::pow(color / glm::vec3(0.17f, 0.46f, 0.15f), glm::vec3(2.2f));
 }
 
 } // namespace
@@ -222,14 +229,14 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_GRASS_TOP, .sideTile = TILE_GRASS_SIDE, .bottomTile = TILE_DIRT, .landTint = LAND_TINT_GRASS}, // GRASS
       {.topTile = TILE_SAND, .sideTile = TILE_SAND, .bottomTile = TILE_SAND, .landTint = LAND_TINT_SAND},            // SAND
       {.topTile = TILE_WATER, .sideTile = TILE_WATER, .bottomTile = TILE_WATER, .translucent = true, .fluid = true,
-       .reflective = true, .height = static_cast<uint8_t>(WATER_SURFACE_HEIGHT * 16.0f)}, // WATER: never a whole block tall
+       .reflective = true, .landTint = LAND_TINT_WATER, .height = static_cast<uint8_t>(WATER_SURFACE_HEIGHT * 16.0f)}, // WATER: never a whole block tall
       {.topTile = TILE_GLASS, .sideTile = TILE_GLASS, .bottomTile = TILE_GLASS, .translucent = true}, // GLASS
       {.topTile = TILE_SNOW, .sideTile = TILE_SNOW, .bottomTile = TILE_SNOW, .height = 2},            // SNOW: a layer on top of a block
       {.topTile = TILE_IRON_ORE, .sideTile = TILE_IRON_ORE, .bottomTile = TILE_IRON_ORE},             // IRON_ORE
       {.topTile = TILE_COPPER_ORE, .sideTile = TILE_COPPER_ORE, .bottomTile = TILE_COPPER_ORE},       // COPPER_ORE
       {.topTile = TILE_COAL_ORE, .sideTile = TILE_COAL_ORE, .bottomTile = TILE_COAL_ORE},             // COAL_ORE
       {.topTile = TILE_LOG_END, .sideTile = TILE_LOG_BARK, .bottomTile = TILE_LOG_END},               // LOG
-      {.topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES},                   // LEAVES
+      {.topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES, .landTint = LAND_TINT_FOLIAGE}, // LEAVES
       {.topTile = TILE_GRAVEL, .sideTile = TILE_GRAVEL, .bottomTile = TILE_GRAVEL},                   // GRAVEL
       {.topTile = TILE_SANDSTONE, .sideTile = TILE_SANDSTONE, .bottomTile = TILE_SANDSTONE},          // SANDSTONE
       // The layers of the badlands: one clay, tinted.
@@ -249,9 +256,11 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_ACACIA_END, .sideTile = TILE_ACACIA_BARK, .bottomTile = TILE_ACACIA_END},      // ACACIA_LOG
       {.topTile = TILE_ACACIA_LEAVES, .sideTile = TILE_ACACIA_LEAVES, .bottomTile = TILE_ACACIA_LEAVES}, // ACACIA_LEAVES
       {.topTile = TILE_JUNGLE_END, .sideTile = TILE_JUNGLE_BARK, .bottomTile = TILE_JUNGLE_END},      // JUNGLE_LOG
-      {.topTile = TILE_JUNGLE_LEAVES, .sideTile = TILE_JUNGLE_LEAVES, .bottomTile = TILE_JUNGLE_LEAVES}, // JUNGLE_LEAVES
+      {.tint = leavesTint({0.12f, 0.52f, 0.10f}), .topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES,
+       .landTint = LAND_TINT_FOLIAGE}, // JUNGLE_LEAVES
       {.topTile = TILE_DARK_END, .sideTile = TILE_DARK_BARK, .bottomTile = TILE_DARK_END},            // DARK_LOG
-      {.topTile = TILE_DARK_LEAVES, .sideTile = TILE_DARK_LEAVES, .bottomTile = TILE_DARK_LEAVES},    // DARK_LEAVES
+      {.tint = leavesTint({0.10f, 0.30f, 0.10f}), .topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES,
+       .landTint = LAND_TINT_FOLIAGE}, // DARK_LEAVES
   };
 }
 
