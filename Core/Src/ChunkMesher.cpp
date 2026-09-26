@@ -77,11 +77,55 @@ int edgeAxis(glm::vec3 const &from, glm::vec3 const &to) {
   return 0;
 }
 
+// The colors of the land at the corners of a chunk's faces. The game is asked at a few places on a grid (every LandTintGrid::STEP blocks,
+// from the chunk's first block to the far edge of it) the first time a face wants one, and what lies between them is interpolated: the
+// colors are smooth, so that is enough, and it is the same at a place whichever chunk it is worked out in (the grid's places are
+// multiples of the step in the world, and a chunk's origin is one), so faces on both sides of a chunk's border agree.
+class LandTintGrid {
+public:
+  static constexpr int STEP = 4;
+  static constexpr int POINTS = CHUNK_SIZE / STEP + 1;
+  static_assert(CHUNK_SIZE % STEP == 0, "the grid has to fit the chunk");
+
+  LandTintGrid(LandTintSampler const *sampler, glm::ivec2 origin) : sampler(sampler), origin(origin) {}
+
+  // The color `channel` (from 1) of the land at a place, in blocks from the chunk's first block (0 to CHUNK_SIZE).
+  glm::vec3 at(int channel, float x, float y) {
+    if (!sampler || channel < 1 || channel > MAX_LAND_TINTS) {
+      return glm::vec3(1.0f);
+    }
+    if (!filled) {
+      for (int j = 0; j < POINTS; ++j) {
+        for (int i = 0; i < POINTS; ++i) {
+          points[static_cast<std::size_t>(i + POINTS * j)] = (*sampler)(origin.x + i * STEP, origin.y + j * STEP);
+        }
+      }
+      filled = true;
+    }
+    float const gridX = std::clamp(x / static_cast<float>(STEP), 0.0f, static_cast<float>(POINTS - 1));
+    float const gridY = std::clamp(y / static_cast<float>(STEP), 0.0f, static_cast<float>(POINTS - 1));
+    int const i = std::min(static_cast<int>(gridX), POINTS - 2);
+    int const j = std::min(static_cast<int>(gridY), POINTS - 2);
+    float const fx = gridX - static_cast<float>(i);
+    float const fy = gridY - static_cast<float>(j);
+    auto point = [&](int pi, int pj) {
+      return points[static_cast<std::size_t>(pi + POINTS * pj)][static_cast<std::size_t>(channel - 1)];
+    };
+    return glm::mix(glm::mix(point(i, j), point(i + 1, j), fx), glm::mix(point(i, j + 1), point(i + 1, j + 1), fx), fy);
+  }
+
+private:
+  LandTintSampler const *sampler;
+  glm::ivec2 origin;
+  bool filled = false;
+  std::array<LandTints, POINTS * POINTS> points;
+};
+
 // Add one quad: the face of the block at `origin` that points along `face`, stretched over `width` blocks along `u` and
 // `height` blocks along `v` (see meshPadded()); a face that is only part of a block tall (the sides of a layer of snow, the top
 // of water) is as tall as `pending` says.
 void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ivec3 const &origin, int width, int height,
-              BlockType const &type, PendingFace const &pending) {
+              BlockType const &type, PendingFace const &pending, LandTintGrid &landTints) {
   // How far the quad reaches along u and v, in blocks, and where from: whole blocks, except up the side of a block that is not a
   // whole block tall (which is one block wide up it).
   float const bottom = static_cast<float>(pending.low) / 16.0f;
@@ -119,8 +163,11 @@ void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ive
     position[u] += startU + face.corners[corner][u] * extentU;
     position[v] += startV + face.corners[corner][v] * extentV;
     // The corners are whole numbers of eighths of a block, so they are exact in the vertex (the mesh's position unit is 8).
+    // A block that follows the land takes the color of the place at each corner (the same place has the same color in the next quad
+    // and the next chunk, so the colors run on from face to face without a step).
+    glm::vec3 const color = type.landTint != 0 ? type.tint * landTints.at(type.landTint, position.x, position.y) : type.tint;
     mesh.vertices.push_back(Vertex::make(
-        position, mesh.positionUnit, type.tint,
+        position, mesh.positionUnit, color,
         {CORNER_UVS[corner].x * textureSpanX, CORNER_UVS[corner].y * textureSpanY}, tile,
         Vertex::packLighting(glm::vec3(face.normal), CORNER_BRIGHTNESS[pending.occlusion[corner]]),
         type.reflective && pending.mirror, type.glossy));
@@ -230,13 +277,16 @@ PaddedBlocks::PaddedBlocks(Chunk const &chunk, ChunkNeighbours const &neighbours
   }
 }
 
-ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours) {
-  return meshPadded(PaddedBlocks(chunk, neighbours), blockTypes);
+ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours,
+                      LandTintSampler const *landTint, glm::ivec2 origin) {
+  return meshPadded(PaddedBlocks(chunk, neighbours), blockTypes, landTint, origin);
 }
 
-ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> blockTypes) {
+ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> blockTypes, LandTintSampler const *landTint,
+                       glm::ivec2 origin) {
   static_assert(CHUNK_SIZE <= 16, "ChunkMeshes::waterLevels has a bit for each height in the chunk");
   ChunkMeshes meshes;
+  LandTintGrid landTints(landTint, origin);
   // The heights of faces are whole eighths of a block (a layer of snow, the surface of water).
   meshes.opaque.positionUnit = POSITION_UNIT;
   meshes.translucent.positionUnit = POSITION_UNIT;
@@ -400,7 +450,7 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           origin[v] = j;
           BlockType const &type = first.id < blockTypes.size() ? blockTypes[first.id] : UNKNOWN_BLOCK;
           emitQuad(translucent[first.id] ? meshes.translucent : meshes.opaque, face, axis, u, v, origin, width, height,
-                   type, first);
+                   type, first, landTints);
           if (type.reflective && face.normal.z > 0 && first.mirror) {
             meshes.waterLevels |= 1u << slice; // the top of the water in the block at `slice`
           }

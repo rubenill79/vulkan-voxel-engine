@@ -14,7 +14,7 @@
  * @brief Which terrain the generator makes, saved with a world: raise it whenever a change to the generator
  * would make a seed produce different terrain, so that a save made before can be told from one made after.
  */
-constexpr uint32_t WORLD_GENERATOR_VERSION = 7;
+constexpr uint32_t WORLD_GENERATOR_VERSION = 8;
 
 /**
  * @brief Makes the terrain: continents and a sea, hills and mountain ranges, biomes, caves, ore patches and trees.
@@ -55,6 +55,16 @@ public:
    * @return The height and color.
    */
   FarTerrainSample sampleFar(int x, int y) const;
+
+  /**
+   * @brief Tell the colors of the land at a block column: what the blocks that follow it (grass, sand; see BlockType::landTint) are
+   * tinted by. They come from the climate, which is smooth (blended across the borders of the biomes), so they change gradually over
+   * the ground and never block by block or in a step at a border. Cheap enough to ask at the corners of a chunk's faces.
+   * @param x The x coordinate, in blocks.
+   * @param y The y coordinate, in blocks.
+   * @return The colors, in linear light, indexed by the number of the color minus 1 (LAND_TINT_GRASS, LAND_TINT_SAND).
+   */
+  LandTints landTints(int x, int y) const;
 
   /**
    * @brief Generate the chunks stacked above one position of the ground plane.

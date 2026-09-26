@@ -449,6 +449,18 @@ std::optional<BlockHit> World::raycast(Ray const &ray, float maxDistance, bool h
   }
 }
 
+void World::setLandTint(LandTintSampler sampler) {
+  landTint = sampler ? std::make_shared<LandTintSampler const>(std::move(sampler)) : nullptr;
+  std::vector<glm::ivec3> coords;
+  coords.reserve(chunks.size());
+  for (auto const &[coord, entry] : chunks) {
+    coords.push_back(coord);
+  }
+  for (glm::ivec3 const &coord : coords) {
+    markDirty(coord);
+  }
+}
+
 void World::dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry) {
   ChunkNeighbours neighbours{};
   for (glm::ivec3 const &offset : CHUNK_NEIGHBOUR_OFFSETS) {
@@ -464,8 +476,8 @@ void World::dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry) {
   setEntryState(entry, false, true);
   ++inFlight;
   workers.submit([this, coord, version = entry.version, epoch = epoch, blocks = PaddedBlocks(entry.chunk, neighbours),
-                  types = blockTypes] {
-    ChunkMeshes meshes = meshPadded(blocks, *types);
+                  types = blockTypes, tint = landTint] {
+    ChunkMeshes meshes = meshPadded(blocks, *types, tint.get(), glm::ivec2(coord.x, coord.y) * CHUNK_SIZE);
     std::lock_guard lock(resultsMutex);
     finished.push_back(MeshResult{coord, version, epoch, std::move(meshes)});
   }, JobPriority::Normal, "mesh chunk");

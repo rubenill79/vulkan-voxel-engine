@@ -133,6 +133,13 @@ public:
   void setMaterial(std::shared_ptr<Material const> newMaterial) { material = std::move(newMaterial); }
 
   /**
+   * @brief Set where the colors of the land come from, for the blocks that follow them (BlockType::landTint). The chunks that are
+   * loaded are meshed again.
+   * @param sampler Tells the colors at a block column; called from the threads that mesh the chunks. Empty for none.
+   */
+  void setLandTint(LandTintSampler sampler);
+
+  /**
    * @brief Add or replace a chunk. Its mesh, and its neighbours' meshes, are rebuilt by update(); a
    * replaced chunk keeps drawing its old mesh until then.
    * @param coord The chunk coordinate.
@@ -524,6 +531,8 @@ private:
   MeshPool &meshPool;
   // Shared with the meshing jobs, which read it on their own threads; replaced, never modified.
   std::shared_ptr<std::vector<BlockType> const> blockTypes = std::make_shared<std::vector<BlockType> const>();
+  // Shared with the meshing jobs in the same way (null: none).
+  std::shared_ptr<LandTintSampler const> landTint;
   std::shared_ptr<Material const> material;
   std::unordered_map<glm::ivec3, ChunkEntry> chunks;
   std::vector<Renderable> renderables;

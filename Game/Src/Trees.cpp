@@ -159,10 +159,9 @@ void plantCactus(Column const &column, int x, int y, int ground, uint32_t variat
 
 bool treeGrowsOn(TreeKind kind, BlockId ground) {
   if (kind == TreeKind::Cactus) {
-    return ground == SAND || ground == RED_SAND;
+    return ground == SAND;
   }
-  return ground == GRASS || ground == GRASS_COLD || ground == GRASS_DRY || ground == GRASS_LUSH || ground == PODZOL ||
-         ground == MUD || ground == DIRT;
+  return ground == GRASS || ground == PODZOL || ground == MUD || ground == DIRT;
 }
 
 void plantTree(TreeKind kind, std::vector<BlockId> &blocks, int worldHeight, int x, int y, int ground, uint32_t variation) {

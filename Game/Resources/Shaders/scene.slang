@@ -13,8 +13,9 @@
 struct VSOutput
 {
     float4 pos : SV_Position;
-    float3 fragAmbient;   // ambient light on the surface, times its color
-    float3 fragSun;       // the sun's diffuse light on the surface, times its color, before the shadows and the clouds' (zero: none)
+    float3 fragAmbient;   // ambient light on the surface
+    float3 fragSun;       // the sun's diffuse light on the surface, before the shadows and the clouds' (zero: none)
+    float3 fragTint;      // the vertex's color, which tints the tile: all of it, or where the tile is opaque (see tintedTexel)
     float2 fragTexCoord;
     nointerpolation uint fragTextureLayer;
     float3 fragShadowCoord; // xy: texture coordinates in the shadow map, z: depth in it
@@ -41,7 +42,7 @@ VSOutput vertMain(VSInput input)
     // Lighting: ambient plus the sun's diffuse light, both dimmed by the baked occlusion. The normal is rotated
     // by the model matrix (fine for the rotations and translations used here). A surface without a normal is
     // unlit: it gets only its own color.
-    float3 ambient = color;
+    float3 ambient = float3(1.0, 1.0, 1.0);
     float3 sun = float3(0.0, 0.0, 0.0);
     float3 shadowPosition = world.xyz;
     float3 normal = input.inLighting.xyz;
@@ -56,8 +57,8 @@ VSOutput vertMain(VSInput input)
         // Bit 15 marks a surface with a sheen (ice); only its top has it.
         gloss = ((input.inPosition.w >> 15) & 1) != 0 && worldNormal.z > 0.5 ? 1.0 : 0.0;
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
-        ambient = color * globals.ambientColor.rgb * input.inLighting.w;
-        sun = color * globals.sunColor.rgb * (diffuse * input.inLighting.w);
+        ambient = globals.ambientColor.rgb * input.inLighting.w;
+        sun = globals.sunColor.rgb * (diffuse * input.inLighting.w);
         // Moving the point a little out of the surface before looking it up keeps it from shadowing itself.
         shadowPosition += worldNormal * globals.shadowParams.x;
     }
@@ -68,6 +69,7 @@ VSOutput vertMain(VSInput input)
     output.pos = mul(globals.proj, mul(globals.view, world));
     output.fragAmbient = ambient;
     output.fragSun = sun;
+    output.fragTint = color;
     output.fragTexCoord = texCoord;
     output.fragTextureLayer = layer;
     output.fragShadowCoord = float3(shadowClip.xy * 0.5 + 0.5, shadowClip.z - globals.shadowParams.z);
@@ -248,9 +250,19 @@ float sunVisibility(float3 shadowCoord)
     return visibility / 9.0;
 }
 
-float4 shadeFragment(VSOutput vertIn)
+// The tile's color at a pixel, tinted by the vertex's color. On an opaque surface the tile's alpha says how much of the tint the pixel
+// takes: 1 all of it, 0 none (the dirt of a side of grass, which the color of the land does not color, next to the grass that it does).
+// The alpha the tile has on a see-through surface is how see-through it is, and the tint takes all of it there.
+float4 tintedTexel(VSOutput vertIn, bool opaque)
 {
     float3 texCoord = float3(vertIn.fragTexCoord, float(vertIn.fragTextureLayer));
+    float4 texel = albedo.Sample(texCoord);
+    float share = opaque ? texel.a : 1.0;
+    return float4(texel.rgb * lerp(float3(1.0, 1.0, 1.0), vertIn.fragTint, share), opaque ? 1.0 : texel.a);
+}
+
+float4 shadeFragment(VSOutput vertIn, bool opaque)
+{
     float3 light = vertIn.fragAmbient;
     if (vertIn.fragSun.x + vertIn.fragSun.y + vertIn.fragSun.z > 0.0)
     {
@@ -263,7 +275,7 @@ float4 shadeFragment(VSOutput vertIn)
             light += vertIn.fragSun * (clouds * sunVisibility(vertIn.fragShadowCoord));
         }
     }
-    float4 color = albedo.Sample(texCoord) * float4(light, 1.0);
+    float4 color = tintedTexel(vertIn, opaque) * float4(light, 1.0);
     if (vertIn.fragMirror > 0.5 && globals.waterParams.z > 0.5)
     {
         // The top of the water: what it looks like is more and more the sky's mirror image the lower the angle it is seen
@@ -320,7 +332,7 @@ float pixelNoise(float2 pixel)
 [shader("fragment")]
 float4 fragMain(VSOutput vertIn) : SV_TARGET
 {
-    return shadeFragment(vertIn);
+    return shadeFragment(vertIn, true);
 }
 
 // The see-through surfaces of the chunks (water, glass): their alpha blends them into what is behind, so they fade out as the chunks
@@ -328,7 +340,7 @@ float4 fragMain(VSOutput vertIn) : SV_TARGET
 [shader("fragment")]
 float4 fragMainTranslucent(VSOutput vertIn) : SV_TARGET
 {
-    float4 color = shadeFragment(vertIn);
+    float4 color = shadeFragment(vertIn, false);
     color.a *= chunkFade(vertIn.fragWorld.xy);
     return color;
 }
@@ -339,7 +351,7 @@ float4 fragMainTranslucent(VSOutput vertIn) : SV_TARGET
 [shader("fragment")]
 float4 fragMainFade(VSOutput vertIn) : SV_TARGET
 {
-    float4 color = shadeFragment(vertIn);
+    float4 color = shadeFragment(vertIn, true);
     float samples = globals.fadeMore.x;
     color.a = floor(chunkFade(vertIn.fragWorld.xy) * samples + pixelNoise(vertIn.pos.xy)) / samples;
     return color;

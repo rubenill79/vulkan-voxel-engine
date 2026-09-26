@@ -53,11 +53,12 @@ constexpr float BIOME_CELL = 480.0f;
 constexpr float CLIMATE_FREQUENCY = 0.0007f;
 constexpr float BIOME_WARP = 60.0f;
 
-// Near a border the climates of the two cells are mixed over BIOME_TRANSITION blocks on either side of it, so that
-// the trees thin out and the ground changes gradually, and fine noise moves the border itself about by up to
-// BIOME_RAGGEDNESS blocks so that it is ragged rather than a clean line. (A cell's heat and moisture go from 0 to 1, and Biomes.cpp says
-// which biome each climate is.)
-constexpr float BIOME_TRANSITION = 70.0f;
+// The climates of the cells are mixed where they meet, so that the trees thin out, the ground and its colors change gradually, and
+// nothing changes in a step: every cell counts with a weight that falls off with the square of how far it is compared with the nearest
+// (exp(-difference / BIOME_BLEND), in cells squared; about 140 blocks from a border of two cells that are a cell apart, to go from a tenth
+// to nine tenths of the way over), and fine noise moves the places about by up to BIOME_RAGGEDNESS blocks so that the borders are ragged
+// rather than clean lines. (A cell's heat and moisture go from 0 to 1, and Biomes.cpp says which biome each climate is.)
+constexpr float BIOME_BLEND = 0.13f;
 constexpr float BIOME_RAGGEDNESS = 44.0f;
 
 // Snow lies above the snow line, whatever the biome. It is a fraction of the way from the sea level to the top of
@@ -182,59 +183,132 @@ Climate cellClimate(BiomeSite const &site, uint32_t seed) {
   return {std::clamp(heat, 0.0f, 1.0f), std::clamp(moisture, 0.0f, 1.0f)};
 }
 
-// The climate at a position: that of the biome cell it lies in, mixed with the neighbouring cell's near the border.
-Climate biomeClimate(float x, float y, uint32_t seed) {
-  // Bend the borders, so that they wind instead of running straight.
-  float bentX = x + BIOME_WARP * noise::fractal(x * 0.005f, y * 0.005f, 2, seed + 12);
-  float bentY = y + BIOME_WARP * noise::fractal(x * 0.005f + 17.3f, y * 0.005f - 9.1f, 2, seed + 13);
+// The climate at a position: the climates of the cells around it, each weighted by how near its site is (see BIOME_BLEND). It is smooth
+// everywhere: no place where a cell takes over from another, or where three of them meet, has a step in it. `raggedness` is how far the
+// fine noise moves the places about (the borders of the biomes are ragged; the colors of the land, which run on smoothly, are not).
+Climate biomeClimate(float x, float y, uint32_t seed, float raggedness = BIOME_RAGGEDNESS) {
+  // Bend the position, so that the borders wind instead of running straight, and a little finer so that they are ragged.
+  float bentX = x + BIOME_WARP * noise::fractal(x * 0.005f, y * 0.005f, 2, seed + 12) +
+                raggedness * noise::fractal(x * 0.05f, y * 0.05f, 2, seed + 18);
+  float bentY = y + BIOME_WARP * noise::fractal(x * 0.005f + 17.3f, y * 0.005f - 9.1f, 2, seed + 13) +
+                raggedness * noise::fractal(x * 0.05f + 7.7f, y * 0.05f - 3.1f, 2, seed + 18);
   glm::vec2 grid(bentX / BIOME_CELL, bentY / BIOME_CELL);
   int baseX = static_cast<int>(std::floor(grid.x));
   int baseY = static_cast<int>(std::floor(grid.y));
 
-  // Every cell has a site somewhere in its middle, and a position belongs to the cell with the nearest site. The
-  // second nearest is the neighbour across the closest border.
-  BiomeSite first{};
-  BiomeSite second{};
-  float firstDistance = std::numeric_limits<float>::max(); // squared, in cells
-  float secondDistance = std::numeric_limits<float>::max();
+  // Every cell has a site somewhere in its middle. How far each of the cells around is (squared, in cells), and which is the nearest.
+  std::array<BiomeSite, 9> sites;
+  std::array<float, 9> distances;
+  float nearest = std::numeric_limits<float>::max();
   for (int dy = -1; dy <= 1; ++dy) {
     for (int dx = -1; dx <= 1; ++dx) {
-      BiomeSite candidate = biomeSite(baseX + dx, baseY + dy, seed);
-      glm::vec2 offset = candidate.position - grid;
-      float distance = glm::dot(offset, offset);
-      if (distance < firstDistance) {
-        second = first;
-        secondDistance = firstDistance;
-        first = candidate;
-        firstDistance = distance;
-      } else if (distance < secondDistance) {
-        second = candidate;
-        secondDistance = distance;
-      }
+      std::size_t index = static_cast<std::size_t>((dy + 1) * 3 + (dx + 1));
+      sites[index] = biomeSite(baseX + dx, baseY + dy, seed);
+      glm::vec2 offset = sites[index].position - grid;
+      distances[index] = glm::dot(offset, offset);
+      nearest = std::min(nearest, distances[index]);
     }
   }
-  Climate climate = cellClimate(first, seed);
-
-  // How far the border is, in blocks: the distance to the line halfway between the two sites.
-  float separation = glm::distance(first.position, second.position);
-  float border = (secondDistance - firstDistance) / (2.0f * separation) * BIOME_CELL;
-  if (border >= BIOME_TRANSITION + BIOME_RAGGEDNESS) {
-    return climate;
+  float heat = 0.0f;
+  float moisture = 0.0f;
+  float total = 0.0f;
+  for (std::size_t index = 0; index < sites.size(); ++index) {
+    float weight = std::exp(-(distances[index] - nearest) / BIOME_BLEND);
+    if (weight < 0.002f) {
+      continue; // (too far to count, which saves working out its climate)
+    }
+    Climate cell = cellClimate(sites[index], seed);
+    heat += weight * cell.heat;
+    moisture += weight * cell.moisture;
+    total += weight;
   }
-
-  // Fine noise moves the border about. Seen from the other cell the border is on the other side, so the move is
-  // reversed there, which keeps the two views the same.
-  bool firstLower = first.cellX != second.cellX ? first.cellX < second.cellX : first.cellY < second.cellY;
-  float displacement = BIOME_RAGGEDNESS * noise::fractal(x * 0.05f, y * 0.05f, 2, seed + 18);
-  float shifted = border + (firstLower ? displacement : -displacement);
-  float weight = glm::smoothstep(-BIOME_TRANSITION, BIOME_TRANSITION, shifted);
-  Climate other = cellClimate(second, seed);
-  return {glm::mix(other.heat, climate.heat, weight), glm::mix(other.moisture, climate.moisture, weight)};
+  return {heat / total, moisture / total};
 }
 
 // Fine noise that scatters patches of one ground over another (in the biomes that have them).
 float patchNoise(int x, int y, uint32_t seed) {
   return noise::fractal(static_cast<float>(x) * 0.06f, static_cast<float>(y) * 0.06f, 2, seed + 22);
+}
+
+// Which of the two biomes of a climate a place is: smooth, in stretches a couple of hundred blocks across.
+float variantAt(float x, float y, uint32_t seed) {
+  return std::clamp(0.5f + 1.3f * noise::fractal(x * 0.0016f, y * 0.0016f, 2, seed + 7), 0.0f, 1.0f);
+}
+
+// How much of a place is hot and dry (desert and badlands land), from 0 to 1: smooth in the climate.
+float hotDryOf(Climate const &climate) {
+  return glm::smoothstep(0.68f, 0.80f, climate.heat) * (1.0f - glm::smoothstep(0.42f, 0.52f, climate.moisture));
+}
+
+// How much of it is badlands, of the hot and dry land there is: it is the desert where the variant is low.
+float badlandsOf(float hotDry, float variant) {
+  return hotDry * glm::smoothstep(0.44f, 0.56f, variant);
+}
+
+// The color of the land: what grass and sand look like at a place. The colors are as they look on screen (like the colors of the
+// tiles, which are in sRGB); `lightest` is how far above 1 the grain of the tile goes (the tile is divided by it to fit, see
+// TILE_GRASS_TOP); the tint is what the vertices hold: linear light.
+constexpr float GRASS_LIGHTEST = 1.2f;
+constexpr float SAND_LIGHTEST = 1.08f;
+
+glm::vec3 tintOfColor(glm::vec3 color, float lightest) {
+  return glm::pow(glm::min(color * lightest, glm::vec3(1.0f)), glm::vec3(2.2f));
+}
+
+// Where a value lies among the nodes of a table (ascending): the node it is past, and how far it is toward the next (0 to 1).
+template <std::size_t N> void locateNode(float const (&nodes)[N], float value, int &index, float &along) {
+  if (value >= nodes[N - 1]) {
+    index = static_cast<int>(N) - 2;
+    along = 1.0f;
+    return;
+  }
+  index = 0;
+  while (index < static_cast<int>(N) - 2 && value > nodes[index + 1]) {
+    ++index;
+  }
+  along = std::clamp((value - nodes[index]) / (nodes[index + 1] - nodes[index]), 0.0f, 1.0f);
+}
+
+// The color of grass in a climate: a table of it in cold to hot rows and dry to wet columns, blended between the places in it: pale and
+// bluish in the cold, dry and yellow-brown in the drought, and rich green where it is hot and wet.
+glm::vec3 grassColorOf(float heat, float moisture) {
+  static constexpr float HEATS[5] = {0.10f, 0.30f, 0.50f, 0.70f, 0.90f};
+  static constexpr float MOISTURES[4] = {0.15f, 0.40f, 0.60f, 0.85f};
+  static const glm::vec3 COLORS[5][4] = {
+      {{0.32f, 0.52f, 0.42f}, {0.31f, 0.53f, 0.41f}, {0.30f, 0.52f, 0.40f}, {0.29f, 0.52f, 0.40f}}, // cold
+      {{0.40f, 0.58f, 0.30f}, {0.30f, 0.55f, 0.35f}, {0.28f, 0.53f, 0.33f}, {0.22f, 0.50f, 0.26f}}, // cool
+      {{0.42f, 0.62f, 0.24f}, {0.32f, 0.62f, 0.22f}, {0.26f, 0.58f, 0.20f}, {0.17f, 0.50f, 0.14f}}, // mild
+      {{0.62f, 0.60f, 0.27f}, {0.52f, 0.60f, 0.25f}, {0.30f, 0.58f, 0.16f}, {0.14f, 0.52f, 0.10f}}, // warm
+      {{0.66f, 0.58f, 0.26f}, {0.60f, 0.58f, 0.25f}, {0.32f, 0.56f, 0.14f}, {0.12f, 0.50f, 0.10f}}, // hot
+  };
+  int row = 0;
+  int column = 0;
+  float alongRow = 0.0f;
+  float alongColumn = 0.0f;
+  locateNode(HEATS, heat, row, alongRow);
+  locateNode(MOISTURES, moisture, column, alongColumn);
+  return glm::mix(glm::mix(COLORS[row][column], COLORS[row][column + 1], alongColumn),
+                  glm::mix(COLORS[row + 1][column], COLORS[row + 1][column + 1], alongColumn), alongRow);
+}
+
+// The color of sand in a climate: pale and grey by cold shores, golden in the heat, and red where the land is badlands (`redness`, 0 to 1).
+glm::vec3 sandColorOf(float heat, float redness) {
+  glm::vec3 color = glm::mix(glm::vec3(0.82f, 0.80f, 0.70f), glm::vec3(0.86f, 0.79f, 0.56f), glm::smoothstep(0.15f, 0.45f, heat));
+  color = glm::mix(color, glm::vec3(0.90f, 0.80f, 0.50f), glm::smoothstep(0.62f, 0.85f, heat));
+  return glm::mix(color, glm::vec3(0.74f, 0.39f, 0.20f), redness);
+}
+
+// The colors of the land for a place, from its climate.
+LandTints landTintsOf(float heat, float moisture, float variant) {
+  LandTints tints;
+  tints.fill(glm::vec3(1.0f));
+  // How red the sand is: where the land is hot and dry, and badlands rather than desert. (The windows are broader than the ones the shape
+  // of the land goes by, so that the color blends over a longer way than the ground changes, and never in a step.)
+  float hotDry = glm::smoothstep(0.55f, 0.92f, heat) * (1.0f - glm::smoothstep(0.32f, 0.66f, moisture));
+  float redness = glm::smoothstep(0.0f, 0.9f, hotDry * glm::smoothstep(0.25f, 0.75f, variant));
+  tints[LAND_TINT_GRASS - 1] = tintOfColor(grassColorOf(heat, moisture), GRASS_LIGHTEST);
+  tints[LAND_TINT_SAND - 1] = tintOfColor(sandColorOf(heat, redness), SAND_LIGHTEST);
+  return tints;
 }
 
 // A height rounded onto steps `step` blocks tall: flat between them, and climbing quickly at the edge of each.
@@ -413,12 +487,12 @@ WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
   float temperature = 0.5f + 1.2f * noise::fractal(fx * CLIMATE_FREQUENCY, fy * CLIMATE_FREQUENCY, 2, seed + 10);
   Climate climate = biomeClimate(fx, fy, seed);
   // Which of the two biomes of a climate this is: smooth, in stretches a couple of hundred blocks across.
-  float variant = std::clamp(0.5f + 1.3f * noise::fractal(fx * 0.0016f, fy * 0.0016f, 2, seed + 7), 0.0f, 1.0f);
+  float variant = variantAt(fx, fy, seed);
 
   // How much of each kind of land this is. They are smooth (they follow the climate, which is blended across the borders of the biome
   // cells), so that the shape of the ground changes gradually and never in a cliff at the border of a biome.
-  float hotDry = glm::smoothstep(0.68f, 0.80f, climate.heat) * (1.0f - glm::smoothstep(0.42f, 0.52f, climate.moisture));
-  float badlands = hotDry * glm::smoothstep(0.44f, 0.56f, variant);
+  float hotDry = hotDryOf(climate);
+  float badlands = badlandsOf(hotDry, variant);
   float desert = hotDry - badlands;
   float warm = glm::smoothstep(0.62f, 0.78f, climate.heat);
   float jungle = warm * glm::smoothstep(0.62f, 0.76f, climate.moisture);
@@ -571,7 +645,20 @@ glm::vec3 farColor(BlockId block) {
   return COLORS[block];
 }
 
+// Which of the land's colors tints the top of a block (BlockType::landTint), 0 for none.
+uint8_t farTintChannel(BlockId block) {
+  static std::vector<BlockType> const TYPES = makeBlockTypes();
+  return block < TYPES.size() ? TYPES[block].landTint : 0;
+}
+
 } // namespace
+
+LandTints WorldGenerator::landTints(int x, int y) const {
+  float fx = static_cast<float>(x);
+  float fy = static_cast<float>(y);
+  Climate climate = biomeClimate(fx, fy, seed, 0.0f); // (smooth: without the ragged borders of the biomes)
+  return landTintsOf(climate.heat, climate.moisture, variantAt(fx, fy, seed));
+}
 
 FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
   Sample column = sample(x, y);
@@ -598,6 +685,9 @@ FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
   Surface surface = surfaceOf(info, column.temperature, patchNoise(x, y, seed), height, slope, seaLevel, rockLevel, heightInBlocks, lineNoise);
 
   glm::vec3 color = farColor(surface.top);
+  if (uint8_t channel = farTintChannel(surface.top)) {
+    color *= landTints(x, y)[channel - 1]; // grass and sand take the color of the land
+  }
   if (column.biome == Biome::Badlands) {
     color = glm::mix(color, farColor(TERRACOTTA_ORANGE), 0.35f); // its cliffs are layered
   }

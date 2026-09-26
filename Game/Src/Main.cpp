@@ -110,6 +110,8 @@ int main(int argc, char **argv) {
       worldConfig.seed = seed;
       worldConfig.layers = layers;
       generator = std::make_shared<WorldGenerator const>(seed, layers * CHUNK_SIZE);
+      // The grass and the sand take the colors of the land, which the generator knows (smooth over the ground and the borders of biomes).
+      world.setLandTint([generator = generator](int x, int y) { return generator->landTints(x, y); });
       engine.getStreamer().setGenerator(
           [generator = generator, layers](glm::ivec2 column) { return generator->generateColumn(column, layers); },
           layers);
@@ -164,7 +166,6 @@ int main(int argc, char **argv) {
             {COPPER_ORE, "Copper ore"},
             {COAL_ORE, "Coal"},
             {GRAVEL, "Gravel"},
-            {RED_SAND, "Red sand"},
             {SANDSTONE, "Sandstone"},
             {TERRACOTTA_ORANGE, "Terracotta (orange)"},
             {TERRACOTTA_WHITE, "Terracotta (white)"},
@@ -174,9 +175,6 @@ int main(int argc, char **argv) {
             {ICE, "Ice"},
             {MUD, "Mud"},
             {PODZOL, "Podzol"},
-            {GRASS_COLD, "Cold grass"},
-            {GRASS_DRY, "Dry grass"},
-            {GRASS_LUSH, "Lush grass"},
             {CACTUS, "Cactus"},
             {BIRCH_LOG, "Birch log"},
             {BIRCH_LEAVES, "Birch leaves"},

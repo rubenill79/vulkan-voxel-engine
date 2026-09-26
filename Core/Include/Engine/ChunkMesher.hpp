@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <glm/glm.hpp>
 
@@ -126,6 +127,12 @@ struct ChunkMeshes {
 };
 
 /**
+ * @brief Tells the colors of the land at a block column of the world (its x and y, in blocks), for the blocks that follow them
+ * (BlockType::landTint). Called from the threads that mesh chunks, so it has to be safe to call from any of them.
+ */
+using LandTintSampler = std::function<LandTints(int x, int y)>;
+
+/**
  * @brief Build a chunk's meshes, emitting a quad only for block faces that can be seen.
  *
  * Positions are in chunk-local block coordinates. An opaque block's face is hidden by an opaque block next
@@ -144,10 +151,13 @@ struct ChunkMeshes {
  * @param chunk The chunk to mesh.
  * @param blockTypes How each BlockId looks, indexed by BlockId. Unknown ids are drawn magenta.
  * @param neighbours The chunks around this chunk, if loaded.
+ * @param landTint The colors of the land for the blocks that follow them; null leaves them as their tiles are.
+ * @param origin The world x and y of the chunk's first block (for landTint).
  * @return The mesh geometry (each part is empty if the chunk has no visible faces of that kind), and how the chunk's
  * faces are connected through it.
  */
-ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours = {});
+ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes, ChunkNeighbours const &neighbours = {},
+                      LandTintSampler const *landTint = nullptr, glm::ivec2 origin = glm::ivec2(0));
 
 /**
  * @brief Build the meshes for a chunk whose blocks (and its neighbours' border blocks) were copied already.
@@ -155,6 +165,9 @@ ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes,
  * The same as meshChunk(), but it only reads its arguments, so it can run on any thread.
  * @param blocks The chunk's blocks and its border.
  * @param blockTypes How each BlockId looks, indexed by BlockId.
+ * @param landTint The colors of the land for the blocks that follow them; null leaves them as their tiles are.
+ * @param origin The world x and y of the chunk's first block (for landTint).
  * @return The mesh geometry.
  */
-ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> blockTypes);
+ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> blockTypes, LandTintSampler const *landTint = nullptr,
+                       glm::ivec2 origin = glm::ivec2(0));

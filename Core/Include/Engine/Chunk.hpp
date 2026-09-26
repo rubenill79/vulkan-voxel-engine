@@ -25,6 +25,17 @@ constexpr std::size_t CHUNK_VOLUME = static_cast<std::size_t>(CHUNK_SIZE) * CHUN
 using BlockId = uint8_t;
 
 /**
+ * @brief How many colors of the land the game can give the blocks at a place (see BlockType::landTint).
+ */
+constexpr int MAX_LAND_TINTS = 4;
+
+/**
+ * @brief The colors of the land at a place, in linear light: the blocks that take one of them (BlockType::landTint, from 1) are
+ * multiplied by it, so that the same block (grass, sand) looks as the place it is in does.
+ */
+using LandTints = std::array<glm::vec3, MAX_LAND_TINTS>;
+
+/**
  * @brief The empty block: never drawn, never hides a neighbour's face.
  */
 constexpr BlockId BLOCK_AIR = 0;
@@ -64,6 +75,14 @@ struct BlockType {
    * of it (more the lower the angle it is seen from). Only worth setting on translucent blocks.
    */
   bool glossy = false;
+  /**
+   * @brief Which of the land's colors tints the block: 0 for none, else the number of the color (from 1) among the ones the game
+   * gives for a place (see LandTintSampler). Each corner of a face has the color of the place it is at, so that the color changes
+   * smoothly over the ground, across chunks and at the borders of biomes, and never block by block. The tint applies to the
+   * pixels of the tile that are opaque (an alpha of 1); a tile pixel with an alpha of 0 is left as it is (the dirt on the side of
+   * grass), and between them it is a share: see the fragment shader.
+   */
+  uint8_t landTint = 0;
   /**
    * @brief How tall the block is, in sixteenths of a block from the bottom of its space (a layer of snow is 2). A block that is not
    * a whole block tall leaves the rest of its space free: it does not hide the faces of the blocks beside it above its height.

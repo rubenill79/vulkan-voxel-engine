@@ -8,8 +8,8 @@
 // The game's blocks.
 constexpr BlockId STONE = 1;
 constexpr BlockId DIRT = 2;
-constexpr BlockId GRASS = 3;
-constexpr BlockId SAND = 4;
+constexpr BlockId GRASS = 3; // it takes the color of the land it is on (LAND_TINT_GRASS), and so does sand
+constexpr BlockId SAND = 4;  // (LAND_TINT_SAND): pale in the desert, red in the badlands
 constexpr BlockId WATER = 5;
 constexpr BlockId GLASS = 6;
 constexpr BlockId SNOW = 7;
@@ -20,36 +20,37 @@ constexpr BlockId LOG = 11;
 constexpr BlockId LEAVES = 12;
 // The ground and the water of the other biomes.
 constexpr BlockId GRAVEL = 13;
-constexpr BlockId RED_SAND = 14;
-constexpr BlockId SANDSTONE = 15;
-constexpr BlockId TERRACOTTA_ORANGE = 16; // the layers of the badlands' cliffs, in five colors of one clay
-constexpr BlockId TERRACOTTA_WHITE = 17;
-constexpr BlockId TERRACOTTA_YELLOW = 18;
-constexpr BlockId TERRACOTTA_BROWN = 19;
-constexpr BlockId TERRACOTTA_RED = 20;
-constexpr BlockId ICE = 21;
-constexpr BlockId MUD = 22;
-constexpr BlockId PODZOL = 23;
-constexpr BlockId GRASS_COLD = 24; // grass as it grows in the cold, the drought and the wet
-constexpr BlockId GRASS_DRY = 25;
-constexpr BlockId GRASS_LUSH = 26;
-constexpr BlockId CACTUS = 27;
+constexpr BlockId SANDSTONE = 14;
+constexpr BlockId TERRACOTTA_ORANGE = 15; // the layers of the badlands' cliffs, in five colors of one clay
+constexpr BlockId TERRACOTTA_WHITE = 16;
+constexpr BlockId TERRACOTTA_YELLOW = 17;
+constexpr BlockId TERRACOTTA_BROWN = 18;
+constexpr BlockId TERRACOTTA_RED = 19;
+constexpr BlockId ICE = 20;
+constexpr BlockId MUD = 21;
+constexpr BlockId PODZOL = 22;
+constexpr BlockId CACTUS = 23;
 // The trees: a log and its leaves for each kind (the oak's are LOG and LEAVES).
-constexpr BlockId BIRCH_LOG = 28;
-constexpr BlockId BIRCH_LEAVES = 29;
-constexpr BlockId SPRUCE_LOG = 30;
-constexpr BlockId SPRUCE_LEAVES = 31;
-constexpr BlockId ACACIA_LOG = 32;
-constexpr BlockId ACACIA_LEAVES = 33;
-constexpr BlockId JUNGLE_LOG = 34;
-constexpr BlockId JUNGLE_LEAVES = 35;
-constexpr BlockId DARK_LOG = 36;
-constexpr BlockId DARK_LEAVES = 37;
+constexpr BlockId BIRCH_LOG = 24;
+constexpr BlockId BIRCH_LEAVES = 25;
+constexpr BlockId SPRUCE_LOG = 26;
+constexpr BlockId SPRUCE_LEAVES = 27;
+constexpr BlockId ACACIA_LOG = 28;
+constexpr BlockId ACACIA_LEAVES = 29;
+constexpr BlockId JUNGLE_LOG = 30;
+constexpr BlockId JUNGLE_LEAVES = 31;
+constexpr BlockId DARK_LOG = 32;
+constexpr BlockId DARK_LEAVES = 33;
 
-// The block tiles are the layers of one texture array; block types refer to them by these indices.
+// The colors of the land that blocks follow (BlockType::landTint): which of the colors the generator gives for a place each one is.
+constexpr uint8_t LAND_TINT_GRASS = 1;
+constexpr uint8_t LAND_TINT_SAND = 2;
+
+// The block tiles are the layers of one texture array; block types refer to them by these indices. The tiles of the blocks that follow
+// the land's colors are pale, so that the tint makes their colors, and their alpha says where it applies (1) and where it does not (0).
 constexpr uint32_t TILE_SIZE = 16;
 constexpr uint32_t TILE_STONE = 0;
-constexpr uint32_t TILE_DIRT = 1;
+constexpr uint32_t TILE_DIRT = 1; // (alpha 0: what the land's color does not color)
 constexpr uint32_t TILE_GRASS_TOP = 2;
 constexpr uint32_t TILE_GRASS_SIDE = 3;
 constexpr uint32_t TILE_OUTLINE = 4; // plain white, for the outline around the targeted block
@@ -65,37 +66,30 @@ constexpr uint32_t TILE_LOG_END = 13;
 constexpr uint32_t TILE_LOG_BARK = 14;
 constexpr uint32_t TILE_LEAVES = 15;
 constexpr uint32_t TILE_GRAVEL = 16;
-constexpr uint32_t TILE_RED_SAND = 17;
-constexpr uint32_t TILE_SANDSTONE = 18;
-constexpr uint32_t TILE_TERRACOTTA = 19; // pale, so that the blocks' tints make its colors
-constexpr uint32_t TILE_ICE = 20;
-constexpr uint32_t TILE_MUD = 21;
-constexpr uint32_t TILE_PODZOL_TOP = 22;
-constexpr uint32_t TILE_PODZOL_SIDE = 23;
-constexpr uint32_t TILE_GRASS_COLD_TOP = 24;
-constexpr uint32_t TILE_GRASS_COLD_SIDE = 25;
-constexpr uint32_t TILE_GRASS_DRY_TOP = 26;
-constexpr uint32_t TILE_GRASS_DRY_SIDE = 27;
-constexpr uint32_t TILE_GRASS_LUSH_TOP = 28;
-constexpr uint32_t TILE_GRASS_LUSH_SIDE = 29;
-constexpr uint32_t TILE_CACTUS_TOP = 30;
-constexpr uint32_t TILE_CACTUS_SIDE = 31;
-constexpr uint32_t TILE_BIRCH_BARK = 32;
-constexpr uint32_t TILE_BIRCH_END = 33;
-constexpr uint32_t TILE_SPRUCE_BARK = 34;
-constexpr uint32_t TILE_SPRUCE_END = 35;
-constexpr uint32_t TILE_ACACIA_BARK = 36;
-constexpr uint32_t TILE_ACACIA_END = 37;
-constexpr uint32_t TILE_JUNGLE_BARK = 38;
-constexpr uint32_t TILE_JUNGLE_END = 39;
-constexpr uint32_t TILE_DARK_BARK = 40;
-constexpr uint32_t TILE_DARK_END = 41;
-constexpr uint32_t TILE_BIRCH_LEAVES = 42;
-constexpr uint32_t TILE_SPRUCE_LEAVES = 43;
-constexpr uint32_t TILE_ACACIA_LEAVES = 44;
-constexpr uint32_t TILE_JUNGLE_LEAVES = 45;
-constexpr uint32_t TILE_DARK_LEAVES = 46;
-constexpr uint32_t TILE_COUNT = 47;
+constexpr uint32_t TILE_SANDSTONE = 17;
+constexpr uint32_t TILE_TERRACOTTA = 18; // pale, so that the blocks' tints make its colors
+constexpr uint32_t TILE_ICE = 19;
+constexpr uint32_t TILE_MUD = 20;
+constexpr uint32_t TILE_PODZOL_TOP = 21;
+constexpr uint32_t TILE_PODZOL_SIDE = 22;
+constexpr uint32_t TILE_CACTUS_TOP = 23;
+constexpr uint32_t TILE_CACTUS_SIDE = 24;
+constexpr uint32_t TILE_BIRCH_BARK = 25;
+constexpr uint32_t TILE_BIRCH_END = 26;
+constexpr uint32_t TILE_SPRUCE_BARK = 27;
+constexpr uint32_t TILE_SPRUCE_END = 28;
+constexpr uint32_t TILE_ACACIA_BARK = 29;
+constexpr uint32_t TILE_ACACIA_END = 30;
+constexpr uint32_t TILE_JUNGLE_BARK = 31;
+constexpr uint32_t TILE_JUNGLE_END = 32;
+constexpr uint32_t TILE_DARK_BARK = 33;
+constexpr uint32_t TILE_DARK_END = 34;
+constexpr uint32_t TILE_BIRCH_LEAVES = 35;
+constexpr uint32_t TILE_SPRUCE_LEAVES = 36;
+constexpr uint32_t TILE_ACACIA_LEAVES = 37;
+constexpr uint32_t TILE_JUNGLE_LEAVES = 38;
+constexpr uint32_t TILE_DARK_LEAVES = 39;
+constexpr uint32_t TILE_COUNT = 40;
 
 /**
  * @brief Describe every block: which tiles it shows, and whether it is see-through or a fluid.
