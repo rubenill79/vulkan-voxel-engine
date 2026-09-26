@@ -52,6 +52,12 @@ struct BiomeTree {
   float weight = 0.0f;
 };
 
+/** @brief A plant that grows on the ground of a biome (or a bush: a block of leaves), and how likely it is among the ones it grows. */
+struct BiomePlant {
+  BlockId block = BLOCK_AIR;
+  float weight = 0.0f;
+};
+
 /**
  * @brief What a biome is made of and grows.
  */
@@ -80,6 +86,9 @@ struct BiomeInfo {
   /** @brief The leaves seen from far away, and how much of the ground they hide (0 to 1). */
   BlockId canopyBlock;
   float canopy;
+  /** @brief How likely a block column of grass is to have a plant on it, before the clumps that noise makes of it, and the kinds. */
+  float plantChance;
+  std::array<BiomePlant, 6> plants;
 };
 
 /**

@@ -24,6 +24,7 @@ struct VSOutput
     float3 fragWorld;
     nointerpolation float fragMirror; // 1 on the top of water, which mirrors the sky
     nointerpolation float fragGloss;  // 1 on the top of ice, which has a sheen of the sky
+    nointerpolation float fragCutout; // 1 on a plant, whose tile is left out where it is see-through
     float clipDistance : SV_ClipDistance; // negative where a reflection cuts the geometry off: under the water's plane
 };
 
@@ -37,6 +38,9 @@ VSOutput vertMain(VSInput input)
     // eighths of a tile, the layer as a byte.
     float3 color = input.inColorLayer.rgb * input.inColorLayer.rgb;
     uint layer = uint(input.inColorLayer.a * 255.0 + 0.5);
+    // The top bit of the layer says that the pixels of the tile that are under half opaque are left out (a plant).
+    float cutout = (layer & 128u) != 0u ? 1.0 : 0.0;
+    layer = layer & 127u;
     float2 texCoord = float2(input.inPosition.w & 127, (input.inPosition.w >> 7) & 127) * 0.125;
 
     // Lighting: ambient plus the sun's diffuse light, both dimmed by the baked occlusion. The normal is rotated
@@ -76,6 +80,7 @@ VSOutput vertMain(VSInput input)
     output.fragWorld = world.xyz;
     output.fragMirror = mirror;
     output.fragGloss = gloss;
+    output.fragCutout = cutout;
     output.clipDistance = globals.mirrorClip.x > 0.5 ? world.z - globals.mirrorClip.y : 1.0;
 
     // Far terrain fades into the sky towards its edge, so that it never shows as a cut-off line. It depends on how far
@@ -253,16 +258,19 @@ float sunVisibility(float3 shadowCoord)
 // The tile's color at a pixel, tinted by the vertex's color. On an opaque surface the tile's alpha says how much of the tint the pixel
 // takes: 1 all of it, 0 none (the dirt of a side of grass, which the color of the land does not color, next to the grass that it does).
 // The alpha the tile has on a see-through surface is how see-through it is, and the tint takes all of it there.
-float4 tintedTexel(VSOutput vertIn, bool opaque)
+float4 tintedTexel(float4 texel, float3 tint, bool opaque)
 {
-    float3 texCoord = float3(vertIn.fragTexCoord, float(vertIn.fragTextureLayer));
-    float4 texel = albedo.Sample(texCoord);
     float share = opaque ? texel.a : 1.0;
-    return float4(texel.rgb * lerp(float3(1.0, 1.0, 1.0), vertIn.fragTint, share), opaque ? 1.0 : texel.a);
+    return float4(texel.rgb * lerp(float3(1.0, 1.0, 1.0), tint, share), opaque ? 1.0 : texel.a);
 }
 
 float4 shadeFragment(VSOutput vertIn, bool opaque)
 {
+    float4 texel = albedo.Sample(float3(vertIn.fragTexCoord, float(vertIn.fragTextureLayer)));
+    if (opaque && vertIn.fragCutout > 0.5 && texel.a < 0.5)
+    {
+        discard; // (a plant, where its tile is see-through: before any of the lighting is worked out)
+    }
     float3 light = vertIn.fragAmbient;
     if (vertIn.fragSun.x + vertIn.fragSun.y + vertIn.fragSun.z > 0.0)
     {
@@ -275,7 +283,7 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
             light += vertIn.fragSun * (clouds * sunVisibility(vertIn.fragShadowCoord));
         }
     }
-    float4 color = tintedTexel(vertIn, opaque) * float4(light, 1.0);
+    float4 color = tintedTexel(texel, vertIn.fragTint, opaque) * float4(light, 1.0);
     if (vertIn.fragMirror > 0.5 && globals.waterParams.z > 0.5)
     {
         // The top of the water: what it looks like is more and more the sky's mirror image the lower the angle it is seen

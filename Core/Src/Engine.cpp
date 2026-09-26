@@ -194,6 +194,7 @@ void Engine::togglePerformanceLog() {
                          !chunkFadeEnabled       ? std::string("off")
                          : chunkFadeWidth > 0.0f ? std::format("over {:.0f} blocks", static_cast<double>(chunkFadeWidth))
                                                  : std::string("automatic"));
+  context += std::format("Plants: drawn out to {:.0f} blocks\n", static_cast<double>(world.getPlantDistance()));
   if (performanceLog.start(logDirectory, context)) {
     systemReport.logPath = performanceLog.getPath();
   } else {
@@ -506,6 +507,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setBool("graphics.farTerrain", farTerrain.isEnabled());
   out.setBool("graphics.chunkFade", chunkFadeEnabled);
   out.setFloat("graphics.chunkFadeWidth", chunkFadeWidth);
+  out.setFloat("graphics.plantDistance", world.getPlantDistance());
   out.setBool("culling.caves", world.isCaveCullingEnabled());
   out.setBool("culling.occlusion", world.isOcclusionCullingEnabled());
   out.setBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled());
@@ -530,6 +532,7 @@ void Engine::loadSettings(Settings const &in) {
   farTerrain.setEnabled(in.getBool("graphics.farTerrain", farTerrain.isEnabled()));
   chunkFadeEnabled = in.getBool("graphics.chunkFade", chunkFadeEnabled);
   chunkFadeWidth = std::clamp(in.getFloat("graphics.chunkFadeWidth", chunkFadeWidth), 0.0f, 1024.0f);
+  world.setPlantDistance(std::clamp(in.getFloat("graphics.plantDistance", world.getPlantDistance()), 0.0f, 2048.0f));
   world.setCaveCulling(in.getBool("culling.caves", world.isCaveCullingEnabled()));
   world.setOcclusionCulling(in.getBool("culling.occlusion", world.isOcclusionCullingEnabled()));
   world.setShadowOcclusionCulling(in.getBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled()));

@@ -406,6 +406,20 @@ public:
   void setNearestFirst(bool enabled) { nearestFirst = enabled; }
 
   /**
+   * @brief Set how far from the camera the plants (BlockType::plant) are drawn: a chunk whose middle is farther than this (and a
+   * chunk's width) leaves its plants out of the main pass; 0 leaves them all out. Grass and flowers are many and small, and a couple
+   * of hundred blocks away they are a few pixels.
+   * @param blocks The distance, in blocks.
+   */
+  void setPlantDistance(float blocks) { plantDistance = blocks; }
+
+  /**
+   * @brief Get how far from the camera the plants are drawn.
+   * @return The distance, in blocks.
+   */
+  float getPlantDistance() const { return plantDistance; }
+
+  /**
    * @brief Set how the chunks dissolve into the far terrain at the edge of the loaded world (see ChunkFade): appendDrawItems() gives
    * the chunks that reach into the dissolving DRAW_MAIN_FADE, and leaves out of the main pass those that lie beyond it. Set it
    * every frame, to where the streaming is centered.
@@ -522,8 +536,10 @@ private:
   struct RenderableMeshes {
     std::shared_ptr<Mesh const> opaque;
     std::shared_ptr<Mesh const> translucent;
+    std::shared_ptr<Mesh const> plants;
     MeshRange opaqueRange;
     MeshRange translucentRange;
+    MeshRange plantRange;
     // How the opaque mesh's indices are grouped by face direction (see ChunkMeshes::opaqueGroups); opaqueRange carries a copy.
     FaceGroups opaqueGroups{};
   };
@@ -558,6 +574,7 @@ private:
   bool shadowOcclusionCulling = true;
   bool directionCulling = true;
   bool nearestFirst = true;
+  float plantDistance = 256.0f;
   ChunkFade chunkFade;
   bool shadowOutlineCulling = true;
   // How far around the camera chunks can be loaded (see setVisibilityRange()), in chunks: the rings that chunks are sorted into

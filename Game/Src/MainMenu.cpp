@@ -227,6 +227,11 @@ void MainMenu::drawGraphicsMenu() {
       }
     }
   }
+  // The plants (grass, ferns, flowers) are many and small: past this distance they are left out.
+  float plantDistance = engine.getWorld().getPlantDistance();
+  if (ImGui::SliderFloat("Plants drawn out to", &plantDistance, 0.0f, 1024.0f, plantDistance > 0.0f ? "%.0f blocks" : "none")) {
+    engine.getWorld().setPlantDistance(plantDistance);
+  }
   ImGui::Separator();
 
   // What is skipped when drawing, because it can't be seen.

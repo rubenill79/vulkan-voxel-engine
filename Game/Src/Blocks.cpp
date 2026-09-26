@@ -31,6 +31,62 @@ glm::vec4 orePixel(uint32_t tile, uint32_t x, uint32_t y, glm::vec3 fleck) {
   return tilePixel(TILE_STONE, x, y);
 }
 
+// What a plant's tile is where the plant is not.
+constexpr glm::vec4 CLEAR = {0.0f, 0.0f, 0.0f, 0.0f};
+
+// Blades of grass: uneven, reaching up from the foot of the tile, lighter at the tips; neutral in color, for the land's grass color.
+glm::vec4 tallGrassPixel(uint32_t x, uint32_t y) {
+  uint32_t hash = hashPixel(x, 0, 170);
+  uint32_t height = 5 + (hash >> 4) % 9;
+  uint32_t fromFoot = TILE_SIZE - 1 - y;
+  if (hash % 4 == 0 || fromFoot >= height) {
+    return CLEAR;
+  }
+  float grain = (0.8f + 0.4f * noise(x, y, 171)) / 1.2f;
+  return glm::vec4(glm::vec3(fromFoot + 2 >= height ? std::min(1.0f, grain * 1.15f) : grain), 1.0f);
+}
+
+// A fern: a stem with leaflets along it, longer toward the foot; neutral in color, for the foliage color of the land.
+glm::vec4 fernPixel(uint32_t x, uint32_t y) {
+  float dx = std::abs(static_cast<float>(x) - 7.5f);
+  float reach = 1.0f + (static_cast<float>(y) - 3.0f) * 0.55f;
+  bool stem = dx < 1.0f && y >= 4;
+  bool leaflet = y >= 4 && y <= 14 && dx <= reach && ((y & 1) == 0 || dx < 2.0f) && noise(x, y, 172) > 0.12f;
+  if (!stem && !leaflet) {
+    return CLEAR;
+  }
+  return glm::vec4(glm::vec3((0.8f + 0.4f * noise(x, y, 173)) / 1.25f), 1.0f);
+}
+
+// A dead bush: brown twigs that spread upward.
+glm::vec4 deadBushPixel(uint32_t x, uint32_t y) {
+  float dx = std::abs(static_cast<float>(x) - 7.5f);
+  bool stem = dx < 1.0f && y >= 9;
+  bool twig = y >= 3 && y <= 11 && std::abs(dx - (12.0f - static_cast<float>(y)) * 0.7f) < 0.75f;
+  if (!stem && !twig) {
+    return CLEAR;
+  }
+  return glm::vec4(glm::vec3(0.46f, 0.33f, 0.16f) * (0.85f + 0.3f * noise(x, y, 174)), 1.0f);
+}
+
+// A flower on a stem with two leaves: a round head of petals of a color round a yellow middle.
+glm::vec4 flowerPixel(uint32_t x, uint32_t y, glm::vec3 petals) {
+  float dx = std::abs(static_cast<float>(x) - 7.5f);
+  float dy = std::abs(static_cast<float>(y) - 5.5f);
+  bool stem = dx < 1.0f && y >= 8;
+  bool leaf = (y == 12 && (x == 5 || x == 6 || x == 9 || x == 10)) || (y == 11 && (x == 4 || x == 11));
+  if (stem || leaf) {
+    return glm::vec4(glm::vec3(0.20f, 0.46f, 0.14f) * (0.85f + 0.3f * noise(x, y, 175)), 1.0f);
+  }
+  if (dx < 1.0f && dy < 1.0f) {
+    return {0.95f, 0.75f, 0.10f, 1.0f};
+  }
+  if (dx <= 2.5f && dy <= 2.5f && !(dx > 1.9f && dy > 1.9f)) {
+    return glm::vec4(petals * (0.9f + 0.2f * noise(x, y, 176)), 1.0f);
+  }
+  return CLEAR;
+}
+
 // The bark of a tree: streaks running up the trunk.
 glm::vec4 barkPixel(uint32_t x, uint32_t y, glm::vec3 color, uint32_t seed) {
   return glm::vec4(color * (0.7f + 0.6f * noise(x, y >> 2, seed)), 1.0f);
@@ -205,6 +261,20 @@ glm::vec4 tilePixel(uint32_t tile, uint32_t x, uint32_t y) {
     return leavesPixel(x, y, {0.10f, 0.32f, 0.22f}, 157);
   case TILE_ACACIA_LEAVES:
     return leavesPixel(x, y, {0.40f, 0.50f, 0.12f}, 159);
+  case TILE_TALL_GRASS:
+    return tallGrassPixel(x, y);
+  case TILE_FERN:
+    return fernPixel(x, y);
+  case TILE_DEAD_BUSH:
+    return deadBushPixel(x, y);
+  case TILE_FLOWER_RED:
+    return flowerPixel(x, y, {0.85f, 0.10f, 0.10f});
+  case TILE_FLOWER_YELLOW:
+    return flowerPixel(x, y, {0.98f, 0.86f, 0.15f});
+  case TILE_FLOWER_BLUE:
+    return flowerPixel(x, y, {0.25f, 0.36f, 0.90f});
+  case TILE_FLOWER_WHITE:
+    return flowerPixel(x, y, {0.95f, 0.95f, 0.90f});
   }
   return {1.0f, 0.0f, 1.0f, 1.0f};
 }
@@ -261,6 +331,13 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_DARK_END, .sideTile = TILE_DARK_BARK, .bottomTile = TILE_DARK_END},            // DARK_LOG
       {.tint = leavesTint({0.10f, 0.30f, 0.10f}), .topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES,
        .landTint = LAND_TINT_FOLIAGE}, // DARK_LEAVES
+      {.topTile = TILE_TALL_GRASS, .sideTile = TILE_TALL_GRASS, .bottomTile = TILE_TALL_GRASS, .landTint = LAND_TINT_GRASS, .plant = true},
+      {.topTile = TILE_FERN, .sideTile = TILE_FERN, .bottomTile = TILE_FERN, .landTint = LAND_TINT_FOLIAGE, .plant = true},
+      {.topTile = TILE_DEAD_BUSH, .sideTile = TILE_DEAD_BUSH, .bottomTile = TILE_DEAD_BUSH, .plant = true},
+      {.topTile = TILE_FLOWER_RED, .sideTile = TILE_FLOWER_RED, .bottomTile = TILE_FLOWER_RED, .plant = true},
+      {.topTile = TILE_FLOWER_YELLOW, .sideTile = TILE_FLOWER_YELLOW, .bottomTile = TILE_FLOWER_YELLOW, .plant = true},
+      {.topTile = TILE_FLOWER_BLUE, .sideTile = TILE_FLOWER_BLUE, .bottomTile = TILE_FLOWER_BLUE, .plant = true},
+      {.topTile = TILE_FLOWER_WHITE, .sideTile = TILE_FLOWER_WHITE, .bottomTile = TILE_FLOWER_WHITE, .plant = true},
   };
 }
 
@@ -269,7 +346,7 @@ std::vector<uint8_t> makeBlockTiles() {
   for (uint32_t tile = 0; tile < TILE_COUNT; ++tile) {
     // Most tiles get a slightly darker rim so the block grid stays readable; on water it would show up as a
     // grid across the surface, and glass draws its own frame.
-    bool rim = tile != TILE_WATER && tile != TILE_GLASS && tile != TILE_ICE;
+    bool rim = tile != TILE_WATER && tile != TILE_GLASS && tile != TILE_ICE && tile < TILE_TALL_GRASS;
     for (uint32_t y = 0; y < TILE_SIZE; ++y) {
       for (uint32_t x = 0; x < TILE_SIZE; ++x) {
         glm::vec4 pixel = tilePixel(tile, x, y);

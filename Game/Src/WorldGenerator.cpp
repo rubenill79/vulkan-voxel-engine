@@ -763,6 +763,7 @@ std::vector<std::optional<Chunk>> WorldGenerator::generateColumn(glm::ivec2 colu
   std::vector<int> snowCells;
   surfaceGround(terrain, blocks, snowCells);
   plantTrees(terrain, blocks);
+  plantGround(terrain, blocks, snowCells);
   layerSnow(terrain, blocks, snowCells);
 
   std::vector<std::optional<Chunk>> result(static_cast<std::size_t>(layers));
@@ -951,6 +952,51 @@ void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> 
           block = ICE;
         }
       }
+    }
+  }
+}
+
+// Put plants on the ground: grass, ferns, flowers, dead bushes, and bushes (a block of leaves), by the biome, in clumps that a noise makes
+// (a glade of flowers, a thick patch of grass), on grass and the like and where there is room above it, and not where snow lies.
+void WorldGenerator::plantGround(Terrain const &terrain, std::vector<BlockId> &blocks, std::vector<int> const &snowCells) const {
+  for (int y = 0; y < CHUNK_SIZE; ++y) {
+    for (int x = 0; x < CHUNK_SIZE; ++x) {
+      Sample const &column = terrain.sampleAt(x, y);
+      BiomeInfo const &info = biomeInfo(column.biome);
+      int height = terrain.heightAt(x, y);
+      if (info.plantChance <= 0.0f || snowCells[static_cast<std::size_t>(x + CHUNK_SIZE * y)] >= 0 || height <= seaLevel ||
+          height < 1 || height + 1 >= terrain.worldHeight || column.mountain >= CRAG_START) {
+        continue;
+      }
+      int worldX = terrain.origin.x + x;
+      int worldY = terrain.origin.y + y;
+      float clump = std::clamp(1.0f + 1.4f * noise::fractal(static_cast<float>(worldX) * 0.07f, static_cast<float>(worldY) * 0.07f, 2, seed + 61),
+                               0.0f, 2.2f);
+      if (noise::toUnit(noise::hash(worldX, worldY, seed + 62)) >= info.plantChance * clump) {
+        continue;
+      }
+      // Which of the biome's plants (by weight).
+      float total = 0.0f;
+      for (BiomePlant const &plant : info.plants) {
+        total += plant.weight;
+      }
+      float roll = noise::toUnit(noise::hash(worldX, worldY, seed + 63)) * total;
+      BlockId chosen = BLOCK_AIR;
+      for (BiomePlant const &plant : info.plants) {
+        if (roll < plant.weight) {
+          chosen = plant.block;
+          break;
+        }
+        roll -= plant.weight;
+      }
+      // On the ground (the first block above it has to be empty, and what is under is what the plant grows on).
+      BlockId ground = blocks[blockIndex(x, y, height - 1)];
+      bool onSand = ground == SAND;
+      bool onEarth = ground == GRASS || ground == PODZOL;
+      if (chosen == BLOCK_AIR || blocks[blockIndex(x, y, height)] != BLOCK_AIR || (chosen == DEAD_BUSH ? !onSand : !onEarth)) {
+        continue;
+      }
+      blocks[blockIndex(x, y, height)] = chosen;
     }
   }
 }

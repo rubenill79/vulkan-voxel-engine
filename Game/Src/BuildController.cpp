@@ -106,12 +106,25 @@ void BuildController::update(float) {
   if (input.wasMouseButtonPressed(MouseButton::Left)) {
     if (target->block.z > FLOOR_Z) {
       world.setBlock(target->block, BLOCK_AIR);
+      // A plant on it has nothing to stand on any more.
+      glm::ivec3 const above = target->block + glm::ivec3(0, 0, 1);
+      BlockType const *plant = world.getBlockType(world.getBlock(above));
+      if (plant && plant->plant) {
+        world.setBlock(above, BLOCK_AIR);
+      }
     }
   } else if (input.wasMouseButtonPressed(MouseButton::Right) && !choices.empty()) {
     // The cell in front of the face that was hit; a zero normal means the ray started inside the block.
     glm::ivec3 place = target->block + target->normal;
+    // Aimed at a plant, the block takes its place.
+    BlockType const *aimed = world.getBlockType(target->id);
+    if (aimed && aimed->plant) {
+      place = target->block;
+    }
     BlockId existing = world.getBlock(place);
-    if (target->normal != glm::ivec3(0) && (existing == BLOCK_AIR || world.isFluid(existing))) {
+    BlockType const *existingType = world.getBlockType(existing);
+    if ((target->normal != glm::ivec3(0) || (aimed && aimed->plant)) &&
+        (existing == BLOCK_AIR || world.isFluid(existing) || (existingType && existingType->plant))) {
       world.setBlock(place, choices[chosen].block);
     }
   }

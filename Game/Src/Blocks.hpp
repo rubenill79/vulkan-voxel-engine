@@ -41,6 +41,14 @@ constexpr BlockId JUNGLE_LOG = 30;
 constexpr BlockId JUNGLE_LEAVES = 31;
 constexpr BlockId DARK_LOG = 32;
 constexpr BlockId DARK_LEAVES = 33;
+// The plants (BlockType::plant): drawn as crossed pictures, on the ground.
+constexpr BlockId TALL_GRASS = 34; // (the land's grass color tints it, and the ferns take the foliage color)
+constexpr BlockId FERN = 35;
+constexpr BlockId DEAD_BUSH = 36;
+constexpr BlockId FLOWER_RED = 37;
+constexpr BlockId FLOWER_YELLOW = 38;
+constexpr BlockId FLOWER_BLUE = 39;
+constexpr BlockId FLOWER_WHITE = 40;
 
 // The colors of the land that blocks follow (BlockType::landTint): which of the colors the generator gives for a place each one is.
 constexpr uint8_t LAND_TINT_GRASS = 1;
@@ -89,7 +97,14 @@ constexpr uint32_t TILE_DARK_END = 34;
 constexpr uint32_t TILE_BIRCH_LEAVES = 35;
 constexpr uint32_t TILE_SPRUCE_LEAVES = 36;
 constexpr uint32_t TILE_ACACIA_LEAVES = 37;
-constexpr uint32_t TILE_COUNT = 38;
+constexpr uint32_t TILE_TALL_GRASS = 38; // the plants' tiles are see-through where the plant is not (alpha 0); they are the last: no rim
+constexpr uint32_t TILE_FERN = 39;
+constexpr uint32_t TILE_DEAD_BUSH = 40;
+constexpr uint32_t TILE_FLOWER_RED = 41;
+constexpr uint32_t TILE_FLOWER_YELLOW = 42;
+constexpr uint32_t TILE_FLOWER_BLUE = 43;
+constexpr uint32_t TILE_FLOWER_WHITE = 44;
+constexpr uint32_t TILE_COUNT = 45;
 
 /**
  * @brief Describe every block: which tiles it shows, and whether it is see-through or a fluid.

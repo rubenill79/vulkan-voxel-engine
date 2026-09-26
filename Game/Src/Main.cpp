@@ -185,7 +185,14 @@ int main(int argc, char **argv) {
             {JUNGLE_LOG, "Jungle log"},
             {JUNGLE_LEAVES, "Jungle leaves"},
             {DARK_LOG, "Dark oak log"},
-            {DARK_LEAVES, "Dark oak leaves"}},
+            {DARK_LEAVES, "Dark oak leaves"},
+            {TALL_GRASS, "Tall grass"},
+            {FERN, "Fern"},
+            {DEAD_BUSH, "Dead bush"},
+            {FLOWER_RED, "Red flower"},
+            {FLOWER_YELLOW, "Yellow flower"},
+            {FLOWER_BLUE, "Blue flower"},
+            {FLOWER_WHITE, "White flower"}},
         cameraController->getReach());
     // What the cursor points at is named after the biome it is in.
     buildController->setPlaceNamer(

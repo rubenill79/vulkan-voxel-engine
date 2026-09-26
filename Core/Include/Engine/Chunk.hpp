@@ -84,6 +84,12 @@ struct BlockType {
    */
   uint8_t landTint = 0;
   /**
+   * @brief The block is a plant: it is drawn as two pictures of its top tile crossed through the middle of its space (with the pixels
+   * whose alpha is under one half cut out) and not as a cube. It hides nothing beside it (its neighbours draw their faces as against
+   * air), casts no shadow and is left out of the reflections, and a block put into or against it takes its place.
+   */
+  bool plant = false;
+  /**
    * @brief How tall the block is, in sixteenths of a block from the bottom of its space (a layer of snow is 2). A block that is not
    * a whole block tall leaves the rest of its space free: it does not hide the faces of the blocks beside it above its height.
    * For a fluid it is how high the surface is when nothing is above it (water: 14, so that it is never a whole block tall, as in

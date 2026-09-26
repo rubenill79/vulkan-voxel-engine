@@ -187,6 +187,31 @@ void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ive
   }
 }
 
+// Add a plant: two pictures of its tile crossed through the middle of its space, corner to corner and a little in from the corners, each
+// drawn from both sides (the pipeline draws only what faces the viewer, so each side has triangles of its own, on corners that are
+// shared). The tile is cut out where its alpha is low (Vertex::CUTOUT_LAYER_BIT). It is lit as if it faced up, and a little darker at the
+// foot.
+void emitPlant(MeshData &mesh, glm::ivec3 const &origin, BlockType const &type, LandTintGrid &landTints) {
+  constexpr float INSET = 0.125f;
+  glm::vec2 const planes[2][2] = {{{INSET, INSET}, {1.0f - INSET, 1.0f - INSET}}, {{1.0f - INSET, INSET}, {INSET, 1.0f - INSET}}};
+  for (glm::vec2 const (&plane)[2] : planes) {
+    auto const base = static_cast<uint32_t>(mesh.vertices.size());
+    for (std::size_t corner = 0; corner < 4; ++corner) {
+      // The foot of the picture's first edge and of its second, then the top of the second and of the first.
+      glm::vec2 const xy = (corner == 0 || corner == 3) ? plane[0] : plane[1];
+      bool const top = corner >= 2;
+      glm::vec3 const position = glm::vec3(origin) + glm::vec3(xy, top ? 1.0f : 0.0f);
+      glm::vec3 const color = type.landTint != 0 ? type.tint * landTints.at(type.landTint, position.x, position.y) : type.tint;
+      mesh.vertices.push_back(Vertex::make(position, mesh.positionUnit, color, CORNER_UVS[corner], type.topTile,
+                                           Vertex::packLighting(glm::vec3(0.0f, 0.0f, 1.0f), CORNER_BRIGHTNESS[top ? 3 : 2]), false,
+                                           false, true));
+    }
+    for (uint32_t offset : {0u, 1u, 2u, 0u, 2u, 3u, 0u, 2u, 1u, 0u, 3u, 2u}) {
+      mesh.indices.push_back(base + offset);
+    }
+  }
+}
+
 // Work out which faces of the chunk can be seen through to which others: flood the chunk's see-through blocks (the ones
 // that are not opaque) region by region, and note which faces of the chunk each region touches.
 uint16_t chunkConnectivity(PaddedBlocks const &blocks, std::array<bool, 256> const &opaque) {
@@ -290,6 +315,7 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   // The heights of faces are whole eighths of a block (a layer of snow, the surface of water).
   meshes.opaque.positionUnit = POSITION_UNIT;
   meshes.translucent.positionUnit = POSITION_UNIT;
+  meshes.plants.positionUnit = POSITION_UNIT;
 
   // What each block id is: opaque blocks hide whatever is behind them, translucent ones let it show; a block that is not a whole
   // block tall (BlockType::height) hides only what its own height covers, so `full` is the blocks that hide all of what is beside them.
@@ -298,11 +324,13 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   std::array<bool, 256> full{};
   std::array<bool, 256> fluid{};
   std::array<bool, 256> reflective{};
+  std::array<bool, 256> plant{};
   std::array<int, 256> height{};
   for (std::size_t id = 1; id < 256; ++id) {
     bool known = id < blockTypes.size();
     translucent[id] = known && blockTypes[id].translucent;
-    opaque[id] = !translucent[id];
+    plant[id] = known && blockTypes[id].plant;
+    opaque[id] = !translucent[id] && !plant[id]; // (a plant hides nothing)
     fluid[id] = known && blockTypes[id].fluid;
     reflective[id] = known && blockTypes[id].reflective;
     height[id] = known ? blockTypes[id].height : 16;
@@ -338,12 +366,15 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           position[u] = i;
           position[v] = j;
           BlockId id = blocks.at(position);
-          if (id == BLOCK_AIR) {
-            continue;
+          if (id == BLOCK_AIR || plant[id]) {
+            continue; // (a plant is made below)
           }
           glm::ivec3 const up(0, 0, 1);
           glm::ivec3 front = position + face.normal;
           BlockId neighbour = blocks.at(front);
+          if (plant[neighbour]) {
+            neighbour = BLOCK_AIR; // (what is next to a plant is next to air)
+          }
           int const ownHeight = fluid[id] || height[id] < 16 ? heightOf(id, blocks.at(position + up)) : 16;
           int low = 0;
           int high = 16;
@@ -464,14 +495,26 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     meshes.opaqueGroups[direction] = static_cast<uint16_t>(meshes.opaque.indices.size() - opaqueIndicesBefore);
   }
 
+  // The plants, in a mesh of their own.
+  for (int z = 0; z < CHUNK_SIZE; ++z) {
+    for (int y = 0; y < CHUNK_SIZE; ++y) {
+      for (int x = 0; x < CHUNK_SIZE; ++x) {
+        BlockId const id = blocks.at({x, y, z});
+        if (id != BLOCK_AIR && plant[id]) {
+          emitPlant(meshes.plants, {x, y, z}, blockTypes[id], landTints);
+        }
+      }
+    }
+  }
+
   // What can be seen through is what does not fill its whole space.
   meshes.connectivity = chunkConnectivity(blocks, full);
 
   // The box around what was made, rounded out to whole blocks.
-  if (!meshes.opaque.vertices.empty() || !meshes.translucent.vertices.empty()) {
+  if (!meshes.opaque.vertices.empty() || !meshes.translucent.vertices.empty() || !meshes.plants.vertices.empty()) {
     std::array<int, 3> lowest = {CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE};
     std::array<int, 3> highest = {0, 0, 0};
-    for (MeshData const *mesh : {&meshes.opaque, &meshes.translucent}) {
+    for (MeshData const *mesh : {&meshes.opaque, &meshes.translucent, &meshes.plants}) {
       for (Vertex const &vertex : mesh->vertices) {
         for (std::size_t axis = 0; axis < 3; ++axis) {
           int const position = vertex.position[axis];

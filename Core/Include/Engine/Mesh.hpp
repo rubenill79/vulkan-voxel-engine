@@ -42,9 +42,12 @@ struct Vertex {
   std::array<int8_t, 4> lighting = {0, 0, 0, 0};
   /**
    * @brief The color's red, green and blue (each stored as its square root, which spends the bytes' precision where dark
-   * colors need it), and the layer of the material's texture array to sample (0 for an ordinary single-layer texture).
+   * colors need it), and the layer of the material's texture array to sample (0 for an ordinary single-layer texture; up to 127: the
+   * top bit, CUTOUT_LAYER_BIT, says that the pixels of the layer whose alpha is under one half are left out).
    */
   std::array<uint8_t, 4> colorLayer = {0, 0, 0, 0};
+  /** @brief The bit of the layer byte that says the surface is cut out where its tile is see-through (a plant). */
+  static constexpr uint8_t CUTOUT_LAYER_BIT = 0x80;
 
   /**
    * @brief Pack a surface normal and an ambient occlusion factor into a vertex's lighting attribute.
@@ -64,15 +67,16 @@ struct Vertex {
    * @param positionUnit How many position units make a block (MeshData::positionUnit).
    * @param color The color, in linear RGB from 0 to 1.
    * @param texCoord The texture coordinates, from 0 to 15.875; rounded to eighths of a tile.
-   * @param textureLayer The layer of the material's texture array to sample, up to 255.
+   * @param textureLayer The layer of the material's texture array to sample, up to 127.
    * @param lighting The packed normal and occlusion (see packLighting()); all zero for an unlit vertex.
    * @param reflective Whether the surface mirrors the sky (water); only its faces that point up do.
    * @param glossy Whether the surface has a sheen of the sky (ice); only its faces that point up do.
+   * @param cutout Whether the pixels of the tile that are under half opaque are left out (a plant).
    * @return The vertex.
    */
   static Vertex make(glm::vec3 const &position, float positionUnit, glm::vec3 const &color, glm::vec2 const &texCoord,
                      uint32_t textureLayer, std::array<int8_t, 4> const &lighting = {0, 0, 0, 0},
-                     bool reflective = false, bool glossy = false) {
+                     bool reflective = false, bool glossy = false, bool cutout = false) {
     auto toPosition = [positionUnit](float value) {
       return static_cast<int16_t>(std::clamp(std::lround(value * positionUnit), -32767L, 32767L));
     };
@@ -86,7 +90,7 @@ struct Vertex {
                                             (reflective ? REFLECTIVE_BIT : 0) | (glossy ? GLOSSY_BIT : 0));
     vertex.lighting = lighting;
     vertex.colorLayer = {toColor(color.r), toColor(color.g), toColor(color.b),
-                         static_cast<uint8_t>(std::min(textureLayer, 255u))};
+                         static_cast<uint8_t>(std::min(textureLayer, 127u) | (cutout ? CUTOUT_LAYER_BIT : 0))};
     return vertex;
   }
 

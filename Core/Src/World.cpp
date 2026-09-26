@@ -510,6 +510,7 @@ void World::applyMeshResult(MeshResult &result) {
   };
   meshes.opaque = make(result.meshes.opaque);
   meshes.translucent = make(result.meshes.translucent);
+  meshes.plants = make(result.meshes.plants);
   meshes.opaqueGroups = result.meshes.opaqueGroups;
   setMeshes(result.coord, entry, result.meshes.bounds, result.meshes.waterLevels, std::move(meshes));
 }
@@ -517,7 +518,7 @@ void World::applyMeshResult(MeshResult &result) {
 void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint32_t waterLevels,
                       RenderableMeshes meshes) {
   auto count = [this](RenderableMeshes const &held, bool add) {
-    for (std::shared_ptr<Mesh const> const &mesh : {held.opaque, held.translucent}) {
+    for (std::shared_ptr<Mesh const> const &mesh : {held.opaque, held.translucent, held.plants}) {
       if (mesh) {
         std::size_t vertices = mesh->getVertexCount();
         std::size_t indices = mesh->getIndexCount();
@@ -530,6 +531,7 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
   auto locate = [](RenderableMeshes &held) {
     held.opaqueRange = held.opaque ? held.opaque->getRange() : MeshRange{};
     held.translucentRange = held.translucent ? held.translucent->getRange() : MeshRange{};
+    held.plantRange = held.plants ? held.plants->getRange() : MeshRange{};
     // The groups of faces, if they account for all of the mesh's indices (else it is drawn whole).
     uint32_t grouped = 0;
     for (uint16_t size : held.opaqueGroups) {
@@ -539,7 +541,7 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
       held.opaqueRange.faceGroups = held.opaqueGroups;
     }
   };
-  bool const drawable = meshes.opaque || meshes.translucent;
+  bool const drawable = meshes.opaque || meshes.translucent || meshes.plants;
 
   if (entry.renderable != NO_RENDERABLE) {
     count(renderableMeshes[entry.renderable], false);
@@ -604,6 +606,7 @@ struct World::CullContext {
   uint32_t runGap = 0;
   SunShadow const *sunShadow = nullptr; // the outline of what is seen, that casters have to be inside (see SunShadow::hullEdges)
   ChunkFade const *fade = nullptr; // where the chunks dissolve into the far terrain, if they do
+  float plantDistance = 0.0f; // how far from the eye the plants are drawn
   bool nearestFirst = false; // put each chunk in a ring by its distance from the eye (see DrawItem::depthBucket)
   float ringScale = 0.0f;    // one over the width of a ring, in blocks
   int layers = 0;
@@ -803,6 +806,17 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       }
       counts.shadowCasters += drawShadow;
     }
+    // The plants are seen, out to a distance, and cast no shadow and are not in the reflections.
+    MeshRange const &plantRange = meshes.plantRange;
+    if (plantRange.indexCount > 0 && drawnByCamera &&
+        (!context.eye || glm::distance(*context.eye, origin + glm::vec3(0.5f * CHUNK_SIZE)) <= context.plantDistance + CHUNK_SIZE)) {
+      DrawItem item{model, context.drawMaterial, plantRange, static_cast<uint8_t>(fading ? DRAW_MAIN_FADE : DRAW_MAIN)};
+      if (context.nearestFirst && context.eye) {
+        glm::vec3 const away = glm::max(glm::max(boxMin - *context.eye, *context.eye - boxMax), glm::vec3(0.0f));
+        item.depthBucket = static_cast<uint8_t>(std::min(static_cast<int>(glm::length(away) * context.ringScale), DEPTH_BUCKETS - 1));
+      }
+      out.items.push_back(item);
+    }
     // Water and glass are seen, but cast no shadow.
     MeshRange const &translucentRange = meshes.translucentRange;
     if (translucentRange.indexCount > 0 && (drawnByCamera || mirrored)) {
@@ -843,6 +857,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   context.runGap = directionRunGap;
   // The rings that the chunks are drawn in, nearest first, reach as far as chunks are loaded (at least 32 blocks wide each).
   context.nearestFirst = nearestFirst && context.eye && visibilityRadius > 0;
+  context.plantDistance = plantDistance;
   context.ringScale = 1.0f / std::max(32.0f, static_cast<float>(visibilityRadius * CHUNK_SIZE) / static_cast<float>(DEPTH_BUCKETS));
   context.visibility = &visibility;
   context.drawMaterial = material.get();

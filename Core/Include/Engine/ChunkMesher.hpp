@@ -111,12 +111,17 @@ struct ChunkMeshes {
   /** @brief The faces of translucent blocks (water, glass), which are drawn blended after the opaque ones. */
   MeshData translucent;
   /**
+   * @brief The plants (BlockType::plant): two crossed pictures each, drawn like the opaque faces, whole and from both sides, with
+   * their see-through pixels cut out; a mesh of their own because they cast no shadow and are not in the reflections.
+   */
+  MeshData plants;
+  /**
    * @brief Which faces of the chunk can be seen through to which others, by paths of see-through blocks (air, water,
    * glass) inside the chunk; see ALL_FACES_CONNECTED. The world uses it to skip chunks that no line of sight can
    * reach, such as caves that are closed off.
    */
   uint16_t connectivity = ALL_FACES_CONNECTED;
-  /** @brief The box around both meshes' vertices, rounded out to whole blocks (the whole chunk if there are none). */
+  /** @brief The box around all three meshes' vertices, rounded out to whole blocks (the whole chunk if there are none). */
   ChunkBounds bounds;
   /**
    * @brief The heights at which the chunk has a surface that mirrors the world: in the low 16 bits, the top of water (bit i is set if
