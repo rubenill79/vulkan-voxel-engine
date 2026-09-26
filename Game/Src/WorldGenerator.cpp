@@ -35,6 +35,32 @@ constexpr float ROCK_LEVEL_FRACTION = 0.86f;
 constexpr float MOUNTAIN_LIFT_START = 0.10f;
 constexpr float MOUNTAIN_LIFT_SHARPNESS = 0.8f;
 
+// The continents. Two noises make the continentalness `c` of a place: a very broad one (MASS_FREQUENCY per block: landmasses and seas
+// thousands of blocks across, bent by up to MASS_WARP blocks so that they are not blobs) and a finer one for the bays and headlands of the
+// coasts, added with a bias (LAND_BIAS, which says how much of the world is land). Under 0 is the sea, over it land, rising inland toward 1.
+// COAST_PROFILE says how high the ground is at each c, in blocks from the sea's level (see coastOffset): the deep sea, the slope up to the
+// shelf, the shelf, a steep rise at the coast, and the plains rising inland.
+constexpr float MASS_FREQUENCY = 0.00009f;
+constexpr float MASS_WARP = 900.0f;
+constexpr float MASS_GAIN = 3.4f;
+constexpr float COAST_GAIN = 0.28f;
+constexpr float LAND_BIAS = 0.0f;
+// Mountain ranges rise only in the deep inland: from INLAND_START (none) to INLAND_FULL (all of them) of c.
+constexpr float INLAND_START = 0.4f;
+constexpr float INLAND_FULL = 1.1f;
+
+// The islands. In the parts of the sea that a broad noise (ARCHIPELAGO_FREQUENCY) makes archipelagos, the continentalness is raised by up to
+// ISLAND_RAISE where a lumpier noise (ISLAND_LUMP_FREQUENCY) is high: islands some hundreds of blocks to some thousands across, with
+// shelves and beaches like the continents'. And small ones: chains along the crests of a ridged noise (ISLAND_FREQUENCY), broken into
+// separate islands by a finer one; an island's crest is ISLAND_TOP blocks above the sea, where the noise is over ISLAND_THRESHOLD.
+constexpr float ISLAND_FREQUENCY = 0.0011f;
+constexpr float ISLAND_SCATTER_FREQUENCY = 0.0045f;
+constexpr float ISLAND_THRESHOLD = 0.88f;
+constexpr float ISLAND_TOP = 12.0f;
+constexpr float ARCHIPELAGO_FREQUENCY = 0.00028f;
+constexpr float ISLAND_LUMP_FREQUENCY = 0.0016f;
+constexpr float ISLAND_RAISE = 1.2f;
+
 // The shapes the climate gives the land: how high the desert's dunes are, and how far the badlands' mesas rise (in blocks).
 constexpr float DUNE_HEIGHT = 5.0f;
 constexpr float MESA_HEIGHT = 12.0f;
@@ -50,7 +76,9 @@ constexpr int CLIFF_SLOPE = 3;
 // instead of running straight.
 constexpr float BIOME_CELL = 480.0f;
 // How fast the heat and the moisture change from place to place (per block): their regions are about a thousand blocks across.
-constexpr float CLIMATE_FREQUENCY = 0.0007f;
+constexpr float CLIMATE_FREQUENCY = 0.00045f;
+// How much of a cell's climate is its own (heat and moisture, up to half of it either way), on top of the smooth noise at its site.
+constexpr float CELL_VARIATION = 0.08f;
 constexpr float BIOME_WARP = 60.0f;
 
 // The climates of the cells are mixed where they meet, so that the trees thin out, the ground and its colors change gradually, and
@@ -58,7 +86,7 @@ constexpr float BIOME_WARP = 60.0f;
 // (exp(-difference / BIOME_BLEND), in cells squared; about 140 blocks from a border of two cells that are a cell apart, to go from a tenth
 // to nine tenths of the way over), and fine noise moves the places about by up to BIOME_RAGGEDNESS blocks so that the borders are ragged
 // rather than clean lines. (A cell's heat and moisture go from 0 to 1, and Biomes.cpp says which biome each climate is.)
-constexpr float BIOME_BLEND = 0.13f;
+constexpr float BIOME_BLEND = 0.2f;
 constexpr float BIOME_RAGGEDNESS = 44.0f;
 
 // Snow lies above the snow line, whatever the biome. It is a fraction of the way from the sea level to the top of
@@ -153,6 +181,24 @@ struct Surface {
   int lowerDepth = 0;
 };
 
+// How warm the sea is: in the open sea by broad zones (SEA_HEAT_FREQUENCY per block: thousands of blocks across, the currents), and near
+// the shore (`depth` blocks under the sea's level, up to a few) as warm as the land there.
+constexpr float SEA_HEAT_FREQUENCY = 0.00012f;
+
+float seaHeatOf(float x, float y, float landHeat, float depth, uint32_t seed) {
+  float open = glm::smoothstep(1.0f, 18.0f, depth);
+  if (open <= 0.0f) {
+    return landHeat;
+  }
+  float broad = std::clamp(0.5f + 1.3f * noise::fractal(x * SEA_HEAT_FREQUENCY + 2.2f, y * SEA_HEAT_FREQUENCY - 7.4f, 2, seed + 39), 0.0f, 1.0f);
+  return glm::mix(landHeat, broad, open);
+}
+
+// Whether the water of a biome is frozen over (a sheet of ice on top).
+bool isFrozenWater(Biome biome) {
+  return biome == Biome::FrozenOcean || biome == Biome::DeepFrozenOcean || biome == Biome::FrozenRiver || biome == Biome::FrozenLake;
+}
+
 // The heat and moisture of a biome cell.
 struct Climate {
   float heat;
@@ -177,9 +223,9 @@ BiomeSite biomeSite(int cellX, int cellY, uint32_t seed) {
 Climate cellClimate(BiomeSite const &site, uint32_t seed) {
   glm::vec2 blocks = site.position * BIOME_CELL;
   float heat = 0.5f + 1.2f * noise::fractal(blocks.x * CLIMATE_FREQUENCY, blocks.y * CLIMATE_FREQUENCY, 2, seed + 10) +
-               0.2f * (noise::unit(site.cellX, site.cellY, seed + 16) - 0.5f);
+               CELL_VARIATION * (noise::unit(site.cellX, site.cellY, seed + 16) - 0.5f);
   float moisture = 0.5f + 1.2f * noise::fractal(blocks.x * CLIMATE_FREQUENCY * 1.2f, blocks.y * CLIMATE_FREQUENCY * 1.2f, 2, seed + 11) +
-                   0.2f * (noise::unit(site.cellX, site.cellY, seed + 17) - 0.5f);
+                   CELL_VARIATION * (noise::unit(site.cellX, site.cellY, seed + 17) - 0.5f);
   return {std::clamp(heat, 0.0f, 1.0f), std::clamp(moisture, 0.0f, 1.0f)};
 }
 
@@ -235,9 +281,10 @@ float variantAt(float x, float y, uint32_t seed) {
   return std::clamp(0.5f + 1.3f * noise::fractal(x * 0.0016f, y * 0.0016f, 2, seed + 7), 0.0f, 1.0f);
 }
 
-// How much of a place is hot and dry (desert and badlands land), from 0 to 1: smooth in the climate.
+// How much of a place is hot and dry (desert and badlands land), from 0 to 1: smooth in the climate. It is where the table of Biomes.cpp
+// has the desert and the badlands (the hot row, arid and dry), and the ground there takes its shape a little before the biome does.
 float hotDryOf(Climate const &climate) {
-  return glm::smoothstep(0.68f, 0.80f, climate.heat) * (1.0f - glm::smoothstep(0.42f, 0.52f, climate.moisture));
+  return glm::smoothstep(0.72f, 0.84f, climate.heat) * (1.0f - glm::smoothstep(0.36f, 0.46f, climate.moisture));
 }
 
 // How much of it is badlands, of the hot and dry land there is: it is the desert where the variant is low.
@@ -344,6 +391,202 @@ LandTints landTintsOf(float heat, float moisture, float variant) {
   tints[LAND_TINT_FOLIAGE - 1] = tintOfColor(foliageColorOf(heat, moisture), FOLIAGE_LIGHTEST);
   tints[LAND_TINT_WATER - 1] = tintOfColor(waterColorOf(heat, moisture), WATER_LIGHTEST);
   return tints;
+}
+
+// The rivers run along the line where a smooth noise is zero (bent a little so that they wind), the whole length of it, so that they
+// reach the sea or a lake at one end and go on until the ground is high at the other (RIVER_FADE_START to RIVER_FADE_END blocks above
+// the sea, where the channel fills up). They are narrow and shallow. Their water is at the sea's level, as the sea's, so they are
+// channels cut into the ground: RIVER_DEPTH under the sea in the middle, with banks level with the water for a few blocks (the shore,
+// of sand or gravel) and then rising at BANK_SLOPE blocks for every block, a valley in the higher ground that reaches out to
+// RIVER_REACH_END blocks. The lakes are where another noise is over LAKE_EDGE, in the lowlands (less than LAKE_LOW_START to
+// LAKE_LOW_END blocks above the sea), scooped out to LAKE_DEPTH under it.
+constexpr float RIVER_FREQUENCY = 0.0012f;
+constexpr float RIVER_MIN_RATE = 0.0004f;
+constexpr float RIVER_BEND = 36.0f;
+constexpr float RIVER_BEND_FREQUENCY = 0.007f;
+constexpr float RIVER_MIN_HALF_WIDTH = 2.6f;
+constexpr float RIVER_MAX_HALF_WIDTH = 5.5f;
+constexpr float RIVER_DEPTH = 1.6f;
+constexpr float BANK_SLOPE = 0.3f;
+constexpr float BANK_ROUNDING = 4.0f;
+constexpr float VALLEY_ROUNDING = 2.0f;
+constexpr float SHORE_WIDTH = 5.0f;
+constexpr float WANDER_FREQUENCY = 0.035f;
+constexpr float EDGE_JITTER = 1.6f;
+constexpr float RIVER_FINE_SHARE = 0.3f;
+constexpr float STREAM_FREQUENCY = 0.0021f;
+constexpr float BANK_LEAN_MIN = 0.5f;
+constexpr float BANK_LEAN_MAX = 1.8f;
+constexpr float RIVER_FADE_START = 24.0f;
+constexpr float RIVER_FADE_END = 56.0f;
+constexpr float RIVER_REACH_START = 100.0f;
+constexpr float RIVER_REACH_END = 150.0f;
+constexpr float LAKE_FREQUENCY = 0.0032f;
+constexpr float LAKE_EDGE = 0.31f;
+constexpr float LAKE_DEPTH = 6.0f;
+constexpr float LAKE_LOW_START = 3.0f;
+constexpr float LAKE_LOW_END = 15.0f;
+
+// The smaller of two numbers, with the corner between where they cross rounded off over `k`.
+float smoothMin(float a, float b, float k) {
+  float h = std::max(k - std::fabs(a - b), 0.0f) / k;
+  return std::min(a, b) - h * h * k * 0.25f;
+}
+
+// The height of the ground, in blocks from the sea's level, for a continentalness: between the points of the profile, smoothly.
+float coastOffset(float c) {
+  struct Point {
+    float c;
+    float offset;
+  };
+  static constexpr std::array<Point, 8> PROFILE = {{{-0.95f, -21.0f}, {-0.50f, -8.0f}, {-0.20f, -3.0f}, {0.00f, -0.6f}, {0.10f, 2.0f}, {0.50f, 7.0f}, {1.20f, 10.0f}, {2.00f, 12.0f}}};
+  if (c <= PROFILE.front().c) {
+    return PROFILE.front().offset;
+  }
+  for (std::size_t i = 1; i < PROFILE.size(); ++i) {
+    if (c < PROFILE[i].c) {
+      return glm::mix(PROFILE[i - 1].offset, PROFILE[i].offset, glm::smoothstep(PROFILE[i - 1].c, PROFILE[i].c, c));
+    }
+  }
+  return PROFILE.back().offset;
+}
+
+// The ground of a place with the rivers and the lakes cut into it, and how much of a channel of each the place is.
+struct Waterways {
+  float ground;
+  float river; // 0 to 1
+  float lake;  // 0 to 1
+  float shore; // 0 to 1: the bank of a river, where the low ground is sand or gravel
+};
+
+// What one kind of channel is like: the noise it follows the zero line of (and how fast that noise changes), how wide and deep it is, and
+// the heights above the sea between which it fills up. A river is a broad channel; the streams that run into it are narrow ones.
+struct ChannelStyle {
+  float frequency;
+  uint32_t seedOffset;
+  float minHalfWidth;
+  float maxHalfWidth;
+  float maxDepth;
+  float fadeStart;
+  float fadeEnd;
+  float wander; // how far (in blocks) the fine bends move it
+  float maxRate; // the most that its noise changes for a block (measured, for skipping the places that are far from it)
+  float bankScale; // how much steeper than the river's its banks are (the valley of a stream is narrow)
+};
+
+constexpr ChannelStyle RIVER{RIVER_FREQUENCY, 110, RIVER_MIN_HALF_WIDTH, RIVER_MAX_HALF_WIDTH, RIVER_DEPTH, RIVER_FADE_START, RIVER_FADE_END, 7.0f, 0.0058f, 1.0f};
+constexpr ChannelStyle STREAM{STREAM_FREQUENCY, 130, 1.0f, 2.0f, 1.2f, 14.0f, 40.0f, 4.0f, 0.0105f, 2.4f};
+
+// How the channels bend at a place: broadly, and finer (unit noises, which each channel takes as much of as it wants).
+struct Bend {
+  float broadX;
+  float broadY;
+  float wanderX;
+  float wanderY;
+};
+
+// Cut a channel into the ground of a place (what is already cut there stays: the lower ground of the two counts).
+//
+// Nothing about a channel is even, or it looks like a race track: the line bends broadly and wanders finer, the edge of the water is
+// ragged, the width swells into pools and pinches between them (and the depth with it), wide pools have bars of sand in them, one bank is
+// steeper than the other, and the shore of sand is broad in some places and none in others.
+void carveChannel(Waterways &result, ChannelStyle const &style, Bend const &bend, float warpedX, float warpedY, float ground, float moisture, float sea, uint32_t seed) {
+  float elevation = ground - sea;
+  float lowland = 1.0f - glm::smoothstep(style.fadeStart, style.fadeEnd, elevation);
+  if (lowland <= 0.0f) {
+    return;
+  }
+  uint32_t const base = seed + style.seedOffset;
+  auto noiseAt = [&](float x, float y, float frequency, float dx, float dy, uint32_t which) {
+    return noise::fractal(x * frequency + dx, y * frequency + dy, 1, base + which);
+  };
+  // The line bends broadly, and wanders finer.
+  float bentX = warpedX + bend.broadX + style.wander * bend.wanderX;
+  float bentY = warpedY + bend.broadY + style.wander * bend.wanderY;
+  // The noise it follows: a broad one, and a finer one that keeps the loops from being ovals.
+  auto field = [&](float px, float py) {
+    return noiseAt(px, py, style.frequency, 0.0f, 0.0f, 0) + RIVER_FINE_SHARE * noiseAt(px, py, style.frequency * 2.7f, 5.5f, -3.3f, 5);
+  };
+  constexpr float STEP = 4.0f;
+  float center = field(bentX, bentY);
+  // The valley of a channel is not felt further than where its bank is higher than the ground here, so the places whose noise is too far
+  // from zero (it changes by style.maxRate at most for a block) are not near enough to look at.
+  float reach = std::min(RIVER_REACH_END, style.maxHalfWidth * 1.4f + SHORE_WIDTH + 2.0f +
+                                              BANK_ROUNDING + (std::max(elevation, 0.0f) + 0.5f + VALLEY_ROUNDING) / (BANK_SLOPE * style.bankScale * BANK_LEAN_MIN));
+  if (std::fabs(center) >= reach * style.maxRate) {
+    return;
+  }
+  float changeX = field(bentX + STEP, bentY) - center;
+  float changeY = field(bentX, bentY + STEP) - center;
+  float rate = std::max(std::sqrt(changeX * changeX + changeY * changeY) / STEP, RIVER_MIN_RATE);
+  // How far from the middle, about, in blocks: the noise there over how fast it changes, and the edge of the water is ragged.
+  float distance = std::max(std::fabs(center) / rate + EDGE_JITTER * noiseAt(warpedX, warpedY, 0.09f, 2.2f, -1.7f, 8), 0.0f);
+  if (distance >= RIVER_REACH_END) {
+    return;
+  }
+  // How wide: a slow noise, the wetness of the land, and pools and pinches along it.
+  float widthNoise = std::clamp(0.5f + 1.2f * noiseAt(bentX, bentY, 0.0025f, 13.0f, 7.0f, 9), 0.0f, 1.0f);
+  float wet = 0.65f + 0.35f * glm::smoothstep(0.10f, 0.45f, moisture);
+  float pinch = 0.6f + 0.8f * glm::smoothstep(-0.35f, 0.35f, noiseAt(bentX, bentY, 0.012f, 1.0f, 3.0f, 10));
+  float halfWidth = glm::mix(style.minHalfWidth, style.maxHalfWidth, widthNoise) * wet * pinch;
+  // The channel fades out with the distance and with the height of the ground (which lets it go under the hills, its shape never
+  // depending on them), and with how narrow it is, so that it has no edge where it stops.
+  float weight = lowland * glm::smoothstep(0.35f, 1.0f, halfWidth) * (1.0f - glm::smoothstep(RIVER_REACH_START, RIVER_REACH_END, distance));
+  if (weight <= 0.0f) {
+    return;
+  }
+  // The bed is as deep as the channel is wide allows, deeper in the pools and shallow between them, flat at the bottom and with no
+  // slope where it meets the water; and in the wide places bars of sand rise out of the middle.
+  float pool = glm::smoothstep(-0.35f, 0.35f, noiseAt(bentX, bentY, 0.02f, 3.0f, 0.0f, 6));
+  float depth = std::min(style.maxDepth, halfWidth * 0.6f) * (0.55f + 0.65f * pool);
+  float bar = glm::smoothstep(0.30f, 0.55f, noiseAt(bentX, bentY, 0.028f, -8.0f, 2.0f, 7)) * glm::smoothstep(2.6f, 3.6f, halfWidth);
+  // The banks start flat at the water and then rise; one is steeper than the other, by a slow noise, and which one is which changes.
+  float lean = std::clamp(1.0f + 1.1f * (center < 0.0f ? -1.0f : 1.0f) * noiseAt(bentX, bentY, 0.004f, 5.0f, 5.0f, 11), BANK_LEAN_MIN, BANK_LEAN_MAX);
+  float across = distance / halfWidth;
+  float cut;
+  if (across < 1.0f) {
+    float rim = 1.0f - across * across;
+    cut = sea - 0.5f - depth + depth * (1.0f - rim * rim) + bar * (depth + 0.9f) * rim;
+  } else {
+    float away = distance - halfWidth;
+    cut = sea - 0.5f + BANK_SLOPE * style.bankScale * lean * away * away / (away + BANK_ROUNDING);
+  }
+  result.ground = result.ground - weight * (result.ground - smoothMin(result.ground, cut, VALLEY_ROUNDING));
+  // (Not where the sea is deep: there the river is just the sea.)
+  float river = (1.0f - glm::smoothstep(halfWidth * 0.9f, halfWidth * 1.15f + 0.5f, distance)) * glm::smoothstep(-3.0f, -1.0f, elevation);
+  // The shore: sand or gravel, broad in some places and none at all in others.
+  float shoreEdge = halfWidth + 0.5f + SHORE_WIDTH * glm::smoothstep(-0.2f, 0.5f, noiseAt(bentX, bentY, 0.04f, 1.0f, -6.0f, 12));
+  float shore = weight * (1.0f - glm::smoothstep(shoreEdge - 1.0f, shoreEdge + 1.0f, distance));
+  result.river = std::max(result.river, river);
+  result.shore = std::max(result.shore, shore);
+}
+
+Waterways carveWaterways(float warpedX, float warpedY, float ground, float moisture, float sea, uint32_t seed) {
+  Waterways result{ground, 0.0f, 0.0f, 0.0f};
+  float const elevation = ground - sea;
+
+  // The river, and the streams that run into it.
+  if (elevation < std::max(RIVER.fadeEnd, STREAM.fadeEnd)) {
+    Bend const bend{RIVER_BEND * noise::fractal(warpedX * RIVER_BEND_FREQUENCY, warpedY * RIVER_BEND_FREQUENCY, 1, seed + 101),
+                    RIVER_BEND * noise::fractal(warpedX * RIVER_BEND_FREQUENCY + 9.1f, warpedY * RIVER_BEND_FREQUENCY - 4.7f, 1, seed + 102),
+                    noise::fractal(warpedX * WANDER_FREQUENCY + 4.4f, warpedY * WANDER_FREQUENCY + 1.3f, 1, seed + 103),
+                    noise::fractal(warpedX * WANDER_FREQUENCY - 2.9f, warpedY * WANDER_FREQUENCY + 6.1f, 1, seed + 104)};
+    carveChannel(result, RIVER, bend, warpedX, warpedY, ground, moisture, sea, seed);
+    carveChannel(result, STREAM, bend, warpedX, warpedY, ground, moisture, sea, seed);
+  }
+
+  // A lake: a basin scooped out of low ground.
+  float low = 1.0f - glm::smoothstep(sea + LAKE_LOW_START, sea + LAKE_LOW_END, result.ground);
+  float basin = low > 0.0f ? glm::smoothstep(LAKE_EDGE, LAKE_EDGE + 0.14f, noise::fractal(warpedX * LAKE_FREQUENCY + 71.0f, warpedY * LAKE_FREQUENCY - 33.0f, 2, seed + 105)) : 0.0f;
+  float scoop = basin * low;
+  if (scoop > 0.0f) {
+    float target = sea + 1.0f - scoop * (LAKE_DEPTH + 1.0f);
+    float weight = glm::smoothstep(0.0f, 0.12f, scoop);
+    result.ground -= weight * std::max(result.ground - target, 0.0f);
+    // (Not in the open sea: a lake is where the land is, or was a little way from the sea.)
+    result.lake = glm::smoothstep(0.05f, 0.14f, scoop) * glm::smoothstep(-3.0f, -1.0f, ground - sea); // (the water starts at about 0.14)
+  }
+  return result;
 }
 
 // A height rounded onto steps `step` blocks tall: flat between them, and climbing quickly at the edge of each.
@@ -500,16 +743,49 @@ float WorldGenerator::baseGround(float fx, float fy, float hillsScale, float &mo
   warpedX = fx + 70.0f * noise::fractal(fx * 0.004f, fy * 0.004f, 2, seed + 1);
   warpedY = fy + 70.0f * noise::fractal(fx * 0.004f + 31.4f, fy * 0.004f - 17.2f, 2, seed + 2);
 
-  float continent = noise::fractal(warpedX * 0.0022f, warpedY * 0.0022f, 4, seed + 3); // broad land and sea
+  // The continents: a very broad noise (bent a great deal), and the finer one of the coasts.
+  float massX = warpedX + MASS_WARP * noise::fractal(fx * 0.00025f + 3.7f, fy * 0.00025f, 2, seed + 36);
+  float massY = warpedY + MASS_WARP * noise::fractal(fx * 0.00025f, fy * 0.00025f - 5.1f, 2, seed + 37);
+  float mass = noise::fractal(massX * MASS_FREQUENCY, massY * MASS_FREQUENCY, 4, seed + 3);
+  float coast = noise::fractal(warpedX * 0.0022f, warpedY * 0.0022f, 3, seed + 32);
+  float c = MASS_GAIN * mass + COAST_GAIN * coast + LAND_BIAS;
+
+  // Islands rise out of the sea (not out of the land), in archipelagos: lumps of land, and chains of small ones.
+  float archipelago = 0.0f;
+  if (c < 0.5f) {
+    archipelago = glm::smoothstep(0.08f, 0.45f, noise::fractal(warpedX * ARCHIPELAGO_FREQUENCY + 8.8f, warpedY * ARCHIPELAGO_FREQUENCY - 2.4f, 2, seed + 35));
+    if (archipelago > 0.0f) {
+      float lump = glm::smoothstep(0.12f, 0.50f, noise::fractal(warpedX * ISLAND_LUMP_FREQUENCY - 1.9f, warpedY * ISLAND_LUMP_FREQUENCY + 6.6f, 3, seed + 38));
+      c += ISLAND_RAISE * archipelago * lump * (1.0f - glm::smoothstep(-0.1f, 0.5f, c));
+    }
+  }
+  float offset = coastOffset(c);
+  float oceanic = 1.0f - glm::smoothstep(-0.05f, 0.15f, c);
+  if (oceanic > 0.0f) {
+    if (archipelago > 0.0f) {
+      float ridge = noise::ridged(warpedX * ISLAND_FREQUENCY, warpedY * ISLAND_FREQUENCY, 3, seed + 33);
+      float scatter = noise::fractal(warpedX * ISLAND_SCATTER_FREQUENCY, warpedY * ISLAND_SCATTER_FREQUENCY, 2, seed + 34);
+      float isle = glm::smoothstep(ISLAND_THRESHOLD - 0.14f, ISLAND_THRESHOLD + 0.10f, ridge + 0.5f * scatter) * archipelago * oceanic;
+      // (The island's slopes come out of the deep sea to its crest.)
+      float isleHeight = glm::mix(-22.0f, ISLAND_TOP, isle);
+      offset = -smoothMin(-offset, -isleHeight, 3.0f);
+    }
+  }
+
   float hills = noise::fractal(warpedX * 0.010f, warpedY * 0.010f, 4, seed + 4);
   float ranges = noise::ridged(warpedX * 0.005f, warpedY * 0.005f, 4, seed + 5);
   float detail = noise::fractal(warpedX * 0.05f, warpedY * 0.05f, 2, seed + 6);
 
-  // Mountain ranges only rise well inland, where the continent noise is high.
-  float inland = glm::smoothstep(0.0f, 0.5f, continent);
+  // Mountain ranges only rise well inland, where the continent is high.
+  float inland = glm::smoothstep(INLAND_START, INLAND_FULL, c);
   mountain = inland * ranges;
-  float height = 0.46f + 0.30f * continent + 0.07f * hills * hillsScale + 0.28f * mountain + 0.015f * detail;
-  float ground = 1.0f + std::clamp(height, 0.0f, 1.0f) * static_cast<float>(std::min(heightInBlocks, BASE_HEIGHT) - 2);
+  float const base = static_cast<float>(std::min(heightInBlocks, BASE_HEIGHT));
+  float const sea = static_cast<float>(seaLevel);
+  // (The hills are gentler on the sea floor, and flat at the coast, so that the coast is where the continent puts it and not a scatter of
+  // lagoons and islets.)
+  float hillFade = 0.15f + 0.85f * glm::smoothstep(0.0f, 8.0f, offset);
+  float ground = sea + offset + 0.07f * base * hills * hillsScale * hillFade + 0.28f * base * mountain + 0.015f * base * detail * hillFade;
+  ground = std::clamp(ground, 2.0f, base - 1.0f);
   // The ranges rise beyond the base height, into the room a taller world has: the crests of the highest reach nearly to the top.
   float room = static_cast<float>(std::max(0, heightInBlocks - BASE_HEIGHT));
   return ground + room * std::pow(glm::smoothstep(MOUNTAIN_LIFT_START, 1.0f, mountain), MOUNTAIN_LIFT_SHARPNESS);
@@ -529,9 +805,9 @@ WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
   float hotDry = hotDryOf(climate);
   float badlands = badlandsOf(hotDry, variant);
   float desert = hotDry - badlands;
-  float warm = glm::smoothstep(0.62f, 0.78f, climate.heat);
-  float jungle = warm * glm::smoothstep(0.62f, 0.76f, climate.moisture);
-  float savanna = warm * (1.0f - glm::smoothstep(0.35f, 0.55f, climate.moisture)) * (1.0f - hotDry);
+  float warm = glm::smoothstep(0.58f, 0.70f, climate.heat);
+  float jungle = warm * glm::smoothstep(0.62f, 0.74f, climate.moisture);
+  float savanna = warm * (1.0f - glm::smoothstep(0.42f, 0.58f, climate.moisture)) * (1.0f - hotDry);
 
   // The hills are flatter in the desert and the badlands and rounder in the rainforest.
   float hillsScale = 1.0f - 0.75f * desert - 0.4f * badlands + 0.5f * jungle;
@@ -554,11 +830,15 @@ WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
     ground = glm::mix(ground, terrace(ground, 7.0f), savanna * 0.35f);
   }
   float sea = static_cast<float>(seaLevel);
-  float swamp = glm::smoothstep(0.66f, 0.78f, climate.moisture) * glm::smoothstep(0.38f, 0.48f, climate.heat) *
-                (1.0f - glm::smoothstep(0.74f, 0.82f, climate.heat)) * (1.0f - glm::smoothstep(sea + 2.0f, sea + 9.0f, ground));
+  float swamp = glm::smoothstep(0.66f, 0.78f, climate.moisture) * glm::smoothstep(0.54f, 0.62f, climate.heat) *
+                (1.0f - glm::smoothstep(0.70f, 0.78f, climate.heat)) * (1.0f - glm::smoothstep(sea + 2.0f, sea + 9.0f, ground));
   if (swamp > 0.0f) {
     ground = glm::mix(ground, sea + 0.6f + 2.2f * noise::fractal(fx * 0.05f, fy * 0.05f, 2, seed + 9), swamp * 0.85f);
   }
+
+  // The rivers and the lakes are cut into the ground last.
+  Waterways waters = carveWaterways(warpedX, warpedY, ground, climate.moisture, sea, seed);
+  ground = waters.ground;
 
   int rounded = std::clamp(static_cast<int>(std::lround(ground)), 1, heightInBlocks);
   // Ground at the height of the sea is a beach only where there is water close by (else it is just low land).
@@ -576,16 +856,20 @@ WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
       }
     }
   }
-  Biome biome = chooseBiome(climate.heat, climate.moisture, variant, mountain, rounded, seaLevel, seaLevel + BEACH_HEIGHT, coast, swamp);
+  coast = coast || waters.shore > 0.5f;
+  // (In the sea the biome follows the sea's own heat.)
+  float biomeHeat = rounded < seaLevel ? seaHeatOf(fx, fy, climate.heat, static_cast<float>(seaLevel - rounded), seed) : climate.heat;
+  Biome biome = chooseBiome(biomeHeat, climate.moisture, variant, mountain, rounded, seaLevel, seaLevel + BEACH_HEIGHT, coast, swamp,
+                            waters.river, waters.lake);
   // Trees grow in glades and thickets: the biome's chance is made greater and smaller from place to place.
   float thickets = std::clamp(1.0f + 1.6f * noise::fractal(fx * 0.025f, fy * 0.025f, 2, seed + 21), 0.15f, 2.2f);
   return {ground,        mountain,      std::clamp(temperature, 0.0f, 1.0f), climate.heat,
-          climate.moisture, variant, biome, biomeInfo(biome).treeChance * thickets};
+          climate.moisture, variant, biome, biomeInfo(biome).treeChance * thickets, waters.river, waters.lake};
 }
 
 WorldGenerator::ColumnDescription WorldGenerator::describe(int x, int y) const {
   Sample found = sample(x, y);
-  return {found.height, found.mountain, found.temperature, found.heat, found.moisture, found.variant, found.biome};
+  return {found.height, found.mountain, found.temperature, found.heat, found.moisture, found.variant, found.biome, found.river, found.lake};
 }
 
 Biome WorldGenerator::biomeAt(int x, int y) const {
@@ -703,13 +987,13 @@ FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
 
   if (height < seaLevel) {
     // The sea (where the chunks have water: their ground is at the rounded height), darker where it is deep; a sheet of ice in the cold.
-    if (column.biome == Biome::FrozenOcean) {
+    if (isFrozenWater(column.biome)) {
       return {sea, farColor(ICE) * 1.1f, false};
     }
     float depth = std::clamp((sea - column.height) / (sea * 0.5f), 0.0f, 1.0f);
     // The color of the water there, as it looks from far away (lighter than the tile, with the sky mirrored in it), and darker where it is deep.
     Climate climate = biomeClimate(static_cast<float>(x), static_cast<float>(y), seed, 0.0f);
-    glm::vec3 water = waterColorOf(climate.heat, climate.moisture);
+    glm::vec3 water = waterColorOf(seaHeatOf(static_cast<float>(x), static_cast<float>(y), climate.heat, sea - column.height, seed), climate.moisture);
     glm::vec3 shallow = toLinear(glm::min(water * glm::vec3(1.4f, 1.21f, 1.06f), glm::vec3(1.0f)));
     glm::vec3 deep = toLinear(water * glm::vec3(0.5f, 0.58f, 0.68f));
     // (The top of the water in the chunks is not a whole block tall.)
@@ -945,7 +1229,7 @@ void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> 
             block = STRATA[static_cast<std::size_t>((z + tilt + 1000) % static_cast<int>(STRATA.size()))];
           }
         }
-      } else if (column.biome == Biome::FrozenOcean && seaLevel >= 1) {
+      } else if (isFrozenWater(column.biome) && seaLevel >= 1) {
         // A sheet of ice over the frozen sea.
         BlockId &block = blocks[blockIndex(x, y, seaLevel - 1)];
         if (block == WATER) {

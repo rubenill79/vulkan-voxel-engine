@@ -15,6 +15,10 @@ enum class Biome : uint8_t {
   ColdOcean,
   FrozenOcean,
   WarmOcean,
+  // The same where the sea is deep.
+  DeepOcean,
+  DeepColdOcean,
+  DeepFrozenOcean,
   // Where it meets the sea.
   Beach,
   SnowyBeach,
@@ -37,6 +41,11 @@ enum class Biome : uint8_t {
   Meadow,
   WindsweptHills,
   SnowySlopes,
+  // The fresh water: the rivers, and the lakes in the lowlands.
+  River,
+  FrozenRiver,
+  Lake,
+  FrozenLake,
   Count
 };
 
@@ -99,11 +108,23 @@ struct BiomeInfo {
 BiomeInfo const &biomeInfo(Biome biome);
 
 /**
+ * @brief Whether two biomes may be next to each other (two land biomes: a desert may not be next to a forest, the snowy plains not next
+ * to the jungle, and so on; the sea, the shores and the fresh water go with any).
+ * @param a A biome.
+ * @param b Another.
+ * @return True if the border between them is a natural one.
+ */
+bool biomesGoTogether(Biome a, Biome b);
+
+/**
  * @brief Pick the biome of a block column from its climate and its place.
  *
- * The lowlands follow the climate: cold, cool, mild, warm and hot rows, and dry to wet columns, each place in the table holding
- * two biomes that `variant` (a smooth noise) chooses between, so that neighbouring stretches of one climate are not all alike.
- * The sea, its shores and the mountains' flanks are decided by the height first.
+ * The lowlands follow the climate: frozen, cold, cool, temperate, warm and hot rows, and arid to wet columns, each place in the table
+ * holding two biomes that `variant` (a smooth noise) chooses between, so that neighbouring stretches of one climate are not all alike.
+ * The table is laid out so that places next to each other in it (a step in either the heat or the moisture, or both) hold biomes that
+ * belong together: a desert has only savanna and badlands beside it, the jungle only its sparse kind and forests, the snowy plains only
+ * taiga and the like. Since the climate changes smoothly, so do the biomes. The sea, its shores and the mountains' flanks are decided
+ * by the height first.
  * @param heat 0 (cold) to 1 (hot).
  * @param moisture 0 (dry) to 1 (wet).
  * @param variant 0 to 1, from a smooth noise.
@@ -113,7 +134,10 @@ BiomeInfo const &biomeInfo(Biome biome);
  * @param shoreTop The greatest height that is shore: the sea level and a block or so.
  * @param coast Whether there is water close by: only then is ground at the height of the sea a shore.
  * @param swamp 0 to 1: how much of a swamp the place is (very wet, mild, low): where it is over one half, it is one.
+ * @param river 0 to 1: how much of the channel of a river the place is (where it is under water and this is over one half, it is a
+ * river).
+ * @param lake 0 to 1: how much of a lake the place is (the same).
  * @return The biome.
  */
 Biome chooseBiome(float heat, float moisture, float variant, float mountain, int height, int seaLevel, int shoreTop, bool coast,
-                  float swamp);
+                  float swamp, float river, float lake);

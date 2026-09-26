@@ -14,7 +14,7 @@
  * @brief Which terrain the generator makes, saved with a world: raise it whenever a change to the generator
  * would make a seed produce different terrain, so that a save made before can be told from one made after.
  */
-constexpr uint32_t WORLD_GENERATOR_VERSION = 9;
+constexpr uint32_t WORLD_GENERATOR_VERSION = 11;
 
 /**
  * @brief Makes the terrain: continents and a sea, hills and mountain ranges, biomes, caves, ore patches and trees.
@@ -86,6 +86,8 @@ public:
     float moisture;    // 0 to 1: the biome's moisture
     float variant;     // 0 to 1: which of the two biomes of a climate this is
     Biome biome;
+    float river;       // 0 to 1: how much of the channel of a river this is
+    float lake;        // 0 to 1: how much of a lake this is
   };
 
   /**
@@ -115,6 +117,8 @@ private:
     float variant;     // 0 to 1, smooth: which of the two biomes of a climate this is
     Biome biome;
     float treeChance;  // how likely a tree is to grow in this block column (from the biome, and the glades and thickets)
+    float river;       // 0 to 1: how much of the channel of a river this is
+    float lake;        // 0 to 1: how much of a lake this is
   };
 
   // A patch of ore lying on the ground.
