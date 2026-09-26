@@ -59,7 +59,21 @@ struct BlockType {
    * alpha the mirror image raises where the view is at a low angle.
    */
   bool reflective = false;
+  /**
+   * @brief How tall the block is, in sixteenths of a block from the bottom of its space (a layer of snow is 2). A block that is not
+   * a whole block tall leaves the rest of its space free: it does not hide the faces of the blocks beside it above its height.
+   * For a fluid it is how high the surface is when nothing is above it (water: 14, so that it is never a whole block tall, as in
+   * Minecraft); with the same fluid or a solid block above, a fluid fills its whole space.
+   */
+  uint8_t height = 16;
 };
+
+/**
+ * @brief How far up its block the surface of water is, when nothing is above it: 14 sixteenths, as in Minecraft, so that water is
+ * never a whole block tall (see BlockType::height). The levels the reflections are drawn at, and the sea of the far terrain, are this
+ * far into the block.
+ */
+constexpr float WATER_SURFACE_HEIGHT = 14.0f / 16.0f;
 
 /**
  * @brief Get the chunk that contains a block.

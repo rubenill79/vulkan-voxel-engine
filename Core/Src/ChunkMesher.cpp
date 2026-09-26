@@ -27,6 +27,9 @@ const std::array<Face, FACE_DIRECTION_COUNT> FACES = {{
     {{-1, 0, 0}, {{{0, 1, 0}, {0, 0, 0}, {0, 0, 1}, {0, 1, 1}}}},  // -X
 }};
 
+// The mesh's position unit: a face is a whole number of eighths of a block up (a layer of snow is 2 sixteenths tall, water 14).
+constexpr int POSITION_UNIT = 8;
+
 // A direction's group of indices is counted in 16 bits: at most every other block along an axis has a face looking that way.
 static_assert(CHUNK_VOLUME / 2 * 6 <= 0xFFFF, "a chunk's faces of one direction must have their indices counted in 16 bits");
 
@@ -51,10 +54,14 @@ struct PendingFace {
   std::array<uint8_t, 4> occlusion{};
   // Occlusion is interpolated across a quad, so only faces that are equally occluded at all four corners can be merged.
   bool uniform = false;
+  // In sixteenths of a block. A side face reaches from `low` up to `high` of its block (whole, unless the block is not a whole block
+  // tall, or the one beside it is part of the way up); a top face lies at `high`.
+  uint8_t low = 0;
+  uint8_t high = 16;
 };
 
 bool canMerge(PendingFace const &a, PendingFace const &b) {
-  return a.id == b.id && a.uniform && b.uniform && a.occlusion[0] == b.occlusion[0];
+  return a.id == b.id && a.uniform && b.uniform && a.occlusion[0] == b.occlusion[0] && a.low == b.low && a.high == b.high;
 }
 
 // Which axis a quad's edge between two corners runs along.
@@ -68,23 +75,47 @@ int edgeAxis(glm::vec3 const &from, glm::vec3 const &to) {
 }
 
 // Add one quad: the face of the block at `origin` that points along `face`, stretched over `width` blocks along `u` and
-// `height` blocks along `v` (see meshPadded()).
+// `height` blocks along `v` (see meshPadded()); a face that is only part of a block tall (the sides of a layer of snow, the top
+// of water) is as tall as `pending` says.
 void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ivec3 const &origin, int width, int height,
               BlockType const &type, PendingFace const &pending) {
+  // How far the quad reaches along u and v, in blocks, and where from: whole blocks, except up the side of a block that is not a
+  // whole block tall (which is one block wide up it).
+  float const bottom = static_cast<float>(pending.low) / 16.0f;
+  float const top = static_cast<float>(pending.high) / 16.0f;
+  float extentU = static_cast<float>(width);
+  float extentV = static_cast<float>(height);
+  float startU = 0.0f;
+  float startV = 0.0f;
+  if (axis != 2) {
+    // (Up a side that is not a whole block tall there is one block; up a whole one, as many as the quad has.)
+    if (u == 2) {
+      extentU = (top - bottom) * static_cast<float>(width);
+      startU = bottom;
+    } else if (v == 2) {
+      extentV = (top - bottom) * static_cast<float>(height);
+      startV = bottom;
+    }
+  }
+
   // The texture tile runs along the quad's first two edges; it repeats once per block.
   int textureAxisX = edgeAxis(face.corners[0], face.corners[1]);
   int textureAxisY = edgeAxis(face.corners[1], face.corners[2]);
-  float textureSpanX = static_cast<float>(textureAxisX == u ? width : height);
-  float textureSpanY = static_cast<float>(textureAxisY == u ? width : height);
+  float textureSpanX = textureAxisX == u ? extentU : extentV;
+  float textureSpanY = textureAxisY == u ? extentU : extentV;
 
   uint32_t tile = tileFor(type, face.normal);
   auto base = static_cast<uint32_t>(mesh.vertices.size());
   for (std::size_t corner = 0; corner < 4; ++corner) {
     glm::vec3 position(origin);
-    position[axis] += face.corners[corner][axis];
-    position[u] += face.corners[corner][u] * static_cast<float>(width);
-    position[v] += face.corners[corner][v] * static_cast<float>(height);
-    // The corners are whole numbers of blocks, so they are exact in the vertex (the mesh's position unit is 1).
+    if (axis == 2) {
+      position.z += face.corners[corner].z > 0.5f ? top : 0.0f; // the top face lies at the block's height
+    } else {
+      position[axis] += face.corners[corner][axis];
+    }
+    position[u] += startU + face.corners[corner][u] * extentU;
+    position[v] += startV + face.corners[corner][v] * extentV;
+    // The corners are whole numbers of eighths of a block, so they are exact in the vertex (the mesh's position unit is 8).
     mesh.vertices.push_back(Vertex::make(
         position, mesh.positionUnit, type.tint,
         {CORNER_UVS[corner].x * textureSpanX, CORNER_UVS[corner].y * textureSpanY}, tile,
@@ -202,14 +233,33 @@ ChunkMeshes meshChunk(Chunk const &chunk, std::span<BlockType const> blockTypes,
 ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> blockTypes) {
   static_assert(CHUNK_SIZE <= 16, "ChunkMeshes::waterLevels has a bit for each height in the chunk");
   ChunkMeshes meshes;
+  // The heights of faces are whole eighths of a block (a layer of snow, the surface of water).
+  meshes.opaque.positionUnit = POSITION_UNIT;
+  meshes.translucent.positionUnit = POSITION_UNIT;
 
-  // What each block id is: opaque blocks hide whatever is behind them, translucent ones let it show.
+  // What each block id is: opaque blocks hide whatever is behind them, translucent ones let it show; a block that is not a whole
+  // block tall (BlockType::height) hides only what its own height covers, so `full` is the blocks that hide all of what is beside them.
   std::array<bool, 256> translucent{};
   std::array<bool, 256> opaque{};
+  std::array<bool, 256> full{};
+  std::array<bool, 256> fluid{};
+  std::array<int, 256> height{};
   for (std::size_t id = 1; id < 256; ++id) {
-    translucent[id] = id < blockTypes.size() && blockTypes[id].translucent;
+    bool known = id < blockTypes.size();
+    translucent[id] = known && blockTypes[id].translucent;
     opaque[id] = !translucent[id];
+    fluid[id] = known && blockTypes[id].fluid;
+    height[id] = known ? blockTypes[id].height : 16;
+    full[id] = opaque[id] && height[id] >= 16;
   }
+  // How tall the block `id` is when `above` is the block above it, in sixteenths: a fluid fills its space when the same fluid or a solid
+  // block is above it, and is as tall as its height otherwise.
+  auto heightOf = [&](BlockId id, BlockId above) {
+    if (id == BLOCK_AIR) {
+      return 0;
+    }
+    return fluid[id] && (above == id || opaque[above]) ? 16 : height[id];
+  };
 
   // One face direction at a time, one slice of blocks at a time (a slice is the blocks that are the same distance along the
   // face's axis, so their faces all lie in one plane): note which faces are visible in a 2D grid, then cover the grid with
@@ -235,10 +285,41 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           if (id == BLOCK_AIR) {
             continue;
           }
+          glm::ivec3 const up(0, 0, 1);
           glm::ivec3 front = position + face.normal;
           BlockId neighbour = blocks.at(front);
-          bool visible = translucent[id] ? neighbour == BLOCK_AIR || (translucent[neighbour] && neighbour != id)
-                                         : !opaque[neighbour];
+          int const ownHeight = fluid[id] || height[id] < 16 ? heightOf(id, blocks.at(position + up)) : 16;
+          int low = 0;
+          int high = 16;
+          bool visible;
+          if (face.normal.z > 0) {
+            // The top lies at the block's height. A block above hides it (even a layer of snow, which covers all of it from above),
+            // unless this block is not a whole block tall: there is a gap between them, which can be seen into from the sides.
+            high = ownHeight;
+            visible = translucent[id]   ? neighbour == BLOCK_AIR || (translucent[neighbour] && neighbour != id)
+                      : ownHeight < 16 ? true
+                                       : !opaque[neighbour];
+          } else if (face.normal.z < 0) {
+            // The bottom: only a block that fills its whole space hides it.
+            visible = translucent[id]
+                          ? neighbour == BLOCK_AIR || (translucent[neighbour] && neighbour != id) || (opaque[neighbour] && !full[neighbour])
+                          : !full[neighbour];
+          } else {
+            // A side reaches up to the block's height, and starts where what is beside it stops: a block beside it that is only part
+            // of the way up (a layer of snow, water that is a bit lower) covers the lower part.
+            high = ownHeight;
+            if (full[neighbour]) {
+              visible = false;
+            } else if (opaque[neighbour]) {
+              low = heightOf(neighbour, blocks.at(front + up));
+              visible = high > low;
+            } else if (neighbour == id && translucent[id]) {
+              low = heightOf(neighbour, blocks.at(front + up));
+              visible = high > low;
+            } else {
+              visible = translucent[id] ? neighbour == BLOCK_AIR || translucent[neighbour] : true;
+            }
+          }
           if (!visible) {
             continue;
           }
@@ -252,13 +333,15 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
             glm::ivec3 stepV(0);
             stepU[u] = face.corners[corner][u] > 0.5f ? 1 : -1;
             stepV[v] = face.corners[corner][v] > 0.5f ? 1 : -1;
-            bool sideU = opaque[blocks.at(front + stepU)];
-            bool sideV = opaque[blocks.at(front + stepV)];
-            bool diagonal = opaque[blocks.at(front + stepU + stepV)];
+            bool sideU = full[blocks.at(front + stepU)];
+            bool sideV = full[blocks.at(front + stepV)];
+            bool diagonal = full[blocks.at(front + stepU + stepV)];
             cell.occlusion[corner] = static_cast<uint8_t>(sideU && sideV ? 0 : 3 - (sideU + sideV + diagonal));
           }
           cell.uniform = cell.occlusion[0] == cell.occlusion[1] && cell.occlusion[1] == cell.occlusion[2] &&
                          cell.occlusion[2] == cell.occlusion[3];
+          cell.low = static_cast<uint8_t>(low);
+          cell.high = static_cast<uint8_t>(high);
           anyFace = true;
         }
       }
@@ -276,13 +359,17 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
 
           int width = 1;
           int height = 1;
+          // Up the side of a block that is not a whole block tall a quad is one block tall (its faces are not whole blocks).
+          bool const partialSide = axis != 2 && (first.low != 0 || first.high != 16);
+          int const maxWidth = partialSide && u == 2 ? 1 : MAX_QUAD_SPAN;
+          int const maxHeight = partialSide && v == 2 ? 1 : MAX_QUAD_SPAN;
           if (first.uniform) {
-            while (width < MAX_QUAD_SPAN && i + width < CHUNK_SIZE &&
+            while (width < maxWidth && i + width < CHUNK_SIZE &&
                    canMerge(first, pending[static_cast<std::size_t>(i + width + CHUNK_SIZE * j)])) {
               ++width;
             }
             bool rowJoins = true;
-            while (rowJoins && height < MAX_QUAD_SPAN && j + height < CHUNK_SIZE) {
+            while (rowJoins && height < maxHeight && j + height < CHUNK_SIZE) {
               for (int k = 0; k < width; ++k) {
                 if (!canMerge(first, pending[static_cast<std::size_t>(i + k + CHUNK_SIZE * (j + height))])) {
                   rowJoins = false;
@@ -317,17 +404,19 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     meshes.opaqueGroups[direction] = static_cast<uint16_t>(meshes.opaque.indices.size() - opaqueIndicesBefore);
   }
 
-  meshes.connectivity = chunkConnectivity(blocks, opaque);
+  // What can be seen through is what does not fill its whole space.
+  meshes.connectivity = chunkConnectivity(blocks, full);
 
-  // The box around what was made: the positions are whole numbers of blocks (the mesh's position unit is 1).
+  // The box around what was made, rounded out to whole blocks.
   if (!meshes.opaque.vertices.empty() || !meshes.translucent.vertices.empty()) {
     std::array<int, 3> lowest = {CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE};
     std::array<int, 3> highest = {0, 0, 0};
     for (MeshData const *mesh : {&meshes.opaque, &meshes.translucent}) {
       for (Vertex const &vertex : mesh->vertices) {
         for (std::size_t axis = 0; axis < 3; ++axis) {
-          lowest[axis] = std::min(lowest[axis], static_cast<int>(vertex.position[axis]));
-          highest[axis] = std::max(highest[axis], static_cast<int>(vertex.position[axis]));
+          int const position = vertex.position[axis];
+          lowest[axis] = std::min(lowest[axis], position / POSITION_UNIT);                            // (positions are not negative)
+          highest[axis] = std::max(highest[axis], (position + POSITION_UNIT - 1) / POSITION_UNIT);
         }
       }
     }

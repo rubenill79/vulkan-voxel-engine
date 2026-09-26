@@ -716,7 +716,7 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     if (seen && context.collectWater && renderable.waterLevels != 0) {
       for (int bit = 0; bit < CHUNK_SIZE; ++bit) {
         if (renderable.waterLevels & (1u << bit)) {
-          out.waterLevels.add(origin.z + static_cast<float>(bit + 1), 1.0f);
+          out.waterLevels.add(origin.z + static_cast<float>(bit) + WATER_SURFACE_HEIGHT, 1.0f);
         }
       }
     }

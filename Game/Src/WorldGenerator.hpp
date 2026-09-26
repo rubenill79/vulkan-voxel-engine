@@ -13,7 +13,7 @@
  * @brief Which terrain the generator makes, saved with a world: raise it whenever a change to the generator
  * would make a seed produce different terrain, so that a save made before can be told from one made after.
  */
-constexpr uint32_t WORLD_GENERATOR_VERSION = 5;
+constexpr uint32_t WORLD_GENERATOR_VERSION = 6;
 
 /**
  * @brief Makes the terrain: continents and a sea, hills and mountain ranges, biomes, caves, ore patches and trees.
@@ -107,6 +107,7 @@ private:
 
   bool shapeGround(Terrain const &terrain, std::vector<BlockId> &blocks) const;
   void carveCaves(Terrain const &terrain, std::vector<BlockId> &blocks) const;
-  void surfaceGround(Terrain const &terrain, std::vector<BlockId> &blocks) const;
+  void surfaceGround(Terrain const &terrain, std::vector<BlockId> &blocks, std::vector<int> &snowCells) const;
+  void layerSnow(Terrain const &terrain, std::vector<BlockId> &blocks, std::vector<int> const &snowCells) const;
   void plantTrees(Terrain const &terrain, std::vector<BlockId> &blocks) const;
 };

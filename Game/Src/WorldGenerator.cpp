@@ -146,6 +146,8 @@ struct Surface {
   BlockId top;
   BlockId under;
   int depth;
+  // Snow lies on it: a layer of snow in the block above the ground (the ground itself is what it would be without the snow).
+  bool snow = false;
 };
 
 // The heat and moisture of a biome cell.
@@ -249,10 +251,10 @@ Surface surfaceFor(float temperature, float heat, float moisture, float patchine
                  1.0f);
   bool freezing = altitude > SNOW_LINE_BASE + SNOW_LINE_WARMTH * temperature + SNOW_LINE_WAVER * lineNoise;
   if (slope >= CLIFF_SLOPE || height >= rockLevel) {
-    return freezing ? Surface{SNOW, STONE, 1} : Surface{STONE, STONE, 1};
+    return Surface{STONE, STONE, 1, freezing};
   }
   if (freezing) {
-    return {SNOW, DIRT, 3};
+    return {GRASS, DIRT, 3, true};
   }
   // Hot and dry is desert, and where it is about to become one, sand and grass are scattered about.
   float dryness = std::min(heat - HOT_TEMPERATURE, DRY_MOISTURE - moisture);
@@ -546,7 +548,8 @@ FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
   if (static_cast<int>(std::lround(column.height)) < seaLevel) {
     // The sea (where the chunks have water: their ground is at the rounded height): its surface, darker where the water is deep.
     float depth = std::clamp((sea - column.height) / (sea * 0.5f), 0.0f, 1.0f);
-    return {sea, glm::mix(toLinear({0.14f, 0.40f, 0.66f}), toLinear({0.05f, 0.19f, 0.42f}), depth), true};
+    // (The top of the water in the chunks is not a whole block tall.)
+    return {sea - (1.0f - WATER_SURFACE_HEIGHT), glm::mix(toLinear({0.14f, 0.40f, 0.66f}), toLinear({0.05f, 0.19f, 0.42f}), depth), true};
   }
 
   float lineNoise = lineWaver(x, y);
@@ -567,6 +570,10 @@ FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
       color = glm::mix(color, toLinear({0.12f, 0.36f, 0.26f}), 0.6f);
     }
   }
+  // Snow lies on the tops of the ground, which is what is seen from far away.
+  if (surface.snow) {
+    color = glm::mix(color, farColor(SNOW), 0.8f);
+  }
   // A little variation, so that a wide field isn't one flat color.
   color *= 1.0f + 0.06f * noise::gradient(static_cast<float>(x) * 0.05f, static_cast<float>(y) * 0.05f, seed + 90);
   return {column.height, color};
@@ -583,8 +590,10 @@ std::vector<std::optional<Chunk>> WorldGenerator::generateColumn(glm::ivec2 colu
     removeFloaters(blocks, worldHeight, seaLevel);
   }
   carveCaves(terrain, blocks);
-  surfaceGround(terrain, blocks);
+  std::vector<int> snowCells;
+  surfaceGround(terrain, blocks, snowCells);
   plantTrees(terrain, blocks);
+  layerSnow(terrain, blocks, snowCells);
 
   std::vector<std::optional<Chunk>> result(static_cast<std::size_t>(layers));
   for (std::size_t layer = 0; layer < result.size(); ++layer) {
@@ -713,7 +722,8 @@ void WorldGenerator::carveCaves(Terrain const &terrain, std::vector<BlockId> &bl
 
 // Turn the top of the ground into what the biome says (grass on dirt, sand, snow, ...) and lay the ore patches
 // on it.
-void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> &blocks) const {
+void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> &blocks, std::vector<int> &snowCells) const {
+  snowCells.assign(static_cast<std::size_t>(CHUNK_SIZE) * CHUNK_SIZE, -1);
   for (int y = 0; y < CHUNK_SIZE; ++y) {
     for (int x = 0; x < CHUNK_SIZE; ++x) {
       int height = terrain.heightAt(x, y);
@@ -741,6 +751,9 @@ void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> 
           continue;
         }
         int depth = run++;
+        if (depth == 0 && surface.snow) {
+          snowCells[static_cast<std::size_t>(x + CHUNK_SIZE * y)] = z + 1; // the block above the ground gets a layer of snow
+        }
         if (ore.block != BLOCK_AIR && depth < ore.depth) {
           block = ore.block;
         } else if (depth == 0) {
@@ -748,6 +761,19 @@ void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> 
         } else if (depth < surface.depth) {
           block = surface.under;
         }
+      }
+    }
+  }
+}
+
+// Lay a layer of snow on the ground where it is snowy: in the block above it, if that is empty (a tree's trunk, or its leaves, keep
+// their place).
+void WorldGenerator::layerSnow(Terrain const &terrain, std::vector<BlockId> &blocks, std::vector<int> const &snowCells) const {
+  for (int y = 0; y < CHUNK_SIZE; ++y) {
+    for (int x = 0; x < CHUNK_SIZE; ++x) {
+      int z = snowCells[static_cast<std::size_t>(x + CHUNK_SIZE * y)];
+      if (z >= 0 && z < terrain.worldHeight && blocks[blockIndex(x, y, z)] == BLOCK_AIR) {
+        blocks[blockIndex(x, y, z)] = SNOW;
       }
     }
   }
@@ -806,7 +832,7 @@ void WorldGenerator::plantTrees(Terrain const &terrain, std::vector<BlockId> &bl
       if (surface.under == DIRT) {
         // Grass or snow over dirt: conifers where there is snow and, more and more, as the climate gets colder;
         // oaks elsewhere.
-        if (surface.top == SNOW || noise::unit(worldX, worldY, seed + 82) < coldness(column.heat)) {
+        if (surface.snow || noise::unit(worldX, worldY, seed + 82) < coldness(column.heat)) {
           plantSpruce(blocks, terrain.worldHeight, x, y, height, variation);
         } else {
           plantOak(blocks, terrain.worldHeight, x, y, height, variation);

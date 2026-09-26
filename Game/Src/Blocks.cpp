@@ -118,9 +118,9 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_GRASS_TOP, .sideTile = TILE_GRASS_SIDE, .bottomTile = TILE_DIRT}, // GRASS
       {.topTile = TILE_SAND, .sideTile = TILE_SAND, .bottomTile = TILE_SAND},            // SAND
       {.topTile = TILE_WATER, .sideTile = TILE_WATER, .bottomTile = TILE_WATER, .translucent = true, .fluid = true,
-       .reflective = true},
+       .reflective = true, .height = static_cast<uint8_t>(WATER_SURFACE_HEIGHT * 16.0f)}, // WATER: never a whole block tall
       {.topTile = TILE_GLASS, .sideTile = TILE_GLASS, .bottomTile = TILE_GLASS, .translucent = true}, // GLASS
-      {.topTile = TILE_SNOW, .sideTile = TILE_SNOW_SIDE, .bottomTile = TILE_DIRT},                    // SNOW
+      {.topTile = TILE_SNOW, .sideTile = TILE_SNOW, .bottomTile = TILE_SNOW, .height = 2},            // SNOW: a layer on top of a block
       {.topTile = TILE_IRON_ORE, .sideTile = TILE_IRON_ORE, .bottomTile = TILE_IRON_ORE},             // IRON_ORE
       {.topTile = TILE_COPPER_ORE, .sideTile = TILE_COPPER_ORE, .bottomTile = TILE_COPPER_ORE},       // COPPER_ORE
       {.topTile = TILE_COAL_ORE, .sideTile = TILE_COAL_ORE, .bottomTile = TILE_COAL_ORE},             // COAL_ORE
