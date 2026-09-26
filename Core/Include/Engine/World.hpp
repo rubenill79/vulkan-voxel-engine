@@ -503,8 +503,8 @@ private:
     glm::ivec3 coord;
     // The box around the chunk's meshes, from the chunk's origin (the culling tests use it).
     ChunkBounds bounds;
-    // The heights of the water surfaces in the chunk (see ChunkMeshes::waterLevels).
-    uint16_t waterLevels = 0;
+    // The heights of the surfaces that mirror in the chunk (see ChunkMeshes::waterLevels).
+    uint32_t waterLevels = 0;
 
     glm::vec3 origin() const { return glm::vec3(coord * CHUNK_SIZE); }
   };
@@ -587,7 +587,7 @@ private:
   bool neighbourColumnsLoaded(glm::ivec3 const &coord) const;
   void dispatchMeshing(glm::ivec3 const &coord, ChunkEntry &entry);
   void applyMeshResult(MeshResult &result);
-  void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint16_t waterLevels,
+  void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint32_t waterLevels,
                  RenderableMeshes meshes);
 
   // Culling the chunks into a draw list is shared between threads: each takes ranges of the renderables one after another, and

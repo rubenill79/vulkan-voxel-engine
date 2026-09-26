@@ -502,7 +502,7 @@ void World::applyMeshResult(MeshResult &result) {
   setMeshes(result.coord, entry, result.meshes.bounds, result.meshes.waterLevels, std::move(meshes));
 }
 
-void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint16_t waterLevels,
+void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint32_t waterLevels,
                       RenderableMeshes meshes) {
   auto count = [this](RenderableMeshes const &held, bool add) {
     for (std::shared_ptr<Mesh const> const &mesh : {held.opaque, held.translucent}) {
@@ -717,6 +717,9 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       for (int bit = 0; bit < CHUNK_SIZE; ++bit) {
         if (renderable.waterLevels & (1u << bit)) {
           out.waterLevels.add(origin.z + static_cast<float>(bit) + WATER_SURFACE_HEIGHT, 1.0f);
+        }
+        if (renderable.waterLevels & (1u << (16 + bit))) {
+          out.waterLevels.add(origin.z + static_cast<float>(bit) + 1.0f, 1.0f); // ice: at the top of its block
         }
       }
     }

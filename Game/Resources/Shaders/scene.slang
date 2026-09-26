@@ -22,6 +22,7 @@ struct VSOutput
     float3 fragFogColor;    // what it fades into: the sky where the vertex is
     float3 fragWorld;
     nointerpolation float fragMirror; // 1 on the top of water, which mirrors the sky
+    nointerpolation float fragGloss;  // 1 on the top of ice, which has a sheen of the sky
     float clipDistance : SV_ClipDistance; // negative where a reflection cuts the geometry off: under the water's plane
 };
 
@@ -45,12 +46,15 @@ VSOutput vertMain(VSInput input)
     float3 shadowPosition = world.xyz;
     float3 normal = input.inLighting.xyz;
     float mirror = 0.0;
+    float gloss = 0.0;
     if (dot(normal, normal) > 0.01)
     {
         float3 worldNormal = normalize(input.inModelColumn0.xyz * normal.x + input.inModelColumn1.xyz * normal.y +
                                        input.inModelColumn2.xyz * normal.z);
         // Bit 14 of the texture coordinates marks a surface that mirrors the sky (water); only its top does.
         mirror = ((input.inPosition.w >> 14) & 1) != 0 && worldNormal.z > 0.5 ? 1.0 : 0.0;
+        // Bit 15 marks a surface with a sheen (ice); only its top has it.
+        gloss = ((input.inPosition.w >> 15) & 1) != 0 && worldNormal.z > 0.5 ? 1.0 : 0.0;
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
         ambient = color * globals.ambientColor.rgb * input.inLighting.w;
         sun = color * globals.sunColor.rgb * (diffuse * input.inLighting.w);
@@ -69,6 +73,7 @@ VSOutput vertMain(VSInput input)
     output.fragShadowCoord = float3(shadowClip.xy * 0.5 + 0.5, shadowClip.z - globals.shadowParams.z);
     output.fragWorld = world.xyz;
     output.fragMirror = mirror;
+    output.fragGloss = gloss;
     output.clipDistance = globals.mirrorClip.x > 0.5 ? world.z - globals.mirrorClip.y : 1.0;
 
     // Far terrain fades into the sky towards its edge, so that it never shows as a cut-off line. It depends on how far
@@ -160,6 +165,26 @@ float3 terrainReflection(float2 pixel, int plane, float3 viewDirection, float3 n
     // The sun and the moon are left out of the picture (they are brighter than one holds); they are added here, where nothing
     // in it (its alpha) is in front of them.
     return skyBodiesOver(picture.rgb, reflectedDirection(viewDirection, normal), 0.004, 3.0, 1.0 - picture.a);
+}
+
+// What ice mirrors where there is a reflection of the terrain: the same picture as the water's, but it comes blurred (frosted, and
+// flat: there are no ripples to move it), an average of a few places round the one that is mirrored. `pixel` is where the ice is on
+// the screen.
+float3 frostedReflection(float2 pixel, int plane)
+{
+    static const float BLUR_PIXELS = 10.0;
+    static const int TAPS = 8;
+    float2 uv = float2(1.0 - pixel.x * globals.mirrorParams.y, pixel.y * globals.mirrorParams.z);
+    float2 pixelSize = float2(globals.mirrorParams.y, globals.mirrorParams.z);
+    float3 sum = float3(0.0, 0.0, 0.0);
+    for (int i = 0; i < TAPS; ++i)
+    {
+        // The taps lie on a spiral (each turned by the golden angle from the one before) that covers a disc evenly.
+        float angle = float(i) * 2.39996;
+        float radius = sqrt((float(i) + 0.5) / float(TAPS)) * BLUR_PIXELS;
+        sum += mirrorMap.SampleLevel(float3(uv + float2(cos(angle), sin(angle)) * radius * pixelSize, float(plane)), 0.0).rgb;
+    }
+    return sum / float(TAPS);
 }
 
 // What the water mirrors when it is seen along `viewDirection` (from the camera toward it) and there is no reflection of the
@@ -254,6 +279,21 @@ float4 shadeFragment(VSOutput vertIn)
                                        : waterReflection(vertIn.fragWorld, viewDirection, normal);
         color.rgb = lerp(color.rgb, reflection, fresnel);
         color.a = lerp(color.a, 1.0, fresnel);
+    }
+    else if (vertIn.fragGloss > 0.5 && globals.waterParams.z > 0.5)
+    {
+        // The top of ice: a smooth surface that mirrors the world less than water does, and blurred, with no ripples: the terrain and
+        // the sky as they are in a frosted mirror (where there is no reflection of the terrain, only the soft color of the sky). It
+        // shows more of it the lower the angle it is seen from.
+        float3 viewDirection = normalize(vertIn.fragWorld - globals.cameraPosition.xyz);
+        float facing = saturate(-viewDirection.z);
+        float base = globals.waterParams.x * 0.5;
+        float sheen = base + (0.75 - base) * pow(1.0 - facing, 4.0);
+        int plane = mirrorPlaneAt(vertIn.fragWorld.z);
+        float3 reflected = normalize(float3(viewDirection.xy, max(abs(viewDirection.z), 0.02)));
+        float3 reflection = plane >= 0 ? frostedReflection(vertIn.pos.xy, plane) : skyGradient(reflected);
+        color.rgb = lerp(color.rgb, reflection, sheen);
+        color.a = lerp(color.a, 1.0, sheen);
     }
     // The air between the camera and the surface: haze, mist and the shafts of light in it.
     if (globals.airParams.x > 0.5)

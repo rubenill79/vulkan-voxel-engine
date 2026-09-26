@@ -60,6 +60,11 @@ struct BlockType {
    */
   bool reflective = false;
   /**
+   * @brief The block's top face is smooth and shiny (ice): it reflects the world, but blurred, without the ripples of water, and less
+   * of it (more the lower the angle it is seen from). Only worth setting on translucent blocks.
+   */
+  bool glossy = false;
+  /**
    * @brief How tall the block is, in sixteenths of a block from the bottom of its space (a layer of snow is 2). A block that is not
    * a whole block tall leaves the rest of its space free: it does not hide the faces of the blocks beside it above its height.
    * For a fluid it is how high the surface is when nothing is above it (water: 14, so that it is never a whole block tall, as in

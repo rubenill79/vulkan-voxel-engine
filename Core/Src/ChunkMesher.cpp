@@ -58,10 +58,13 @@ struct PendingFace {
   // tall, or the one beside it is part of the way up); a top face lies at `high`.
   uint8_t low = 0;
   uint8_t high = 16;
+  // Whether the top of water mirrors the sky: not where a see-through block (ice) lies over it, which does the mirroring.
+  bool mirror = true;
 };
 
 bool canMerge(PendingFace const &a, PendingFace const &b) {
-  return a.id == b.id && a.uniform && b.uniform && a.occlusion[0] == b.occlusion[0] && a.low == b.low && a.high == b.high;
+  return a.id == b.id && a.uniform && b.uniform && a.occlusion[0] == b.occlusion[0] && a.low == b.low && a.high == b.high &&
+         a.mirror == b.mirror;
 }
 
 // Which axis a quad's edge between two corners runs along.
@@ -119,7 +122,8 @@ void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ive
     mesh.vertices.push_back(Vertex::make(
         position, mesh.positionUnit, type.tint,
         {CORNER_UVS[corner].x * textureSpanX, CORNER_UVS[corner].y * textureSpanY}, tile,
-        Vertex::packLighting(glm::vec3(face.normal), CORNER_BRIGHTNESS[pending.occlusion[corner]]), type.reflective));
+        Vertex::packLighting(glm::vec3(face.normal), CORNER_BRIGHTNESS[pending.occlusion[corner]]),
+        type.reflective && pending.mirror, type.glossy));
   }
 
   // The quad is two triangles; split it along the diagonal that joins its two brighter corners, so
@@ -243,12 +247,14 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   std::array<bool, 256> opaque{};
   std::array<bool, 256> full{};
   std::array<bool, 256> fluid{};
+  std::array<bool, 256> reflective{};
   std::array<int, 256> height{};
   for (std::size_t id = 1; id < 256; ++id) {
     bool known = id < blockTypes.size();
     translucent[id] = known && blockTypes[id].translucent;
     opaque[id] = !translucent[id];
     fluid[id] = known && blockTypes[id].fluid;
+    reflective[id] = known && blockTypes[id].reflective;
     height[id] = known ? blockTypes[id].height : 16;
     full[id] = opaque[id] && height[id] >= 16;
   }
@@ -342,6 +348,7 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
                          cell.occlusion[2] == cell.occlusion[3];
           cell.low = static_cast<uint8_t>(low);
           cell.high = static_cast<uint8_t>(high);
+          cell.mirror = !(reflective[id] && face.normal.z > 0 && neighbour != BLOCK_AIR);
           anyFace = true;
         }
       }
@@ -394,8 +401,11 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           BlockType const &type = first.id < blockTypes.size() ? blockTypes[first.id] : UNKNOWN_BLOCK;
           emitQuad(translucent[first.id] ? meshes.translucent : meshes.opaque, face, axis, u, v, origin, width, height,
                    type, first);
-          if (type.reflective && face.normal.z > 0) {
-            meshes.waterLevels = static_cast<uint16_t>(meshes.waterLevels | (1u << slice)); // the top of the block at `slice`
+          if (type.reflective && face.normal.z > 0 && first.mirror) {
+            meshes.waterLevels |= 1u << slice; // the top of the water in the block at `slice`
+          }
+          if (type.glossy && face.normal.z > 0) {
+            meshes.waterLevels |= 1u << (16 + slice); // the top of the ice
           }
           i += width;
         }

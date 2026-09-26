@@ -118,10 +118,11 @@ struct ChunkMeshes {
   /** @brief The box around both meshes' vertices, rounded out to whole blocks (the whole chunk if there are none). */
   ChunkBounds bounds;
   /**
-   * @brief The heights at which the chunk has a surface that mirrors the sky (the top of water): bit i is set if there is one in
-   * the block i blocks above the chunk's floor, WATER_SURFACE_HEIGHT into it. The reflections are drawn for the heights that are seen.
+   * @brief The heights at which the chunk has a surface that mirrors the world: in the low 16 bits, the top of water (bit i is set if
+   * there is one in the block i blocks above the chunk's floor, WATER_SURFACE_HEIGHT into it); in the high 16, the top of a glossy block
+   * (ice), where bit 16 + i is set if there is one in that block, at the top of it. The reflections are drawn for the heights that are seen.
    */
-  uint16_t waterLevels = 0;
+  uint32_t waterLevels = 0;
 };
 
 /**

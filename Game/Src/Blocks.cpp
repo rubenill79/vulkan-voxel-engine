@@ -263,7 +263,7 @@ std::vector<BlockType> makeBlockTypes() {
       {.tint = {0.98f, 0.80f, 0.38f}, .topTile = TILE_TERRACOTTA, .sideTile = TILE_TERRACOTTA, .bottomTile = TILE_TERRACOTTA},
       {.tint = {0.62f, 0.42f, 0.32f}, .topTile = TILE_TERRACOTTA, .sideTile = TILE_TERRACOTTA, .bottomTile = TILE_TERRACOTTA},
       {.tint = {0.82f, 0.36f, 0.28f}, .topTile = TILE_TERRACOTTA, .sideTile = TILE_TERRACOTTA, .bottomTile = TILE_TERRACOTTA},
-      {.topTile = TILE_ICE, .sideTile = TILE_ICE, .bottomTile = TILE_ICE, .translucent = true},       // ICE
+      {.topTile = TILE_ICE, .sideTile = TILE_ICE, .bottomTile = TILE_ICE, .translucent = true, .glossy = true}, // ICE
       {.topTile = TILE_MUD, .sideTile = TILE_MUD, .bottomTile = TILE_MUD},                            // MUD
       {.topTile = TILE_PODZOL_TOP, .sideTile = TILE_PODZOL_SIDE, .bottomTile = TILE_DIRT},            // PODZOL
       {.topTile = TILE_GRASS_COLD_TOP, .sideTile = TILE_GRASS_COLD_SIDE, .bottomTile = TILE_DIRT},    // GRASS_COLD
