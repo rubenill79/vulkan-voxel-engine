@@ -6,10 +6,20 @@
 
 #include <glm/glm.hpp>
 
+namespace {
+
+// Surfaces this close in height (in blocks) share a mirror: the top of the water is at 14/16 of its block and the top of the ice at the top of
+// its block, an eighth apart, and a reflection cannot tell them apart. (The scene's shader takes a surface for one of a mirror's within 0.55.)
+constexpr float LEVEL_MERGE = 0.5f;
+
+} // namespace
+
 void WaterLevels::add(float height, float weight) {
   for (int i = 0; i < count; ++i) {
-    if (std::abs(levels[static_cast<std::size_t>(i)].height - height) < 0.1f) {
-      levels[static_cast<std::size_t>(i)].weight += weight;
+    Level &level = levels[static_cast<std::size_t>(i)];
+    if (std::abs(level.height - height) < LEVEL_MERGE) {
+      level.weight += weight;
+      level.height = std::min(level.height, height); // (the lower one, whichever came first, so that it doesn't depend on the order)
       return;
     }
   }
@@ -26,7 +36,7 @@ void WaterLevels::add(float height, float weight) {
 
 void WaterLevels::scale(float height, float factor) {
   for (int i = 0; i < count; ++i) {
-    if (std::abs(levels[static_cast<std::size_t>(i)].height - height) < 0.1f) {
+    if (std::abs(levels[static_cast<std::size_t>(i)].height - height) < LEVEL_MERGE) {
       levels[static_cast<std::size_t>(i)].weight *= factor;
       return;
     }

@@ -101,6 +101,18 @@ void CameraController::jumpTo(glm::vec3 newFocus) {
   groundKnown = false; // the ground here isn't loaded yet: look for it, and stand on it once it is
 }
 
+void CameraController::steer(float forward, float right, float turn) {
+  glm::vec2 ahead{-std::sin(yaw), std::cos(yaw)};
+  glm::vec2 side{std::cos(yaw), std::sin(yaw)};
+  moveFocus(ahead * forward + side * right);
+  targetYaw += turn;
+}
+
+void CameraController::setView(float newDistance, float newPitch) {
+  targetDistance = std::clamp(newDistance, MIN_DISTANCE, maxDistance);
+  targetPitch = std::clamp(newPitch, MIN_PITCH, MAX_PITCH);
+}
+
 float CameraController::axis(Key positive, Key negative) const {
   Input const &input = engine.getInput();
   return (input.isKeyDown(positive) ? 1.0f : 0.0f) - (input.isKeyDown(negative) ? 1.0f : 0.0f);

@@ -1,0 +1,79 @@
+#include "Benchmark.hpp"
+
+#include <algorithm>
+#include <iostream>
+
+#include <glm/gtc/constants.hpp>
+
+#include "CameraController.hpp"
+#include "Engine/Engine.hpp"
+
+namespace {
+
+// One stretch of the route: how long, where the camera is (a distance of 0 keeps the one it has), and how it moves.
+struct Phase {
+  char const *name;
+  float seconds;
+  float distance;
+  float pitchDegrees;
+  float speed; // over the ground, in distances of the camera a second
+  float turn;  // radians a second
+};
+
+constexpr Phase ROUTE[] = {
+    {"world loading in, camera still", 15.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+    {"overhead, still", 15.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+    {"overhead, flying", 30.0f, 0.0f, 0.0f, 0.15f, 0.08f},
+    {"middle height, flying", 25.0f, 300.0f, 40.0f, 0.3f, 0.10f},
+    {"low over the ground, flying", 30.0f, 40.0f, 25.0f, 0.6f, 0.12f},
+    {"low, turning round", 15.0f, 40.0f, 25.0f, 0.0f, 1.0f},
+};
+constexpr int PHASES = static_cast<int>(sizeof(ROUTE) / sizeof(ROUTE[0]));
+
+} // namespace
+
+Benchmark::Benchmark(Engine &engine, CameraController &camera, float scale) : engine(engine), camera(camera), scale(scale) {}
+
+void Benchmark::tick(float seconds) {
+  if (!started) {
+    started = true;
+    if (!engine.getPerformanceLog().isRecording()) {
+      engine.requestPerformanceLogToggle();
+    }
+    std::cout << "Benchmark: recording the performance log\n" << std::flush;
+  }
+  time += seconds;
+
+  // On to the next phase when the one before is over (or the first one, at the start).
+  if (phase < PHASES && (phase < 0 || time >= phaseEnd)) {
+    ++phase;
+    if (phase < PHASES) {
+      Phase const &next = ROUTE[phase];
+      phaseEnd = time + std::max(next.seconds * scale, 4.0f);
+      std::cout << "Benchmark: at " << time << " s: " << next.name << "\n" << std::flush;
+      if (next.distance > 0.0f) {
+        camera.setView(next.distance, glm::radians(next.pitchDegrees));
+      }
+    }
+  }
+
+  if (phase < PHASES) {
+    Phase const &now = ROUTE[phase];
+    if (now.speed > 0.0f || now.turn != 0.0f) {
+      camera.steer(now.speed * camera.getDistance() * seconds, 0.0f, now.turn * seconds);
+    }
+    return;
+  }
+
+  // The route is done: stop the log, and quit a moment later (the log is closed at the start of a frame).
+  if (!finished) {
+    finished = true;
+    quitAt = time + 2.0f;
+    if (engine.getPerformanceLog().isRecording()) {
+      engine.requestPerformanceLogToggle();
+    }
+    std::cout << "Benchmark: done at " << time << " s\n" << std::flush;
+  } else if (time >= quitAt) {
+    engine.requestQuit();
+  }
+}

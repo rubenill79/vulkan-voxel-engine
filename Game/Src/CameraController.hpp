@@ -79,6 +79,27 @@ public:
   void jumpTo(glm::vec3 newFocus);
 
   /**
+   * @brief Move the camera as if by the keys, for a scripted flight (the benchmark): over the ground, and round.
+   * @param forward How far to move the focus along the way the camera faces, in blocks (negative: back).
+   * @param right How far to move it to the right, in blocks.
+   * @param turn How far to turn round it, in radians (positive: to the left).
+   */
+  void steer(float forward, float right, float turn);
+
+  /**
+   * @brief Put the camera at a distance from the focus and a tilt, eased to like a zoom.
+   * @param newDistance How far, in blocks (kept within what the camera allows).
+   * @param newPitch The angle it looks down at, in radians.
+   */
+  void setView(float newDistance, float newPitch);
+
+  /**
+   * @brief Get how far the camera is from what it looks at (where it is easing to).
+   * @return The distance, in blocks.
+   */
+  float getDistance() const { return targetDistance; }
+
+  /**
    * @brief Add the contents of the "Camera" menu (the settings) to the menu that is open.
    */
   void drawMenu();

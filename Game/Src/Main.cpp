@@ -14,6 +14,7 @@
 
 #include <glm/glm.hpp>
 
+#include "Benchmark.hpp"
 #include "Biomes.hpp"
 #include "Blocks.hpp"
 #include "BuildController.hpp"
@@ -285,6 +286,13 @@ int main(int argc, char **argv) {
       saveWindow.drawGui();
       settingsFile.update();
     });
+
+    // With GAME_BENCHMARK set the camera flies a fixed route by itself, recording the performance log, and the game quits at the end.
+    if (char const *benchmarkScale = std::getenv("GAME_BENCHMARK")) {
+      float scale = static_cast<float>(std::atof(benchmarkScale));
+      auto benchmark = std::make_shared<Benchmark>(engine, *cameraController, scale > 0.0f ? scale : 1.0f);
+      engine.addTickSystem([benchmark](uint64_t, float seconds) { benchmark->tick(seconds); });
+    }
 
     engine.run();
     settingsFile.flush();
