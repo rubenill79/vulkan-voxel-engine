@@ -10,8 +10,10 @@
 
 #include <glm/glm.hpp>
 
+#include "Biomes.hpp"
 #include "Blocks.hpp"
 #include "Noise.hpp"
+#include "Trees.hpp"
 
 namespace {
 
@@ -33,6 +35,10 @@ constexpr float ROCK_LEVEL_FRACTION = 0.86f;
 constexpr float MOUNTAIN_LIFT_START = 0.10f;
 constexpr float MOUNTAIN_LIFT_SHARPNESS = 0.8f;
 
+// The shapes the climate gives the land: how high the desert's dunes are, and how far the badlands' mesas rise (in blocks).
+constexpr float DUNE_HEIGHT = 5.0f;
+constexpr float MESA_HEIGHT = 12.0f;
+
 // Ground this close to the sea is beach (and the sea floor is sand), and a slope this steep between
 // neighbouring columns is a cliff of bare stone.
 constexpr int BEACH_HEIGHT = 1;
@@ -42,23 +48,17 @@ constexpr int CLIFF_SLOPE = 3;
 // smooth climate noise where the cell's centre is, nudged a little): so a biome can't be much smaller than a cell,
 // which thresholds on smooth noise can't promise. The borders are bent by up to BIOME_WARP blocks so that they wind
 // instead of running straight.
-constexpr float BIOME_CELL = 224.0f;
-constexpr float BIOME_WARP = 36.0f;
+constexpr float BIOME_CELL = 480.0f;
+// How fast the heat and the moisture change from place to place (per block): their regions are about a thousand blocks across.
+constexpr float CLIMATE_FREQUENCY = 0.0007f;
+constexpr float BIOME_WARP = 60.0f;
 
 // Near a border the climates of the two cells are mixed over BIOME_TRANSITION blocks on either side of it, so that
 // the trees thin out and the ground changes gradually, and fine noise moves the border itself about by up to
-// BIOME_RAGGEDNESS blocks so that it is ragged rather than a clean line. DESERT_SPECKLE scatters sand and grass over
-// the stretch where one turns into the other.
-constexpr float BIOME_TRANSITION = 50.0f;
-constexpr float BIOME_RAGGEDNESS = 24.0f;
-constexpr float DESERT_SPECKLE = 0.10f;
-
-// A cell's heat and moisture go from 0 to 1, and these are where its biome changes: hot and dry is desert, wet is
-// forest, and in a cold cell the trees are conifers.
-constexpr float COLD_TEMPERATURE = 0.30f;
-constexpr float HOT_TEMPERATURE = 0.68f;
-constexpr float DRY_MOISTURE = 0.45f;
-constexpr float WET_MOISTURE = 0.60f;
+// BIOME_RAGGEDNESS blocks so that it is ragged rather than a clean line. (A cell's heat and moisture go from 0 to 1, and Biomes.cpp says
+// which biome each climate is.)
+constexpr float BIOME_TRANSITION = 70.0f;
+constexpr float BIOME_RAGGEDNESS = 44.0f;
 
 // Snow lies above the snow line, whatever the biome. It is a fraction of the way from the sea level to the top of
 // the world, and rises with the temperature: SNOW_LINE_BASE + SNOW_LINE_WARMTH * temperature (so it is never lower
@@ -118,10 +118,9 @@ constexpr float RESOURCE_MARGIN = 26.0f;
 constexpr float RESOURCE_CHANCE = 0.6f;
 constexpr float RESOURCE_FAR = 2500.0f;
 
-// Trees: leaves reach TREE_REACH blocks from the trunk, and no two trees are closer than TREE_SPACING + 1.
+// Trees: their blocks reach TREE_REACH (see Trees.hpp) blocks from the trunk, and no two trees are closer than TREE_SPACING + 1.
 // A chunk column is generated together with a margin around it, enough to know about every tree that reaches
 // into it and to decide which of them win their neighbourhoods.
-constexpr int TREE_REACH = 2;
 constexpr int TREE_SPACING = 2;
 constexpr int MARGIN = TREE_REACH + TREE_SPACING;
 constexpr int EXTENT = CHUNK_SIZE + 2 * MARGIN;
@@ -148,6 +147,9 @@ struct Surface {
   int depth;
   // Snow lies on it: a layer of snow in the block above the ground (the ground itself is what it would be without the snow).
   bool snow = false;
+  // What follows the top and under blocks, if it is not stone.
+  BlockId lower = BLOCK_AIR;
+  int lowerDepth = 0;
 };
 
 // The heat and moisture of a biome cell.
@@ -173,10 +175,10 @@ BiomeSite biomeSite(int cellX, int cellY, uint32_t seed) {
 // neighbouring cells are related but not alike.
 Climate cellClimate(BiomeSite const &site, uint32_t seed) {
   glm::vec2 blocks = site.position * BIOME_CELL;
-  float heat = 0.5f + 1.2f * noise::fractal(blocks.x * 0.0017f, blocks.y * 0.0017f, 2, seed + 10) +
-               0.3f * (noise::unit(site.cellX, site.cellY, seed + 16) - 0.5f);
-  float moisture = 0.5f + 1.2f * noise::fractal(blocks.x * 0.0021f, blocks.y * 0.0021f, 2, seed + 11) +
-                   0.3f * (noise::unit(site.cellX, site.cellY, seed + 17) - 0.5f);
+  float heat = 0.5f + 1.2f * noise::fractal(blocks.x * CLIMATE_FREQUENCY, blocks.y * CLIMATE_FREQUENCY, 2, seed + 10) +
+               0.2f * (noise::unit(site.cellX, site.cellY, seed + 16) - 0.5f);
+  float moisture = 0.5f + 1.2f * noise::fractal(blocks.x * CLIMATE_FREQUENCY * 1.2f, blocks.y * CLIMATE_FREQUENCY * 1.2f, 2, seed + 11) +
+                   0.2f * (noise::unit(site.cellX, site.cellY, seed + 17) - 0.5f);
   return {std::clamp(heat, 0.0f, 1.0f), std::clamp(moisture, 0.0f, 1.0f)};
 }
 
@@ -230,109 +232,61 @@ Climate biomeClimate(float x, float y, uint32_t seed) {
   return {glm::mix(other.heat, climate.heat, weight), glm::mix(other.moisture, climate.moisture, weight)};
 }
 
-// Fine noise that scatters patches where one ground turns into another.
-float speckle(int x, int y, uint32_t seed) {
-  return noise::gradient(static_cast<float>(x) * 0.15f, static_cast<float>(y) * 0.15f, seed + 19);
+// Fine noise that scatters patches of one ground over another (in the biomes that have them).
+float patchNoise(int x, int y, uint32_t seed) {
+  return noise::fractal(static_cast<float>(x) * 0.06f, static_cast<float>(y) * 0.06f, 2, seed + 22);
 }
 
-// How cold a climate is, from 0 to 1: at 1 the trees are all conifers.
-float coldness(float heat) {
-  return 1.0f - glm::smoothstep(COLD_TEMPERATURE - 0.08f, COLD_TEMPERATURE + 0.08f, heat);
+// A height rounded onto steps `step` blocks tall: flat between them, and climbing quickly at the edge of each.
+float terrace(float height, float step) {
+  float t = height / step;
+  float whole = std::floor(t);
+  return (whole + glm::smoothstep(0.8f, 1.0f, t - whole)) * step;
 }
 
-// The surface of the ground where it is `height` blocks high on a slope of `slope`, in a place with this climate.
-Surface surfaceFor(float temperature, float heat, float moisture, float patchiness, int height, int slope,
-                   int seaLevel, int rockLevel, int worldHeight, float lineNoise) {
+// The surface of the ground where it is `height` blocks high on a slope of `slope`, in a biome.
+Surface surfaceOf(BiomeInfo const &info, float temperature, float patches, int height, int slope, int seaLevel, int rockLevel,
+                  int worldHeight, float lineNoise) {
+  // The patches are where the noise is lowest: a share of the ground (the noise is mostly within a third of its range).
+  bool patched = info.patch != BLOCK_AIR && patches < (info.patchShare - 0.5f) * 0.4f;
+  BlockId top = height < seaLevel ? info.floor : patched ? info.patch : info.top;
   if (height <= seaLevel + BEACH_HEIGHT) {
-    return {SAND, SAND, 4};
+    // The sea floor and the shore.
+    return Surface{top, info.under, info.depth, info.snowy && height > seaLevel, info.lower, info.lowerDepth};
   }
   float altitude =
       std::clamp(static_cast<float>(height - seaLevel) / static_cast<float>(std::max(1, worldHeight - seaLevel)), 0.0f,
                  1.0f);
   bool freezing = altitude > SNOW_LINE_BASE + SNOW_LINE_WARMTH * temperature + SNOW_LINE_WAVER * lineNoise;
   if (slope >= CLIFF_SLOPE || height >= rockLevel) {
-    return Surface{STONE, STONE, 1, freezing};
+    return Surface{info.cliff, info.cliff, 1, freezing || info.snowy};
   }
-  if (freezing) {
-    return {GRASS, DIRT, 3, true};
-  }
-  // Hot and dry is desert, and where it is about to become one, sand and grass are scattered about.
-  float dryness = std::min(heat - HOT_TEMPERATURE, DRY_MOISTURE - moisture);
-  if (dryness + DESERT_SPECKLE * patchiness > 0.0f) {
-    return {SAND, SAND, 5};
-  }
-  return {GRASS, DIRT, 3};
+  return Surface{top, info.under, info.depth, freezing || info.snowy, info.lower, info.lowerDepth};
 }
 
-// How likely a block column is to be where a tree is planted, in a place with this climate: the odd tree on the
-// plains, dense in the forest, sparse conifers in the cold, none in the desert, changing smoothly in between.
-float treeChance(float heat, float moisture) {
-  float forest = glm::smoothstep(WET_MOISTURE - 0.08f, WET_MOISTURE + 0.08f, moisture);
-  float chance = glm::mix(0.0025f, 0.045f, forest);
-  chance = glm::mix(chance, 0.006f, coldness(heat));
-  float desert = glm::smoothstep(0.0f, 0.12f, std::min(heat - HOT_TEMPERATURE, DRY_MOISTURE - moisture));
-  return chance * (1.0f - desert);
-}
-
-// Put a block of a tree in the column of blocks, if it is inside it and there is room. Leaves only fill air, and
-// logs also replace leaves, so the outcome doesn't depend on the order the trees are drawn in.
-void putTreeBlock(std::vector<BlockId> &blocks, int worldHeight, int x, int y, int z, BlockId id) {
-  if (x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_SIZE || z < 0 || z >= worldHeight) {
-    return;
+// Choose which of a biome's kinds of tree a tree is, from a hash.
+TreeKind pickTree(BiomeInfo const &info, uint32_t hash) {
+  float total = 0.0f;
+  for (BiomeTree const &tree : info.trees) {
+    total += tree.weight;
   }
-  BlockId &block = blocks[blockIndex(x, y, z)];
-  if (block == BLOCK_AIR || (id == LOG && block == LEAVES)) {
-    block = id;
+  if (total <= 0.0f) {
+    return TreeKind::None;
   }
-}
-
-// A round-topped tree: a trunk of four to six logs with a rounded crown of leaves.
-void plantOak(std::vector<BlockId> &blocks, int worldHeight, int x, int y, int ground, uint32_t variation) {
-  int top = ground + 3 + static_cast<int>(variation % 3);
-  if (top + 3 > worldHeight) {
-    return;
-  }
-  for (int dy = -2; dy <= 2; ++dy) {
-    for (int dx = -2; dx <= 2; ++dx) {
-      bool corner = std::abs(dx) == 2 && std::abs(dy) == 2;
-      if (!corner) {
-        putTreeBlock(blocks, worldHeight, x + dx, y + dy, top - 1, LEAVES);
-        putTreeBlock(blocks, worldHeight, x + dx, y + dy, top, LEAVES);
-      }
-      if (std::abs(dx) <= 1 && std::abs(dy) <= 1) {
-        putTreeBlock(blocks, worldHeight, x + dx, y + dy, top + 1, LEAVES);
-      }
-      if (std::abs(dx) + std::abs(dy) <= 1) {
-        putTreeBlock(blocks, worldHeight, x + dx, y + dy, top + 2, LEAVES);
-      }
+  float roll = noise::toUnit(hash) * total;
+  for (BiomeTree const &tree : info.trees) {
+    if (roll < tree.weight) {
+      return tree.kind;
     }
+    roll -= tree.weight;
   }
-  for (int z = ground; z <= top; ++z) {
-    putTreeBlock(blocks, worldHeight, x, y, z, LOG);
-  }
+  return TreeKind::None;
 }
 
-// A conifer: a taller trunk with a cone of leaves that widens downwards.
-void plantSpruce(std::vector<BlockId> &blocks, int worldHeight, int x, int y, int ground, uint32_t variation) {
-  int trunk = 5 + static_cast<int>(variation % 3);
-  int top = ground + trunk - 1;
-  if (top + 2 > worldHeight) {
-    return;
-  }
-  for (int layer = 0; layer <= trunk - 2; ++layer) {
-    int radius = std::min(2, (layer + 1) / 2);
-    for (int dy = -radius; dy <= radius; ++dy) {
-      for (int dx = -radius; dx <= radius; ++dx) {
-        if (std::abs(dx) + std::abs(dy) <= radius) {
-          putTreeBlock(blocks, worldHeight, x + dx, y + dy, top + 1 - layer, LEAVES);
-        }
-      }
-    }
-  }
-  for (int z = ground; z <= top; ++z) {
-    putTreeBlock(blocks, worldHeight, x, y, z, LOG);
-  }
-}
+// The layers of the badlands' cliffs, from the bottom up, repeating.
+constexpr std::array<BlockId, 14> STRATA = {TERRACOTTA_ORANGE, TERRACOTTA_ORANGE, TERRACOTTA_WHITE,  TERRACOTTA_YELLOW, TERRACOTTA_YELLOW,
+                                            TERRACOTTA_BROWN,  TERRACOTTA_ORANGE, TERRACOTTA_RED,    TERRACOTTA_RED,    TERRACOTTA_ORANGE,
+                                            TERRACOTTA_WHITE,  TERRACOTTA_BROWN,  TERRACOTTA_BROWN,  TERRACOTTA_ORANGE};
 
 // Remove the stone that isn't held to the rest of the ground: the craggy noise can leave islands of it hanging
 // in the air. Stone touching the bottom of the world or the sides of the column counts as held (what it is
@@ -430,13 +384,12 @@ WorldGenerator::WorldGenerator(uint32_t seed, int heightInBlocks)
                                                        static_cast<float>(std::min(heightInBlocks, BASE_HEIGHT)))),
                           1, heightInBlocks - 1)) {}
 
-WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
-  float fx = static_cast<float>(x);
-  float fy = static_cast<float>(y);
-
+// The ground's height before the climate shapes it (dunes, mesas, swamps): the sea, the coasts and the ranges. `hillsScale` is how much
+// of the hills there is, and `mountain` is told the mountain value.
+float WorldGenerator::baseGround(float fx, float fy, float hillsScale, float &mountain, float &warpedX, float &warpedY) const {
   // Bend the coordinates a little, so coastlines and ridges wind instead of following the noise grid.
-  float warpedX = fx + 70.0f * noise::fractal(fx * 0.004f, fy * 0.004f, 2, seed + 1);
-  float warpedY = fy + 70.0f * noise::fractal(fx * 0.004f + 31.4f, fy * 0.004f - 17.2f, 2, seed + 2);
+  warpedX = fx + 70.0f * noise::fractal(fx * 0.004f, fy * 0.004f, 2, seed + 1);
+  warpedY = fy + 70.0f * noise::fractal(fx * 0.004f + 31.4f, fy * 0.004f - 17.2f, 2, seed + 2);
 
   float continent = noise::fractal(warpedX * 0.0022f, warpedY * 0.0022f, 4, seed + 3); // broad land and sea
   float hills = noise::fractal(warpedX * 0.010f, warpedY * 0.010f, 4, seed + 4);
@@ -445,16 +398,89 @@ WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
 
   // Mountain ranges only rise well inland, where the continent noise is high.
   float inland = glm::smoothstep(0.0f, 0.5f, continent);
-  float mountain = inland * ranges;
-  float height = 0.46f + 0.30f * continent + 0.07f * hills + 0.28f * mountain + 0.015f * detail;
+  mountain = inland * ranges;
+  float height = 0.46f + 0.30f * continent + 0.07f * hills * hillsScale + 0.28f * mountain + 0.015f * detail;
   float ground = 1.0f + std::clamp(height, 0.0f, 1.0f) * static_cast<float>(std::min(heightInBlocks, BASE_HEIGHT) - 2);
   // The ranges rise beyond the base height, into the room a taller world has: the crests of the highest reach nearly to the top.
   float room = static_cast<float>(std::max(0, heightInBlocks - BASE_HEIGHT));
-  ground += room * std::pow(glm::smoothstep(MOUNTAIN_LIFT_START, 1.0f, mountain), MOUNTAIN_LIFT_SHARPNESS);
+  return ground + room * std::pow(glm::smoothstep(MOUNTAIN_LIFT_START, 1.0f, mountain), MOUNTAIN_LIFT_SHARPNESS);
+}
 
-  float temperature = 0.5f + 1.2f * noise::fractal(fx * 0.0017f, fy * 0.0017f, 2, seed + 10);
+WorldGenerator::Sample WorldGenerator::sample(int x, int y) const {
+  float fx = static_cast<float>(x);
+  float fy = static_cast<float>(y);
+
+  float temperature = 0.5f + 1.2f * noise::fractal(fx * CLIMATE_FREQUENCY, fy * CLIMATE_FREQUENCY, 2, seed + 10);
   Climate climate = biomeClimate(fx, fy, seed);
-  return {ground, mountain, std::clamp(temperature, 0.0f, 1.0f), climate.heat, climate.moisture};
+  // Which of the two biomes of a climate this is: smooth, in stretches a couple of hundred blocks across.
+  float variant = std::clamp(0.5f + 1.3f * noise::fractal(fx * 0.0016f, fy * 0.0016f, 2, seed + 7), 0.0f, 1.0f);
+
+  // How much of each kind of land this is. They are smooth (they follow the climate, which is blended across the borders of the biome
+  // cells), so that the shape of the ground changes gradually and never in a cliff at the border of a biome.
+  float hotDry = glm::smoothstep(0.68f, 0.80f, climate.heat) * (1.0f - glm::smoothstep(0.42f, 0.52f, climate.moisture));
+  float badlands = hotDry * glm::smoothstep(0.44f, 0.56f, variant);
+  float desert = hotDry - badlands;
+  float warm = glm::smoothstep(0.62f, 0.78f, climate.heat);
+  float jungle = warm * glm::smoothstep(0.62f, 0.76f, climate.moisture);
+  float savanna = warm * (1.0f - glm::smoothstep(0.35f, 0.55f, climate.moisture)) * (1.0f - hotDry);
+
+  // The hills are flatter in the desert and the badlands and rounder in the rainforest.
+  float hillsScale = 1.0f - 0.75f * desert - 0.4f * badlands + 0.5f * jungle;
+  float mountain = 0.0f;
+  float warpedX = 0.0f;
+  float warpedY = 0.0f;
+  float ground = baseGround(fx, fy, hillsScale, mountain, warpedX, warpedY);
+
+  // The desert rolls in dunes; the badlands rise in mesas that step up in layers; the savanna's rises are a little terraced; and the
+  // swamp is flat land at the sea's edge with pools in it.
+  if (desert > 0.0f) {
+    ground += desert * DUNE_HEIGHT * noise::ridged(warpedX * 0.02f, warpedY * 0.012f, 2, seed + 7);
+  }
+  if (badlands > 0.0f) {
+    float plateau = glm::smoothstep(0.55f, 0.75f, 0.5f + 1.4f * noise::fractal(warpedX * 0.006f, warpedY * 0.006f, 2, seed + 8));
+    ground += badlands * MESA_HEIGHT * plateau;
+    ground = glm::mix(ground, terrace(ground, 4.0f), badlands * 0.9f);
+  }
+  if (savanna > 0.0f) {
+    ground = glm::mix(ground, terrace(ground, 7.0f), savanna * 0.35f);
+  }
+  float sea = static_cast<float>(seaLevel);
+  float swamp = glm::smoothstep(0.66f, 0.78f, climate.moisture) * glm::smoothstep(0.38f, 0.48f, climate.heat) *
+                (1.0f - glm::smoothstep(0.74f, 0.82f, climate.heat)) * (1.0f - glm::smoothstep(sea + 2.0f, sea + 9.0f, ground));
+  if (swamp > 0.0f) {
+    ground = glm::mix(ground, sea + 0.6f + 2.2f * noise::fractal(fx * 0.05f, fy * 0.05f, 2, seed + 9), swamp * 0.85f);
+  }
+
+  int rounded = std::clamp(static_cast<int>(std::lround(ground)), 1, heightInBlocks);
+  // Ground at the height of the sea is a beach only where there is water close by (else it is just low land).
+  bool coast = false;
+  if (rounded >= seaLevel && rounded <= seaLevel + BEACH_HEIGHT) {
+    constexpr float REACH = 6.0f;
+    for (glm::vec2 const &probe : {glm::vec2(REACH, 0.0f), glm::vec2(-REACH, 0.0f), glm::vec2(0.0f, REACH), glm::vec2(0.0f, -REACH)}) {
+      float ignoredMountain = 0.0f;
+      float ignoredX = 0.0f;
+      float ignoredY = 0.0f;
+      float there = baseGround(fx + probe.x, fy + probe.y, 1.0f, ignoredMountain, ignoredX, ignoredY);
+      if (std::lround(there) < seaLevel) {
+        coast = true;
+        break;
+      }
+    }
+  }
+  Biome biome = chooseBiome(climate.heat, climate.moisture, variant, mountain, rounded, seaLevel, seaLevel + BEACH_HEIGHT, coast, swamp);
+  // Trees grow in glades and thickets: the biome's chance is made greater and smaller from place to place.
+  float thickets = std::clamp(1.0f + 1.6f * noise::fractal(fx * 0.025f, fy * 0.025f, 2, seed + 21), 0.15f, 2.2f);
+  return {ground,        mountain,      std::clamp(temperature, 0.0f, 1.0f), climate.heat,
+          climate.moisture, variant, biome, biomeInfo(biome).treeChance * thickets};
+}
+
+WorldGenerator::ColumnDescription WorldGenerator::describe(int x, int y) const {
+  Sample found = sample(x, y);
+  return {found.height, found.mountain, found.temperature, found.heat, found.moisture, found.variant, found.biome};
+}
+
+Biome WorldGenerator::biomeAt(int x, int y) const {
+  return sample(x, y).biome;
 }
 
 float WorldGenerator::lineWaver(int x, int y) const {
@@ -524,19 +550,25 @@ glm::vec3 toLinear(glm::vec3 color) {
   return glm::pow(color, glm::vec3(2.2f));
 }
 
+// The color of the top of a block seen from far away: the average of its tile (in linear light, which is what the mipmaps of the sRGB
+// texture average in) times its tint, so that it is what the block looks like on screen.
 glm::vec3 farColor(BlockId block) {
-  switch (block) {
-  case SAND:
-    return toLinear({0.86f, 0.79f, 0.56f});
-  case SNOW:
-    return toLinear({0.93f, 0.95f, 0.99f});
-  case STONE:
-    return toLinear({0.50f, 0.50f, 0.53f});
-  case DIRT:
-    return toLinear({0.45f, 0.30f, 0.18f});
-  default:
-    return toLinear({0.30f, 0.62f, 0.22f}); // grass
-  }
+  static std::array<glm::vec3, 256> const COLORS = [] {
+    std::array<glm::vec3, 256> colors{};
+    colors.fill(glm::vec3(1.0f, 0.0f, 1.0f));
+    std::vector<BlockType> const types = makeBlockTypes();
+    std::vector<uint8_t> const tiles = makeBlockTiles();
+    for (std::size_t id = 1; id < types.size(); ++id) {
+      glm::vec3 sum(0.0f);
+      for (uint32_t pixel = 0; pixel < TILE_SIZE * TILE_SIZE; ++pixel) {
+        std::size_t base = (std::size_t{types[id].topTile} * TILE_SIZE * TILE_SIZE + pixel) * 4;
+        sum += glm::pow(glm::vec3(tiles[base], tiles[base + 1], tiles[base + 2]) / 255.0f, glm::vec3(2.2f));
+      }
+      colors[id] = sum / static_cast<float>(TILE_SIZE * TILE_SIZE) * types[id].tint;
+    }
+    return colors;
+  }();
+  return COLORS[block];
 }
 
 } // namespace
@@ -544,31 +576,35 @@ glm::vec3 farColor(BlockId block) {
 FarTerrainSample WorldGenerator::sampleFar(int x, int y) const {
   Sample column = sample(x, y);
   float sea = static_cast<float>(seaLevel);
+  int height = std::clamp(static_cast<int>(std::lround(column.height)), 1, heightInBlocks);
+  BiomeInfo const &info = biomeInfo(column.biome);
 
-  if (static_cast<int>(std::lround(column.height)) < seaLevel) {
-    // The sea (where the chunks have water: their ground is at the rounded height): its surface, darker where the water is deep.
+  if (height < seaLevel) {
+    // The sea (where the chunks have water: their ground is at the rounded height), darker where it is deep; a sheet of ice in the cold.
+    if (column.biome == Biome::FrozenOcean) {
+      return {sea, farColor(ICE) * 1.1f, false};
+    }
     float depth = std::clamp((sea - column.height) / (sea * 0.5f), 0.0f, 1.0f);
+    glm::vec3 shallow = column.biome == Biome::WarmOcean ? toLinear({0.10f, 0.58f, 0.66f}) : toLinear({0.14f, 0.40f, 0.66f});
+    glm::vec3 deep = column.biome == Biome::ColdOcean ? toLinear({0.04f, 0.15f, 0.36f}) : toLinear({0.05f, 0.19f, 0.42f});
     // (The top of the water in the chunks is not a whole block tall.)
-    return {sea - (1.0f - WATER_SURFACE_HEIGHT), glm::mix(toLinear({0.14f, 0.40f, 0.66f}), toLinear({0.05f, 0.19f, 0.42f}), depth), true};
+    return {sea - (1.0f - WATER_SURFACE_HEIGHT), glm::mix(shallow, deep, depth), true};
   }
 
   float lineNoise = lineWaver(x, y);
   int rockLevel = rockLevelAt(column.mountain, lineNoise);
-  int height = std::clamp(static_cast<int>(std::lround(column.height)), 1, heightInBlocks);
   // Steep mountain sides are bare rock (their slope isn't known from one sample, but the ranges are what make it).
   int slope = column.mountain > 0.55f ? CLIFF_SLOPE : 0;
-  Surface surface = surfaceFor(column.temperature, column.heat, column.moisture, 0.0f, height, slope, seaLevel,
-                               rockLevel, heightInBlocks, lineNoise);
+  Surface surface = surfaceOf(info, column.temperature, patchNoise(x, y, seed), height, slope, seaLevel, rockLevel, heightInBlocks, lineNoise);
 
   glm::vec3 color = farColor(surface.top);
-  if (surface.top == GRASS) {
-    // Hint at the forests and the conifers that the terrain up close has.
-    if (column.moisture > WET_MOISTURE) {
-      color *= 0.72f;
-    }
-    if (column.heat < COLD_TEMPERATURE) {
-      color = glm::mix(color, toLinear({0.12f, 0.36f, 0.26f}), 0.6f);
-    }
+  if (column.biome == Biome::Badlands) {
+    color = glm::mix(color, farColor(TERRACOTTA_ORANGE), 0.35f); // its cliffs are layered
+  }
+  // The trees hide some of the ground: more where they are thick.
+  if (info.canopyBlock != BLOCK_AIR && info.treeChance > 0.0f && surface.top != info.cliff) {
+    float thickness = std::clamp(column.treeChance / info.treeChance, 0.2f, 1.5f);
+    color = glm::mix(color, farColor(info.canopyBlock), std::clamp(info.canopy * thickness, 0.0f, 0.9f));
   }
   // Snow lies on the tops of the ground, which is what is seen from far away.
   if (surface.snow) {
@@ -729,10 +765,9 @@ void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> 
       int height = terrain.heightAt(x, y);
       Sample const &column = terrain.sampleAt(x, y);
       int slope = terrain.slopeAt(x, y);
-      float patchiness = speckle(terrain.origin.x + x, terrain.origin.y + y, seed);
       float lineNoise = lineWaver(terrain.origin.x + x, terrain.origin.y + y);
-      Surface surface = surfaceFor(column.temperature, column.heat, column.moisture, patchiness, height, slope,
-                                   seaLevel, rockLevelAt(column.mountain, lineNoise), heightInBlocks, lineNoise);
+      Surface surface = surfaceOf(biomeInfo(column.biome), column.temperature, patchNoise(terrain.origin.x + x, terrain.origin.y + y, seed),
+                                  height, slope, seaLevel, rockLevelAt(column.mountain, lineNoise), heightInBlocks, lineNoise);
       Ore ore;
       if (height > seaLevel + BEACH_HEIGHT) {
         ore = oreAt(terrain.origin.x + x, terrain.origin.y + y);
@@ -760,6 +795,26 @@ void WorldGenerator::surfaceGround(Terrain const &terrain, std::vector<BlockId> 
           block = surface.top;
         } else if (depth < surface.depth) {
           block = surface.under;
+        } else if (depth < surface.depth + surface.lowerDepth) {
+          block = surface.lower;
+        }
+      }
+
+      if (column.biome == Biome::Badlands) {
+        // The cliffs of the badlands are layers of clay of different colors; the layers tilt a little from place to place.
+        int tilt = static_cast<int>(std::lround(4.0f * noise::fractal(static_cast<float>(terrain.origin.x + x) * 0.004f,
+                                                                       static_cast<float>(terrain.origin.y + y) * 0.004f, 2, seed + 23)));
+        for (int z = seaLevel; z < terrain.worldHeight; ++z) {
+          BlockId &block = blocks[blockIndex(x, y, z)];
+          if (block == STONE) {
+            block = STRATA[static_cast<std::size_t>((z + tilt + 1000) % static_cast<int>(STRATA.size()))];
+          }
+        }
+      } else if (column.biome == Biome::FrozenOcean && seaLevel >= 1) {
+        // A sheet of ice over the frozen sea.
+        BlockId &block = blocks[blockIndex(x, y, seaLevel - 1)];
+        if (block == WATER) {
+          block = ICE;
         }
       }
     }
@@ -781,16 +836,16 @@ void WorldGenerator::layerSnow(Terrain const &terrain, std::vector<BlockId> &blo
 
 // Plant the trees that stand in, or reach into, the column.
 void WorldGenerator::plantTrees(Terrain const &terrain, std::vector<BlockId> &blocks) const {
-  // A block column is a candidate for a tree when its hash is under the chance the climate gives; among the
+  // A block column is a candidate for a tree when its hash is under the chance the biome gives; among the
   // candidates within TREE_SPACING of each other, the one with the smallest hash is planted.
   auto candidateKey = [&](int x, int y) -> std::optional<uint32_t> {
     Sample const &column = terrain.sampleAt(x, y);
-    float chance = treeChance(column.heat, column.moisture);
+    float chance = column.treeChance;
     if (chance <= 0.0f) {
       return std::nullopt;
     }
     uint32_t key = noise::hash(terrain.origin.x + x, terrain.origin.y + y, seed + 80);
-    uint32_t limit = static_cast<uint32_t>(static_cast<double>(chance) * 4294967295.0);
+    uint32_t limit = static_cast<uint32_t>(static_cast<double>(std::min(chance, 1.0f)) * 4294967295.0);
     return key < limit ? std::optional<uint32_t>(key) : std::nullopt;
   };
 
@@ -820,23 +875,17 @@ void WorldGenerator::plantTrees(Terrain const &terrain, std::vector<BlockId> &bl
       int worldY = terrain.origin.y + y;
       int height = terrain.heightAt(x, y);
       Sample const &column = terrain.sampleAt(x, y);
-      if (terrain.slopeAt(x, y) > 1 || height <= seaLevel + BEACH_HEIGHT || column.mountain >= CRAG_START ||
+      if (terrain.slopeAt(x, y) > 1 || height <= seaLevel || column.mountain >= CRAG_START ||
           isCaveEntrance(worldX, worldY) || oreAt(worldX, worldY).block != BLOCK_AIR) {
         continue;
       }
-      float patchiness = speckle(worldX, worldY, seed);
+      BiomeInfo const &info = biomeInfo(column.biome);
       float lineNoise = lineWaver(worldX, worldY);
-      Surface surface = surfaceFor(column.temperature, column.heat, column.moisture, patchiness, height, 0, seaLevel,
-                                   rockLevelAt(column.mountain, lineNoise), heightInBlocks, lineNoise);
-      uint32_t variation = noise::hash(worldX, worldY, seed + 81) >> 8;
-      if (surface.under == DIRT) {
-        // Grass or snow over dirt: conifers where there is snow and, more and more, as the climate gets colder;
-        // oaks elsewhere.
-        if (surface.snow || noise::unit(worldX, worldY, seed + 82) < coldness(column.heat)) {
-          plantSpruce(blocks, terrain.worldHeight, x, y, height, variation);
-        } else {
-          plantOak(blocks, terrain.worldHeight, x, y, height, variation);
-        }
+      Surface surface = surfaceOf(info, column.temperature, patchNoise(worldX, worldY, seed), height, 0, seaLevel,
+                                  rockLevelAt(column.mountain, lineNoise), heightInBlocks, lineNoise);
+      TreeKind kind = pickTree(info, noise::hash(worldX, worldY, seed + 82));
+      if (kind != TreeKind::None && treeGrowsOn(kind, surface.top)) {
+        plantTree(kind, blocks, terrain.worldHeight, x, y, height, noise::hash(worldX, worldY, seed + 81) >> 8);
       }
     }
   }

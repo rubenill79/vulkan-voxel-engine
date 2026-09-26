@@ -31,6 +31,38 @@ glm::vec4 orePixel(uint32_t tile, uint32_t x, uint32_t y, glm::vec3 fleck) {
   return tilePixel(TILE_STONE, x, y);
 }
 
+// The top of a block of grass of some color: the color with grain.
+glm::vec4 grassPixel(uint32_t x, uint32_t y, glm::vec3 color, uint32_t seed) {
+  return glm::vec4(color * (0.8f + 0.4f * noise(x, y, seed)), 1.0f);
+}
+
+// The side of a block of grass: dirt with a ragged strip of that grass hanging from the top edge.
+glm::vec4 grassSidePixel(uint32_t x, uint32_t y, glm::vec3 color, uint32_t seed) {
+  uint32_t depth = 3 + hashPixel(x, 0, seed + 1) % 3;
+  return y < depth ? grassPixel(x, y, color, seed) : tilePixel(TILE_DIRT, x, y);
+}
+
+// The bark of a tree: streaks running up the trunk.
+glm::vec4 barkPixel(uint32_t x, uint32_t y, glm::vec3 color, uint32_t seed) {
+  return glm::vec4(color * (0.7f + 0.6f * noise(x, y >> 2, seed)), 1.0f);
+}
+
+// The cut end of a trunk: growth rings inside a rim of bark.
+glm::vec4 logEndPixel(uint32_t x, uint32_t y, uint32_t barkTile, glm::vec3 light, glm::vec3 dark, uint32_t seed) {
+  float distance = std::max(std::abs(static_cast<float>(x) - 7.5f), std::abs(static_cast<float>(y) - 7.5f));
+  if (distance > 6.0f) {
+    return tilePixel(barkTile, x, y);
+  }
+  bool ring = static_cast<int>(distance) % 2 == 0;
+  return glm::vec4((ring ? light : dark) * (0.95f + 0.1f * noise(x, y, seed)), 1.0f);
+}
+
+// Leaves of some color, in chunky clumps of darker and lighter ones.
+glm::vec4 leavesPixel(uint32_t x, uint32_t y, glm::vec3 base, uint32_t seed) {
+  glm::vec3 color = base * (0.75f + 0.5f * noise(x, y, seed));
+  return glm::vec4(noise(x >> 1, y >> 1, seed + 1) > 0.8f ? color * 0.6f : color, 1.0f);
+}
+
 // The color and opacity (alpha) of one pixel of a tile: a base color with some grain, plus a few details per
 // tile.
 glm::vec4 tilePixel(uint32_t tile, uint32_t x, uint32_t y) {
@@ -104,6 +136,102 @@ glm::vec4 tilePixel(uint32_t tile, uint32_t x, uint32_t y) {
     glm::vec3 color = glm::vec3(0.17f, 0.46f, 0.15f) * (0.75f + 0.5f * noise(x, y, 109));
     return glm::vec4(noise(x >> 1, y >> 1, 110) > 0.8f ? color * 0.6f : color, 1.0f);
   }
+  case TILE_GRAVEL: {
+    // Grey pebbles, lighter and darker ones in clumps of a pixel or two.
+    float pebble = noise(x >> 1, y, 120);
+    glm::vec3 color = glm::vec3(0.55f, 0.53f, 0.52f) * (0.72f + 0.5f * pebble);
+    return glm::vec4(noise(x, y, 121) > 0.88f ? color * 0.65f : color, 1.0f);
+  }
+  case TILE_RED_SAND: {
+    glm::vec3 color = glm::vec3(0.74f, 0.39f, 0.20f) * (0.92f + 0.16f * noise(x, y, 122));
+    return glm::vec4(noise(x, y, 123) > 0.93f ? color * 0.85f : color, 1.0f);
+  }
+  case TILE_SANDSTONE: {
+    // Sand pressed into layers.
+    glm::vec3 color = glm::vec3(0.83f, 0.75f, 0.53f) * (0.94f + 0.12f * noise(x, y, 124));
+    return glm::vec4(y % 5 == 0 ? color * 0.9f : color, 1.0f);
+  }
+  case TILE_TERRACOTTA:
+    // Pale, with fine grain: the blocks' tints make the colors of the layers.
+    return glm::vec4(glm::vec3(0.86f, 0.74f, 0.66f) * (0.93f + 0.14f * noise(x, y, 125)), 1.0f);
+  case TILE_ICE: {
+    // Pale blue and half see-through, with white streaks.
+    bool streak = noise(x >> 1, y, 126) > 0.86f;
+    glm::vec3 color = glm::vec3(0.66f, 0.83f, 0.95f) * (0.95f + 0.1f * noise(x, y, 127));
+    return glm::vec4(streak ? glm::vec3(0.88f, 0.95f, 1.0f) : color, streak ? 0.82f : 0.68f);
+  }
+  case TILE_MUD: {
+    glm::vec3 color = glm::vec3(0.25f, 0.21f, 0.19f) * (0.85f + 0.3f * noise(x, y, 128));
+    return glm::vec4(noise(x >> 1, y >> 1, 129) > 0.75f ? color * 0.75f : color, 1.0f);
+  }
+  case TILE_PODZOL_TOP: {
+    // Reddish-brown forest floor with dark flecks.
+    glm::vec3 color = glm::vec3(0.40f, 0.27f, 0.11f) * (0.8f + 0.4f * noise(x, y, 130));
+    return glm::vec4(noise(x, y, 131) > 0.88f ? color * 0.6f : color, 1.0f);
+  }
+  case TILE_PODZOL_SIDE: {
+    uint32_t depth = 3 + hashPixel(x, 0, 132) % 3;
+    return y < depth ? tilePixel(TILE_PODZOL_TOP, x, y) : tilePixel(TILE_DIRT, x, y);
+  }
+  case TILE_GRASS_COLD_TOP:
+    return grassPixel(x, y, {0.30f, 0.52f, 0.38f}, 133);
+  case TILE_GRASS_COLD_SIDE:
+    return grassSidePixel(x, y, {0.30f, 0.52f, 0.38f}, 133);
+  case TILE_GRASS_DRY_TOP:
+    return grassPixel(x, y, {0.62f, 0.60f, 0.27f}, 135);
+  case TILE_GRASS_DRY_SIDE:
+    return grassSidePixel(x, y, {0.62f, 0.60f, 0.27f}, 135);
+  case TILE_GRASS_LUSH_TOP:
+    return grassPixel(x, y, {0.17f, 0.50f, 0.14f}, 137);
+  case TILE_GRASS_LUSH_SIDE:
+    return grassSidePixel(x, y, {0.17f, 0.50f, 0.14f}, 137);
+  case TILE_CACTUS_TOP: {
+    float distance = std::max(std::abs(static_cast<float>(x) - 7.5f), std::abs(static_cast<float>(y) - 7.5f));
+    glm::vec3 color = distance < 3.0f ? glm::vec3(0.26f, 0.54f, 0.24f) : glm::vec3(0.16f, 0.40f, 0.16f);
+    return glm::vec4(color * (0.9f + 0.2f * noise(x, y, 139)), 1.0f);
+  }
+  case TILE_CACTUS_SIDE: {
+    // Green with pale ribs and the odd spine.
+    glm::vec3 color = (x % 4 == 1) ? glm::vec3(0.26f, 0.54f, 0.24f) : glm::vec3(0.17f, 0.42f, 0.17f);
+    color *= 0.9f + 0.2f * noise(x, y, 140);
+    return glm::vec4(noise(x, y, 141) > 0.95f ? glm::vec3(0.78f, 0.80f, 0.55f) : color, 1.0f);
+  }
+  case TILE_BIRCH_BARK: {
+    // Pale, with dark marks across it.
+    glm::vec3 color = glm::vec3(0.86f, 0.86f, 0.82f) * (0.92f + 0.16f * noise(x, y, 142));
+    return glm::vec4(noise(x, y >> 1, 143) > 0.84f ? glm::vec3(0.13f, 0.13f, 0.12f) : color, 1.0f);
+  }
+  case TILE_BIRCH_END:
+    return logEndPixel(x, y, TILE_BIRCH_BARK, {0.78f, 0.70f, 0.50f}, {0.70f, 0.62f, 0.44f}, 144);
+  case TILE_SPRUCE_BARK:
+    return barkPixel(x, y, {0.26f, 0.18f, 0.10f}, 145);
+  case TILE_SPRUCE_END:
+    return logEndPixel(x, y, TILE_SPRUCE_BARK, {0.48f, 0.36f, 0.22f}, {0.40f, 0.30f, 0.17f}, 146);
+  case TILE_ACACIA_BARK:
+    return barkPixel(x, y, {0.50f, 0.46f, 0.42f}, 147);
+  case TILE_ACACIA_END:
+    return logEndPixel(x, y, TILE_ACACIA_BARK, {0.72f, 0.42f, 0.25f}, {0.62f, 0.35f, 0.20f}, 148);
+  case TILE_JUNGLE_BARK: {
+    // Brown, with patches of moss.
+    glm::vec4 bark = barkPixel(x, y, {0.34f, 0.28f, 0.13f}, 149);
+    return noise(x >> 1, y >> 1, 150) > 0.72f ? glm::vec4(0.16f, 0.36f, 0.12f, 1.0f) * (0.8f + 0.4f * noise(x, y, 151)) : bark;
+  }
+  case TILE_JUNGLE_END:
+    return logEndPixel(x, y, TILE_JUNGLE_BARK, {0.60f, 0.46f, 0.26f}, {0.50f, 0.38f, 0.20f}, 152);
+  case TILE_DARK_BARK:
+    return barkPixel(x, y, {0.17f, 0.12f, 0.08f}, 153);
+  case TILE_DARK_END:
+    return logEndPixel(x, y, TILE_DARK_BARK, {0.38f, 0.28f, 0.16f}, {0.30f, 0.22f, 0.12f}, 154);
+  case TILE_BIRCH_LEAVES:
+    return leavesPixel(x, y, {0.36f, 0.56f, 0.20f}, 155);
+  case TILE_SPRUCE_LEAVES:
+    return leavesPixel(x, y, {0.10f, 0.32f, 0.22f}, 157);
+  case TILE_ACACIA_LEAVES:
+    return leavesPixel(x, y, {0.40f, 0.50f, 0.12f}, 159);
+  case TILE_JUNGLE_LEAVES:
+    return leavesPixel(x, y, {0.12f, 0.52f, 0.10f}, 161);
+  case TILE_DARK_LEAVES:
+    return leavesPixel(x, y, {0.10f, 0.30f, 0.10f}, 163);
   }
   return {1.0f, 0.0f, 1.0f, 1.0f};
 }
@@ -126,6 +254,32 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_COAL_ORE, .sideTile = TILE_COAL_ORE, .bottomTile = TILE_COAL_ORE},             // COAL_ORE
       {.topTile = TILE_LOG_END, .sideTile = TILE_LOG_BARK, .bottomTile = TILE_LOG_END},               // LOG
       {.topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES},                   // LEAVES
+      {.topTile = TILE_GRAVEL, .sideTile = TILE_GRAVEL, .bottomTile = TILE_GRAVEL},                   // GRAVEL
+      {.topTile = TILE_RED_SAND, .sideTile = TILE_RED_SAND, .bottomTile = TILE_RED_SAND},             // RED_SAND
+      {.topTile = TILE_SANDSTONE, .sideTile = TILE_SANDSTONE, .bottomTile = TILE_SANDSTONE},          // SANDSTONE
+      // The layers of the badlands: one clay, tinted.
+      {.tint = {1.00f, 0.66f, 0.40f}, .topTile = TILE_TERRACOTTA, .sideTile = TILE_TERRACOTTA, .bottomTile = TILE_TERRACOTTA},
+      {.tint = {1.00f, 0.92f, 0.86f}, .topTile = TILE_TERRACOTTA, .sideTile = TILE_TERRACOTTA, .bottomTile = TILE_TERRACOTTA},
+      {.tint = {0.98f, 0.80f, 0.38f}, .topTile = TILE_TERRACOTTA, .sideTile = TILE_TERRACOTTA, .bottomTile = TILE_TERRACOTTA},
+      {.tint = {0.62f, 0.42f, 0.32f}, .topTile = TILE_TERRACOTTA, .sideTile = TILE_TERRACOTTA, .bottomTile = TILE_TERRACOTTA},
+      {.tint = {0.82f, 0.36f, 0.28f}, .topTile = TILE_TERRACOTTA, .sideTile = TILE_TERRACOTTA, .bottomTile = TILE_TERRACOTTA},
+      {.topTile = TILE_ICE, .sideTile = TILE_ICE, .bottomTile = TILE_ICE, .translucent = true},       // ICE
+      {.topTile = TILE_MUD, .sideTile = TILE_MUD, .bottomTile = TILE_MUD},                            // MUD
+      {.topTile = TILE_PODZOL_TOP, .sideTile = TILE_PODZOL_SIDE, .bottomTile = TILE_DIRT},            // PODZOL
+      {.topTile = TILE_GRASS_COLD_TOP, .sideTile = TILE_GRASS_COLD_SIDE, .bottomTile = TILE_DIRT},    // GRASS_COLD
+      {.topTile = TILE_GRASS_DRY_TOP, .sideTile = TILE_GRASS_DRY_SIDE, .bottomTile = TILE_DIRT},      // GRASS_DRY
+      {.topTile = TILE_GRASS_LUSH_TOP, .sideTile = TILE_GRASS_LUSH_SIDE, .bottomTile = TILE_DIRT},    // GRASS_LUSH
+      {.topTile = TILE_CACTUS_TOP, .sideTile = TILE_CACTUS_SIDE, .bottomTile = TILE_CACTUS_TOP},      // CACTUS
+      {.topTile = TILE_BIRCH_END, .sideTile = TILE_BIRCH_BARK, .bottomTile = TILE_BIRCH_END},         // BIRCH_LOG
+      {.topTile = TILE_BIRCH_LEAVES, .sideTile = TILE_BIRCH_LEAVES, .bottomTile = TILE_BIRCH_LEAVES},  // BIRCH_LEAVES
+      {.topTile = TILE_SPRUCE_END, .sideTile = TILE_SPRUCE_BARK, .bottomTile = TILE_SPRUCE_END},      // SPRUCE_LOG
+      {.topTile = TILE_SPRUCE_LEAVES, .sideTile = TILE_SPRUCE_LEAVES, .bottomTile = TILE_SPRUCE_LEAVES}, // SPRUCE_LEAVES
+      {.topTile = TILE_ACACIA_END, .sideTile = TILE_ACACIA_BARK, .bottomTile = TILE_ACACIA_END},      // ACACIA_LOG
+      {.topTile = TILE_ACACIA_LEAVES, .sideTile = TILE_ACACIA_LEAVES, .bottomTile = TILE_ACACIA_LEAVES}, // ACACIA_LEAVES
+      {.topTile = TILE_JUNGLE_END, .sideTile = TILE_JUNGLE_BARK, .bottomTile = TILE_JUNGLE_END},      // JUNGLE_LOG
+      {.topTile = TILE_JUNGLE_LEAVES, .sideTile = TILE_JUNGLE_LEAVES, .bottomTile = TILE_JUNGLE_LEAVES}, // JUNGLE_LEAVES
+      {.topTile = TILE_DARK_END, .sideTile = TILE_DARK_BARK, .bottomTile = TILE_DARK_END},            // DARK_LOG
+      {.topTile = TILE_DARK_LEAVES, .sideTile = TILE_DARK_LEAVES, .bottomTile = TILE_DARK_LEAVES},    // DARK_LEAVES
   };
 }
 
@@ -134,7 +288,7 @@ std::vector<uint8_t> makeBlockTiles() {
   for (uint32_t tile = 0; tile < TILE_COUNT; ++tile) {
     // Most tiles get a slightly darker rim so the block grid stays readable; on water it would show up as a
     // grid across the surface, and glass draws its own frame.
-    bool rim = tile != TILE_WATER && tile != TILE_GLASS;
+    bool rim = tile != TILE_WATER && tile != TILE_GLASS && tile != TILE_ICE;
     for (uint32_t y = 0; y < TILE_SIZE; ++y) {
       for (uint32_t x = 0; x < TILE_SIZE; ++x) {
         glm::vec4 pixel = tilePixel(tile, x, y);

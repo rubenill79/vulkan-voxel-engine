@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -65,6 +66,12 @@ public:
   std::string getStatus() const;
 
   /**
+   * @brief Say the name of the place a block is in, which the status shows next to the block the cursor points at.
+   * @param namer Gets the block's position and returns the name (an empty one shows nothing).
+   */
+  void setPlaceNamer(std::function<std::string(glm::ivec3)> namer) { placeNamer = std::move(namer); }
+
+  /**
    * @brief Set how far from the camera blocks can be targeted.
    * @param newReach The distance, in blocks.
    */
@@ -91,6 +98,7 @@ private:
   std::vector<Choice> choices;
   float reach;
   std::size_t chosen = 0;
+  std::function<std::string(glm::ivec3)> placeNamer;
   // The block under the cursor as of the last update, if any.
   std::optional<BlockHit> target;
 };

@@ -6,6 +6,7 @@
 
 #include <glm/glm.hpp>
 
+#include "Biomes.hpp"
 #include "Engine/Chunk.hpp"
 #include "Engine/FarTerrain.hpp"
 
@@ -13,7 +14,7 @@
  * @brief Which terrain the generator makes, saved with a world: raise it whenever a change to the generator
  * would make a seed produce different terrain, so that a save made before can be told from one made after.
  */
-constexpr uint32_t WORLD_GENERATOR_VERSION = 6;
+constexpr uint32_t WORLD_GENERATOR_VERSION = 7;
 
 /**
  * @brief Makes the terrain: continents and a sea, hills and mountain ranges, biomes, caves, ore patches and trees.
@@ -64,6 +65,35 @@ public:
    */
   std::vector<std::optional<Chunk>> generateColumn(glm::ivec2 column, int layers) const;
 
+  /**
+   * @brief What the noise says about one block column of the world, for the tools and the interface that show it.
+   */
+  struct ColumnDescription {
+    float height;      // the ground's height, in blocks
+    float mountain;    // 0 to 1: how much of a mountain range this is
+    float temperature; // 0 to 1, smooth: decides where snow lies
+    float heat;        // 0 to 1: the biome's heat
+    float moisture;    // 0 to 1: the biome's moisture
+    float variant;     // 0 to 1: which of the two biomes of a climate this is
+    Biome biome;
+  };
+
+  /**
+   * @brief Describe a block column of the world.
+   * @param x The block's x.
+   * @param y The block's y.
+   * @return What the noise says about it.
+   */
+  ColumnDescription describe(int x, int y) const;
+
+  /**
+   * @brief Get the biome of a block column of the world.
+   * @param x The block's x.
+   * @param y The block's y.
+   * @return The biome.
+   */
+  Biome biomeAt(int x, int y) const;
+
 private:
   // What the noise says about one block column of the world.
   struct Sample {
@@ -72,6 +102,9 @@ private:
     float temperature; // 0 to 1, smooth: decides where snow lies
     float heat;        // 0 to 1, the temperature of the biome cell: hot and dry cells are desert, cold ones conifers
     float moisture;    // 0 to 1, the moisture of the biome cell: wet cells are forest
+    float variant;     // 0 to 1, smooth: which of the two biomes of a climate this is
+    Biome biome;
+    float treeChance;  // how likely a tree is to grow in this block column (from the biome, and the glades and thickets)
   };
 
   // A patch of ore lying on the ground.
@@ -96,6 +129,7 @@ private:
   int seaLevel;
 
   Sample sample(int x, int y) const;
+  float baseGround(float fx, float fy, float hillsScale, float &mountain, float &warpedX, float &warpedY) const;
   // A number from -1 to 1 that varies from place to place (smoothly, with a little jitter for each block column): where the rock and
   // the snow start is moved up and down by it, so that they are not cut off at one height.
   float lineWaver(int x, int y) const;

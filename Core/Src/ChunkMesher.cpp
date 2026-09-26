@@ -252,13 +252,13 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     height[id] = known ? blockTypes[id].height : 16;
     full[id] = opaque[id] && height[id] >= 16;
   }
-  // How tall the block `id` is when `above` is the block above it, in sixteenths: a fluid fills its space when the same fluid or a solid
-  // block is above it, and is as tall as its height otherwise.
+  // How tall the block `id` is when `above` is the block above it, in sixteenths: a fluid fills its space when any block is above it
+  // (there is nothing for its surface to be lower than), and is as tall as its height otherwise.
   auto heightOf = [&](BlockId id, BlockId above) {
     if (id == BLOCK_AIR) {
       return 0;
     }
-    return fluid[id] && (above == id || opaque[above]) ? 16 : height[id];
+    return fluid[id] && above != BLOCK_AIR ? 16 : height[id];
   };
 
   // One face direction at a time, one slice of blocks at a time (a slice is the blocks that are the same distance along the

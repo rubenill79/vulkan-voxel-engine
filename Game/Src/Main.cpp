@@ -8,11 +8,13 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
 
+#include "Biomes.hpp"
 #include "Blocks.hpp"
 #include "BuildController.hpp"
 #include "CameraController.hpp"
@@ -160,8 +162,36 @@ int main(int argc, char **argv) {
             {LEAVES, "Leaves"},
             {IRON_ORE, "Iron ore"},
             {COPPER_ORE, "Copper ore"},
-            {COAL_ORE, "Coal"}},
+            {COAL_ORE, "Coal"},
+            {GRAVEL, "Gravel"},
+            {RED_SAND, "Red sand"},
+            {SANDSTONE, "Sandstone"},
+            {TERRACOTTA_ORANGE, "Terracotta (orange)"},
+            {TERRACOTTA_WHITE, "Terracotta (white)"},
+            {TERRACOTTA_YELLOW, "Terracotta (yellow)"},
+            {TERRACOTTA_BROWN, "Terracotta (brown)"},
+            {TERRACOTTA_RED, "Terracotta (red)"},
+            {ICE, "Ice"},
+            {MUD, "Mud"},
+            {PODZOL, "Podzol"},
+            {GRASS_COLD, "Cold grass"},
+            {GRASS_DRY, "Dry grass"},
+            {GRASS_LUSH, "Lush grass"},
+            {CACTUS, "Cactus"},
+            {BIRCH_LOG, "Birch log"},
+            {BIRCH_LEAVES, "Birch leaves"},
+            {SPRUCE_LOG, "Spruce log"},
+            {SPRUCE_LEAVES, "Spruce leaves"},
+            {ACACIA_LOG, "Acacia log"},
+            {ACACIA_LEAVES, "Acacia leaves"},
+            {JUNGLE_LOG, "Jungle log"},
+            {JUNGLE_LEAVES, "Jungle leaves"},
+            {DARK_LOG, "Dark oak log"},
+            {DARK_LEAVES, "Dark oak leaves"}},
         cameraController->getReach());
+    // What the cursor points at is named after the biome it is in.
+    buildController->setPlaceNamer(
+        [&generator](glm::ivec3 block) { return std::string(biomeInfo(generator->biomeAt(block.x, block.y)).name); });
 
     // The sun, ambient light and sky follow a time of day that can be set by hand or left to cycle.
     Entity *sky = engine.createEntity("Lighting");

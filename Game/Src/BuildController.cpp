@@ -133,6 +133,11 @@ std::string BuildController::getStatus() const {
   if (target) {
     status += std::string(status.empty() ? "" : "   |   ") + "Pointing at " + std::to_string(target->block.x) + ", " +
               std::to_string(target->block.y) + ", " + std::to_string(target->block.z);
+    if (placeNamer) {
+      if (std::string place = placeNamer(target->block); !place.empty()) {
+        status += " (" + place + ")";
+      }
+    }
   }
   return status;
 }
