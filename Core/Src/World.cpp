@@ -794,6 +794,11 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       DrawItem item{model, context.drawMaterial, translucentRange,
                     static_cast<uint8_t>((drawnByCamera ? DRAW_TRANSLUCENT : 0) | (mirrored ? DRAW_MIRROR_TRANSLUCENT : 0))};
       item.mirrors = mirrored;
+      if (context.eye) {
+        // From the middle of the chunk's place, not of the geometry in it: the boxes of two neighbours differ in height (the sea floor
+        // under them), which would put them in the wrong order for a camera above them.
+        item.eyeDistance = glm::distance(*context.eye, origin + glm::vec3(0.5f * CHUNK_SIZE));
+      }
       out.items.push_back(item);
     }
     counts.seen += drawnByCamera;

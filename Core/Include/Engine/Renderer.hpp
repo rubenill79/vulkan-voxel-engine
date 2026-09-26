@@ -109,6 +109,11 @@ struct DrawItem {
   uint8_t depthBucket = 0;
   uint8_t shadowDirections = ALL_FACE_DIRECTIONS;
   std::array<uint8_t, MAX_MIRRORS> mirrorDirections = {ALL_FACE_DIRECTIONS, ALL_FACE_DIRECTIONS, ALL_FACE_DIRECTIONS};
+  /**
+   * @brief For DRAW_TRANSLUCENT items: how far from the camera the middle of the item's place is. The see-through surfaces are
+   * blended over what is already drawn, so they are drawn from the farthest to the nearest: what is behind a surface has to be under it.
+   */
+  float eyeDistance = 0.0f;
 };
 
 /**

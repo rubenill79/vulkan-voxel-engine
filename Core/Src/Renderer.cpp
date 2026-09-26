@@ -629,7 +629,6 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   };
 
   size_t lastMainBatch = 0;
-  size_t lastTranslucentBatch = 0;
   size_t lastShadowBatch = 0;
   size_t lastBackdropBatch = 0;
   // The same for each mirror's three lists.
@@ -642,6 +641,8 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   uint32_t mirrorCount = 0;
   uint32_t commandTotal = 0;
   uint64_t mirrorTriangles = 0;
+  // The see-through items (their places in the draw list): they are put in batches below, once they are in order.
+  std::vector<uint32_t> translucentOrder;
   for (DrawItem const &item : drawList) {
     ItemPlacement placement{NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, NO_BATCH, {}};
     placement.mirrorBatch.fill(NO_BATCH);
@@ -658,8 +659,8 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
         ++mainCount;
       }
       if ((item.passes & DRAW_TRANSLUCENT) && item.material) {
-        placement.translucentBatch = findBatch(translucentBatches, lastTranslucentBatch, item.material, page);
-        ++translucentBatches[placement.translucentBatch].commandCount;
+        placement.translucentBatch = 0; // (which batch is worked out below)
+        translucentOrder.push_back(static_cast<uint32_t>(placements.size()));
         ++commandTotal;
         ++translucentCount;
       }
@@ -737,6 +738,21 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
         placement.mainBatch = newIndex[placement.mainBatch];
       }
     }
+  }
+
+  // The see-through items are blended over what is already there, so what is behind has to be drawn first: the farthest first (it is
+  // where two of them are seen one through the other, like the ice over the water, and are in chunks that are not drawn in the order
+  // that suits them, that a line shows along the border). A batch is a stretch of items in this order that share a page.
+  std::ranges::stable_sort(translucentOrder,
+                           [&](uint32_t a, uint32_t b) { return drawList[a].eyeDistance > drawList[b].eyeDistance; });
+  for (uint32_t const i : translucentOrder) {
+    DrawItem const &item = drawList[i];
+    if (translucentBatches.empty() || translucentBatches.back().material != item.material ||
+        translucentBatches.back().page != item.mesh.page) {
+      translucentBatches.push_back(Batch{.material = item.material, .page = item.mesh.page, .firstCommand = 0, .commandCount = 0});
+    }
+    ++translucentBatches.back().commandCount;
+    placements[i].translucentBatch = static_cast<uint32_t>(translucentBatches.size() - 1);
   }
 
   stats.drawCalls = 0;
@@ -821,9 +837,6 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     if (placement.mainBatch != NO_BATCH) {
       stats.triangles += writeCommands(batches[placement.mainBatch], item.mainDirections) / 3;
     }
-    if (placement.translucentBatch != NO_BATCH) {
-      stats.triangles += writeCommands(translucentBatches[placement.translucentBatch], ALL_FACE_DIRECTIONS) / 3;
-    }
     if (placement.shadowBatch != NO_BATCH) {
       stats.shadowTriangles += writeCommands(shadowBatches[placement.shadowBatch], item.shadowDirections) / 3;
     }
@@ -842,6 +855,20 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
                                                            : mirrorLists.opaque[batch],
                     item.mirrorDirections[static_cast<std::size_t>(mirror)]);
     }
+  }
+
+  // The see-through items' commands, in the order they are drawn in (the batches are stretches of it).
+  for (uint32_t const i : translucentOrder) {
+    DrawItem const &item = drawList[i];
+    ItemPlacement const &placement = placements[i];
+    Batch &batch = translucentBatches[placement.translucentBatch];
+    commands[batch.firstCommand + batch.commandCount++] =
+        vk::DrawIndexedIndirectCommand{.indexCount = item.mesh.indexCount,
+                                       .instanceCount = 1,
+                                       .firstIndex = item.mesh.firstIndex,
+                                       .vertexOffset = item.mesh.vertexOffset,
+                                       .firstInstance = placement.slot};
+    stats.triangles += item.mesh.indexCount / 3;
   }
 }
 
