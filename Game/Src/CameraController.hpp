@@ -8,6 +8,7 @@
 #include "Engine/CameraComponent.hpp"
 #include "Engine/Engine.hpp"
 #include "Engine/Entity.hpp"
+#include "Engine/Settings.hpp"
 #include "Engine/Input.hpp"
 #include "Engine/TransformComponent.hpp"
 
@@ -94,10 +95,36 @@ public:
   void setView(float newDistance, float newPitch);
 
   /**
+   * @brief Choose whether the focus stands on the ground under it (as it does by default) or stays at the height it has.
+   * @param follow True to stand on the ground.
+   */
+  void setFollowTerrain(bool follow) { followTerrain = follow; }
+
+  /**
+   * @brief Check whether the focus stands on the ground under it.
+   * @return True if it does.
+   */
+  bool isFollowingTerrain() const { return followTerrain; }
+
+  /**
    * @brief Get how far the camera is from what it looks at (where it is easing to).
    * @return The distance, in blocks.
    */
   float getDistance() const { return targetDistance; }
+
+  /**
+   * @brief Put the settings of the "Camera" menu into `out`, to be kept in a file. Where the camera is belongs to the world, and a save
+   * holds it.
+   * @param out Where to put them; the other settings in it are left alone.
+   */
+  void saveSettings(Settings &out) const;
+
+  /**
+   * @brief Apply settings saved with saveSettings(). What they don't have is left as it is, and numbers are kept to the range the menu's
+   * sliders allow.
+   * @param in The saved settings.
+   */
+  void loadSettings(Settings const &in);
 
   /**
    * @brief Add the contents of the "Camera" menu (the settings) to the menu that is open.

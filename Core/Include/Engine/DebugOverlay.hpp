@@ -254,6 +254,11 @@ private:
   SmoothedValue gpuMirrorMs;
   SmoothedValue gpuImageWaitMs;
   SmoothedValue gpuSceneMs;
+  SmoothedValue gpuSkyMs;
+  SmoothedValue gpuBackdropMs;
+  SmoothedValue gpuChunksMs;
+  SmoothedValue gpuWaterMs;
+  SmoothedValue gpuCloudsMs;
   SmoothedValue gpuOverlayMs;
   SmoothedValue gpuIdleGapMs;
 };

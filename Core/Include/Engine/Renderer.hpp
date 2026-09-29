@@ -160,6 +160,16 @@ struct RenderStats {
   float gpuImageWaitMs = 0.0f;
   /** @brief The part of gpuMs spent drawing the scene (chunks, water, debug lines). */
   float gpuSceneMs = 0.0f;
+  /**
+   * @brief The parts of gpuSceneMs, in the order they are drawn: the sky; the backdrop (the far terrain); the chunks' opaque surfaces
+   * and the plants; the water and the other see-through surfaces; and the clouds. (The rest of the scene is the picture being resolved
+   * and reduced for the occlusion culling.)
+   */
+  float gpuSkyMs = 0.0f;
+  float gpuBackdropMs = 0.0f;
+  float gpuChunksMs = 0.0f;
+  float gpuWaterMs = 0.0f;
+  float gpuCloudsMs = 0.0f;
   /** @brief The part of gpuMs spent drawing the overlay (the GUI). */
   float gpuOverlayMs = 0.0f;
   /**

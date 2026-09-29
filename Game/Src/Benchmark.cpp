@@ -1,6 +1,8 @@
 #include "Benchmark.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <iostream>
 
 #include <glm/gtc/constants.hpp>
@@ -32,7 +34,11 @@ constexpr int PHASES = static_cast<int>(sizeof(ROUTE) / sizeof(ROUTE[0]));
 
 } // namespace
 
-Benchmark::Benchmark(Engine &engine, CameraController &camera, float scale) : engine(engine), camera(camera), scale(scale) {}
+Benchmark::Benchmark(Engine &engine, CameraController &camera, float scale) : engine(engine), camera(camera), scale(scale) {
+  if (char const *pose = std::getenv("GAME_BENCHMARK_POSE")) {
+    posed = std::sscanf(pose, "%f,%f,%f,%f,%f,%f", &poseX, &poseY, &poseZ, &poseDistance, &posePitch, &poseYaw) == 6;
+  }
+}
 
 void Benchmark::tick(float seconds) {
   if (!started) {
@@ -43,6 +49,30 @@ void Benchmark::tick(float seconds) {
     std::cout << "Benchmark: recording the performance log\n" << std::flush;
   }
   time += seconds;
+
+  if (posed) {
+    // One pose, held: the camera goes there at the start, and the run ends after a while.
+    if (phase < 0) {
+      phase = 0;
+      followedTerrain = camera.isFollowingTerrain();
+      camera.setFollowTerrain(false);
+      camera.jumpTo(glm::vec3(poseX, poseY, poseZ));
+      camera.setView(poseDistance, glm::radians(posePitch));
+      camera.steer(0.0f, 0.0f, glm::radians(poseYaw));
+      std::cout << "Benchmark: at the pose\n" << std::flush;
+    }
+    if (time >= 14.0f * scale && !finished) {
+      finished = true;
+      quitAt = time + 2.0f;
+      if (engine.getPerformanceLog().isRecording()) {
+        engine.requestPerformanceLogToggle();
+      }
+    } else if (finished && time >= quitAt) {
+      camera.setFollowTerrain(followedTerrain);
+      engine.requestQuit();
+    }
+    return;
+  }
 
   // On to the next phase when the one before is over (or the first one, at the start).
   if (phase < PHASES && (phase < 0 || time >= phaseEnd)) {

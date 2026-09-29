@@ -10,23 +10,26 @@
 // Set 1: per-material texture array (a plain texture is an array with one layer).
 [[vk::binding(0, 1)]] Sampler2DArray albedo;
 
+// Every value a vertex passes on is worked out again for each triangle that is drawn (most of them a few pixels big, so that this is what
+// costs, not what the pixels do with them): there are as few as can be. The light is two numbers (the ambient light's share and the sun's,
+// which the pixel makes colors of), and the fog is worked out in the pixel from where it is.
 struct VSOutput
 {
     float4 pos : SV_Position;
-    float3 fragAmbient;   // ambient light on the surface
-    float3 fragSun;       // the sun's diffuse light on the surface, before the shadows and the clouds' (zero: none)
+    float2 fragLight;     // x: the ambient light's share of the surface (its occlusion), y: the sun's diffuse light's (zero: none)
     float3 fragTint;      // the vertex's color, which tints the tile: all of it, or where the tile is opaque (see tintedTexel)
     float2 fragTexCoord;
-    nointerpolation uint fragTextureLayer;
+    nointerpolation uint fragLayerFlags; // the layer of the tile (7 bits), and the FLAG_ bits
     float3 fragShadowCoord; // xy: texture coordinates in the shadow map, z: depth in it
-    float fragFog;          // 0 up close, 1 where the terrain has faded into the sky
-    float3 fragFogColor;    // what it fades into: the sky where the vertex is
     float3 fragWorld;
-    nointerpolation float fragMirror; // 1 on the top of water, which mirrors the sky
-    nointerpolation float fragGloss;  // 1 on the top of ice, which has a sheen of the sky
-    nointerpolation float fragCutout; // 1 on a plant, whose tile is left out where it is see-through
     float clipDistance : SV_ClipDistance; // negative where a reflection cuts the geometry off: under the water's plane
 };
+
+static const uint LAYER_MASK = 127u;
+static const uint FLAG_MIRROR = 256u;  // the top of water, which mirrors the sky
+static const uint FLAG_GLOSS = 512u;   // the top of ice, which has a sheen of the sky
+static const uint FLAG_CUTOUT = 1024u; // a plant, whose tile is left out where it is see-through
+static const uint FLAG_UNLIT = 2048u;  // a surface without a normal: it is drawn at its own color
 
 [shader("vertex")]
 VSOutput vertMain(VSInput input)
@@ -46,51 +49,41 @@ VSOutput vertMain(VSInput input)
     // Lighting: ambient plus the sun's diffuse light, both dimmed by the baked occlusion. The normal is rotated
     // by the model matrix (fine for the rotations and translations used here). A surface without a normal is
     // unlit: it gets only its own color.
-    float3 ambient = float3(1.0, 1.0, 1.0);
-    float3 sun = float3(0.0, 0.0, 0.0);
+    float ambientShare = 1.0;
+    float sunShare = 0.0;
+    uint flags = cutout > 0.5 ? FLAG_CUTOUT : 0u;
     float3 shadowPosition = world.xyz;
     float3 normal = input.inLighting.xyz;
-    float mirror = 0.0;
-    float gloss = 0.0;
     if (dot(normal, normal) > 0.01)
     {
         float3 worldNormal = normalize(input.inModelColumn0.xyz * normal.x + input.inModelColumn1.xyz * normal.y +
                                        input.inModelColumn2.xyz * normal.z);
         // Bit 14 of the texture coordinates marks a surface that mirrors the sky (water); only its top does.
-        mirror = ((input.inPosition.w >> 14) & 1) != 0 && worldNormal.z > 0.5 ? 1.0 : 0.0;
+        flags |= ((input.inPosition.w >> 14) & 1) != 0 && worldNormal.z > 0.5 ? FLAG_MIRROR : 0u;
         // Bit 15 marks a surface with a sheen (ice); only its top has it.
-        gloss = ((input.inPosition.w >> 15) & 1) != 0 && worldNormal.z > 0.5 ? 1.0 : 0.0;
+        flags |= ((input.inPosition.w >> 15) & 1) != 0 && worldNormal.z > 0.5 ? FLAG_GLOSS : 0u;
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
-        ambient = globals.ambientColor.rgb * input.inLighting.w;
-        sun = globals.sunColor.rgb * (diffuse * input.inLighting.w);
+        ambientShare = input.inLighting.w;
+        sunShare = diffuse * input.inLighting.w;
         // Moving the point a little out of the surface before looking it up keeps it from shadowing itself.
         shadowPosition += worldNormal * globals.shadowParams.x;
+    }
+    else
+    {
+        flags |= FLAG_UNLIT;
     }
 
     float4 shadowClip = mul(globals.sunViewProj, float4(shadowPosition, 1.0));
 
     VSOutput output;
     output.pos = mul(globals.proj, mul(globals.view, world));
-    output.fragAmbient = ambient;
-    output.fragSun = sun;
+    output.fragLight = float2(ambientShare, sunShare);
     output.fragTint = color;
     output.fragTexCoord = texCoord;
-    output.fragTextureLayer = layer;
+    output.fragLayerFlags = layer | flags;
     output.fragShadowCoord = float3(shadowClip.xy * 0.5 + 0.5, shadowClip.z - globals.shadowParams.z);
     output.fragWorld = world.xyz;
-    output.fragMirror = mirror;
-    output.fragGloss = gloss;
-    output.fragCutout = cutout;
     output.clipDistance = globals.mirrorClip.x > 0.5 ? world.z - globals.mirrorClip.y : 1.0;
-
-    // Far terrain fades into the sky towards its edge, so that it never shows as a cut-off line. It depends on how far
-    // the point is from the fog's center on the ground, not on how far from the camera it is; and it fades into the sky
-    // as it is in that direction (lit orange toward a setting sun).
-    float fadeSpan = max(globals.fogParams.w - globals.fogParams.z, 1.0);
-    float fade = saturate((distance(world.xy, globals.fogParams.xy) - globals.fogParams.z) / fadeSpan);
-    output.fragFog = fade * fade * (3.0 - 2.0 * fade);
-    // (Only the far terrain has any fog, so that is all that needs the sky's color.)
-    output.fragFogColor = fade > 0.0 ? skyGradient(normalize(world.xyz - globals.cameraPosition.xyz)) : float3(0.0, 0.0, 0.0);
     return output;
 }
 
@@ -276,13 +269,15 @@ float4 tintedTexel(float4 texel, float3 tint, bool opaque)
 
 float4 shadeFragment(VSOutput vertIn, bool opaque)
 {
-    float4 texel = albedo.Sample(float3(vertIn.fragTexCoord, float(vertIn.fragTextureLayer)));
-    if (opaque && vertIn.fragCutout > 0.5 && texel.a < 0.5)
+    uint flags = vertIn.fragLayerFlags;
+    float4 texel = albedo.Sample(float3(vertIn.fragTexCoord, float(flags & LAYER_MASK)));
+    if (opaque && (flags & FLAG_CUTOUT) != 0u && texel.a < 0.5)
     {
         discard; // (a plant, where its tile is see-through: before any of the lighting is worked out)
     }
-    float3 light = vertIn.fragAmbient;
-    if (vertIn.fragSun.x + vertIn.fragSun.y + vertIn.fragSun.z > 0.0)
+    float3 light = (flags & FLAG_UNLIT) != 0u ? float3(1.0, 1.0, 1.0) : globals.ambientColor.rgb * vertIn.fragLight.x;
+    float3 sunLight = globals.sunColor.rgb * vertIn.fragLight.y;
+    if (sunLight.x + sunLight.y + sunLight.z > 0.0)
     {
         // The sun reaches the surface, less where the clouds between them take their share (their shadows, worked out here
         // and not at the corners, so that a big quad gets them sharp) and where the terrain in the way shadows it. A surface
@@ -290,11 +285,11 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         float clouds = cloudSunTransmittance(vertIn.fragWorld, globals.sunDirection.xyz);
         if (clouds > 0.0)
         {
-            light += vertIn.fragSun * (clouds * sunVisibility(vertIn.fragShadowCoord));
+            light += sunLight * (clouds * sunVisibility(vertIn.fragShadowCoord));
         }
     }
     float4 color = tintedTexel(texel, vertIn.fragTint, opaque) * float4(light, 1.0);
-    if (vertIn.fragMirror > 0.5 && globals.waterParams.z > 0.5)
+    if ((flags & FLAG_MIRROR) != 0u && globals.waterParams.z > 0.5)
     {
         // The top of the water: what it looks like is more and more the sky's mirror image the lower the angle it is seen
         // from (Fresnel), and where it is all mirror it is not see-through any more.
@@ -310,7 +305,7 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         color.rgb = lerp(color.rgb, reflection, fresnel);
         color.a = lerp(color.a, 1.0, fresnel);
     }
-    else if (vertIn.fragGloss > 0.5 && globals.waterParams.z > 0.5)
+    else if ((flags & FLAG_GLOSS) != 0u && globals.waterParams.z > 0.5)
     {
         // The top of ice: a smooth surface that mirrors the world less than water does, and blurred, with no ripples: the terrain and
         // the sky as they are in a frosted mirror (where there is no reflection of the terrain, only the soft color of the sky). It
@@ -330,7 +325,16 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
     {
         color.rgb = throughAir(color.rgb, globals.cameraPosition.xyz, vertIn.fragWorld, vertIn.pos.xy, true);
     }
-    color.rgb = lerp(color.rgb, vertIn.fragFogColor, vertIn.fragFog);
+    // Far terrain fades into the sky towards its edge, so that it never shows as a cut-off line. It depends on how far the point is from
+    // the fog's center on the ground, not on how far from the camera it is; and it fades into the sky as it is in that direction (lit
+    // orange toward a setting sun). Only the far terrain has any fog, so that is all that needs the sky's color.
+    float fadeSpan = max(globals.fogParams.w - globals.fogParams.z, 1.0);
+    float fade = saturate((distance(vertIn.fragWorld.xy, globals.fogParams.xy) - globals.fogParams.z) / fadeSpan);
+    if (fade > 0.0)
+    {
+        float3 fogColor = skyGradient(normalize(vertIn.fragWorld - globals.cameraPosition.xyz));
+        color.rgb = lerp(color.rgb, fogColor, fade * fade * (3.0 - 2.0 * fade));
+    }
     return color;
 }
 

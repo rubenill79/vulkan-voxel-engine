@@ -69,6 +69,11 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     gpuMirrorMs.add(stats.gpuMirrorMs);
     gpuImageWaitMs.add(stats.gpuImageWaitMs);
     gpuSceneMs.add(stats.gpuSceneMs);
+    gpuSkyMs.add(stats.gpuSkyMs);
+    gpuBackdropMs.add(stats.gpuBackdropMs);
+    gpuChunksMs.add(stats.gpuChunksMs);
+    gpuWaterMs.add(stats.gpuWaterMs);
+    gpuCloudsMs.add(stats.gpuCloudsMs);
     gpuOverlayMs.add(stats.gpuOverlayMs);
   }
   if (stats.gpuIdleGapMs >= 0.0f) {
@@ -146,6 +151,11 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
       ImGui::Text("  shadow pass           %6.2f ms", gpuShadowMs.value);
       ImGui::Text("  reflections, clouds, air %6.2f ms", gpuMirrorMs.value);
       ImGui::Text("  scene                 %6.2f ms", gpuSceneMs.value);
+      ImGui::Text("    sky                 %6.2f ms", gpuSkyMs.value);
+      ImGui::Text("    far terrain         %6.2f ms", gpuBackdropMs.value);
+      ImGui::Text("    chunks and plants   %6.2f ms", gpuChunksMs.value);
+      ImGui::Text("    water and glass     %6.2f ms", gpuWaterMs.value);
+      ImGui::Text("    clouds, rain, snow  %6.2f ms", gpuCloudsMs.value);
       ImGui::Text("  GUI                   %6.2f ms", gpuOverlayMs.value);
       ImGui::Text("Waiting for the image   %6.2f ms  %3.0f%%", gpuImageWaitMs.value,
                   percentOfFrame(gpuImageWaitMs.value));

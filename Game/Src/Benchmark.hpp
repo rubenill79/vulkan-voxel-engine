@@ -8,7 +8,9 @@ class Engine;
  * (the same as F2) while the camera stays still, flies high over the land, at a middle height and low over the ground, and turns round,
  * and then quits. Started by setting the environment variable GAME_BENCHMARK; the log is in Logs/ as usual, and each phase is printed
  * when it begins, with the time (which is the log's time). The variable's value scales the length of the phases (GAME_BENCHMARK=0.3 is a
- * short run, for comparing settings; 1 or anything else is the full 130 s).
+ * short run, for comparing settings; 1 or anything else is the full 130 s). With GAME_BENCHMARK_POSE="x,y,z,distance,pitch,yaw" (z the
+ * height of what it looks at; pitch and yaw in degrees) the camera is put at that pose instead, not following the ground, and stays there for 14 s
+ * times the scale (for taking the same picture in different builds).
  */
 class Benchmark {
 public:
@@ -29,5 +31,13 @@ private:
   float phaseEnd = 0.0f;
   bool started = false;
   bool finished = false;
+  bool posed = false;
+  bool followedTerrain = true; // (put back at the end: it is a setting, which is saved)
+  float poseX = 0.0f;
+  float poseY = 0.0f;
+  float poseZ = 0.0f;
+  float poseDistance = 0.0f;
+  float posePitch = 0.0f;
+  float poseYaw = 0.0f;
   float quitAt = 0.0f;
 };

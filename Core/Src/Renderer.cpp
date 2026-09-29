@@ -86,7 +86,7 @@ constexpr uint32_t OCCLUSION_HEIGHT = 144;
 constexpr uint32_t SHADOW_OCCLUSION_SIZE = 256;
 
 // The GPU clock is read at these points of a frame's commands, in this order.
-constexpr uint32_t TIMESTAMPS_PER_FRAME = 7;
+constexpr uint32_t TIMESTAMPS_PER_FRAME = 12;
 constexpr uint32_t STAMP_START = 0;
 constexpr uint32_t STAMP_UPLOADS_DONE = 1;
 constexpr uint32_t STAMP_SHADOW_DONE = 2;
@@ -94,6 +94,12 @@ constexpr uint32_t STAMP_MIRROR_DONE = 3; // after the clouds' pattern and the r
 constexpr uint32_t STAMP_IMAGE_READY = 4; // written at the stage that waits for the swap chain image
 constexpr uint32_t STAMP_SCENE_DONE = 5;
 constexpr uint32_t STAMP_END = 6;
+// Inside the scene's rendering, between STAMP_IMAGE_READY and STAMP_SCENE_DONE.
+constexpr uint32_t STAMP_SKY_DONE = 7;
+constexpr uint32_t STAMP_BACKDROP_DONE = 8;
+constexpr uint32_t STAMP_OPAQUE_DONE = 9;
+constexpr uint32_t STAMP_TRANSLUCENT_DONE = 10;
+constexpr uint32_t STAMP_CLOUDS_DONE = 11;
 
 // How far above a mirror's plane the reflection is cut off: the top of the water is exactly at the plane, and must not be in it.
 constexpr float MIRROR_CLIP_MARGIN = 0.02f;
@@ -376,6 +382,11 @@ void Renderer::readGpuTime(FrameData &frame) {
   stats.gpuMirrorMs = between(STAMP_SHADOW_DONE, STAMP_MIRROR_DONE);
   stats.gpuImageWaitMs = between(STAMP_MIRROR_DONE, STAMP_IMAGE_READY);
   stats.gpuSceneMs = between(STAMP_IMAGE_READY, STAMP_SCENE_DONE);
+  stats.gpuSkyMs = between(STAMP_IMAGE_READY, STAMP_SKY_DONE);
+  stats.gpuBackdropMs = between(STAMP_SKY_DONE, STAMP_BACKDROP_DONE);
+  stats.gpuChunksMs = between(STAMP_BACKDROP_DONE, STAMP_OPAQUE_DONE);
+  stats.gpuWaterMs = between(STAMP_OPAQUE_DONE, STAMP_TRANSLUCENT_DONE);
+  stats.gpuCloudsMs = between(STAMP_TRANSLUCENT_DONE, STAMP_CLOUDS_DONE);
   stats.gpuOverlayMs = between(STAMP_SCENE_DONE, STAMP_END);
 
   // The time between the previous frame ending and this one starting. A frame can start before the one before it
@@ -1334,7 +1345,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   if (!wireOnly && sky.enabled) {
     recordSky(frame);
   }
+  stamp(STAMP_SKY_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   recordBackdrop(frame, backdropBatches, swapchain.getExtent());
+  stamp(STAMP_BACKDROP_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (wireOnly) {
     // The outlines write no depth, and occlusion culling works from the depth of what was drawn: draw the chunks' depth
     // invisibly first, so that what is outlined is what is left after every kind of culling, as in the normal view.
@@ -1347,6 +1360,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   } else {
     recordMainBatches(frame);
   }
+  stamp(STAMP_OPAQUE_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (!translucentBatches.empty()) {
     // See-through surfaces go on top of everything opaque. The dynamic viewport and scissor and the bound
     // descriptor sets carry over: the layouts are the same. (The outlines have nothing to blend.)
@@ -1355,9 +1369,11 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     }
     recordBatches(frame, translucentBatches);
   }
+  stamp(STAMP_TRANSLUCENT_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (!wireOnly) {
     recordClouds(frame, eyePosition.z);
   }
+  stamp(STAMP_CLOUDS_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (wireOverlay) {
     // The outlines of what was drawn, over it. The far terrain isn't outlined: it is drawn in layers with the depth
     // cleared between them, so there is no depth to hide the lines by. They are extra draws of the same meshes, not

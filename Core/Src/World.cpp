@@ -1,6 +1,7 @@
 #include "Engine/World.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -716,8 +717,11 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     glm::vec3 const boxMin = origin + glm::vec3(renderable.bounds.min[0], renderable.bounds.min[1], renderable.bounds.min[2]);
     glm::vec3 const boxMax = origin + glm::vec3(renderable.bounds.max[0], renderable.bounds.max[1], renderable.bounds.max[2]);
     bool seen = !cameraFrustum || cameraFrustum->intersectsBox(boxMin, boxMax);
-    if (seen && context.cullHidden && renderable.coord.z >= 0 && renderable.coord.z < context.layers &&
-        !context.visibility->isVisible(renderable.coord)) {
+    // Whether the search for what can be seen (the caves' culling) went over the chunk: only a chunk in the camera's view is searched, and
+    // only one that it knows is left out (`reachable` is false): what it says of the chunk is nothing to go by for one out of the view.
+    bool const searched = seen && context.cullHidden && renderable.coord.z >= 0 && renderable.coord.z < context.layers;
+    bool const reachable = !searched || context.visibility->isVisible(renderable.coord);
+    if (searched && !reachable) {
       seen = false; // in view, but closed off from the camera: it may still cast a shadow
       ++counts.hidden;
     }
@@ -749,6 +753,11 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
           }
         }
       }
+    }
+    // A chunk in the camera's view that nothing can see into (the ground over a cave, the inside of a hill) is not in the reflections either:
+    // what the mirror shows of the world is what the camera would see of it.
+    if (searched && !reachable) {
+      mirrored = 0;
     }
     // Where the water the camera sees is, to choose the next frame's mirrors from.
     if (seen && context.collectWater && renderable.waterLevels != 0) {
@@ -788,14 +797,14 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     RenderableMeshes const &meshes = renderableMeshes[index];
     // The faces of opaque blocks: what looks out of the chunk, and the parts that look into a region of its see-through space, which are
     // drawn only if the search for what can be seen reached the region (`partSeen`: the ones of a cave that nothing can see into are left out
-    // of the picture; the shadows and the reflections have them all).
+    // of the picture and of the reflections; the shadows have them all, since what is out of the view can cast a shadow into it).
     auto addOpaque = [&](MeshRange const &opaqueRange, bool partSeen) {
       if (opaqueRange.indexCount == 0) {
         return;
       }
       bool drawMain = drawnByCamera && partSeen;
       bool drawShadow = casts;
-      uint8_t drawMirrors = mirrored;
+      uint8_t drawMirrors = partSeen ? mirrored : 0;
       DrawItem item{model, context.drawMaterial, opaqueRange, 0};
       FaceGroups const &groups = opaqueRange.faceGroups;
       if (context.directions && faceGroupIndices(groups, ALL_FACE_DIRECTIONS) == opaqueRange.indexCount) {
@@ -837,7 +846,7 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     addOpaque(meshes.opaqueRange, true);
     if (!meshes.parts.empty()) {
       uint8_t reached = 0xFF;
-      if (drawnByCamera && context.cullHidden && renderable.coord.z >= 0 && renderable.coord.z < context.layers) {
+      if (searched && reachable) {
         reached = context.visibility->reachedRegions(renderable.coord);
       }
       for (std::size_t region = 0; region < meshes.parts.size(); ++region) {

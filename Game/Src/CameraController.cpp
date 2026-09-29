@@ -288,6 +288,24 @@ void CameraController::lookToward(glm::vec3 direction) {
   targetPitch = std::clamp(-elevation, MIN_PITCH, MAX_PITCH);
 }
 
+void CameraController::saveSettings(Settings &out) const {
+  out.setBool("camera.smoothing", smoothing);
+  out.setFloat("camera.responsiveness", responsiveness);
+  out.setBool("camera.followTerrain", followTerrain);
+  out.setBool("camera.edgeScrolling", edgeScrolling);
+  out.setBool("camera.invertTilt", invertTilt);
+  out.setFloat("camera.fieldOfView", fieldOfView);
+}
+
+void CameraController::loadSettings(Settings const &in) {
+  smoothing = in.getBool("camera.smoothing", smoothing);
+  responsiveness = std::clamp(in.getFloat("camera.responsiveness", responsiveness), 4.0f, 40.0f);
+  followTerrain = in.getBool("camera.followTerrain", followTerrain);
+  edgeScrolling = in.getBool("camera.edgeScrolling", edgeScrolling);
+  invertTilt = in.getBool("camera.invertTilt", invertTilt);
+  fieldOfView = std::clamp(in.getFloat("camera.fieldOfView", fieldOfView), 20.0f, 90.0f);
+}
+
 void CameraController::drawMenu() {
   ImGui::Checkbox("Smooth movement", &smoothing);
   if (smoothing) {
