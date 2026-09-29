@@ -304,6 +304,12 @@ public:
   void setClouds(Clouds const &newClouds) { clouds = newClouds; }
 
   /**
+   * @brief Set the weather: the fronts, which the clouds thicken under and the rain and the snow fall from.
+   * @param newWeather The weather.
+   */
+  void setWeather(Weather const &newWeather) { weather = newWeather; }
+
+  /**
    * @brief Get the clouds as they are set.
    * @return The clouds.
    */
@@ -570,6 +576,7 @@ private:
   Fog fog;
   ChunkFade chunkFade;
   Clouds clouds;
+  Weather weather;
   Sky sky;
   Water water;
   Atmosphere atmosphere;
@@ -634,6 +641,7 @@ private:
   void recordBatches(FrameData const &frame, std::vector<Batch> const &list);
   void recordMainBatches(FrameData const &frame);
   void recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Extent2D extent);
+  void recordPrecipitation(FrameData const &frame);
   void recordClouds(FrameData const &frame, float eyeHeight);
   void recordSky(FrameData const &frame);
   void recordMirrors(FrameData const &frame);

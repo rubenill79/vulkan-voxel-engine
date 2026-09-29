@@ -8,6 +8,7 @@ class BuildController;
 class CameraController;
 class Engine;
 class LightingController;
+class WeatherController;
 class SaveWindow;
 
 /**
@@ -35,13 +36,14 @@ public:
    * @param build The build controller, for the "Build" menu.
    * @param camera The camera controller, for the "Camera" menu.
    * @param lighting The lighting controller, for the "Environment" menu.
+   * @param weather The weather, for its submenu of the "Environment" menu.
    * @param saves The saves window, which the "Saves..." item opens.
    * @param onViewDistanceChanged Called with the new view distance, in chunks, when the slider is moved.
    * @param onNewWorld Called when starting a new world is confirmed; it throws the current world away and starts another
    * from a different seed.
    */
   MainMenu(Engine &engine, uint32_t const &seed, BuildController &build, CameraController &camera,
-           LightingController &lighting, SaveWindow &saves, std::function<void(int)> onViewDistanceChanged,
+           LightingController &lighting, WeatherController &weather, SaveWindow &saves, std::function<void(int)> onViewDistanceChanged,
            std::function<void()> onNewWorld);
 
   /**
@@ -55,6 +57,7 @@ private:
   BuildController &build;
   CameraController &camera;
   LightingController &lighting;
+  WeatherController &weather;
   SaveWindow &saves;
   std::function<void(int)> onViewDistanceChanged;
   std::function<void()> onNewWorld;

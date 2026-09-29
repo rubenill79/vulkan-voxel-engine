@@ -14,6 +14,7 @@
 #include "Engine/Chunk.hpp"
 #include "Engine/Engine.hpp"
 #include "LightingController.hpp"
+#include "WeatherController.hpp"
 #include "SaveWindow.hpp"
 
 namespace {
@@ -45,9 +46,9 @@ char const *shadowCullLabel(vk::CullModeFlagBits mode) {
 } // namespace
 
 MainMenu::MainMenu(Engine &engine, uint32_t const &seed, BuildController &build, CameraController &camera,
-                   LightingController &lighting, SaveWindow &saves, std::function<void(int)> onViewDistanceChanged,
+                   LightingController &lighting, WeatherController &weather, SaveWindow &saves, std::function<void(int)> onViewDistanceChanged,
                    std::function<void()> onNewWorld)
-    : engine(engine), seed(seed), build(build), camera(camera), lighting(lighting), saves(saves),
+    : engine(engine), seed(seed), build(build), camera(camera), lighting(lighting), weather(weather), saves(saves),
       onViewDistanceChanged(std::move(onViewDistanceChanged)), onNewWorld(std::move(onNewWorld)) {}
 
 void MainMenu::drawGui() {
@@ -70,6 +71,10 @@ void MainMenu::drawGui() {
     }
     if (ImGui::BeginMenu("Environment")) {
       lighting.drawMenu();
+      if (ImGui::BeginMenu("Weather")) {
+        weather.drawMenu();
+        ImGui::EndMenu();
+      }
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Graphics")) {

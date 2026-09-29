@@ -79,6 +79,21 @@ struct GlobalUniforms
     float4 fadeParams;
     // x: how many samples a pixel has (a dissolving chunk covers that many levels of them)
     float4 fadeMore;
+    // The weather (see the fronts below). x: how much it is set by hand (0..1), y: the wetness set by hand, z: how much of what falls is
+    // snow when it is set by hand (negative: as the climate says), w: the height it falls from (the bottom of the clouds)
+    float4 weatherParams;
+    // xy: where the fronts' pattern is (added to the position times WEATHER_FRONT_FREQUENCY), z: what is added to their wetness, w: 1 if
+    // there are fronts (else the clouds are as set and nothing falls)
+    float4 weatherFront;
+    // xy: the corner of the climate map, z: the size of its cells, in blocks, w: how much snow has settled on the ground (0..1)
+    float4 weatherGrid;
+    // xy: where the camera looks, z and w: how much rain and snow there is, compared with the usual (0..2)
+    float4 weatherView;
+    // xy: the middle of the area the weather is set by hand in, z: out to where it is all there, w: where it ends
+    float4 weatherHand;
+    // The climate map, WEATHER_GRID by WEATHER_GRID cells (x fastest), each for the middle of its cell: x how wet a front has to be for
+    // rain there, y how much of what falls is snow, z the height of the ground
+    float4 weatherClimate[256];
 };
 [[vk::binding(0, 0)]] ConstantBuffer<GlobalUniforms> globals;
 
@@ -127,6 +142,100 @@ float valueNoise(float2 p)
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
 }
 
+// ---- The weather fronts. The game works out the same (WeatherController.cpp): keep them alike. ----
+
+static const float WEATHER_FRONT_FREQUENCY = 1.0 / 1000.0;
+static const int WEATHER_GRID = 16;
+static const float WEATHER_HAND_THRESHOLD = 0.65;
+
+// The climate at a place, blended from the four cells of the climate map around it (the map's edge carries on beyond it).
+float4 weatherClimateAt(float2 worldXY)
+{
+    float2 g = clamp((worldXY - globals.weatherGrid.xy) / globals.weatherGrid.z - 0.5, 0.0, float(WEATHER_GRID - 1) - 0.001);
+    int2 i = int2(floor(g));
+    float2 f = g - float2(i);
+    int base = i.y * WEATHER_GRID + i.x;
+    float4 bottom = lerp(globals.weatherClimate[base], globals.weatherClimate[base + 1], f.x);
+    float4 top = lerp(globals.weatherClimate[base + WEATHER_GRID], globals.weatherClimate[base + WEATHER_GRID + 1], f.x);
+    return lerp(bottom, top, f.y);
+}
+
+// How much the weather is set by hand at a place: all of it in the area it is set in, and none far from there.
+float weatherByHand(float2 worldXY)
+{
+    return globals.weatherParams.x * (1.0 - smoothstep(globals.weatherHand.z, globals.weatherHand.w, distance(worldXY, globals.weatherHand.xy)));
+}
+
+// How much snow lies on the ground at a place, from 0 to 1: how much has settled (it grows while it snows where the camera looks, and melts
+// when it stops) where the climate is one of snow.
+float weatherSnowCover(float2 worldXY)
+{
+    float cover = globals.weatherGrid.w;
+    if (cover <= 0.001)
+    {
+        return 0.0;
+    }
+    float4 climate = weatherClimateAt(worldXY);
+    float hand = globals.weatherParams.x * (1.0 - smoothstep(globals.weatherHand.z, globals.weatherHand.w, distance(worldXY, globals.weatherHand.xy)));
+    float share = globals.weatherParams.z < 0.0 ? climate.y : lerp(climate.y, globals.weatherParams.z, hand);
+    return cover * smoothstep(0.3, 0.7, share);
+}
+
+// How wet a front has to be for rain at a place with this climate (`hand`: how much the weather is set by hand there).
+float weatherThreshold(float4 climate, float hand)
+{
+    return lerp(climate.x, WEATHER_HAND_THRESHOLD, hand);
+}
+
+// How much of what falls at a place with this climate is snow.
+float weatherSnow(float4 climate, float hand)
+{
+    return globals.weatherParams.z < 0.0 ? climate.y : lerp(climate.y, globals.weatherParams.z, hand);
+}
+
+// The fronts' noise, from 0 to 1 (mostly between 0.3 and 0.7): three layers of smooth noise.
+float frontNoise(float2 p)
+{
+    float sum = 0.0;
+    float amplitude = 0.5;
+    for (int i = 0; i < 3; ++i)
+    {
+        sum += amplitude * valueNoise(p);
+        p = p * 2.03 + float2(17.1, 9.2);
+        amplitude *= 0.5;
+    }
+    return sum / 0.875;
+}
+
+// How wet the weather is at a place: the fronts', or the one set by hand.
+float frontWetness(float2 worldXY)
+{
+    float fronts = frontNoise(worldXY * WEATHER_FRONT_FREQUENCY + globals.weatherFront.xy) + globals.weatherFront.z;
+    return lerp(fronts, globals.weatherParams.y, weatherByHand(worldXY));
+}
+
+// How overcast it is at a place, from 0 to 1: the clouds thicken as a front gets near the wetness of rain.
+float weatherOvercast(float2 worldXY)
+{
+    if (globals.weatherFront.w < 0.5)
+    {
+        return 0.0;
+    }
+    float threshold = weatherThreshold(weatherClimateAt(worldXY), weatherByHand(worldXY));
+    return smoothstep(threshold - 0.12, threshold, frontWetness(worldXY));
+}
+
+// How hard it rains or snows at a place, from 0 to 1.
+float weatherPrecipitation(float2 worldXY)
+{
+    if (globals.weatherFront.w < 0.5)
+    {
+        return 0.0;
+    }
+    float threshold = weatherThreshold(weatherClimateAt(worldXY), weatherByHand(worldXY));
+    return smoothstep(threshold, threshold + 0.08, frontWetness(worldXY));
+}
+
 // Four layers of noise, each twice as fine and half as strong as the one before, from 0 to 1.
 float cloudNoise(float2 p)
 {
@@ -153,7 +262,8 @@ float2 cloudDrift(float sheet)
 float cloudCellNoise(float2 cell, float sheet)
 {
     float2 center = (cell + 0.5) * CLOUD_CELL;
-    return cloudNoise(center / globals.cloudMore.x + float2(37.2, 11.7) * sheet);
+    // (Under a front the clouds are thick; the square's place in the world is its place in the pattern, which drifts, plus the drift.)
+    return saturate(cloudNoise(center / globals.cloudMore.x + float2(37.2, 11.7) * sheet) + 0.65 * weatherOvercast(center + cloudDrift(sheet)));
 }
 
 // Where the picture starts: the first square it holds along each axis, for a sheet. It is centered on the camera (in the
@@ -193,7 +303,7 @@ float cloudDensityAt(float2 worldXY, float sheet)
         }
         return cloudCellDensity(floor(position / CLOUD_CELL), sheet);
     }
-    return cloudNoise(position / globals.cloudMore.x + float2(37.2, 11.7) * sheet);
+    return saturate(cloudNoise(position / globals.cloudMore.x + float2(37.2, 11.7) * sheet) + 0.65 * weatherOvercast(worldXY));
 }
 
 // The height a sheet is taken to be at when a line crosses it (to the sun, or a mirrored ray): its height, or in blocky

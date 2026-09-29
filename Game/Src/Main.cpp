@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -31,6 +32,7 @@
 #include "Engine/World.hpp"
 #include "LightingController.hpp"
 #include "MainMenu.hpp"
+#include "WeatherController.hpp"
 #include "SaveWindow.hpp"
 #include "SettingsFile.hpp"
 #include "WorldGenerator.hpp"
@@ -204,6 +206,18 @@ int main(int argc, char **argv) {
     auto *lightingController = sky->addComponent<LightingController>(engine.getRenderer());
     lightingController->setLookToward([cameraController](glm::vec3 direction) { cameraController->lookToward(direction); });
 
+    // The weather where the camera looks, which follows the climate of the place (the generator knows it).
+    Entity *weatherEntity = engine.createEntity("Weather");
+    auto *weatherController = weatherEntity->addComponent<WeatherController>(engine.getRenderer(), *lightingController, *camera);
+    weatherController->setClimate([&generator](float x, float y) {
+      WorldGenerator::ColumnDescription const place =
+          generator->describe(static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y)));
+      return WeatherController::Climate{.heat = place.heat,
+                                        .moisture = place.moisture,
+                                        .ground = place.height,
+                                        .seaLevel = static_cast<float>(generator->getSeaLevel())};
+    });
+
     // How far the world is loaded around the camera also decides how far the camera can zoom out and see.
     auto setViewDistance = [&](int chunks) {
       engine.getStreamer().setViewRadius(chunks);
@@ -270,15 +284,19 @@ int main(int argc, char **argv) {
 
     // Every option lives in the menu bar along the top; the list of saves is the one window, opened from its File menu.
     SaveWindow saveWindow(engine);
-    MainMenu mainMenu(engine, worldConfig.seed, *buildController, *cameraController, *lightingController, saveWindow,
+    MainMenu mainMenu(engine, worldConfig.seed, *buildController, *cameraController, *lightingController, *weatherController, saveWindow,
                       setViewDistance, startNewWorld);
     // The settings kept from the last run are put back now that everything they are about exists; from here on the file is
     // kept up to date as they change (checked once a second, from the GUI function, which runs every frame).
     engine.loadSettings(settingsFile.get());
     lightingController->loadSettings(settingsFile.get());
-    settingsFile.setCollector([&engine, lightingController](Settings &out) {
+    weatherController->loadSettings(settingsFile.get());
+    cameraController->loadSettings(settingsFile.get());
+    settingsFile.setCollector([&engine, lightingController, weatherController, cameraController](Settings &out) {
       engine.saveSettings(out);
       lightingController->saveSettings(out);
+      weatherController->saveSettings(out);
+      cameraController->saveSettings(out);
       out.setInt("graphics.viewDistance", engine.getStreamer().getViewRadius());
     });
     engine.setGuiFunction([&mainMenu, &saveWindow, &settingsFile] {

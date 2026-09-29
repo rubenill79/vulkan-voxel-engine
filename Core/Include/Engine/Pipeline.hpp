@@ -150,6 +150,13 @@ public:
   vk::raii::Pipeline const &getSkyPipeline() const { return skyPipeline; }
 
   /**
+   * @brief Get the pipeline that draws the rain and the snow: a little quad for each drop or flake, made by the shader from the vertex and
+   * instance numbers, with no vertex buffer (see precip.slang). Blended, depth tested but not written, both faces drawn.
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getPrecipitationPipeline() const { return precipitationPipeline; }
+
+  /**
    * @brief Check whether the wireframe pipelines exist (the GPU can draw triangles as lines).
    * @return True if getWireframeOverlayPipeline() and getWireframeOnlyPipeline() can be used.
    */
@@ -215,6 +222,7 @@ private:
   vk::raii::Pipeline linePipeline = nullptr;
   vk::raii::Pipeline cloudPipeline = nullptr;
   vk::raii::Pipeline skyPipeline = nullptr;
+  vk::raii::Pipeline precipitationPipeline = nullptr;
   vk::raii::Pipeline shadowPipeline = nullptr;
   vk::raii::Pipeline wireframeOverlayPipeline = nullptr;
   vk::raii::Pipeline wireframeOnlyPipeline = nullptr;

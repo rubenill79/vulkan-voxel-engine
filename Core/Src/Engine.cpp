@@ -515,6 +515,9 @@ void Engine::saveSettings(Settings &out) const {
   out.setBool("culling.nearestFirst", world.isNearestFirstEnabled());
   out.setBool("culling.shadowOutline", world.isShadowOutlineCullingEnabled());
   out.setInt("culling.directionRunGap", static_cast<int>(world.getDirectionRunGap()));
+  out.setBool("culling.frustum", cullingEnabled);
+  out.setBool("ui.performanceWindow", showPerformanceWindow);
+  out.setBool("ui.threadsWindow", showThreadsWindow);
   out.setFloat("world.streamingBudget", streamingBudgetMs);
 }
 
@@ -541,6 +544,9 @@ void Engine::loadSettings(Settings const &in) {
   world.setShadowOutlineCulling(in.getBool("culling.shadowOutline", world.isShadowOutlineCullingEnabled()));
   world.setDirectionRunGap(static_cast<uint32_t>(
       std::clamp(in.getInt("culling.directionRunGap", static_cast<int>(world.getDirectionRunGap())), 0, 100000)));
+  cullingEnabled = in.getBool("culling.frustum", cullingEnabled);
+  showPerformanceWindow = in.getBool("ui.performanceWindow", showPerformanceWindow);
+  showThreadsWindow = in.getBool("ui.threadsWindow", showThreadsWindow);
   setStreamingBudget(in.getFloat("world.streamingBudget", streamingBudgetMs));
 
   // The present mode only if this display offers it.

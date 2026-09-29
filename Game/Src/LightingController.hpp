@@ -48,6 +48,23 @@ public:
    */
   void lookAtMoon();
 
+  /** @brief What the weather does to the sky (see WeatherController), each from 0 to 1. */
+  struct WeatherLook {
+    float overcast = 0.0f;      // how grey the sky is
+    float precipitation = 0.0f; // how hard it rains or snows
+    float snow = 0.0f;          // how much of that is snow
+    float cloudCoverage = 0.3f; // how much of the sky the fair-weather clouds cover (the fronts' clouds come on top)
+    float rainAmount = 1.0f;    // how thick the rain and the snow are, compared with the usual (0 to 2): the air is thicker too
+    float snowAmount = 1.0f;
+  };
+
+  /**
+   * @brief Say what the weather is, which the sky, the light, the clouds, the air and the water follow from the next frame on (the settings
+   * of the menu are what they are in fine weather).
+   * @param look The weather.
+   */
+  void setWeather(WeatherLook const &look) { weather = look; }
+
   /**
    * @brief Add the contents of the "Environment" menu (time of day, and submenus for the sun, moon, sky, ambient light,
    * clouds and water) to the menu that is open.
@@ -121,6 +138,9 @@ private:
   Water water;
   // The air: haze, mist and shafts of light (see Atmosphere).
   Atmosphere atmosphere;
+
+  // The weather, which apply() changes the day's colors, the clouds, the air and the water by.
+  WeatherLook weather;
 
   // Where the sun and the moon were the last time apply() worked it out, and what the window's buttons do with them.
   glm::vec3 lastSunDirection{0.0f, 0.0f, 1.0f};

@@ -30,6 +30,7 @@ static const uint FLAG_MIRROR = 256u;  // the top of water, which mirrors the sk
 static const uint FLAG_GLOSS = 512u;   // the top of ice, which has a sheen of the sky
 static const uint FLAG_CUTOUT = 1024u; // a plant, whose tile is left out where it is see-through
 static const uint FLAG_UNLIT = 2048u;  // a surface without a normal: it is drawn at its own color
+static const uint FLAG_UP = 4096u;     // a surface that faces up (snow lies on it)
 
 [shader("vertex")]
 VSOutput vertMain(VSInput input)
@@ -62,6 +63,7 @@ VSOutput vertMain(VSInput input)
         flags |= ((input.inPosition.w >> 14) & 1) != 0 && worldNormal.z > 0.5 ? FLAG_MIRROR : 0u;
         // Bit 15 marks a surface with a sheen (ice); only its top has it.
         flags |= ((input.inPosition.w >> 15) & 1) != 0 && worldNormal.z > 0.5 ? FLAG_GLOSS : 0u;
+        flags |= worldNormal.z > 0.5 ? FLAG_UP : 0u;
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
         ambientShare = input.inLighting.w;
         sunShare = diffuse * input.inLighting.w;
@@ -289,6 +291,26 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         }
     }
     float4 color = tintedTexel(texel, vertIn.fragTint, opaque) * float4(light, 1.0);
+    // Snow that has settled: on the tops of everything (and a little on the sides), block by block near the camera, and an even cover far
+    // away, where the blocks are too small to tell apart. Not on water, ice, plants, or what has no normal.
+    if (opaque && globals.weatherGrid.w > 0.001 && (flags & (FLAG_MIRROR | FLAG_GLOSS | FLAG_CUTOUT | FLAG_UNLIT)) == 0u)
+    {
+        float local = weatherSnowCover(vertIn.fragWorld.xy);
+        if (local > 0.001)
+        {
+            float dist = distance(vertIn.fragWorld, globals.cameraPosition.xyz);
+            float2 block = floor(vertIn.fragWorld.xy);
+            float patch = hash21(block * 1.37 + float2(3.1, 7.7));
+            float amount = 0.3 * local;
+            if ((flags & FLAG_UP) != 0u)
+            {
+                float covered = saturate((local * 1.35 - patch) / 0.25);
+                amount = lerp(covered, saturate(local * 1.1), smoothstep(90.0, 240.0, dist));
+            }
+            float grain = lerp(0.9, 1.05, saturate(dot(texel.rgb, float3(0.33, 0.33, 0.33)) * 1.5)) * (0.96 + 0.06 * patch);
+            color.rgb = lerp(color.rgb, float3(0.93, 0.96, 1.0) * light * grain, amount * 0.94);
+        }
+    }
     if ((flags & FLAG_MIRROR) != 0u && globals.waterParams.z > 0.5)
     {
         // The top of the water: what it looks like is more and more the sky's mirror image the lower the angle it is seen

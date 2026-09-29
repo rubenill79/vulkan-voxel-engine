@@ -131,7 +131,6 @@ void LightingController::saveSettings(Settings &out) const {
   out.setBool("clouds.blocky", clouds.blocky);
   out.setFloat("clouds.thickness", clouds.thickness);
   out.setFloat("clouds.variation", clouds.variation);
-  out.setFloat("clouds.coverage", clouds.coverage);
   out.setFloat("clouds.opacity", clouds.opacity);
   out.setFloat("clouds.shadowStrength", clouds.shadowStrength);
   out.setFloat("clouds.altitude", clouds.altitude);
@@ -193,7 +192,6 @@ void LightingController::loadSettings(Settings const &in) {
   clouds.blocky = in.getBool("clouds.blocky", clouds.blocky);
   clouds.thickness = number("clouds.thickness", clouds.thickness, 2.0f, 40.0f);
   clouds.variation = number("clouds.variation", clouds.variation, 0.0f, 0.9f);
-  clouds.coverage = number("clouds.coverage", clouds.coverage, 0.0f, 1.0f);
   clouds.opacity = number("clouds.opacity", clouds.opacity, 0.0f, 1.0f);
   clouds.shadowStrength = number("clouds.shadowStrength", clouds.shadowStrength, 0.0f, 1.0f);
   clouds.altitude = number("clouds.altitude", clouds.altitude, 40.0f, 800.0f);
@@ -251,30 +249,65 @@ void LightingController::apply() {
   float moonLit = 0.5f - 0.5f * glm::dot(direction, moonDirection);
   float moonlight = 0.6f + 0.8f * moonLit * glm::smoothstep(0.0f, 0.3f, moonDirection.z);
 
+  // The weather: under a grey sky the sun is dimmer (the clouds' shadows do the rest), the light from the sky and the sky itself greyer,
+  // and in rain or snow the air is thick and the water ripples.
+  float const overcast = std::clamp(weather.overcast, 0.0f, 1.0f);
+  float const wet = std::clamp(weather.precipitation, 0.0f, 1.0f);
+  float const snowy = std::clamp(weather.snow, 0.0f, 1.0f);
+  auto greyer = [](glm::vec3 const &color, float amount, float brightness) {
+    float const luminance = glm::dot(color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    return glm::mix(color, glm::vec3(luminance * brightness), amount);
+  };
+
   Lighting lighting;
   lighting.sunDirection = direction;
   // The sun is white overhead and reddens as it gets low (the color set is the one it has high up).
-  lighting.sunColor = sunColor * reddening(direction.z, 1.0f) * (sunIntensity * sunRamp);
+  lighting.sunColor = sunColor * reddening(direction.z, 1.0f) * (sunIntensity * sunRamp) * (1.0f - 0.45f * overcast - 0.3f * wet);
   lighting.ambientColor = glm::mix(nightAmbientColor * (nightAmbientIntensity * moonlight),
                                    ambientColor * ambientIntensity, skyRamp);
-  lighting.skyColor = glm::mix(nightSkyColor, skyColor, skyRamp);
+  lighting.ambientColor = greyer(lighting.ambientColor, 0.6f * overcast, 1.0f) * (1.0f - 0.1f * overcast - 0.1f * wet);
+  lighting.skyColor = greyer(glm::mix(nightSkyColor, skyColor, skyRamp), 0.8f * overcast, 1.1f - 0.35f * wet);
+  // In thick snow the air is white: the sky, the horizon (which the haze takes its color from) and the light turn a cold pale grey (as
+  // bright as they were: at night it stays dark), and the sun is dimmer still.
+  float const whiteout = std::clamp(0.4f * wet * snowy * weather.snowAmount, 0.0f, 0.8f);
+  auto snowAir = [whiteout](glm::vec3 const &color) {
+    float const luminance = glm::dot(color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    return glm::mix(color, glm::vec3(0.86f, 0.9f, 1.0f) * (luminance * 1.15f), whiteout);
+  };
+  lighting.skyColor = snowAir(lighting.skyColor);
+  lighting.ambientColor = snowAir(lighting.ambientColor);
+  lighting.sunColor /= 1.0f + 1.5f * whiteout;
   renderer.setLighting(lighting);
 
   Sky currentSky = sky;
-  currentSky.horizonColor = glm::mix(nightHorizonColor, horizonColor, skyRamp);
+  currentSky.horizonColor = greyer(glm::mix(nightHorizonColor, horizonColor, skyRamp), 0.7f * overcast, 1.0f - 0.3f * wet);
+  currentSky.twilightGlow *= 1.0f - 0.7f * overcast;
+  currentSky.horizonColor = snowAir(currentSky.horizonColor);
   // The moon reddens too, less than the sun does.
   currentSky.moonColor = sky.moonColor * reddening(moonDirection.z, 0.5f);
   currentSky.moonDirection = moonDirection;
   // The stars come out as the sky darkens: the first when the sun is a few degrees down, all of them once it is well below.
-  currentSky.starBrightness = starLevel * (1.0f - glm::smoothstep(-0.32f, -0.08f, direction.z));
+  currentSky.starBrightness = starLevel * (1.0f - glm::smoothstep(-0.32f, -0.08f, direction.z)) * (1.0f - overcast);
   renderer.setSky(currentSky);
-  renderer.setWater(water);
-  renderer.setAtmosphere(atmosphere);
+
+  Water currentWater = water;
+  currentWater.ripples = std::max(water.ripples, 0.25f * wet * (1.0f - snowy));
+  renderer.setWater(currentWater);
+  Atmosphere currentAir = atmosphere;
+  // (The thicker the rain or the snow, the less there is to see through it: at the most, snow is a whiteout.)
+  float const thickness = wet * glm::mix(weather.rainAmount, weather.snowAmount, snowy);
+  float const beyondUsual = std::max(thickness - 1.0f, 0.0f);
+  currentAir.visibility /= 1.0f + thickness * glm::mix(1.8f, 4.0f, snowy) + beyondUsual * beyondUsual * glm::mix(3.6f, 32.0f, snowy);
+  currentAir.shaftStrength *= 1.0f - 0.6f * overcast;
+  renderer.setAtmosphere(currentAir);
 
   // (The engine sets the clouds' clock itself, every frame.)
   float windDirection = glm::radians(windAngle);
   clouds.wind = glm::vec2(std::cos(windDirection), std::sin(windDirection)) * windSpeed;
-  renderer.setClouds(clouds);
+  // The clouds' coverage is the weather's (and they thicken under its fronts by themselves: see Weather).
+  Clouds currentClouds = clouds;
+  currentClouds.coverage = std::clamp(weather.cloudCoverage, 0.0f, 1.0f);
+  renderer.setClouds(currentClouds);
 }
 
 void LightingController::lookAtSun() {
@@ -344,7 +377,6 @@ void LightingController::drawMenu() {
         ImGui::SliderFloat("Thickness", &clouds.thickness, 2.0f, 40.0f, "%.0f blocks");
         ImGui::SliderFloat("Height variation", &clouds.variation, 0.0f, 0.9f);
       }
-      ImGui::SliderFloat("Coverage", &clouds.coverage, 0.0f, 1.0f);
       ImGui::SliderFloat("Opacity", &clouds.opacity, 0.0f, 1.0f);
       ImGui::SliderFloat("Shadow strength", &clouds.shadowStrength, 0.0f, 1.0f);
       ImGui::SliderFloat("Height", &clouds.altitude, 40.0f, 800.0f, "%.0f blocks");

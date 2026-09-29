@@ -71,6 +71,19 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 fadeParams;
   // x: how many samples a pixel has.
   alignas(16) glm::vec4 fadeMore;
+  // The weather (see common.slang). x: how much it is set by hand, y: the wetness set by hand, z: the snow set by hand (negative: as the
+  // climate says), w: the height it falls from.
+  alignas(16) glm::vec4 weatherParams;
+  // xy: where the fronts' pattern is, z: what is added to their wetness, w: 1 if there are fronts.
+  alignas(16) glm::vec4 weatherFront;
+  // xy: the corner of the climate map, z: the size of its cells, w: how much snow has settled on the ground.
+  alignas(16) glm::vec4 weatherGrid;
+  // xy: where the camera looks, z and w: how much rain and snow there is, compared with the usual.
+  alignas(16) glm::vec4 weatherView;
+  // xy: the middle of the area the weather is set by hand in, z and w: out to where it is all there, and where it ends.
+  alignas(16) glm::vec4 weatherHand;
+  // The climate map (see Weather::climate).
+  alignas(16) std::array<glm::vec4, WEATHER_GRID * WEATHER_GRID> weatherClimate;
 };
 
 // How far along its normal, in shadow map texels, a surface is moved before the shadow lookup, and how much
@@ -78,6 +91,10 @@ struct GlobalUniforms {
 constexpr float SHADOW_NORMAL_OFFSET_TEXELS = 1.5f;
 constexpr float SHADOW_DEPTH_BIAS_TEXELS = 1.0f;
 constexpr uint32_t NO_BATCH = UINT32_MAX;
+
+// The rain and the snow are drops in boxes of a few sizes around where the camera looks, this many in each (precip.slang has the same numbers).
+constexpr uint32_t PRECIPITATION_BOXES = 6;
+constexpr uint32_t PRECIPITATION_PER_BOX = 48000;
 
 // How many parts the pictures occlusion culling works from have: the camera's across and down, and the sun's (square, like
 // the shadow map) on each side.
@@ -514,7 +531,13 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
                                  0.0f, SHAFT_DISTANCE, 0.0f),
         .fadeParams = chunkFade.enabled ? glm::vec4(chunkFade.center, chunkFade.start, std::max(chunkFade.end, chunkFade.start + 1.0f))
                                         : glm::vec4(0.0f, 0.0f, 1.0e9f, 2.0e9f),
-        .fadeMore = glm::vec4(static_cast<float>(static_cast<uint32_t>(device.getMsaaSamples())), 0.0f, 0.0f, 0.0f)};
+        .fadeMore = glm::vec4(static_cast<float>(static_cast<uint32_t>(device.getMsaaSamples())), 0.0f, 0.0f, 0.0f),
+        .weatherParams = glm::vec4(std::clamp(weather.setByHand, 0.0f, 1.0f), weather.wetness, weather.snow, weather.top),
+        .weatherFront = glm::vec4(weather.frontOffset, weather.wetter, weather.enabled ? 1.0f : 0.0f),
+        .weatherGrid = glm::vec4(weather.gridOrigin, std::max(weather.cellSize, 1.0f), std::clamp(weather.snowCover, 0.0f, 1.0f)),
+        .weatherView = glm::vec4(weather.focus, std::clamp(weather.rainAmount, 0.0f, 2.0f), std::clamp(weather.snowAmount, 0.0f, 2.0f)),
+        .weatherHand = glm::vec4(weather.handCenter, weather.handInner, std::max(weather.handOuter, weather.handInner + 1.0f)),
+        .weatherClimate = weather.climate};
   };
   GlobalUniforms uniforms = makeUniforms(view, proj, -1);
   std::memcpy(globalUniformBuffers[frameIndex].map(), &uniforms, sizeof(uniforms));
@@ -1048,6 +1071,16 @@ void Renderer::recordBatches(FrameData const &frame, std::vector<Batch> const &l
   }
 }
 
+void Renderer::recordPrecipitation(FrameData const &frame) {
+  if (!weather.enabled) {
+    return;
+  }
+  vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPrecipitationPipeline());
+  commandBuffer.draw(6, PRECIPITATION_BOXES * PRECIPITATION_PER_BOX, 0, 0);
+  stats.drawCalls++;
+}
+
 void Renderer::recordClouds(FrameData const &frame, float eyeHeight) {
   if (!clouds.enabled || clouds.opacity <= 0.0f) {
     return;
@@ -1371,7 +1404,16 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   }
   stamp(STAMP_TRANSLUCENT_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (!wireOnly) {
+    // The rain falls under the clouds: seen from above them it is behind them (drawn before they are blended over it), and seen from
+    // below it is in front of them.
+    bool const aboveClouds = clouds.enabled && eyePosition.z > weather.top;
+    if (aboveClouds) {
+      recordPrecipitation(frame);
+    }
     recordClouds(frame, eyePosition.z);
+    if (!aboveClouds) {
+      recordPrecipitation(frame);
+    }
   }
   stamp(STAMP_CLOUDS_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (wireOverlay) {

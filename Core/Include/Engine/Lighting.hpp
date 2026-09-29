@@ -195,6 +195,62 @@ struct Clouds {
   float time = 0.0f;
 };
 
+/** @brief How many cells the weather's climate map has along each side (see Weather::climate). */
+constexpr int WEATHER_GRID = 16;
+
+/**
+ * @brief The weather: fronts, which are a broad noise (WEATHER_FRONT_FREQUENCY) that drifts, and are wetter in some places than in others.
+ * Where a front is almost as wet as the place's threshold the clouds thicken, and where it is wetter than that it rains or snows. The
+ * threshold, and whether it snows, depend on the climate of each place: a coarse map of it around the camera is part of the weather. The
+ * clouds' shader, the rain's and the game (for the light and the sky where the camera looks) all work it out the same way (see
+ * common.slang), so the rain falls from the thick clouds and nowhere else, and each land has the weather that suits it.
+ */
+struct Weather {
+  /** @brief Whether there are fronts at all: without, the clouds are as their settings say and nothing falls. */
+  bool enabled = false;
+  /** @brief Where the pattern of the fronts is: what is added to the position (times WEATHER_FRONT_FREQUENCY) before the noise is looked up. */
+  glm::vec2 frontOffset{0.0f};
+  /** @brief What is added to the fronts' wetness everywhere (the fronts' noise is from 0 to 1, mostly between 0.3 and 0.7). */
+  float wetter = 0.0f;
+  /**
+   * @brief How much the weather is set by hand, from 0 (the fronts and the climate decide) to 1 (it is `wetness` and `snow`): in an area,
+   * within handInner of `handCenter`, and less and less out to handOuter, beyond which the fronts and the climate decide.
+   */
+  float setByHand = 0.0f;
+  glm::vec2 handCenter{0.0f};
+  float handInner = 400.0f;
+  float handOuter = 1100.0f;
+  float wetness = 0.0f;
+  /** @brief How much of what falls is snow when the weather is set by hand, from 0 to 1; negative: as the climate says. */
+  float snow = -1.0f;
+  /** @brief The height it falls from (the bottom of the clouds), in blocks. */
+  float top = 150.0f;
+  /** @brief Where the camera looks (x, y): the rain and the snow fall around it. */
+  glm::vec2 focus{0.0f};
+  /** @brief How many drops of rain and flakes of snow there are, and how much they show, compared with the usual (1), from 0 to 2. */
+  float rainAmount = 1.0f;
+  float snowAmount = 1.0f;
+  /**
+   * @brief How much snow has settled on the ground, from 0 to 1 (it grows while it snows and melts when it stops): the tops of the blocks
+   * turn white where the climate is one of snow (see weatherSnowCover in common.slang).
+   */
+  float snowCover = 0.0f;
+  /**
+   * @brief The climate map: WEATHER_GRID by WEATHER_GRID cells, `cellSize` blocks across, the first (x fastest, then y) with its corner at
+   * `gridOrigin`; the values are for the middle of each cell and blended between. Each cell: x how wet a front has to be for rain there,
+   * y how much of what falls is snow (0 to 1), z the height of the ground (in blocks).
+   */
+  std::array<glm::vec4, WEATHER_GRID * WEATHER_GRID> climate{};
+  glm::vec2 gridOrigin{0.0f};
+  float cellSize = 320.0f;
+};
+
+/** @brief How big the weather fronts are: one over their size, in blocks. */
+constexpr float WEATHER_FRONT_FREQUENCY = 1.0f / 1000.0f;
+
+/** @brief The threshold for rain when the weather is set by hand. */
+constexpr float WEATHER_HAND_THRESHOLD = 0.65f;
+
 /**
  * @brief How the sun's shadow map is set up for one frame: the orthographic view from the sun that the
  * scene is rendered into, and what is needed to look shadows up again.

@@ -75,6 +75,7 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   vk::raii::ShaderModule lineModule = createShaderModule(device, readFile(shaderDirectory / "lines.spv"));
   vk::raii::ShaderModule cloudModule = createShaderModule(device, readFile(shaderDirectory / "cloud.spv"));
   vk::raii::ShaderModule skyModule = createShaderModule(device, readFile(shaderDirectory / "sky.spv"));
+  vk::raii::ShaderModule precipitationModule = createShaderModule(device, readFile(shaderDirectory / "precip.spv"));
 
   vk::PipelineShaderStageCreateInfo vertShaderStageInfo{
       .stage = vk::ShaderStageFlagBits::eVertex, .module = sceneModule, .pName = "vertMain"};
@@ -370,6 +371,28 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
       {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
   skyPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                    skyCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // The rain and the snow: no vertex input (the shader makes the cylinders' corners from the vertex and instance numbers), blended over
+  // what is there like the clouds, depth tested but not written, and both faces drawn.
+  vk::PipelineShaderStageCreateInfo precipitationStages[] = {
+      {.stage = vk::ShaderStageFlagBits::eVertex, .module = precipitationModule, .pName = "precipVertMain"},
+      {.stage = vk::ShaderStageFlagBits::eFragment, .module = precipitationModule, .pName = "precipFragMain"}};
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> precipitationCreateInfoChain = {
+      {.stageCount = 2,
+       .pStages = precipitationStages,
+       .pVertexInputState = &skyVertexInput,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &cloudRasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &translucentDepthStencil,
+       .pColorBlendState = &translucentColorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  precipitationPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
+                                             precipitationCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 
   if (!device.supportsWireframe()) {
     return;
