@@ -104,8 +104,10 @@ private:
   std::array<Climate, WEATHER_GRID * WEATHER_GRID> cells{};
   glm::vec2 gridOrigin{0.0f};
   float sinceClimate = 0.0f;
-  // The weather's own clock, in simulated seconds.
+  // The weather's own clock, in simulated seconds, and for how long (in real seconds) it has stood still, as while the game is paused.
   double clock = 0.0;
+  double lastClock = -1.0;
+  float stillSeconds = 0.0f;
   // How much the weather is set by hand, the wetness it is set to, and the fair-weather clouds' coverage: they ease toward what they should be.
   float byHand = 0.0f;
   float wetness = 0.0f;

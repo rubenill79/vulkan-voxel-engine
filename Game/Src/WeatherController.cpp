@@ -236,7 +236,11 @@ void WeatherController::update(float deltaTime) {
   // Lightning in storms: a storm is a front much wetter than rain needs (or the Storm weather, in its area), and not snow.
   float const strength = mode == Mode::Storm ? hand : mode == Mode::Automatic ? glm::smoothstep(0.2f, 0.35f, hereWetness - threshold) : 0.0f;
   storm = strength * (1.0f - snow);
-  Lightning const bolt = lightningAt(clock, this->lightning ? storm : 0.0f, glm::vec2(focus));
+  // (A flash is a moment of the weather's clock, which stands still while the game is paused: one that has been on for half a second of real
+  // time is over, so that pausing in the middle of a flash does not leave the sky white.)
+  stillSeconds = clock == lastClock ? stillSeconds + std::max(deltaTime, 0.0f) : 0.0f;
+  lastClock = clock;
+  Lightning const bolt = stillSeconds > 0.5f ? Lightning{} : lightningAt(clock, this->lightning ? storm : 0.0f, glm::vec2(focus));
   float const flash = bolt.flash;
   glm::vec2 const strike = bolt.strike;
   if (flash > 0.0f && bolt.age < 0.3f) {
