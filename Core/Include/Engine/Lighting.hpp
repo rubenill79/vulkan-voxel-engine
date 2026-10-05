@@ -236,6 +236,13 @@ struct Weather {
    */
   float snowCover = 0.0f;
   /**
+   * @brief How wet the ground is, from 0 to 1 (it grows while it rains and dries slowly when it stops): the tops of the blocks are darker
+   * and the flat ground has puddles that mirror the sky. `rainNow` is how hard it rains where the camera looks (the rings of the drops in
+   * the puddles).
+   */
+  float wetCover = 0.0f;
+  float rainNow = 0.0f;
+  /**
    * @brief The climate map: WEATHER_GRID by WEATHER_GRID cells, `cellSize` blocks across, the first (x fastest, then y) with its corner at
    * `gridOrigin`; the values are for the middle of each cell and blended between. Each cell: x how wet a front has to be for rain there,
    * y how much of what falls is snow (0 to 1), z the height of the ground (in blocks).

@@ -24,6 +24,11 @@ constexpr float HAND_OUTER = 1100.0f;
 // How long the snow takes to cover the ground (most of the way) when it snows at the usual, and to melt when it stops, in seconds.
 constexpr float SETTLE_SECONDS = 14.0f;
 constexpr float MELT_SECONDS = 60.0f;
+// How long the ground takes to get wet when it rains, and to dry when it stops, in seconds.
+constexpr float WET_SECONDS = 8.0f;
+constexpr float DRY_SECONDS = 120.0f;
+// How often a flash of lightning can happen in a storm, in seconds (one chance in each).
+constexpr double LIGHTNING_PERIOD = 6.0;
 // What the weather's settings are to begin with (and after "Reset to default").
 constexpr float DEFAULT_INTENSITY = 0.5f;
 
@@ -66,6 +71,39 @@ glm::vec4 climateAt(Weather const &weather, glm::vec2 place) {
   glm::vec4 const bottom = glm::mix(weather.climate[base], weather.climate[base + 1], f.x);
   glm::vec4 const top = glm::mix(weather.climate[base + WEATHER_GRID], weather.climate[base + WEATHER_GRID + 1], f.x);
   return glm::mix(bottom, top, f.y);
+}
+
+// A flash of lightning (see lightningAt()).
+struct Lightning {
+  float flash = 0.0f;       // how bright it is now, from 0 to 1 (0: none)
+  float age = 0.0f;         // seconds since it struck (only while there is a flash)
+  glm::vec2 strike{0.0f};   // where the bolt comes down (only while there is a flash)
+};
+
+// The flash of lightning at a time, for a storm of this strength over `focus`: one chance in each stretch of LIGHTNING_PERIOD seconds (more
+// often the stronger the storm), at a random moment of it, and where it strikes: 120 to 500 blocks from the focus.
+Lightning lightningAt(double time, float storm, glm::vec2 focus) {
+  Lightning result;
+  if (storm <= 0.15f) {
+    return result;
+  }
+  double const slot = std::floor(time / LIGHTNING_PERIOD);
+  auto random = [&](float which) { return hash21(glm::vec2(static_cast<float>(std::fmod(slot, 4096.0)) * 0.731f + which * 31.7f, which * 17.3f + 5.1f)); };
+  if (random(1.0f) >= 0.25f + 0.65f * storm) {
+    return result;
+  }
+  float const age = static_cast<float>(time - slot * LIGHTNING_PERIOD) - random(2.0f) * 4.0f;
+  if (age < 0.0f || age > 1.0f) {
+    return result;
+  }
+  float const angle = random(3.0f) * 6.2831853f;
+  float const away = 120.0f + 380.0f * random(4.0f);
+  result.age = age;
+  result.strike = focus + away * glm::vec2(std::cos(angle), std::sin(angle));
+  // Two flashes, the second a little weaker: it strikes, and flickers.
+  float const flash = std::exp(-age * 9.0f) + (age > 0.16f ? 0.7f * std::exp(-(age - 0.16f) * 10.0f) : 0.0f);
+  result.flash = std::min(flash, 1.0f) * std::min(1.0f, (storm - 0.15f) * 3.0f);
+  return result;
 }
 
 } // namespace
@@ -156,10 +194,9 @@ void WeatherController::update(float deltaTime) {
   started = true;
   byHand += (wantByHand - byHand) * ease;
   wetness += (wantWetness - wetness) * ease;
-  // (The snow set by hand eases from how the climate has it in the area, and back to it.)
-  float const climateSnow = climateAt(weather, handCenter).y;
-  float const snowTarget = wantSnow >= 0.0f ? wantSnow : climateSnow;
-  handSnow += (snowTarget - handSnow) * ease;
+  // The snow set by hand: what the weather asks for, or how the climate has it in the area. (Not eased: rain that begins as snow for a few
+  // seconds looks wrong, and so does the other way round.)
+  float const handSnow = wantSnow >= 0.0f ? wantSnow : climateAt(weather, handCenter).y;
   cloudCoverage += (coverage - cloudCoverage) * ease;
   weather.setByHand = byHand;
   weather.rainAmount = rainAmount;
@@ -188,13 +225,57 @@ void WeatherController::update(float deltaTime) {
   float const settleSeconds = snowing > snowCover ? SETTLE_SECONDS / std::max(snowAmount, 0.3f) : MELT_SECONDS;
   snowCover += (snowing - snowCover) * (1.0f - std::exp(-std::max(deltaTime, 0.0f) / settleSeconds));
   weather.snowCover = snowCover;
+
+  // The ground gets wet while it rains where the camera looks (sooner the harder it rains) and dries slowly when it stops.
+  float const raining = rainWets ? std::clamp(precipitation * (1.0f - snow) * 1.15f, 0.0f, 1.0f) : 0.0f;
+  float const wetSeconds = raining > wetCover ? WET_SECONDS / std::max(rainAmount, 0.3f) : DRY_SECONDS;
+  wetCover += (raining - wetCover) * (1.0f - std::exp(-std::max(deltaTime, 0.0f) / wetSeconds));
+  weather.wetCover = wetCover;
+  weather.rainNow = precipitation * (1.0f - snow);
+
+  // Lightning in storms: a storm is a front much wetter than rain needs (or the Storm weather, in its area), and not snow.
+  float const strength = mode == Mode::Storm ? hand : mode == Mode::Automatic ? glm::smoothstep(0.2f, 0.35f, hereWetness - threshold) : 0.0f;
+  storm = strength * (1.0f - snow);
+  Lightning const bolt = lightningAt(clock, this->lightning ? storm : 0.0f, glm::vec2(focus));
+  float const flash = bolt.flash;
+  glm::vec2 const strike = bolt.strike;
+  if (flash > 0.0f && bolt.age < 0.3f) {
+    // The bolt: a jagged line from the clouds to the ground (as high as the climate map has it where it strikes, and a little lower), brightest
+    // at the start and gone in a moment (it is a few lines side by side, so that it is thicker than a pixel up close).
+    float const top = weather.top;
+    float const bottom = std::max(climateAt(weather, strike).z, 1.0f) - 4.0f;
+    int const segments = 14;
+    glm::vec3 point(strike, top);
+    float const brightness = std::clamp(1.4f * flash, 0.0f, 1.0f);
+    glm::vec3 const color = glm::vec3(0.82f, 0.88f, 1.0f) * brightness;
+    for (int i = 0; i < segments; ++i) {
+      float const t = static_cast<float>(i + 1) / static_cast<float>(segments);
+      glm::vec2 const jitter = 9.0f * (1.0f - t) * glm::vec2(hash21(strike + glm::vec2(static_cast<float>(i), 1.7f)) - 0.5f, hash21(strike + glm::vec2(static_cast<float>(i), 8.3f)) - 0.5f);
+      glm::vec3 next(strike + jitter * (i + 1 == segments ? 0.0f : 1.0f), glm::mix(top, bottom, t));
+      for (glm::vec2 const &side : {glm::vec2(0.0f), glm::vec2(0.25f, 0.0f), glm::vec2(0.0f, 0.25f)}) {
+        renderer.addDebugLine(point + glm::vec3(side, 0.0f), next + glm::vec3(side, 0.0f), color);
+      }
+      if (i == 4 || i == 8) {
+        // A branch, going off to a side a few blocks and ending.
+        glm::vec3 branch = point;
+        glm::vec2 const direction = glm::normalize(glm::vec2(hash21(strike + glm::vec2(static_cast<float>(i), 3.1f)) - 0.5f, hash21(strike + glm::vec2(static_cast<float>(i), 6.7f)) - 0.5f) + glm::vec2(0.001f));
+        for (int k = 0; k < 4; ++k) {
+          glm::vec3 const stepTo = branch + glm::vec3(direction * 5.0f, -(top - bottom) * 0.045f) + glm::vec3(hash21(glm::vec2(branch) + 1.1f) - 0.5f, hash21(glm::vec2(branch) + 2.2f) - 0.5f, 0.0f) * 3.0f;
+          renderer.addDebugLine(branch, stepTo, color * 0.7f);
+          branch = stepTo;
+        }
+      }
+      point = next;
+    }
+  }
   lighting.setWeather(LightingController::WeatherLook{
       .overcast = overcast,
       .precipitation = precipitation,
       .snow = snow,
       .cloudCoverage = cloudCoverage,
       .rainAmount = rainAmount,
-      .snowAmount = snowAmount});
+      .snowAmount = snowAmount,
+      .flash = flash});
   renderer.setWeather(weather);
 }
 
@@ -228,6 +309,8 @@ void WeatherController::drawMenu() {
   ImGui::SliderFloat("Snow amount", &snowAmount, 0.0f, 2.0f, "%.2f x");
   ImGui::TextDisabled("How many drops and flakes there are, and how much they show, wherever it rains or snows.");
   ImGui::Checkbox("Snow settles on the ground", &snowSettles);
+  ImGui::Checkbox("Rain wets the ground", &rainWets);
+  ImGui::Checkbox("Lightning in storms", &lightning);
   if (ImGui::Button("Reset to default")) {
     mode = Mode::Automatic;
     intensity = DEFAULT_INTENSITY;
@@ -237,6 +320,7 @@ void WeatherController::drawMenu() {
   char const *now = overcast < 0.3f ? "clear"
                     : precipitation < 0.05f ? (overcast < 0.7f ? "some clouds" : "overcast")
                     : snow > 0.5f   ? (precipitation < 0.4f ? "light snow" : "snow")
+                    : storm > 0.3f  ? "thunderstorm"
                                     : (precipitation < 0.4f ? "light rain" : precipitation < 0.8f ? "rain" : "heavy rain");
   ImGui::Text("Where the camera looks: %s", now);
 }
@@ -247,6 +331,8 @@ void WeatherController::saveSettings(Settings &out) const {
   out.setFloat("weather.rainAmount", rainAmount);
   out.setFloat("weather.snowAmount", snowAmount);
   out.setBool("weather.snowSettles", snowSettles);
+  out.setBool("weather.rainWets", rainWets);
+  out.setBool("weather.lightning", lightning);
   out.setFloat("weather.areaX", handCenter.x);
   out.setFloat("weather.areaY", handCenter.y);
 }
@@ -257,5 +343,7 @@ void WeatherController::loadSettings(Settings const &in) {
   rainAmount = std::clamp(in.getFloat("weather.rainAmount", rainAmount), 0.0f, 2.0f);
   snowAmount = std::clamp(in.getFloat("weather.snowAmount", snowAmount), 0.0f, 2.0f);
   snowSettles = in.getBool("weather.snowSettles", snowSettles);
+  rainWets = in.getBool("weather.rainWets", rainWets);
+  lightning = in.getBool("weather.lightning", lightning);
   handCenter = glm::vec2(in.getFloat("weather.areaX", handCenter.x), in.getFloat("weather.areaY", handCenter.y));
 }

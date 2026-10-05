@@ -277,12 +277,19 @@ void LightingController::apply() {
   lighting.skyColor = snowAir(lighting.skyColor);
   lighting.ambientColor = snowAir(lighting.ambientColor);
   lighting.sunColor /= 1.0f + 1.5f * whiteout;
+  // A flash of lightning lights the whole sky and everything under it (the sun's shadows do not change: the light is from everywhere).
+  float const flash = std::clamp(weather.flash, 0.0f, 1.0f);
+  // (The sky and the horizon move towards a pale blue-white instead of getting it added, so that by day, when they are bright already, the
+  // flash does not make them a white page; at night it takes them from black to a bright grey. By day the light under the clouds needs less
+  // of it too.)
+  lighting.ambientColor += flash * glm::vec3(0.5f, 0.55f, 0.75f) * (1.0f - 0.6f * skyRamp);
+  lighting.skyColor = glm::mix(lighting.skyColor, glm::vec3(0.8f, 0.85f, 1.0f), 0.8f * flash);
   renderer.setLighting(lighting);
 
   Sky currentSky = sky;
   currentSky.horizonColor = greyer(glm::mix(nightHorizonColor, horizonColor, skyRamp), 0.7f * overcast, 1.0f - 0.3f * wet);
   currentSky.twilightGlow *= 1.0f - 0.7f * overcast;
-  currentSky.horizonColor = snowAir(currentSky.horizonColor);
+  currentSky.horizonColor = glm::mix(snowAir(currentSky.horizonColor), glm::vec3(0.85f, 0.9f, 1.0f), 0.8f * flash);
   // The moon reddens too, less than the sun does.
   currentSky.moonColor = sky.moonColor * reddening(moonDirection.z, 0.5f);
   currentSky.moonDirection = moonDirection;

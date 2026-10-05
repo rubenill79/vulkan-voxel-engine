@@ -291,6 +291,40 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         }
     }
     float4 color = tintedTexel(texel, vertIn.fragTint, opaque) * float4(light, 1.0);
+    // Wet ground: darker (the water in it) on the tops and a little on the sides, and on flat ground (grass, dirt, sand, gravel, mud, podzol)
+    // puddles in blocky patches that mirror the sky, with the rings of the drops falling into them. It builds up while it rains and dries when
+    // it stops. Not on water, ice, plants, or what has no normal.
+    if (opaque && globals.weatherSurface.x > 0.001 && (flags & (FLAG_MIRROR | FLAG_GLOSS | FLAG_CUTOUT | FLAG_UNLIT)) == 0u)
+    {
+        float wetLocal = weatherWetCover(vertIn.fragWorld.xy);
+        if (wetLocal > 0.001)
+        {
+            bool up = (flags & FLAG_UP) != 0u;
+            color.rgb *= 1.0 - wetLocal * (up ? 0.45 : 0.22);
+            // (The layers of the flat ground: TILE_DIRT, TILE_GRASS_TOP, TILE_SAND, TILE_GRAVEL, TILE_MUD and TILE_PODZOL_TOP of Blocks.hpp, which
+            // lists these too: keep them alike.)
+            uint tile = flags & LAYER_MASK;
+            if (up && wetLocal > 0.3 && (tile == 1u || tile == 2u || tile == 5u || tile == 16u || tile == 20u || tile == 21u))
+            {
+                float2 block = floor(vertIn.fragWorld.xy);
+                float puddle = smoothstep(0.52, 0.57, valueNoise(block * 0.31 + float2(11.7, 3.3))) * smoothstep(0.3, 0.7, wetLocal);
+                if (puddle > 0.001)
+                {
+                    float3 view = normalize(vertIn.fragWorld - globals.cameraPosition.xyz);
+                    float fresnel = 0.05 + 0.95 * pow(1.0 - saturate(-view.z), 5.0);
+                    float3 sky = skyGradient(normalize(float3(view.xy, max(abs(view.z), 0.02))));
+                    // (Dark and dull seen from above, a mirror of the sky at a low angle.)
+                    color.rgb = lerp(color.rgb, color.rgb * 0.5 + sky * 0.75 * fresnel, puddle * (0.45 + 0.5 * fresnel));
+                    // The rings of the drops: a ring that grows from a random point of each little square and fades.
+                    float2 scaled = vertIn.fragWorld.xy * 1.7;
+                    float2 square = floor(scaled);
+                    float phase = frac(hash21(square) + globals.cloudParams.x * (0.8 + 0.5 * hash21(square + 7.3)));
+                    float ring = smoothstep(0.035, 0.0, abs(length(frac(scaled) - 0.5) - phase * 0.45)) * (1.0 - phase);
+                    color.rgb += ring * puddle * globals.weatherSurface.y * 0.18;
+                }
+            }
+        }
+    }
     // Snow that has settled: on the tops of everything (and a little on the sides), block by block near the camera, and an even cover far
     // away, where the blocks are too small to tell apart. Not on water, ice, plants, or what has no normal.
     if (opaque && globals.weatherGrid.w > 0.001 && (flags & (FLAG_MIRROR | FLAG_GLOSS | FLAG_CUTOUT | FLAG_UNLIT)) == 0u)

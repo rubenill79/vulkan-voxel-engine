@@ -58,6 +58,8 @@ constexpr uint8_t LAND_TINT_WATER = 4;
 
 // The block tiles are the layers of one texture array; block types refer to them by these indices. The tiles of the blocks that follow
 // the land's colors are pale, so that the tint makes their colors, and their alpha says where it applies (1) and where it does not (0).
+// (The scene shader lists the layers of TILE_DIRT, TILE_GRASS_TOP, TILE_SAND, TILE_GRAVEL, TILE_MUD and TILE_PODZOL_TOP by number, for the
+// puddles that form on flat ground in the rain: if these change, change that list in scene.slang too.)
 constexpr uint32_t TILE_SIZE = 16;
 constexpr uint32_t TILE_STONE = 0;
 constexpr uint32_t TILE_DIRT = 1; // (alpha 0: what the land's color does not color)

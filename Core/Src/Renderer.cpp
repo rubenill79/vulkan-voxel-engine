@@ -82,6 +82,8 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 weatherView;
   // xy: the middle of the area the weather is set by hand in, z and w: out to where it is all there, and where it ends.
   alignas(16) glm::vec4 weatherHand;
+  // x: how wet the ground is, y: how hard it rains where the camera looks.
+  alignas(16) glm::vec4 weatherSurface;
   // The climate map (see Weather::climate).
   alignas(16) std::array<glm::vec4, WEATHER_GRID * WEATHER_GRID> weatherClimate;
 };
@@ -537,6 +539,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .weatherGrid = glm::vec4(weather.gridOrigin, std::max(weather.cellSize, 1.0f), std::clamp(weather.snowCover, 0.0f, 1.0f)),
         .weatherView = glm::vec4(weather.focus, std::clamp(weather.rainAmount, 0.0f, 2.0f), std::clamp(weather.snowAmount, 0.0f, 2.0f)),
         .weatherHand = glm::vec4(weather.handCenter, weather.handInner, std::max(weather.handOuter, weather.handInner + 1.0f)),
+        .weatherSurface = glm::vec4(std::clamp(weather.wetCover, 0.0f, 1.0f), std::clamp(weather.rainNow, 0.0f, 1.0f), 0.0f, 0.0f),
         .weatherClimate = weather.climate};
   };
   GlobalUniforms uniforms = makeUniforms(view, proj, -1);

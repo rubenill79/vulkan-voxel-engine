@@ -94,6 +94,10 @@ private:
   // Whether snow settles on the ground, and how much has (it grows while it snows where the camera looks, and melts when it stops).
   bool snowSettles = true;
   float snowCover = 0.0f;
+  // Whether the rain wets the ground (and how much it has: it dries when it stops), and whether storms have lightning.
+  bool rainWets = true;
+  float wetCover = 0.0f;
+  bool lightning = true;
   // The middle of the area the weather is set by hand in.
   glm::vec2 handCenter{0.0f};
   // The climate map (its cells' climates, from the corner at gridOrigin), and how long since it was last worked out.
@@ -102,15 +106,14 @@ private:
   float sinceClimate = 0.0f;
   // The weather's own clock, in simulated seconds.
   double clock = 0.0;
-  // How much the weather is set by hand, the wetness and the snow it is set to, and the fair-weather clouds' coverage: they ease toward
-  // what they should be.
+  // How much the weather is set by hand, the wetness it is set to, and the fair-weather clouds' coverage: they ease toward what they should be.
   float byHand = 0.0f;
   float wetness = 0.0f;
-  float handSnow = 0.0f;
   float cloudCoverage = 0.3f;
   // The weather where the camera looks, as last worked out: how overcast, how hard it rains or snows, and how much of that is snow.
   float overcast = 0.0f;
   float precipitation = 0.0f;
   float snow = 0.0f;
+  float storm = 0.0f; // how much of a thunderstorm it is where the camera looks (lightning strikes in one, if they are on)
   bool started = false;
 };

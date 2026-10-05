@@ -91,6 +91,8 @@ struct GlobalUniforms
     float4 weatherView;
     // xy: the middle of the area the weather is set by hand in, z: out to where it is all there, w: where it ends
     float4 weatherHand;
+    // x: how wet the ground is (0..1), y: how hard it rains where the camera looks (0..1)
+    float4 weatherSurface;
     // The climate map, WEATHER_GRID by WEATHER_GRID cells (x fastest), each for the middle of its cell: x how wet a front has to be for
     // rain there, y how much of what falls is snow, z the height of the ground
     float4 weatherClimate[256];
@@ -179,6 +181,21 @@ float weatherSnowCover(float2 worldXY)
     float hand = globals.weatherParams.x * (1.0 - smoothstep(globals.weatherHand.z, globals.weatherHand.w, distance(worldXY, globals.weatherHand.xy)));
     float share = globals.weatherParams.z < 0.0 ? climate.y : lerp(climate.y, globals.weatherParams.z, hand);
     return cover * smoothstep(0.3, 0.7, share);
+}
+
+// How wet the ground is at a place, from 0 to 1: how wet it has got (it grows while it rains where the camera looks, and dries when it
+// stops) where the climate is not one of snow.
+float weatherWetCover(float2 worldXY)
+{
+    float wet = globals.weatherSurface.x;
+    if (wet <= 0.001)
+    {
+        return 0.0;
+    }
+    float4 climate = weatherClimateAt(worldXY);
+    float hand = globals.weatherParams.x * (1.0 - smoothstep(globals.weatherHand.z, globals.weatherHand.w, distance(worldXY, globals.weatherHand.xy)));
+    float share = globals.weatherParams.z < 0.0 ? climate.y : lerp(climate.y, globals.weatherParams.z, hand);
+    return wet * (1.0 - smoothstep(0.3, 0.7, share));
 }
 
 // How wet a front has to be for rain at a place with this climate (`hand`: how much the weather is set by hand there).

@@ -56,6 +56,7 @@ public:
     float cloudCoverage = 0.3f; // how much of the sky the fair-weather clouds cover (the fronts' clouds come on top)
     float rainAmount = 1.0f;    // how thick the rain and the snow are, compared with the usual (0 to 2): the air is thicker too
     float snowAmount = 1.0f;
+    float flash = 0.0f;         // lightning: how bright the flash is just now (0 to 1)
   };
 
   /**
