@@ -391,6 +391,28 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     return fluid[id] && above != BLOCK_AIR ? 16 : height[id];
   };
 
+  // A byte for each block of the chunk and of the border around it, to leave out most of the faces that are not seen without going through
+  // the block types for each one: whether the block has faces to draw at all (it is not air or a plant), whether it fills its whole space (and so
+  // hides the faces next to it), and whether it is opaque but not a whole block tall (the top of one can be seen under a block above it).
+  constexpr uint8_t DRAWN = 1;
+  constexpr uint8_t FILLS = 2;
+  constexpr uint8_t PARTIAL = 4;
+  constexpr int PADDED = CHUNK_SIZE + 2;
+  auto const paddedIndex = [](glm::ivec3 const &position) {
+    return static_cast<std::ptrdiff_t>((position.x + 1) + PADDED * ((position.y + 1) + PADDED * (position.z + 1)));
+  };
+  auto const strideOf = [](int axis) { return static_cast<std::ptrdiff_t>(axis == 0 ? 1 : axis == 1 ? PADDED : PADDED * PADDED); };
+  std::array<uint8_t, static_cast<std::size_t>(PADDED) * PADDED * PADDED> kinds;
+  for (int z = -1; z <= CHUNK_SIZE; ++z) {
+    for (int y = -1; y <= CHUNK_SIZE; ++y) {
+      for (int x = -1; x <= CHUNK_SIZE; ++x) {
+        BlockId const id = blocks.at({x, y, z});
+        kinds[static_cast<std::size_t>(paddedIndex({x, y, z}))] = static_cast<uint8_t>(
+            (id != BLOCK_AIR && !plant[id] ? DRAWN : 0) | (full[id] ? FILLS : 0) | (!translucent[id] && (fluid[id] || height[id] < 16) ? PARTIAL : 0));
+      }
+    }
+  }
+
   // The see-through space in regions; a chunk with more than one gets the faces of its opaque blocks divided among parts by the region
   // they look into, so that the ones of a region that can't be seen are left out (see ChunkMeshes::regionParts).
   RegionMap const regionMap = chunkRegions(blocks, full);
@@ -424,9 +446,12 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     int axis = face.normal.x != 0 ? 0 : face.normal.y != 0 ? 1 : 2;
     int u = (axis + 1) % 3;
     int v = (axis + 2) % 3;
+    std::ptrdiff_t const toFront = paddedIndex(face.normal + glm::ivec3(-1)) - paddedIndex(glm::ivec3(-1)); // (the block in front of a face, as a distance in `kinds`)
 
+    // The faces of a slice wait here to be merged. Every one that is noted is taken in the merging below (its id goes back to BLOCK_AIR), so the
+    // grid is empty again for the next slice: there is no need to clear it (the rest of a face is only read where there is one).
+    std::array<PendingFace, CHUNK_SIZE * CHUNK_SIZE> pending{};
     for (int slice = 0; slice < CHUNK_SIZE; ++slice) {
-      std::array<PendingFace, CHUNK_SIZE * CHUNK_SIZE> pending{};
       bool anyFace = false;
 
       for (int j = 0; j < CHUNK_SIZE; ++j) {
@@ -435,6 +460,14 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           position[axis] = slice;
           position[u] = i;
           position[v] = j;
+          // (What cannot be seen is left out here before the block types are looked at: no faces for air and plants, and none that a block that
+          // fills its space is against, except for the top of a block that is not a whole block tall.)
+          std::ptrdiff_t const here = paddedIndex(position);
+          if ((kinds[static_cast<std::size_t>(here)] & DRAWN) == 0 ||
+              ((kinds[static_cast<std::size_t>(here + toFront)] & FILLS) != 0 &&
+               (face.normal.z <= 0 || (kinds[static_cast<std::size_t>(here)] & PARTIAL) == 0))) {
+            continue;
+          }
           BlockId id = blocks.at(position);
           if (id == BLOCK_AIR || plant[id]) {
             continue; // (a plant is made below)
@@ -485,14 +518,13 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           // in front of it, are opaque.
           PendingFace &cell = pending[static_cast<std::size_t>(i + CHUNK_SIZE * j)];
           cell.id = id;
+          std::ptrdiff_t const inFront = here + toFront;
           for (std::size_t corner = 0; corner < 4; ++corner) {
-            glm::ivec3 stepU(0);
-            glm::ivec3 stepV(0);
-            stepU[u] = face.corners[corner][u] > 0.5f ? 1 : -1;
-            stepV[v] = face.corners[corner][v] > 0.5f ? 1 : -1;
-            bool sideU = full[blocks.at(front + stepU)];
-            bool sideV = full[blocks.at(front + stepV)];
-            bool diagonal = full[blocks.at(front + stepU + stepV)];
+            std::ptrdiff_t const stepU = (face.corners[corner][u] > 0.5f ? 1 : -1) * strideOf(u);
+            std::ptrdiff_t const stepV = (face.corners[corner][v] > 0.5f ? 1 : -1) * strideOf(v);
+            bool sideU = (kinds[static_cast<std::size_t>(inFront + stepU)] & FILLS) != 0;
+            bool sideV = (kinds[static_cast<std::size_t>(inFront + stepV)] & FILLS) != 0;
+            bool diagonal = (kinds[static_cast<std::size_t>(inFront + stepU + stepV)] & FILLS) != 0;
             cell.occlusion[corner] = static_cast<uint8_t>(sideU && sideV ? 0 : 3 - (sideU + sideV + diagonal));
           }
           cell.uniform = cell.occlusion[0] == cell.occlusion[1] && cell.occlusion[1] == cell.occlusion[2] &&

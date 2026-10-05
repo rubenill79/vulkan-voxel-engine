@@ -5,11 +5,27 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
 #include <glm/glm.hpp>
 #include <vulkan/vulkan_raii.hpp>
+
+/**
+ * @brief Round a number to the nearest whole number, halves away from zero: the same as std::lround (also for numbers too big for an int,
+ * which come out huge, and for NaN), without the call to the library: the meshers make vertices by the million, with a dozen roundings each.
+ * @param value The number.
+ * @return The whole number nearest to it.
+ */
+inline int roundHalfAway(float value) {
+  if (!(value > -1.0e9f && value < 1.0e9f)) {
+    return value > 0.0f ? 1000000000 : value < 0.0f ? -1000000000 : std::numeric_limits<int>::min();
+  }
+  int const whole = static_cast<int>(value);                  // (toward zero)
+  float const fraction = value - static_cast<float>(whole); // (exact)
+  return value >= 0.0f ? whole + (fraction >= 0.5f ? 1 : 0) : whole - (fraction <= -0.5f ? 1 : 0);
+}
 
 /**
  * @brief A single mesh vertex, 16 bytes.
@@ -56,7 +72,7 @@ struct Vertex {
    * @return The packed value.
    */
   static std::array<int8_t, 4> packLighting(glm::vec3 const &normal, float occlusion) {
-    auto toByte = [](float value) { return static_cast<int8_t>(std::lround(glm::clamp(value, -1.0f, 1.0f) * 127.0f)); };
+    auto toByte = [](float value) { return static_cast<int8_t>(roundHalfAway(glm::clamp(value, -1.0f, 1.0f) * 127.0f)); };
     return {toByte(normal.x), toByte(normal.y), toByte(normal.z), toByte(occlusion)};
   }
 
@@ -78,11 +94,11 @@ struct Vertex {
                      uint32_t textureLayer, std::array<int8_t, 4> const &lighting = {0, 0, 0, 0},
                      bool reflective = false, bool glossy = false, bool cutout = false) {
     auto toPosition = [positionUnit](float value) {
-      return static_cast<int16_t>(std::clamp(std::lround(value * positionUnit), -32767L, 32767L));
+      return static_cast<int16_t>(std::clamp(roundHalfAway(value * positionUnit), -32767, 32767));
     };
-    auto toTexCoord = [](float value) { return static_cast<uint16_t>(std::clamp(std::lround(value * 8.0f), 0L, 127L)); };
+    auto toTexCoord = [](float value) { return static_cast<uint16_t>(std::clamp(roundHalfAway(value * 8.0f), 0, 127)); };
     auto toColor = [](float value) {
-      return static_cast<uint8_t>(std::lround(std::sqrt(glm::clamp(value, 0.0f, 1.0f)) * 255.0f));
+      return static_cast<uint8_t>(roundHalfAway(std::sqrt(glm::clamp(value, 0.0f, 1.0f)) * 255.0f));
     };
     Vertex vertex;
     vertex.position = {toPosition(position.x), toPosition(position.y), toPosition(position.z)};
