@@ -38,6 +38,9 @@ Benchmark::Benchmark(Engine &engine, CameraController &camera, float scale) : en
   if (char const *pose = std::getenv("GAME_BENCHMARK_POSE")) {
     posed = std::sscanf(pose, "%f,%f,%f,%f,%f,%f", &poseX, &poseY, &poseZ, &poseDistance, &posePitch, &poseYaw) == 6;
   }
+  if (char const *freeze = std::getenv("GAME_BENCHMARK_FREEZE")) {
+    freezeAt = std::max(static_cast<float>(std::atof(freeze)), 0.0f);
+  }
 }
 
 void Benchmark::tick(float seconds) {
@@ -61,7 +64,15 @@ void Benchmark::tick(float seconds) {
       camera.steer(0.0f, 0.0f, glm::radians(poseYaw));
       std::cout << "Benchmark: at the pose\n" << std::flush;
     }
-    if (time >= 14.0f * scale && !finished) {
+    if (freezeAt > 0.0f && !frozen && time >= freezeAt) {
+      frozen = true;
+      engine.setPaused(true);
+      if (engine.getPerformanceLog().isRecording()) {
+        engine.requestPerformanceLogToggle(); // (a frozen picture has nothing to measure: the log is closed here, as at the end of a run)
+      }
+      std::cout << "Benchmark: frozen at " << time << " s\n" << std::flush;
+    }
+    if (freezeAt <= 0.0f && time >= 14.0f * scale && !finished) {
       finished = true;
       quitAt = time + 2.0f;
       if (engine.getPerformanceLog().isRecording()) {

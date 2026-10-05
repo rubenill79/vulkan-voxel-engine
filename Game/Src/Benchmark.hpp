@@ -10,7 +10,9 @@ class Engine;
  * when it begins, with the time (which is the log's time). The variable's value scales the length of the phases (GAME_BENCHMARK=0.3 is a
  * short run, for comparing settings; 1 or anything else is the full 130 s). With GAME_BENCHMARK_POSE="x,y,z,distance,pitch,yaw" (z the
  * height of what it looks at; pitch and yaw in degrees) the camera is put at that pose instead, not following the ground, and stays there for 14 s
- * times the scale (for taking the same picture in different builds).
+ * times the scale (for taking the same picture in different builds). With GAME_BENCHMARK_FREEZE=<seconds> as well, the simulation is paused
+ * that many seconds into the pose (the clouds, the ripples and the day stop), so that pictures taken in different builds can be compared
+ * pixel by pixel; the run does not end by itself then.
  */
 class Benchmark {
 public:
@@ -39,5 +41,7 @@ private:
   float poseDistance = 0.0f;
   float posePitch = 0.0f;
   float poseYaw = 0.0f;
+  float freezeAt = 0.0f; // seconds into the pose to pause the simulation at, or 0
+  bool frozen = false;
   float quitAt = 0.0f;
 };
