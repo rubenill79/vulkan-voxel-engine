@@ -20,17 +20,12 @@ Frustum::Frustum(glm::mat4 const &viewProjection) {
   for (glm::vec4 &plane : planes) {
     plane /= glm::length(glm::vec3(plane));
   }
-}
 
-bool Frustum::intersectsBox(glm::vec3 const &min, glm::vec3 const &max) const {
-  for (glm::vec4 const &plane : planes) {
-    // The box corner furthest along the plane's normal. If even that corner is behind the plane, the
-    // whole box is.
-    glm::vec3 corner(plane.x >= 0.0f ? max.x : min.x, plane.y >= 0.0f ? max.y : min.y,
-                     plane.z >= 0.0f ? max.z : min.z);
-    if (glm::dot(glm::vec3(plane), corner) + plane.w < 0.0f) {
-      return false;
-    }
+  offset.fill(1.0f); // (the spare slots: no normal, and a distance that is never behind)
+  for (std::size_t i = 0; i < planes.size(); ++i) {
+    normalX[i] = planes[i].x;
+    normalY[i] = planes[i].y;
+    normalZ[i] = planes[i].z;
+    offset[i] = planes[i].w;
   }
-  return true;
 }
