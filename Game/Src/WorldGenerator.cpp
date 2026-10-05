@@ -2,10 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -229,6 +233,29 @@ Climate cellClimate(BiomeSite const &site, uint32_t seed) {
   return {std::clamp(heat, 0.0f, 1.0f), std::clamp(moisture, 0.0f, 1.0f)};
 }
 
+// The site and the climate of a biome cell, remembered by each thread for the next places it is asked about: places a block apart have the
+// same cells around them, and working out a cell (two noises of several layers) is most of what a place costs. They only depend on the cell
+// and the seed, so what is remembered is what would be worked out again.
+struct CellMemo {
+  uint32_t seed = 0;
+  int cellX = 0;
+  int cellY = 0;
+  bool used = false;
+  bool hasClimate = false;
+  BiomeSite site{};
+  Climate climate{};
+};
+
+CellMemo &cellMemo(int cellX, int cellY, uint32_t seed) {
+  constexpr std::size_t SLOTS = 128;
+  thread_local std::array<CellMemo, SLOTS> memos;
+  CellMemo &memo = memos[(static_cast<uint32_t>(cellX) * 73856093u ^ static_cast<uint32_t>(cellY) * 19349663u ^ seed * 2654435761u) % SLOTS];
+  if (!memo.used || memo.cellX != cellX || memo.cellY != cellY || memo.seed != seed) {
+    memo = CellMemo{seed, cellX, cellY, true, false, biomeSite(cellX, cellY, seed), {}};
+  }
+  return memo;
+}
+
 // The climate at a position: the climates of the cells around it, each weighted by how near its site is (see BIOME_BLEND). It is smooth
 // everywhere: no place where a cell takes over from another, or where three of them meet, has a step in it. `raggedness` is how far the
 // fine noise moves the places about (the borders of the biomes are ragged; the colors of the land, which run on smoothly, are not).
@@ -249,7 +276,7 @@ Climate biomeClimate(float x, float y, uint32_t seed, float raggedness = BIOME_R
   for (int dy = -1; dy <= 1; ++dy) {
     for (int dx = -1; dx <= 1; ++dx) {
       std::size_t index = static_cast<std::size_t>((dy + 1) * 3 + (dx + 1));
-      sites[index] = biomeSite(baseX + dx, baseY + dy, seed);
+      sites[index] = cellMemo(baseX + dx, baseY + dy, seed).site;
       glm::vec2 offset = sites[index].position - grid;
       distances[index] = glm::dot(offset, offset);
       nearest = std::min(nearest, distances[index]);
@@ -259,11 +286,19 @@ Climate biomeClimate(float x, float y, uint32_t seed, float raggedness = BIOME_R
   float moisture = 0.0f;
   float total = 0.0f;
   for (std::size_t index = 0; index < sites.size(); ++index) {
+    if ((distances[index] - nearest) / BIOME_BLEND > 6.3f) {
+      continue; // (its weight is under exp(-6.3), which is too little to count: no need to work it out)
+    }
     float weight = std::exp(-(distances[index] - nearest) / BIOME_BLEND);
     if (weight < 0.002f) {
       continue; // (too far to count, which saves working out its climate)
     }
-    Climate cell = cellClimate(sites[index], seed);
+    CellMemo &memo = cellMemo(sites[index].cellX, sites[index].cellY, seed);
+    if (!memo.hasClimate) {
+      memo.climate = cellClimate(memo.site, seed);
+      memo.hasClimate = true;
+    }
+    Climate cell = memo.climate;
     heat += weight * cell.heat;
     moisture += weight * cell.moisture;
     total += weight;
@@ -699,6 +734,95 @@ void removeFloaters(std::vector<BlockId> &blocks, int worldHeight, int seaLevel)
 
 } // namespace
 
+// The samples of the block columns of a world, by column of chunks.
+//
+// A column of chunks is generated with a margin of samples around it (see Terrain), which is mostly the edge of the columns next to it:
+// as they are all generated, each sample would be worked out nearly three times. They are made once here instead, a tile (the samples of
+// the CHUNK_SIZE x CHUNK_SIZE block columns of one column of chunks) by whichever thread claims it first (the others that need it wait for
+// it, after making what else they can), and kept while there are not too many, the longest unused first to go. A sample is the same
+// wherever it is worked out, so what is generated does not depend on any of this.
+class WorldGenerator::SampleCache {
+public:
+  struct Tile {
+    static constexpr int EMPTY = 0;
+    static constexpr int MAKING = 1;
+    static constexpr int MADE = 2;
+    std::atomic<int> state{EMPTY};
+    std::array<Sample, CHUNK_SIZE * CHUNK_SIZE> samples;
+    uint64_t lastUsed = 0; // (under the cache's mutex)
+
+    // Take the making of the tile, if nobody has: then the caller has to make it and say so with finish() (or give it back with release()).
+    bool claim() {
+      int expected = EMPTY;
+      return state.compare_exchange_strong(expected, MAKING);
+    }
+    void finish() {
+      state.store(MADE);
+      state.notify_all();
+    }
+    // Give a claim back (the making failed): whoever waits for the tile makes it.
+    void release() {
+      state.store(EMPTY);
+      state.notify_all();
+    }
+    // Wait for the tile to be made by someone else; if it is given back, make it here.
+    template <typename Make> void waitUntilMade(Make &&make) {
+      for (int now = state.load(); now != MADE; now = state.load()) {
+        if (now == EMPTY && claim()) {
+          make(*this);
+          return;
+        }
+        state.wait(now);
+      }
+    }
+  };
+
+  // The tile of a column of chunks, empty if it has not been made (see Tile::made).
+  std::shared_ptr<Tile> tile(glm::ivec2 column) {
+    std::lock_guard lock(mutex);
+    std::shared_ptr<Tile> &slot = tiles[column];
+    if (!slot) {
+      slot = std::make_shared<Tile>();
+    }
+    slot->lastUsed = ++clock;
+    std::shared_ptr<Tile> found = slot;
+    if (tiles.size() > MAX_TILES) {
+      trim();
+    }
+    return found;
+  }
+
+private:
+  // The most tiles kept (about 10 KB each): a ring of columns around the camera that is being generated needs the tiles of the ring
+  // before it, which is some hundreds of columns ago.
+  static constexpr std::size_t MAX_TILES = 4096;
+  static constexpr std::size_t KEEP_TILES = 3072;
+
+  struct ColumnHash {
+    std::size_t operator()(glm::ivec2 const &column) const {
+      return static_cast<std::size_t>(static_cast<uint32_t>(column.x)) * 73856093u ^ static_cast<std::size_t>(static_cast<uint32_t>(column.y)) * 19349663u;
+    }
+  };
+
+  // Let go of the tiles that were used least recently, down to KEEP_TILES (what is using one keeps it alive).
+  void trim() {
+    std::vector<uint64_t> stamps;
+    stamps.reserve(tiles.size());
+    for (auto const &entry : tiles) {
+      stamps.push_back(entry.second->lastUsed);
+    }
+    std::nth_element(stamps.begin(), stamps.begin() + static_cast<std::ptrdiff_t>(stamps.size() - KEEP_TILES), stamps.end());
+    uint64_t const oldestKept = stamps[stamps.size() - KEEP_TILES];
+    for (auto it = tiles.begin(); it != tiles.end();) {
+      it = it->second->lastUsed < oldestKept ? tiles.erase(it) : std::next(it);
+    }
+  }
+
+  std::mutex mutex;
+  std::unordered_map<glm::ivec2, std::shared_ptr<Tile>, ColumnHash> tiles;
+  uint64_t clock = 0;
+};
+
 // The samples and ground heights of a chunk column and a margin around it (in block columns, x and y from
 // -MARGIN to CHUNK_SIZE + MARGIN - 1 relative to the column's first block), computed once.
 struct WorldGenerator::Terrain {
@@ -709,11 +833,49 @@ struct WorldGenerator::Terrain {
 
   Terrain(WorldGenerator const &generator, glm::ivec2 column, int worldHeight)
       : origin(column * CHUNK_SIZE), worldHeight(worldHeight) {
-    for (int y = -MARGIN; y < CHUNK_SIZE + MARGIN; ++y) {
-      for (int x = -MARGIN; x < CHUNK_SIZE + MARGIN; ++x) {
-        Sample found = generator.sample(origin.x + x, origin.y + y);
-        samples[index(x, y)] = found;
-        heights[index(x, y)] = std::clamp(static_cast<int>(std::lround(found.height)), 1, worldHeight);
+    // The margin is less than a column wide, so the square reaches into the eight columns around this one and no further.
+    static_assert(MARGIN <= CHUNK_SIZE);
+    // This column's own tile first, then the ones around it. Whatever nobody has made yet is made here, and only then is what others are
+    // making waited for, so that threads that work on neighbouring columns share the work rather than wait for each other.
+    static constexpr glm::ivec2 AROUND[9] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+    std::array<std::shared_ptr<SampleCache::Tile>, 9> tiles;
+    for (std::size_t i = 0; i < 9; ++i) {
+      tiles[i] = generator.sampleCache->tile(column + AROUND[i]);
+    }
+    // (If making one fails, the claim is given back so that a thread waiting for it does not wait for ever.)
+    auto make = [&generator](SampleCache::Tile &tile, glm::ivec2 columnOfTile) {
+      try {
+        glm::ivec2 const first = columnOfTile * CHUNK_SIZE;
+        for (int y = 0; y < CHUNK_SIZE; ++y) {
+          for (int x = 0; x < CHUNK_SIZE; ++x) {
+            tile.samples[static_cast<std::size_t>(y * CHUNK_SIZE + x)] = generator.sample(first.x + x, first.y + y);
+          }
+        }
+      } catch (...) {
+        tile.release();
+        throw;
+      }
+      tile.finish();
+    };
+    for (std::size_t i = 0; i < 9; ++i) {
+      if (tiles[i]->claim()) {
+        make(*tiles[i], column + AROUND[i]);
+      }
+    }
+    for (std::size_t i = 0; i < 9; ++i) {
+      tiles[i]->waitUntilMade([&](SampleCache::Tile &tile) { make(tile, column + AROUND[i]); });
+    }
+    for (std::size_t i = 0; i < 9; ++i) {
+      SampleCache::Tile const &tile = *tiles[i];
+      int const dx = AROUND[i].x;
+      int const dy = AROUND[i].y;
+      // The part of the square that lies in that column (x and y relative to this column's first block).
+      for (int y = std::max(-MARGIN, dy * CHUNK_SIZE); y < std::min(CHUNK_SIZE + MARGIN, (dy + 1) * CHUNK_SIZE); ++y) {
+        for (int x = std::max(-MARGIN, dx * CHUNK_SIZE); x < std::min(CHUNK_SIZE + MARGIN, (dx + 1) * CHUNK_SIZE); ++x) {
+          Sample const &found = tile.samples[static_cast<std::size_t>((y - dy * CHUNK_SIZE) * CHUNK_SIZE + (x - dx * CHUNK_SIZE))];
+          samples[index(x, y)] = found;
+          heights[index(x, y)] = std::clamp(static_cast<int>(std::lround(found.height)), 1, worldHeight);
+        }
       }
     }
   }
@@ -731,7 +893,7 @@ struct WorldGenerator::Terrain {
 };
 
 WorldGenerator::WorldGenerator(uint32_t seed, int heightInBlocks)
-    : seed(seed), heightInBlocks(heightInBlocks),
+    : sampleCache(std::make_shared<SampleCache>()), seed(seed), heightInBlocks(heightInBlocks),
       seaLevel(std::clamp(static_cast<int>(std::lround(SEA_LEVEL_FRACTION *
                                                        static_cast<float>(std::min(heightInBlocks, BASE_HEIGHT)))),
                           1, heightInBlocks - 1)) {}

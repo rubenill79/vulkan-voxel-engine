@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -137,6 +138,10 @@ private:
 
   // The samples and ground heights of a column of chunks and a margin around it, computed once.
   struct Terrain;
+
+  // The samples of the block columns, kept for a while for the columns of chunks next to the ones they were made for (see Terrain).
+  class SampleCache;
+  std::shared_ptr<SampleCache> sampleCache;
 
   uint32_t seed;
   int heightInBlocks;
