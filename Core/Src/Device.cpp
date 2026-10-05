@@ -80,7 +80,7 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
   wireframeSupported = physicalDevice.getFeatures().fillModeNonSolid == vk::True;
 
   // query for Vulkan 1.3 features
-  vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features,
+  vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features, vk::PhysicalDeviceVulkan13Features,
                      vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>
       featureChain = {
           // vk::PhysicalDeviceFeatures2; the indirect draw features let one call draw many meshes
@@ -91,6 +91,9 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
                         .fillModeNonSolid = wireframeSupported ? vk::True : vk::False,
                         .samplerAnisotropy = true,
                         .shaderClipDistance = true}},
+          // (shaderDrawParameters: the sky's and the rain's vertex shaders take the vertex and instance numbers as the HLSL does, without
+          // the draw's base, which the compiler works out with the draw's parameters.)
+          {.shaderDrawParameters = true},                                    // vk::PhysicalDeviceVulkan11Features
           {.synchronization2 = true, .dynamicRendering = true},              // vk::PhysicalDeviceVulkan13Features
           {.extendedDynamicState = true}                                     // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
       };
@@ -173,12 +176,13 @@ bool Device::isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice, vk
       });
 
   // Check if the physicalDevice supports the required features
-  auto features = physicalDevice.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features,
+  auto features = physicalDevice.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
+                                                       vk::PhysicalDeviceVulkan13Features,
                                                        vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>();
   vk::PhysicalDeviceFeatures const &baseFeatures = features.template get<vk::PhysicalDeviceFeatures2>().features;
   bool supportsRequiredFeatures =
       baseFeatures.samplerAnisotropy && baseFeatures.multiDrawIndirect && baseFeatures.drawIndirectFirstInstance &&
-      baseFeatures.shaderClipDistance &&
+      baseFeatures.shaderClipDistance && features.template get<vk::PhysicalDeviceVulkan11Features>().shaderDrawParameters &&
       features.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering &&
       features.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>().extendedDynamicState;
 
