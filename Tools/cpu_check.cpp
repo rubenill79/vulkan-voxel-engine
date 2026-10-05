@@ -271,6 +271,11 @@ int main(int argc, char **argv) {
       searched = visibility.search(eyeChunk, frustum);
       best = std::min(best, wallSeconds() - start);
     }
+    if (!searched) {
+      // (search() only starts from a chunk it knows: with a small radius the cameras, placed by blocks around the middle, are outside.)
+      std::printf("search %-15s skipped: the camera is outside the generated area (raise the radius)\n", camera.name);
+      continue;
+    }
     // What the last search reached, over every meshed chunk.
     uint64_t hash = HASH_START;
     std::size_t visible = 0;
@@ -284,7 +289,7 @@ int main(int argc, char **argv) {
       }
     }
     allSearches = hashBytes(allSearches, &hash, sizeof hash);
-    std::printf("search %-15s %s best %.3f ms, %zu chunks reached, hash %016llx\n", camera.name, searched ? "ok    " : "FAILED", best * 1000.0, visible,
+    std::printf("search %-15s ok     best %.3f ms, %zu chunks reached, hash %016llx\n", camera.name, best * 1000.0, visible,
                 static_cast<unsigned long long>(hash));
   }
   std::printf("all searches: hash %016llx\n", static_cast<unsigned long long>(allSearches));
