@@ -48,8 +48,12 @@ struct WorldConfig {
   int viewRadius = 24;
   /** @brief How many chunks tall the terrain is (the world is endless sideways). */
   int layers = 8;
-  /** @brief How many finished chunk meshes the engine may pick up per frame. */
-  uint32_t meshesPerFrame = 64;
+  /**
+   * @brief How many finished chunk meshes the engine may pick up per frame. (What keeps a frame short is the streaming budget in milliseconds:
+   * this is only the most there can be when the meshes are cheap to pick up. At 64 it was this and not the budget that set how fast the world
+   * loaded: a frame used 0.5 to 1.2 ms of its 2 ms budget, so the world took about 10 s to fill.)
+   */
+  uint32_t meshesPerFrame = 256;
   /** @brief Which world to generate. */
   uint32_t seed = 1337;
   /** @brief The most anti-aliasing samples per pixel (0: as many as the GPU has). */

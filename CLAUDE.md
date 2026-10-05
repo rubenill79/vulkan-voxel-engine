@@ -116,7 +116,13 @@ Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used 
 
 Submodule dependencies must be checked out: `git submodule update --init --recursive`.
 
-There are no tests or linters configured in this repo yet.
+There are no tests or linters configured in this repo yet. What there is for the CPU side of the engine is `Tools/cpu_check.cpp` (not part of
+the default build: `cmake --build build --target cpu_check`, then `build/Tools/cpu_check.exe [radius [repeat [x y [gen|mesh]]]]`): with no window
+and no GPU it generates the terrain around a point, meshes it and runs the search of the caves' culling, and prints the CPU time of each and a hash
+of the blocks, the meshes and the search results. A change that is meant to be only faster (the generator, the mesher, `Frustum`, the search) is
+checked by running it before and after with the same arguments: the hashes have to be equal. It is also what to run when the game must not be
+launched. (`GAME_BENCHMARK` runs the game itself on a scripted flight; with `GAME_BENCHMARK_POSE` and `GAME_BENCHMARK_FREEZE` it holds one frozen
+picture, for comparing pictures pixel by pixel; see `Game/Src/Benchmark.hpp`.)
 
 ## Folder architecture
 
@@ -150,6 +156,9 @@ There are no tests or linters configured in this repo yet.
   `stb_image`/`tinyobj` function bodies defines `STB_IMAGE_IMPLEMENTATION`/`TINYOBJLOADER_IMPLEMENTATION`
   itself, see below); zstd's is a static library of just `lib/common`, `lib/compress` and
   `lib/decompress` (no dictionary builder, legacy formats or assembly: `ZSTD_DISABLE_ASM=1`).
+
+- **`Tools/`**: programs for working on the engine without the game, built only when asked for by name (`add_subdirectory(Tools EXCLUDE_FROM_ALL)`
+  in the root `CMakeLists.txt`). Now `cpu_check` (see above); it compiles the world generator's sources of `Game/Src` itself and links `Core`.
 
 ## CMake wiring notes
 

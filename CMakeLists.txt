@@ -20,3 +20,5 @@ find_package(Vulkan REQUIRED)
 # Game: the executable that links against Core.
 add_subdirectory(Core)
 add_subdirectory(Game)
+# Tools for working on the engine without the game (not built unless asked for by name).
+add_subdirectory(Tools EXCLUDE_FROM_ALL)
