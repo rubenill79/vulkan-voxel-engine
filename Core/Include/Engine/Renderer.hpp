@@ -620,6 +620,7 @@ private:
     std::array<uint32_t, MAX_MIRRORS> mirrorBatch;
   };
   std::vector<ItemPlacement> placements; // scratch, reused every frame
+  std::vector<std::pair<float, uint32_t>> sortScratch; // scratch for sorting the see-through items, reused every frame
   SunShadow sunShadow;
   std::vector<DebugLineVertex> debugVertices; // lines added since the last frame was rendered
   bool debugLineDepthTest = true;

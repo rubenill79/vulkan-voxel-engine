@@ -685,6 +685,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     uint32_t item;
     uint32_t runs;
     uint32_t batch;
+    float distance; // from the reflection's camera: what the entries are sorted by (kept here, as the draw items are big and far apart)
   };
   std::array<std::vector<MirrorTranslucent>, MAX_MIRRORS> mirrorTranslucentOrder;
   for (DrawItem const &item : drawList) {
@@ -731,7 +732,8 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
             // The see-through items of a reflection are put in batches below, once they are in order.
             runs = runsFor(item, item.mirrorDirections[static_cast<std::size_t>(i)], indices);
             if (runs > 0) {
-              mirrorTranslucentOrder[static_cast<std::size_t>(i)].push_back({static_cast<uint32_t>(placements.size()), runs, 0});
+              mirrorTranslucentOrder[static_cast<std::size_t>(i)].push_back(
+                  {static_cast<uint32_t>(placements.size()), runs, 0, item.mirrorEyeDistance[static_cast<std::size_t>(i)]});
               commandTotal += runs;
               ++mirrorCount;
               mirrorTriangles += indices / 3;
@@ -796,8 +798,17 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   // The see-through items are blended over what is already there, so what is behind has to be drawn first: the farthest first (it is
   // where two of them are seen one through the other, like the ice over the water, and are in chunks that are not drawn in the order
   // that suits them, that a line shows along the border). A batch is a stretch of items in this order that share a page.
-  std::ranges::stable_sort(translucentOrder,
-                           [&](uint32_t a, uint32_t b) { return drawList[a].eyeDistance > drawList[b].eyeDistance; });
+  // (Sorted by distances copied next to the item numbers: the draw items are big and far apart in memory, so sorting through them is slow.)
+  {
+    sortScratch.clear();
+    for (uint32_t const i : translucentOrder) {
+      sortScratch.emplace_back(drawList[i].eyeDistance, i);
+    }
+    std::ranges::stable_sort(sortScratch, [](std::pair<float, uint32_t> const &a, std::pair<float, uint32_t> const &b) { return a.first > b.first; });
+    for (std::size_t k = 0; k < translucentOrder.size(); ++k) {
+      translucentOrder[k] = sortScratch[k].second;
+    }
+  }
   for (uint32_t const i : translucentOrder) {
     DrawItem const &item = drawList[i];
     if (translucentBatches.empty() || translucentBatches.back().material != item.material ||
@@ -811,9 +822,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   for (int mirror = 0; mirror < mirrorViews.count; ++mirror) {
     auto const index = static_cast<std::size_t>(mirror);
     std::vector<MirrorTranslucent> &order = mirrorTranslucentOrder[index];
-    std::ranges::stable_sort(order, [&](MirrorTranslucent const &a, MirrorTranslucent const &b) {
-      return drawList[a.item].mirrorEyeDistance[index] > drawList[b.item].mirrorEyeDistance[index];
-    });
+    std::ranges::stable_sort(order, [](MirrorTranslucent const &a, MirrorTranslucent const &b) { return a.distance > b.distance; });
     std::vector<Batch> &list = mirrorBatches[index].translucent;
     for (MirrorTranslucent &entry : order) {
       DrawItem const &item = drawList[entry.item];
