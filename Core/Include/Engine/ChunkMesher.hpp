@@ -140,6 +140,16 @@ struct ChunkMeshes {
    */
   std::vector<OpaquePart> regionParts;
   /**
+   * @brief The faces of the opaque blocks again, for the sun's shadow map: only where they are, so that faces of any block that lie side by
+   * side in a plane are merged into one quad whatever the blocks are and however their corners are shaded (up to a chunk's width), with
+   * none of the texture, color or lighting of the faces (the vertices have a position only). It covers exactly what `opaque` and
+   * `regionParts` do together, with fewer triangles. The shadow map's pass draws this instead of those. Grouped by the direction the faces
+   * look, like `opaque` (see shadowGroups).
+   */
+  MeshData shadow;
+  /** @brief How many of the shadow mesh's indices belong to the faces of each direction, in FaceDirection order (see opaqueGroups). */
+  FaceGroups shadowGroups{};
+  /**
    * @brief The see-through space of the chunk (air, water, glass, plants, a layer of snow) in regions, and which tiles of the faces of
    * the chunk each touches; see ChunkRegions. The world searches through it for what can be seen from the camera, and skips the
    * chunks and the regions that no line of sight can reach, such as caves that are closed off.

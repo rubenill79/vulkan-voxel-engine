@@ -545,14 +545,20 @@ private:
     std::shared_ptr<Mesh const> opaque;
     std::shared_ptr<Mesh const> translucent;
     std::shared_ptr<Mesh const> plants;
+    // The faces of the opaque blocks again, merged for the sun's shadow map (see ChunkMeshes::shadow), which draws this and not `opaque`
+    // and `parts`.
+    std::shared_ptr<Mesh const> shadow;
     // For a chunk with more than one region of see-through space: what looks into each (the region of that number), apart from
     // `opaque`, which is what looks out of the chunk. Empty for the others.
     std::vector<RegionPart> parts;
     MeshRange opaqueRange;
     MeshRange translucentRange;
     MeshRange plantRange;
+    MeshRange shadowRange;
     // How the opaque mesh's indices are grouped by face direction (see ChunkMeshes::opaqueGroups); opaqueRange carries a copy.
     FaceGroups opaqueGroups{};
+    // The same for the shadow mesh (see ChunkMeshes::shadowGroups); shadowRange carries a copy.
+    FaceGroups shadowGroups{};
   };
 
   MeshPool &meshPool;

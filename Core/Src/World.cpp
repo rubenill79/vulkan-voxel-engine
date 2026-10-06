@@ -512,6 +512,8 @@ void World::applyMeshResult(MeshResult &result) {
   meshes.opaque = make(result.meshes.opaque);
   meshes.translucent = make(result.meshes.translucent);
   meshes.plants = make(result.meshes.plants);
+  meshes.shadow = make(result.meshes.shadow);
+  meshes.shadowGroups = result.meshes.shadowGroups;
   meshes.opaqueGroups = result.meshes.opaqueGroups;
   for (OpaquePart const &part : result.meshes.regionParts) {
     RegionPart held;
@@ -533,7 +535,7 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
         meshIndices = add ? meshIndices + indices : meshIndices - indices;
       }
     };
-    for (std::shared_ptr<Mesh const> const &mesh : {held.opaque, held.translucent, held.plants}) {
+    for (std::shared_ptr<Mesh const> const &mesh : {held.opaque, held.translucent, held.plants, held.shadow}) {
       countMesh(mesh);
     }
     for (RegionPart const &part : held.parts) {
@@ -545,6 +547,14 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
     held.opaqueRange = held.opaque ? held.opaque->getRange() : MeshRange{};
     held.translucentRange = held.translucent ? held.translucent->getRange() : MeshRange{};
     held.plantRange = held.plants ? held.plants->getRange() : MeshRange{};
+    held.shadowRange = held.shadow ? held.shadow->getRange() : MeshRange{};
+    uint32_t shadowGrouped = 0;
+    for (uint16_t size : held.shadowGroups) {
+      shadowGrouped += size;
+    }
+    if (held.shadow && shadowGrouped == held.shadowRange.indexCount) {
+      held.shadowRange.faceGroups = held.shadowGroups;
+    }
     // The groups of faces, if they account for all of the mesh's indices (else it is drawn whole).
     uint32_t grouped = 0;
     for (uint16_t size : held.opaqueGroups) {
@@ -797,13 +807,15 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     RenderableMeshes const &meshes = renderableMeshes[index];
     // The faces of opaque blocks: what looks out of the chunk, and the parts that look into a region of its see-through space, which are
     // drawn only if the search for what can be seen reached the region (`partSeen`: the ones of a cave that nothing can see into are left out
-    // of the picture and of the reflections; the shadows have them all, since what is out of the view can cast a shadow into it).
+    // of the picture and of the reflections; the shadows have them all, since what is out of the view can cast a shadow into it). The shadow
+    // map has its own mesh of them (merged for it), so they are in its pass only for a chunk that has none.
+    bool const hasShadowMesh = meshes.shadowRange.indexCount > 0;
     auto addOpaque = [&](MeshRange const &opaqueRange, bool partSeen) {
       if (opaqueRange.indexCount == 0) {
         return;
       }
       bool drawMain = drawnByCamera && partSeen;
-      bool drawShadow = casts;
+      bool drawShadow = casts && !hasShadowMesh;
       uint8_t drawMirrors = partSeen ? mirrored : 0;
       DrawItem item{model, context.drawMaterial, opaqueRange, 0};
       FaceGroups const &groups = opaqueRange.faceGroups;
@@ -851,6 +863,21 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       }
       for (std::size_t region = 0; region < meshes.parts.size(); ++region) {
         addOpaque(meshes.parts[region].range, ((reached >> region) & 1u) != 0);
+      }
+    }
+    // The sun's shadow map draws the merged faces of the chunk, whole chunks of them at once.
+    if (casts && hasShadowMesh) {
+      MeshRange const &shadowRange = meshes.shadowRange;
+      DrawItem item{model, context.drawMaterial, shadowRange, DRAW_SHADOW};
+      bool drawShadow = true;
+      FaceGroups const &groups = shadowRange.faceGroups;
+      if (context.directions && faceGroupIndices(groups, ALL_FACE_DIRECTIONS) == shadowRange.indexCount) {
+        item.shadowDirections = joinSmallGaps(context.shadowDirections, groups, context.runGap);
+        drawShadow = faceGroupIndices(groups, item.shadowDirections) > 0;
+      }
+      if (drawShadow) {
+        out.items.push_back(item);
+        ++counts.shadowCasters;
       }
     }
     // The plants are seen, out to a distance, and cast no shadow and are not in the reflections.

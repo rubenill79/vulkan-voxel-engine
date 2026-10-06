@@ -290,6 +290,24 @@ void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ive
   }
 }
 
+// Add one quad of a chunk's shadow mesh: only where it is (see shapeOfQuad()), none of the texture, color or lighting, and always the same split into
+// two triangles.
+void emitShadowQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ivec3 const &origin, int width, int height, int low, int high) {
+  QuadShape const shape = shapeOfQuad(axis, u, v, origin, width, height, low, high, mesh.positionUnit);
+  makeRoomForQuad(mesh);
+  auto const base = static_cast<uint32_t>(mesh.vertices.size());
+  auto const &ends = CORNER_ENDS[static_cast<std::size_t>(&face - FACES.data())];
+  for (std::size_t corner = 0; corner < 4; ++corner) {
+    auto const &end = ends[corner];
+    Vertex vertex;
+    vertex.position = {shape.placeUnits[0][end[0]], shape.placeUnits[1][end[1]], shape.placeUnits[2][end[2]]};
+    mesh.vertices.push_back(vertex);
+  }
+  for (uint32_t offset : {0u, 1u, 2u, 0u, 2u, 3u}) {
+    mesh.indices.push_back(base + offset);
+  }
+}
+
 // Add a plant: two pictures of its tile crossed through the middle of its space, corner to corner and a little in from the corners, each
 // drawn from both sides (the pipeline draws only what faces the viewer, so each side has triangles of its own, on corners that are
 // shared). The tile is cut out where its alpha is low (Vertex::CUTOUT_LAYER_BIT). It is lit as if it faced up, and a little darker at the
@@ -489,6 +507,7 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   meshes.opaque.positionUnit = POSITION_UNIT;
   meshes.translucent.positionUnit = POSITION_UNIT;
   meshes.plants.positionUnit = POSITION_UNIT;
+  meshes.shadow.positionUnit = POSITION_UNIT;
 
   // What each block id is: opaque blocks hide whatever is behind them, translucent ones let it show; a block that is not a whole
   // block tall (BlockType::height) hides only what its own height covers, so `full` is the blocks that hide all of what is beside them.
@@ -586,6 +605,7 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   for (std::size_t direction = 0; direction < FACES.size(); ++direction) {
     Face const &face = FACES[direction];
     std::array<std::size_t, MAX_CHUNK_REGIONS + 1> partIndicesBefore{};
+    std::size_t const shadowIndicesBefore = meshes.shadow.indices.size();
     for (std::size_t part = 0; part <= meshes.regionParts.size(); ++part) {
       partIndicesBefore[part] = opaquePart(part).indices.size();
     }
@@ -598,6 +618,10 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     // grid is empty again for the next slice: there is no need to clear it (the rest of a face is only read where there is one).
     std::array<PendingFace, CHUNK_SIZE * CHUNK_SIZE> pending{};
     std::array<uint32_t, CHUNK_SIZE> occupied{}; // (the bit i of the row j says that the face at i + CHUNK_SIZE * j is there)
+    // The same for the shadow mesh: the faces of opaque blocks only, each as the heights it reaches (`low` in the low byte, `high` above it); they
+    // are merged whatever the block, if they are the same height.
+    std::array<uint16_t, CHUNK_SIZE * CHUNK_SIZE> shadowHeights;
+    std::array<uint32_t, CHUNK_SIZE> shadowOccupied{};
 
     // The blocks that might have a face of this direction, by slice (each as its place `i + CHUNK_SIZE * j` in the slice's grid): what cannot be
     // seen is left out here, before the block types are looked at, a whole row of blocks at a time: no faces for air and plants, and none that a
@@ -635,6 +659,7 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
 
     for (int slice = 0; slice < CHUNK_SIZE; ++slice) {
       bool anyFace = false;
+      bool anyShadow = false;
 
       for (std::size_t candidate = 0; candidate < candidateCount[static_cast<std::size_t>(slice)]; ++candidate) {
         int const i = candidates[static_cast<std::size_t>(slice)][candidate] % CHUNK_SIZE;
@@ -695,6 +720,11 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
         PendingFace &cell = pending[static_cast<std::size_t>(i + CHUNK_SIZE * j)];
         cell.id = id;
         occupied[static_cast<std::size_t>(j)] |= 1u << i;
+        if (!translucent[id]) {
+          shadowHeights[static_cast<std::size_t>(i + CHUNK_SIZE * j)] = static_cast<uint16_t>(low | (high << 8));
+          shadowOccupied[static_cast<std::size_t>(j)] |= 1u << i;
+          anyShadow = true;
+        }
         std::ptrdiff_t const inFront = here + toFront;
         for (std::size_t corner = 0; corner < 4; ++corner) {
           std::ptrdiff_t const stepU = (face.corners[corner][u] > 0.5f ? 1 : -1) * strideOf(u);
@@ -775,8 +805,54 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
         }
       }
 
+      // The faces for the shadow map: merged as far as they go, whatever the block they are of, up to a chunk's width.
+      if (anyShadow) {
+        for (int j = 0; j < CHUNK_SIZE; ++j) {
+          while (shadowOccupied[static_cast<std::size_t>(j)] != 0) {
+            int const i = std::countr_zero(shadowOccupied[static_cast<std::size_t>(j)]);
+            uint16_t const heights = shadowHeights[static_cast<std::size_t>(i + CHUNK_SIZE * j)];
+            int const low = heights & 0xFF;
+            int const high = heights >> 8;
+            // (Up the side of a block that is not a whole block tall a quad is one block tall, as in the main mesh.)
+            bool const partialSide = axis != 2 && (low != 0 || high != 16);
+            int const maxWidth = partialSide && u == 2 ? 1 : CHUNK_SIZE;
+            int const maxHeight = partialSide && v == 2 ? 1 : CHUNK_SIZE;
+            auto const same = [&](int cellI, int cellJ) {
+              return ((shadowOccupied[static_cast<std::size_t>(cellJ)] >> cellI) & 1u) != 0 &&
+                     shadowHeights[static_cast<std::size_t>(cellI + CHUNK_SIZE * cellJ)] == heights;
+            };
+            int width = 1;
+            while (width < maxWidth && i + width < CHUNK_SIZE && same(i + width, j)) {
+              ++width;
+            }
+            int height = 1;
+            bool rowJoins = true;
+            while (rowJoins && height < maxHeight && j + height < CHUNK_SIZE) {
+              for (int k = 0; k < width; ++k) {
+                if (!same(i + k, j + height)) {
+                  rowJoins = false;
+                  break;
+                }
+              }
+              if (rowJoins) {
+                ++height;
+              }
+            }
+            uint32_t const taken = ((1u << width) - 1u) << i;
+            for (int dj = 0; dj < height; ++dj) {
+              shadowOccupied[static_cast<std::size_t>(j + dj)] &= ~taken;
+            }
+            glm::ivec3 origin(0);
+            origin[axis] = slice;
+            origin[u] = i;
+            origin[v] = j;
+            emitShadowQuad(meshes.shadow, face, axis, u, v, origin, width, height, low, high);
+          }
+        }
+      }
     }
     meshes.opaqueGroups[direction] = static_cast<uint16_t>(meshes.opaque.indices.size() - partIndicesBefore[0]);
+    meshes.shadowGroups[direction] = static_cast<uint16_t>(meshes.shadow.indices.size() - shadowIndicesBefore);
     for (std::size_t part = 0; part < meshes.regionParts.size(); ++part) {
       meshes.regionParts[part].groups[direction] =
           static_cast<uint16_t>(meshes.regionParts[part].mesh.indices.size() - partIndicesBefore[part + 1]);

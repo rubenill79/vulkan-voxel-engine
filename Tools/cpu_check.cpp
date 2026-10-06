@@ -186,6 +186,8 @@ int main(int argc, char **argv) {
   std::vector<uint8_t> meshed(list.size(), 0);
   std::vector<uint64_t> meshHashes(list.size(), 0);
   std::vector<uint64_t> triangleCounts(list.size(), 0);
+  std::vector<uint64_t> opaqueTriangleCounts(list.size(), 0);
+  std::vector<uint64_t> shadowTriangleCounts(list.size(), 0);
   wall = wallSeconds();
   cpu = cpuSeconds();
   parallelFor(list.size(), [&](std::size_t i) {
@@ -208,6 +210,12 @@ int main(int argc, char **argv) {
     regions[i] = meshes.regions;
     meshHashes[i] = hashMeshes(meshes);
     triangleCounts[i] = (meshes.opaque.indices.size() + meshes.translucent.indices.size() + meshes.plants.indices.size()) / 3;
+    // (The faces of opaque blocks all told, and the same merged for the sun's shadow map.)
+    opaqueTriangleCounts[i] = meshes.opaque.indices.size() / 3;
+    for (OpaquePart const &part : meshes.regionParts) {
+      opaqueTriangleCounts[i] += part.mesh.indices.size() / 3;
+    }
+    shadowTriangleCounts[i] = meshes.shadow.indices.size() / 3;
     meshed[i] = 1;
   });
   {
@@ -221,6 +229,15 @@ int main(int argc, char **argv) {
     }
     std::printf("meshing: %zu chunks, %.2f s wall, %.2f s CPU, %llu triangles, meshes hash %016llx\n", meshedCount, wallSeconds() - wall,
                 cpuSeconds() - cpu, static_cast<unsigned long long>(triangles), static_cast<unsigned long long>(meshesHash));
+    uint64_t opaqueTriangles = 0;
+    uint64_t shadowTriangles = 0;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+      opaqueTriangles += opaqueTriangleCounts[i];
+      shadowTriangles += shadowTriangleCounts[i];
+    }
+    std::printf("  faces of opaque blocks: %llu triangles; merged for the sun's shadow map: %llu (%.1f%%)\n", static_cast<unsigned long long>(opaqueTriangles),
+                static_cast<unsigned long long>(shadowTriangles),
+                opaqueTriangles > 0 ? 100.0 * static_cast<double>(shadowTriangles) / static_cast<double>(opaqueTriangles) : 0.0);
   }
   if (only == "mesh") {
     return 0;
