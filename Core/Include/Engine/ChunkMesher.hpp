@@ -69,6 +69,12 @@ public:
    */
   BlockId at(glm::ivec3 const &position) const { return blocks[index(position)]; }
 
+  /**
+   * @brief Get all the blocks, in the order of at(): x fastest, then y, then z, each from -1 to CHUNK_SIZE.
+   * @return The (CHUNK_SIZE + 2)^3 blocks.
+   */
+  std::span<BlockId const> all() const { return blocks; }
+
 private:
   static constexpr int SIZE = CHUNK_SIZE + 2;
   std::array<BlockId, SIZE * SIZE * SIZE> blocks;
