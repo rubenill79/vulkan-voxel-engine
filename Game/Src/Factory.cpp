@@ -1,0 +1,783 @@
+#include "Factory.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+
+#include <glm/gtc/matrix_transform.hpp>
+
+namespace {
+
+// How well two ports have to face the same way to be joined: the cosine of the angle between the directions the items go in.
+constexpr float LINK_ALIGNMENT = 0.9f;
+// And to be moved onto one another when placing (more forgiving: the player turns in steps).
+constexpr float SNAP_ALIGNMENT = 0.766f;
+
+// How much more than one round's worth of an item a machine takes in, so that it has the next round's ready when it finishes.
+constexpr uint32_t INPUT_ROUNDS = 2;
+
+// How far from the middle of a belt an item's direction is turned from the way it came in to the way it goes out, in blocks (each side).
+constexpr float TURN_BLEND = 0.15f;
+
+// A saved factory cannot hold more than this many of anything on one machine (a damaged count would otherwise ask for gigabytes).
+constexpr uint32_t MAX_SAVED_ENTRIES = 1'000'000;
+
+uint64_t cellKey(glm::ivec3 const &cell) {
+  return (static_cast<uint64_t>(cell.x & 0x1FFFFF) << 42) | (static_cast<uint64_t>(cell.y & 0x1FFFFF) << 21) | static_cast<uint64_t>(cell.z & 0x1FFFFF);
+}
+
+glm::ivec3 cellOf(glm::vec3 const &position) {
+  return glm::ivec3(glm::floor(position));
+}
+
+glm::vec2 turned(glm::vec2 const &vector, float yaw) {
+  float const c = std::cos(yaw);
+  float const s = std::sin(yaw);
+  return glm::vec2(c * vector.x - s * vector.y, s * vector.x + c * vector.y);
+}
+
+float angleOf(glm::vec2 const &direction) {
+  return std::atan2(direction.y, direction.x);
+}
+
+} // namespace
+
+Factory::Geometry Factory::geometryOf(Prop const &prop) const {
+  PropKind const &kind = props.getKinds()[prop.kind];
+  glm::vec3 const low = kind.model->getBoundsMin();
+  glm::vec3 const high = kind.model->getBoundsMax();
+  float const middleX = 0.5f * (low.x + high.x);
+  float const middleY = 0.5f * (low.y + high.y);
+  float const height = kind.machine.portHeight;
+  glm::mat4 const transform = props.transformOf(prop);
+
+  Geometry geometry;
+  geometry.center = glm::vec3(transform * glm::vec4(middleX, middleY, height, 1.0f));
+  auto make = [&](Side side, bool output) {
+    glm::vec2 at;
+    glm::vec2 outward;
+    switch (side) {
+    case Side::Back:
+      at = glm::vec2(low.x, middleY);
+      outward = glm::vec2(-1.0f, 0.0f);
+      break;
+    case Side::Front:
+      at = glm::vec2(high.x, middleY);
+      outward = glm::vec2(1.0f, 0.0f);
+      break;
+    case Side::Left:
+      at = glm::vec2(middleX, high.y);
+      outward = glm::vec2(0.0f, 1.0f);
+      break;
+    default:
+      at = glm::vec2(middleX, low.y);
+      outward = glm::vec2(0.0f, -1.0f);
+      break;
+    }
+    Port port;
+    port.position = glm::vec3(transform * glm::vec4(at, height, 1.0f));
+    port.direction = turned(output ? outward : -outward, prop.yaw);
+    port.reach = std::max(glm::distance(port.position, geometry.center), 0.01f);
+    return port;
+  };
+  for (Side side : kind.machine.inputSides()) {
+    geometry.in.push_back(make(side, false));
+  }
+  for (Side side : kind.machine.outputSides()) {
+    geometry.out.push_back(make(side, true));
+  }
+  return geometry;
+}
+
+void Factory::sync() {
+  if (props.getGeneration() != seenGeneration) {
+    machines.clear();
+    order.clear();
+    seenGeneration = props.getGeneration();
+    seenRevision = ~uint64_t{0};
+  }
+  if (props.getRevision() != seenRevision) {
+    rebuild();
+    seenRevision = props.getRevision();
+  }
+}
+
+void Factory::rebuild() {
+  auto const &kinds = props.getKinds();
+  auto const &all = props.all();
+
+  // Which props are machines.
+  std::unordered_map<uint32_t, std::size_t> index;
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    if (all[i].kind >= kinds.size()) {
+      continue;
+    }
+    Role const role = kinds[all[i].kind].machine.role;
+    if (role != Role::None && role != Role::Item) {
+      index[all[i].id] = i;
+    }
+  }
+  // The ones that are gone, and the ones that became something else, lose what they held.
+  for (auto it = machines.begin(); it != machines.end();) {
+    auto found = index.find(it->first);
+    if (found == index.end() || kinds[all[found->second].kind].machine.role != it->second.role) {
+      it = machines.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  order.clear();
+  for (auto const &[id, i] : index) {
+    Prop const &prop = all[i];
+    MachineSpec const &spec = kinds[prop.kind].machine;
+    Machine &machine = machines[id];
+    machine.role = spec.role;
+    machine.propIndex = i;
+    Geometry geometry = geometryOf(prop);
+    machine.center = geometry.center;
+    machine.in = std::move(geometry.in);
+    machine.out = std::move(geometry.out);
+    machine.speed = spec.speed;
+    machine.time = std::max(spec.recipe.time, 0.01f);
+    // The recipe's items have to be found, and be items.
+    machine.valid = spec.role == Role::Machine && !spec.recipe.outputs.empty();
+    machine.needs.clear();
+    machine.makes.clear();
+    auto resolve = [&](std::vector<RecipeTerm> const &terms, std::vector<Term> &into) {
+      for (RecipeTerm const &term : terms) {
+        std::optional<uint32_t> kind = props.findKind(term.item);
+        if (!kind || kinds[*kind].machine.role != Role::Item) {
+          machine.valid = false;
+        } else {
+          into.push_back({*kind, std::max(term.count, 1u)});
+        }
+      }
+    };
+    resolve(spec.recipe.inputs, machine.needs);
+    resolve(spec.recipe.outputs, machine.makes);
+    order.push_back(id);
+  }
+  std::ranges::sort(order);
+
+  // Join every output to the input that is at the same place and faces the same way: the inputs are put in a grid of blocks, so that only the ones near an
+  // output are looked at.
+  struct InputRef {
+    uint32_t id;
+    uint32_t port;
+  };
+  std::unordered_map<uint64_t, std::vector<InputRef>> inputs;
+  for (uint32_t id : order) {
+    Machine const &machine = machines.at(id);
+    for (uint32_t p = 0; p < machine.in.size(); ++p) {
+      inputs[cellKey(cellOf(machine.in[p].position))].push_back({id, p});
+    }
+  }
+  for (uint32_t id : order) {
+    Machine &machine = machines.at(id);
+    for (Port &output : machine.out) {
+      glm::ivec3 const base = cellOf(output.position);
+      std::optional<InputRef> best;
+      float bestDistance = LINK_DISTANCE + 1e-4f;
+      for (int dx = -1; dx <= 1; ++dx) {
+        for (int dy = -1; dy <= 1; ++dy) {
+          for (int dz = -1; dz <= 1; ++dz) {
+            auto found = inputs.find(cellKey(base + glm::ivec3(dx, dy, dz)));
+            if (found == inputs.end()) {
+              continue;
+            }
+            for (InputRef const &candidate : found->second) {
+              Port const &input = machines.at(candidate.id).in[candidate.port];
+              float const distance = glm::distance(output.position, input.position);
+              if (candidate.id != id && input.link == 0 && distance < bestDistance && glm::dot(output.direction, input.direction) >= LINK_ALIGNMENT) {
+                best = candidate;
+                bestDistance = distance;
+              }
+            }
+          }
+        }
+      }
+      if (best) {
+        output.link = best->id;
+        output.linkPort = best->port;
+        machines.at(best->id).in[best->port].link = id;
+      }
+    }
+  }
+}
+
+bool Factory::accept(Machine &machine, std::size_t port, uint32_t kind, bool commit) {
+  switch (machine.role) {
+  case Role::Belt: {
+    if (port >= machine.in.size()) {
+      return false;
+    }
+    // The item comes in at the end of its input, and has to be a spacing from every other: the ones on the belt are kept in order, the furthest along first.
+    float const position = -machine.in[port].reach;
+    std::size_t at = 0;
+    for (BeltItem const &other : machine.items) {
+      if (std::abs(other.position - position) < ITEM_SPACING - 1e-4f) {
+        return false;
+      }
+      if (other.position > position) {
+        ++at;
+      }
+    }
+    if (commit) {
+      uint8_t const exit = machine.out.size() == 1 ? 0 : UNDECIDED;
+      machine.items.insert(machine.items.begin() + static_cast<std::ptrdiff_t>(at), BeltItem{position, kind, static_cast<uint8_t>(port), exit});
+    }
+    return true;
+  }
+  case Role::Chest:
+    if (commit) {
+      ++machine.stored[kind];
+    }
+    return true;
+  case Role::Machine: {
+    if (!machine.valid) {
+      return false;
+    }
+    for (Term const &need : machine.needs) {
+      if (need.kind == kind) {
+        auto held = machine.stored.find(kind);
+        if (held != machine.stored.end() && held->second >= need.count * INPUT_ROUNDS) {
+          return false;
+        }
+        if (commit) {
+          ++machine.stored[kind];
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+  default:
+    return false;
+  }
+}
+
+// Where an item stops on its belt for now: the end of the output it goes to, or the middle if it has not chosen one.
+float Factory::endOf(Machine const &machine, BeltItem const &item) const {
+  return item.exit < machine.out.size() ? machine.out[item.exit].reach : 0.0f;
+}
+
+void Factory::stepBelt(Machine &machine, float seconds) {
+  // Each item goes forward, but not closer than the spacing to the one in front, and not past the middle before it has chosen where to go out.
+  float const move = machine.speed * seconds;
+  for (std::size_t i = 0; i < machine.items.size(); ++i) {
+    BeltItem &item = machine.items[i];
+    float limit = endOf(machine, item);
+    if (i > 0) {
+      limit = std::min(limit, machine.items[i - 1].position - ITEM_SPACING);
+    }
+    item.position = std::max(item.position, std::min(item.position + move, limit));
+    if (item.exit == UNDECIDED && item.position >= -1e-4f && !machine.out.empty()) {
+      // At the middle with several outputs: the next one (in turn) that is joined and has room takes it; if none is joined, it goes to one and waits there.
+      std::size_t const count = machine.out.size();
+      bool joined = false;
+      for (std::size_t k = 0; k < count && item.exit == UNDECIDED; ++k) {
+        std::size_t const j = (machine.turn + k) % count;
+        Port const &output = machine.out[j];
+        if (output.link == 0) {
+          continue;
+        }
+        joined = true;
+        if (accept(machines.at(output.link), output.linkPort, item.kind, false)) {
+          item.exit = static_cast<uint8_t>(j);
+          machine.turn = static_cast<uint32_t>((j + 1) % count);
+        }
+      }
+      if (item.exit == UNDECIDED && !joined) {
+        item.exit = static_cast<uint8_t>(machine.turn % count);
+      }
+    }
+  }
+  // The ones at the end of their output go on to what is joined there if that has room.
+  for (std::size_t i = 0; i < machine.items.size();) {
+    BeltItem const item = machine.items[i];
+    if (item.exit < machine.out.size() && item.position >= machine.out[item.exit].reach - 1e-4f) {
+      Port const &output = machine.out[item.exit];
+      if (output.link != 0 && accept(machines.at(output.link), output.linkPort, item.kind, true)) {
+        machine.items.erase(machine.items.begin() + static_cast<std::ptrdiff_t>(i));
+        continue;
+      }
+    }
+    ++i;
+  }
+}
+
+bool Factory::putOut(Machine &machine, uint32_t kind) {
+  std::size_t const count = machine.out.size();
+  for (std::size_t k = 0; k < count; ++k) {
+    std::size_t const j = (machine.turn + k) % count;
+    Port const &output = machine.out[j];
+    if (output.link != 0 && accept(machines.at(output.link), output.linkPort, kind, true)) {
+      machine.turn = static_cast<uint32_t>((j + 1) % count);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Factory::canWork(Machine const &machine) const {
+  if (!machine.valid) {
+    return false;
+  }
+  // (What it has made and could not put anywhere yet is kept up to one more round; past that it stops.)
+  std::size_t made = 0;
+  for (Term const &term : machine.makes) {
+    made += term.count;
+  }
+  if (machine.waiting.size() > made) {
+    return false;
+  }
+  for (Term const &need : machine.needs) {
+    auto held = machine.stored.find(need.kind);
+    if (held == machine.stored.end() || held->second < need.count) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void Factory::stepMachine(Machine &machine, float seconds) {
+  if (machine.working) {
+    machine.timer += seconds;
+    if (machine.timer >= machine.time) {
+      for (Term const &term : machine.makes) {
+        for (uint32_t i = 0; i < term.count; ++i) {
+          machine.waiting.push_back(term.kind);
+        }
+      }
+      machine.working = false;
+      machine.timer -= machine.time; // (what is left over counts for the next round)
+    }
+  }
+  if (!machine.waiting.empty() && putOut(machine, machine.waiting.front())) {
+    machine.waiting.pop_front();
+  }
+  if (!machine.working && canWork(machine)) {
+    for (Term const &need : machine.needs) {
+      auto held = machine.stored.find(need.kind);
+      held->second -= need.count;
+      if (held->second == 0) {
+        machine.stored.erase(held);
+      }
+    }
+    machine.working = true;
+  }
+  if (!machine.working) {
+    machine.timer = 0.0f;
+  }
+}
+
+void Factory::step(float seconds) {
+  sync();
+  for (uint32_t id : order) {
+    Machine &machine = machines.at(id);
+    if (machine.role == Role::Belt) {
+      stepBelt(machine, seconds);
+    } else if (machine.role == Role::Machine) {
+      stepMachine(machine, seconds);
+    }
+  }
+}
+
+void Factory::draw(Renderer &renderer) {
+  sync();
+  auto const &kinds = props.getKinds();
+  for (uint32_t id : order) {
+    Machine const &machine = machines.at(id);
+    if (machine.role != Role::Belt || machine.out.empty()) {
+      continue;
+    }
+    for (BeltItem const &item : machine.items) {
+      if (item.kind >= kinds.size()) {
+        continue;
+      }
+      Port const *in = item.entry < machine.in.size() ? &machine.in[item.entry] : nullptr;
+      Port const &out = machine.out[item.exit < machine.out.size() ? item.exit : 0];
+      // Along the way in to the middle, and out from it; the item turns a little before and after the middle when the two are not in line.
+      glm::vec3 position = machine.center;
+      if (item.position < 0.0f && in) {
+        position += (in->position - machine.center) * std::min(-item.position / in->reach, 1.0f);
+      } else {
+        position += (out.position - machine.center) * std::min(item.position / out.reach, 1.0f);
+      }
+      float const blend = std::clamp((item.position + TURN_BLEND) / (2.0f * TURN_BLEND), 0.0f, 1.0f);
+      glm::vec2 direction = in ? glm::mix(in->direction, out.direction, blend) : out.direction;
+      if (glm::dot(direction, direction) < 1e-4f) {
+        direction = out.direction;
+      }
+      Prop shown;
+      shown.kind = item.kind;
+      shown.position = position;
+      shown.yaw = angleOf(direction);
+      renderer.drawModel(*kinds[item.kind].model, props.transformOf(shown));
+    }
+  }
+}
+
+void Factory::drawPort(Renderer &renderer, Port const &port, bool output, float brightness) {
+  glm::vec3 const color = (output ? glm::vec3(1.0f, 0.6f, 0.1f) : glm::vec3(0.3f, 1.0f, 0.4f)) * brightness;
+  glm::vec3 const flow = glm::vec3(port.direction, 0.0f);
+  glm::vec3 const side = glm::vec3(-port.direction.y, port.direction.x, 0.0f);
+  glm::vec3 const middle = port.position + glm::vec3(0.0f, 0.0f, 0.05f);
+  glm::vec3 const tip = middle + flow * 0.3f;
+  renderer.addDebugLine(middle - flow * 0.3f, tip, color);
+  renderer.addDebugLine(tip, tip - flow * 0.12f + side * 0.1f, color);
+  renderer.addDebugLine(tip, tip - flow * 0.12f - side * 0.1f, color);
+}
+
+void Factory::drawPorts(Renderer &renderer, Prop const &prop) {
+  sync();
+  if (prop.kind >= props.getKinds().size()) {
+    return;
+  }
+  Geometry const mine = geometryOf(prop);
+  for (Port const &port : mine.in) {
+    drawPort(renderer, port, false, 1.0f);
+  }
+  for (Port const &port : mine.out) {
+    drawPort(renderer, port, true, 1.0f);
+  }
+  if (mine.in.empty() && mine.out.empty()) {
+    return;
+  }
+  // The free ports near it are the ones it could be joined to.
+  for (uint32_t id : order) {
+    Machine const &other = machines.at(id);
+    if (glm::distance(other.center, mine.center) > 3.0f) {
+      continue;
+    }
+    for (Port const &port : other.in) {
+      if (port.link == 0) {
+        drawPort(renderer, port, false, 0.7f);
+      }
+    }
+    for (Port const &port : other.out) {
+      if (port.link == 0) {
+        drawPort(renderer, port, true, 0.7f);
+      }
+    }
+  }
+}
+
+void Factory::drawPorts(Renderer &renderer, uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  if (found == machines.end()) {
+    return;
+  }
+  for (Port const &port : found->second.in) {
+    drawPort(renderer, port, false, port.link == 0 ? 1.0f : 0.4f);
+  }
+  for (Port const &port : found->second.out) {
+    drawPort(renderer, port, true, port.link == 0 ? 1.0f : 0.4f);
+  }
+}
+
+std::optional<Prop> Factory::snap(Prop const &prop) {
+  sync();
+  auto const &kinds = props.getKinds();
+  if (prop.kind >= kinds.size()) {
+    return std::nullopt;
+  }
+  Role const role = kinds[prop.kind].machine.role;
+  if (role == Role::None || role == Role::Item) {
+    return std::nullopt;
+  }
+  Geometry const mine = geometryOf(prop);
+  Prop unturned = prop;
+  unturned.yaw = 0.0f;
+  Geometry const unturnedMine = geometryOf(unturned); // (the directions of its ports before it is turned)
+  std::optional<Prop> best;
+  float bestDistance = SNAP_DISTANCE;
+
+  // The prop is turned to face the way the port it is joined to does, and moved so that the two ports are at the same place.
+  auto consider = [&](std::size_t index, bool myOutput, Port const &theirs) {
+    Port const &port = (myOutput ? mine.out : mine.in)[index];
+    float const distance = glm::distance(port.position, theirs.position);
+    if (distance >= bestDistance || glm::dot(port.direction, theirs.direction) < SNAP_ALIGNMENT) {
+      return;
+    }
+    Prop moved = prop;
+    moved.yaw = angleOf(theirs.direction) - angleOf((myOutput ? unturnedMine.out : unturnedMine.in)[index].direction);
+    Geometry const after = geometryOf(moved);
+    moved.position += theirs.position - (myOutput ? after.out : after.in)[index].position;
+    best = moved;
+    bestDistance = distance;
+  };
+  for (uint32_t id : order) {
+    Machine const &other = machines.at(id);
+    for (std::size_t i = 0; i < mine.out.size(); ++i) {
+      for (Port const &theirs : other.in) {
+        if (theirs.link == 0) {
+          consider(i, true, theirs);
+        }
+      }
+    }
+    for (std::size_t i = 0; i < mine.in.size(); ++i) {
+      for (Port const &theirs : other.out) {
+        if (theirs.link == 0) {
+          consider(i, false, theirs);
+        }
+      }
+    }
+  }
+  return best;
+}
+
+std::string Factory::describe(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  if (found == machines.end()) {
+    return std::string();
+  }
+  Machine const &machine = found->second;
+  auto const &kinds = props.getKinds();
+  std::string const name = kinds[props.all()[machine.propIndex].kind].name;
+  auto itemName = [&](uint32_t kind) { return kind < kinds.size() ? kinds[kind].name : std::string("?"); };
+  auto list = [&](std::map<uint32_t, uint32_t> const &counts) {
+    std::string text;
+    for (auto const &[kind, count] : counts) {
+      text += std::string(text.empty() ? "" : ", ") + std::to_string(count) + " " + itemName(kind);
+    }
+    return text;
+  };
+  switch (machine.role) {
+  case Role::Belt: {
+    std::string text = name + ": " + std::to_string(machine.items.size()) + (machine.items.size() == 1 ? " item" : " items");
+    if (machine.out.size() > 1) {
+      text += " (" + std::to_string(machine.out.size()) + " ways out)";
+    }
+    return text;
+  }
+  case Role::Machine: {
+    if (!machine.valid) {
+      return name + ": makes nothing";
+    }
+    std::string text = name + ": ";
+    std::size_t made = 0;
+    for (Term const &term : machine.makes) {
+      made += term.count;
+    }
+    if (machine.waiting.size() > made) {
+      text += "blocked";
+    } else if (machine.working) {
+      text += "working " + std::to_string(static_cast<int>(100.0f * std::min(machine.timer / machine.time, 1.0f))) + "%";
+    } else {
+      std::string needs;
+      for (Term const &term : machine.needs) {
+        needs += std::string(needs.empty() ? "" : ", ") + std::to_string(term.count) + " " + itemName(term.kind);
+      }
+      text += needs.empty() ? "idle" : "waiting for " + needs;
+    }
+    if (!machine.stored.empty()) {
+      text += " (has " + list(machine.stored) + ")";
+    }
+    if (!machine.makes.empty() && !machine.waiting.empty()) {
+      text += " (" + std::to_string(machine.waiting.size()) + " to put out)";
+    }
+    if (!machine.out.empty() && std::ranges::none_of(machine.out, [](Port const &port) { return port.link != 0; })) {
+      text += " (nothing joined to its output)";
+    }
+    return text;
+  }
+  case Role::Chest:
+    return machine.stored.empty() ? name + ": empty" : name + ": " + list(machine.stored);
+  default:
+    return std::string();
+  }
+}
+
+void Factory::write(BinaryWriter &out) {
+  sync();
+  auto const &kinds = props.getKinds();
+  auto kindId = [&](uint32_t kind) { return kind < kinds.size() ? kinds[kind].id : std::string(); };
+  out.writeU32(static_cast<uint32_t>(order.size()));
+  for (uint32_t id : order) {
+    Machine const &machine = machines.at(id);
+    out.writeU32(id);
+    out.writeF32(machine.timer);
+    out.writeBool(machine.working);
+    out.writeU32(machine.turn);
+    out.writeU32(static_cast<uint32_t>(machine.items.size()));
+    for (BeltItem const &item : machine.items) {
+      out.writeF32(item.position);
+      out.writeString(kindId(item.kind));
+      out.writeU8(item.entry);
+      out.writeU8(item.exit);
+    }
+    out.writeU32(static_cast<uint32_t>(machine.stored.size()));
+    for (auto const &[kind, count] : machine.stored) {
+      out.writeString(kindId(kind));
+      out.writeU32(count);
+    }
+    out.writeU32(static_cast<uint32_t>(machine.waiting.size()));
+    for (uint32_t kind : machine.waiting) {
+      out.writeString(kindId(kind));
+    }
+  }
+}
+
+void Factory::read(BinaryReader &in, uint32_t version) {
+  if (version == 1) {
+    return; // (from the first factory, whose belts had one way in and one out and whose miners had a timer: its items are not carried over)
+  }
+  if (version != SAVE_VERSION) {
+    throw std::runtime_error("the saved factory has an unknown format!");
+  }
+  sync();
+  // Everything is read before anything is changed.
+  struct Saved {
+    float timer = 0.0f;
+    bool working = false;
+    uint32_t turn = 0;
+    std::vector<BeltItem> items;
+    std::map<uint32_t, uint32_t> stored;
+    std::deque<uint32_t> waiting;
+  };
+  auto const &kinds = props.getKinds();
+  auto itemKind = [&](std::string const &id) -> std::optional<uint32_t> {
+    std::optional<uint32_t> kind = props.findKind(id);
+    return kind && kinds[*kind].machine.role == Role::Item ? kind : std::nullopt;
+  };
+  auto damaged = [](char const *what) { return std::runtime_error(std::string("the saved factory is damaged (") + what + ")"); };
+  std::unordered_map<uint32_t, Saved> saved;
+  uint32_t const count = in.readU32();
+  if (count > MAX_SAVED_ENTRIES) {
+    throw damaged("too many machines");
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t const id = in.readU32();
+    Saved entry;
+    entry.timer = in.readF32();
+    if (!std::isfinite(entry.timer) || entry.timer < 0.0f || entry.timer > 1.0e6f) {
+      throw damaged("a number that cannot be");
+    }
+    entry.working = in.readBool();
+    entry.turn = in.readU32();
+    uint32_t const itemCount = in.readU32();
+    if (itemCount > MAX_SAVED_ENTRIES) {
+      throw damaged("too many items");
+    }
+    for (uint32_t j = 0; j < itemCount; ++j) {
+      float const position = in.readF32();
+      std::string const kindId = in.readString();
+      uint8_t const entryPort = in.readU8();
+      uint8_t const exitPort = in.readU8();
+      if (!std::isfinite(position) || std::abs(position) > 1.0e4f) {
+        throw damaged("a number that cannot be");
+      }
+      if (std::optional<uint32_t> kind = itemKind(kindId)) {
+        entry.items.push_back({position, *kind, entryPort, exitPort});
+      }
+    }
+    uint32_t const storedCount = in.readU32();
+    if (storedCount > MAX_SAVED_ENTRIES) {
+      throw damaged("too many kinds of item");
+    }
+    for (uint32_t j = 0; j < storedCount; ++j) {
+      std::string const kindId = in.readString();
+      uint32_t const stored = in.readU32();
+      if (std::optional<uint32_t> kind = itemKind(kindId)) {
+        entry.stored[*kind] += stored;
+      }
+    }
+    uint32_t const waitingCount = in.readU32();
+    if (waitingCount > MAX_SAVED_ENTRIES) {
+      throw damaged("too many items waiting");
+    }
+    for (uint32_t j = 0; j < waitingCount; ++j) {
+      if (std::optional<uint32_t> kind = itemKind(in.readString())) {
+        entry.waiting.push_back(*kind);
+      }
+    }
+    saved[id] = std::move(entry);
+  }
+
+  for (auto &[id, machine] : machines) {
+    auto found = saved.find(id);
+    if (found == saved.end()) {
+      continue;
+    }
+    Saved &entry = found->second;
+    machine.timer = machine.role == Role::Machine ? std::min(entry.timer, machine.time) : 0.0f;
+    machine.working = machine.role == Role::Machine && machine.valid && entry.working;
+    machine.turn = machine.out.empty() ? 0 : entry.turn % static_cast<uint32_t>(machine.out.size());
+    machine.items.clear();
+    if (machine.role == Role::Belt) {
+      // (An item whose ports are not there any more, because the model changed, is dropped; the others are put inside their belt.)
+      for (BeltItem item : entry.items) {
+        if (item.entry >= machine.in.size()) {
+          continue;
+        }
+        if (item.exit != UNDECIDED && item.exit >= machine.out.size()) {
+          item.exit = machine.out.size() == 1 ? 0 : UNDECIDED;
+        }
+        item.position = std::clamp(item.position, -machine.in[item.entry].reach, endOf(machine, item));
+        machine.items.push_back(item);
+      }
+      std::ranges::stable_sort(machine.items, [](BeltItem const &a, BeltItem const &b) { return a.position > b.position; });
+    }
+    machine.stored = machine.role == Role::Belt ? std::map<uint32_t, uint32_t>() : std::move(entry.stored);
+    machine.waiting = machine.role == Role::Machine ? std::move(entry.waiting) : std::deque<uint32_t>();
+  }
+}
+
+std::size_t Factory::getMachineCount() {
+  sync();
+  return machines.size();
+}
+
+std::size_t Factory::getItemCount() {
+  sync();
+  std::size_t total = 0;
+  for (auto const &[id, machine] : machines) {
+    total += machine.items.size();
+  }
+  return total;
+}
+
+uint32_t Factory::getNext(uint32_t propId, std::size_t outputPort) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() || outputPort >= found->second.out.size() ? 0 : found->second.out[outputPort].link;
+}
+
+uint32_t Factory::getStored(uint32_t propId, uint32_t itemKind) {
+  sync();
+  auto found = machines.find(propId);
+  if (found == machines.end()) {
+    return 0;
+  }
+  auto stored = found->second.stored.find(itemKind);
+  return stored == found->second.stored.end() ? 0 : stored->second;
+}
+
+std::size_t Factory::getItemsOn(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() ? 0 : found->second.items.size();
+}
+
+std::size_t Factory::getWaiting(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() ? 0 : found->second.waiting.size();
+}
+
+std::vector<float> Factory::getItemPositions(uint32_t propId) {
+  sync();
+  std::vector<float> positions;
+  auto found = machines.find(propId);
+  if (found != machines.end()) {
+    for (BeltItem const &item : found->second.items) {
+      positions.push_back(item.position);
+    }
+  }
+  return positions;
+}

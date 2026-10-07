@@ -49,6 +49,46 @@ under "Models" the next time the game starts, and `models/crate.glb`, `copper_pi
 The materials are lit like the world: the sun with the shadows of the terrain and the clouds (and the model's own shadow falls on the ground),
 the sky and the haze. A model has at most as many materials as its file does, and all the models together can have 512 (`ModelRenderer::MAX_PARTS`).
 
+## A machine
+
+A model with a `role` in `models.ini` does something in the factory. There are four roles, and the samples use all of them:
+
+```ini
+[belt]
+role = belt
+speed = 1.2          # blocks a second
+port_height = 0.3    # how high above the model's origin its ports are
+
+[smelter]
+role = machine
+recipe = 2 ore_chunk -> ingot   # what it takes, an arrow, what it makes (a count before a name when it is not 1; + between items)
+time = 3                        # seconds from taking the items to having the new ones
+
+[chest]
+role = chest
+
+[ore_chunk]
+role = item          # what rides on the belts; it is not placed by hand
+```
+
+* **Ports.** A model has them in the middle of the sides of its box, `port_height` above its origin: **back** is the lowest X, **front** the highest, **left** the
+  highest Y and **right** the lowest. An input takes items in and an output lets them out, the way the side faces. Which sides have one is `in` and `out`
+  (`out = front left right`); when they are left out a belt has an input at the back and an output at the front, a chest an input at the back, and a machine
+  an input at the back if its recipe takes items and an output at the front if it makes some. A model that turns or joins belts (`belt_left`, `splitter`,
+  `merger` are the samples) is a whole block, so that its ports are in the middle of its sides.
+* **Joined.** An output and an input that are at the same place (within 0.3 of a block) and that the items go the same way through (within about 25 degrees) are
+  joined. When you place a machine near a free port of another, it is moved onto it and turned to face the same way, so a line of belts is a line of clicks; the
+  turn keys (`,` and `.`) choose which of its ports is the one that is joined.
+* **Belts.** A belt carries its items, 0.4 of a block apart at the least, from the input they came in at to an output, and hands them to what is joined there when
+  that has room. With several outputs (a splitter) the items go to the ones that are joined and have room, in turn; with several inputs (a merger) the items of all
+  of them go on one after the other. An item that cannot go on waits, so a full belt backs up to what feeds it.
+* **Machines.** A machine takes the items of its recipe that come to its inputs (up to two rounds' worth), works for `time` seconds, and puts what it made on what is
+  joined to its outputs, in turn if there are several. A recipe with nothing before the arrow (`recipe = -> ore_chunk`) needs nothing: that is a miner. The items of
+  a recipe have to be models with `role = item`. When what it made has nowhere to go it stops after one more round. Point at it to read what it is doing.
+* **Chests** keep everything that comes to them (point at one to read what it holds).
+* **Saving.** The items on the belts, what the machines hold and are doing and what the chests keep are saved with the world (the `FACT` section), by the id each
+  placed model has.
+
 ## Not here yet
 
-Machines (a model that does something), animations, and models that stand on a grid with ports.
+Power, choosing a recipe for a machine, taking items out of a chest, belts that go up and down, and animations.

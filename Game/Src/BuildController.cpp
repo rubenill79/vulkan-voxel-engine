@@ -105,6 +105,10 @@ void BuildController::update(float) {
   if (props) {
     props->draw(engine.getRenderer());
   }
+  if (factory) {
+    factory->draw(engine.getRenderer());
+  }
+  aimedProp.reset();
 
   for (std::size_t i = 0; i < choices.size() && i < 9; ++i) {
     if (input.wasKeyPressed(static_cast<Key>(static_cast<int>(Key::Num1) + static_cast<int>(i)))) {
@@ -154,6 +158,10 @@ void BuildController::update(float) {
   // A model in front of that block is what is aimed at instead: it is outlined, and a left click takes it away.
   if (props && ray) {
     if (std::optional<Props::Hit> aimed = props->pick(*ray, target ? target->distance : reach)) {
+      aimedProp = props->all()[aimed->index].id;
+      if (factory) {
+        factory->drawPorts(engine.getRenderer(), *aimedProp);
+      }
       addBoxLines(engine.getRenderer(), props->cornersOf(props->all()[aimed->index]), glm::vec3(1.0f, 0.3f, 0.2f));
       if (input.wasMouseButtonPressed(MouseButton::Left)) {
         props->remove(aimed->index);
@@ -178,10 +186,19 @@ void BuildController::update(float) {
 
   // A model about to be placed is shown where it would go, in a box, and a right click puts it there.
   if (placingProp && target->normal != glm::ivec3(0)) {
-    Prop const prop = props->placeAgainst(*chosenProp, ray->origin + ray->direction * target->distance, target->normal, propYaw, propScale,
-                                         SNAP_STEPS[static_cast<std::size_t>(propSnap)]);
+    Prop prop = props->placeAgainst(*chosenProp, ray->origin + ray->direction * target->distance, target->normal, propYaw, propScale,
+                                    SNAP_STEPS[static_cast<std::size_t>(propSnap)]);
+    // A machine near the port of another is put onto it, and turned to face the same way.
+    if (factory) {
+      if (std::optional<Prop> joined = factory->snap(prop)) {
+        prop = *joined;
+      }
+    }
     engine.getRenderer().drawModel(*props->getKinds()[prop.kind].model, props->transformOf(prop));
     addBoxLines(engine.getRenderer(), props->cornersOf(prop), OUTLINE_COLOR);
+    if (factory) {
+      factory->drawPorts(engine.getRenderer(), prop);
+    }
     if (input.wasMouseButtonPressed(MouseButton::Right)) {
       props->add(prop);
     }
@@ -292,6 +309,11 @@ std::string BuildController::getStatus() const {
     status = "Placing " + props->getKinds()[*chosenProp].name + " (turned " + std::to_string(static_cast<int>(std::lround(glm::degrees(propYaw)))) + " degrees)";
   } else if (brushWidth > 1 || brushDepth > 1) {
     status += " (" + std::to_string(brushWidth) + (brushShape == BrushShape::Round ? " round" : "") + " x " + std::to_string(brushDepth) + ")";
+  }
+  if (aimedProp && factory) {
+    if (std::string const machine = factory->describe(*aimedProp); !machine.empty()) {
+      status += std::string(status.empty() ? "" : "   |   ") + machine;
+    }
   }
   if (target) {
     status += std::string(status.empty() ? "" : "   |   ") + "Pointing at " + std::to_string(target->block.x) + ", " +

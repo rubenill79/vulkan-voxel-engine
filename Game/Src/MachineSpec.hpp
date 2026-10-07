@@ -1,0 +1,91 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+/**
+ * @brief What a placed model does in the factory.
+ */
+enum class Role : unsigned char {
+  /** @brief Nothing: it is a thing to look at. */
+  None,
+  /** @brief Carries items from its input ports to its output ports (a straight belt, a turn, a splitter or a merger, by where the ports are). */
+  Belt,
+  /** @brief Works by a recipe: takes the items it needs at its input ports, and after a while puts the items it makes on what is joined to its output ports. */
+  Machine,
+  /** @brief Keeps the items that come to its input ports. */
+  Chest,
+  /** @brief Not a thing that is placed: the model an item on a belt is drawn with. */
+  Item,
+};
+
+/**
+ * @brief The side of a model's box that a port is on, seen from the model itself (so it turns with the model).
+ */
+enum class Side : unsigned char {
+  /** @brief The lowest X. */
+  Back,
+  /** @brief The highest X. */
+  Front,
+  /** @brief The highest Y. */
+  Left,
+  /** @brief The lowest Y. */
+  Right,
+};
+
+/**
+ * @brief Some of one item: a part of a recipe.
+ */
+struct RecipeTerm {
+  /** @brief The id of the item model (the file's name in lower case). */
+  std::string item;
+  unsigned count = 1;
+};
+
+/**
+ * @brief What a machine makes and from what: `inputs` are taken, and after `time` seconds `outputs` come out. A machine with no inputs makes its outputs
+ * out of nothing (a miner).
+ */
+struct Recipe {
+  std::vector<RecipeTerm> inputs;
+  std::vector<RecipeTerm> outputs;
+  /** @brief Seconds from taking the inputs to having the outputs. */
+  float time = 2.0f;
+};
+
+/**
+ * @brief How a model takes part in the factory, as models.ini gives it (see Content): its role and what the role needs.
+ *
+ * A model's ports are in the middle of the sides of its box, `portHeight` above its origin: an input takes items in, an output lets them out, the way the side
+ * faces. Two things are joined when an output and an input are at the same place and the items go the same way through both.
+ */
+struct MachineSpec {
+  Role role = Role::None;
+  /** @brief For a belt: how fast an item goes, in blocks a second. */
+  float speed = 1.0f;
+  /** @brief For a machine: what it makes. */
+  Recipe recipe;
+  /** @brief The sides with an input port; empty: the role's own (a belt's, a chest's and a machine's that needs items: the back). */
+  std::vector<Side> inputs;
+  /** @brief The sides with an output port; empty: the role's own (a belt's and a machine's that makes items: the front). */
+  std::vector<Side> outputs;
+  /** @brief How high the ports are, in the model's own units (what a belt's surface is at). */
+  float portHeight = 0.3f;
+
+  /** @brief The sides that have an input port, with the role's default when `inputs` is empty. */
+  std::vector<Side> inputSides() const {
+    if (!inputs.empty()) {
+      return role == Role::Belt || role == Role::Machine || role == Role::Chest ? inputs : std::vector<Side>();
+    }
+    bool const takes = role == Role::Belt || role == Role::Chest || (role == Role::Machine && !recipe.inputs.empty());
+    return takes ? std::vector<Side>{Side::Back} : std::vector<Side>();
+  }
+  /** @brief The sides that have an output port, with the role's default when `outputs` is empty. */
+  std::vector<Side> outputSides() const {
+    if (!outputs.empty()) {
+      return role == Role::Belt || role == Role::Machine ? outputs : std::vector<Side>();
+    }
+    bool const gives = role == Role::Belt || (role == Role::Machine && !recipe.outputs.empty());
+    return gives ? std::vector<Side>{Side::Front} : std::vector<Side>();
+  }
+};

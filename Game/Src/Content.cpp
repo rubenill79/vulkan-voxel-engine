@@ -63,6 +63,71 @@ std::optional<float> parseFloat(std::string const &text) {
   return value;
 }
 
+// The terms of one side of a recipe: "2 ore_chunk + coal" (a term is an item's name, and a count before it if it is not 1); empty text has none.
+std::optional<std::vector<RecipeTerm>> parseTerms(std::string const &text) {
+  std::vector<RecipeTerm> terms;
+  if (trim(text).empty()) {
+    return terms;
+  }
+  std::size_t start = 0;
+  while (true) {
+    std::size_t const plus = text.find('+', start);
+    std::istringstream words(text.substr(start, plus == std::string::npos ? std::string::npos : plus - start));
+    std::string first;
+    std::string second;
+    std::string rest;
+    if (!(words >> first)) {
+      return std::nullopt;
+    }
+    RecipeTerm term;
+    if (words >> second) {
+      std::optional<int> count = parseInt(first);
+      if ((words >> rest) || !count || *count < 1 || *count > 1000) {
+        return std::nullopt;
+      }
+      term.count = static_cast<unsigned>(*count);
+      term.item = lower(second);
+    } else {
+      term.item = lower(first);
+    }
+    terms.push_back(std::move(term));
+    if (plus == std::string::npos) {
+      return terms;
+    }
+    start = plus + 1;
+  }
+}
+
+// The sides of a model that have ports: "back left" (each at most once).
+std::optional<std::vector<Side>> parseSides(std::string const &text) {
+  std::vector<Side> sides;
+  std::istringstream words(text);
+  std::string word;
+  while (words >> word) {
+    word = lower(word);
+    Side side;
+    if (word == "back") {
+      side = Side::Back;
+    } else if (word == "front") {
+      side = Side::Front;
+    } else if (word == "left") {
+      side = Side::Left;
+    } else if (word == "right") {
+      side = Side::Right;
+    } else {
+      return std::nullopt;
+    }
+    if (std::ranges::find(sides, side) != sides.end()) {
+      return std::nullopt;
+    }
+    sides.push_back(side);
+  }
+  if (sides.empty()) {
+    return std::nullopt;
+  }
+  return sides;
+}
+
 std::optional<glm::vec3> parseColor(std::string const &text) {
   std::istringstream in(text);
   glm::vec3 color;
@@ -347,11 +412,80 @@ Content loadContent(std::filesystem::path const &directory) {
             problem(where, "placeable has to be true or false");
             ok = false;
           }
+        } else if (key == "role") {
+          std::string const role = lower(found.first);
+          if (role == "none") {
+            model.machine.role = Role::None;
+          } else if (role == "belt") {
+            model.machine.role = Role::Belt;
+          } else if (role == "machine") {
+            model.machine.role = Role::Machine;
+          } else if (role == "chest") {
+            model.machine.role = Role::Chest;
+          } else if (role == "item") {
+            model.machine.role = Role::Item;
+          } else {
+            problem(where, "role has to be none, belt, machine, chest or item");
+            ok = false;
+          }
+        } else if (key == "speed" || key == "time" || key == "port_height") {
+          std::optional<float> number = parseFloat(found.first);
+          if (!number || *number <= 0.0f || *number > 1000.0f) {
+            problem(where, key + " has to be a number above 0");
+            ok = false;
+          } else {
+            (key == "speed" ? model.machine.speed : key == "time" ? model.machine.recipe.time : model.machine.portHeight) = *number;
+          }
+        } else if (key == "recipe") {
+          std::size_t const arrow = found.first.find("->");
+          std::optional<std::vector<RecipeTerm>> inputs;
+          std::optional<std::vector<RecipeTerm>> outputs;
+          if (arrow != std::string::npos) {
+            inputs = parseTerms(found.first.substr(0, arrow));
+            outputs = parseTerms(found.first.substr(arrow + 2));
+          }
+          if (!inputs || !outputs || outputs->empty()) {
+            problem(where, "recipe has to be like \"2 ore_chunk + coal -> 1 ingot\" (the items it takes, an arrow, and the items it makes; nothing before the arrow for a machine that needs nothing)");
+            ok = false;
+          } else {
+            model.machine.recipe.inputs = std::move(*inputs);
+            model.machine.recipe.outputs = std::move(*outputs);
+          }
+        } else if (key == "in" || key == "out") {
+          std::optional<std::vector<Side>> sides = parseSides(found.first);
+          if (!sides) {
+            problem(where, key + " has to be some of back, front, left and right, each once (the sides of the model that have a port)");
+            ok = false;
+          } else {
+            (key == "in" ? model.machine.inputs : model.machine.outputs) = std::move(*sides);
+          }
         } else {
           problem(where, "line " + std::to_string(found.second) + ": there is no setting called \"" + key + "\"");
           ok = false;
         }
       }
+    }
+    if (model.machine.role == Role::Item) {
+      model.placeable = false; // (an item is only ever on a belt)
+    }
+    // What the role needs, and what it cannot use (when a line was wrong that was already said: no more about what is missing because of it).
+    bool const recipe = !model.machine.recipe.inputs.empty() || !model.machine.recipe.outputs.empty();
+    if (!ok) {
+      // (nothing more)
+    } else if (model.machine.role == Role::Machine && model.machine.recipe.outputs.empty()) {
+      problem("models.ini:[" + model.id + "]", "a machine needs a recipe (recipe = 2 ore_chunk -> 1 ingot)");
+      ok = false;
+    } else if (model.machine.role != Role::Machine && recipe) {
+      problem("models.ini:[" + model.id + "]", "only a model with role = machine has a recipe");
+      ok = false;
+    }
+    if (!model.machine.inputs.empty() && model.machine.role != Role::Belt && model.machine.role != Role::Machine && model.machine.role != Role::Chest) {
+      problem("models.ini:[" + model.id + "]", "only a belt, a machine or a chest has inputs");
+      ok = false;
+    }
+    if (!model.machine.outputs.empty() && model.machine.role != Role::Belt && model.machine.role != Role::Machine) {
+      problem("models.ini:[" + model.id + "]", "only a belt or a machine has outputs");
+      ok = false;
     }
     if (!ok) {
       continue;

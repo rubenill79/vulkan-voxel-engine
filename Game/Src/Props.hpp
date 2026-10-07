@@ -11,6 +11,7 @@
 #include <glm/glm.hpp>
 
 #include "Engine/BinaryIO.hpp"
+#include "MachineSpec.hpp"
 #include "Engine/ModelRenderer.hpp"
 #include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
@@ -28,6 +29,8 @@ struct PropKind {
   float scale = 1.0f;
   /** @brief Whether the Build menu offers it (one that is not can still be in a saved world). */
   bool placeable = true;
+  /** @brief What it does in the factory (see Factory); nothing, for a thing that is only there to look at. */
+  MachineSpec machine;
 };
 
 /**
@@ -41,6 +44,8 @@ struct Prop {
   float yaw = 0.0f;
   /** @brief How much bigger than the kind's own size (1: as it is). */
   float scale = 1.0f;
+  /** @brief Which one it is, for as long as it is there: given by Props::add() (0 is none), and kept in a saved world. What the factory remembers of it is kept by this. */
+  uint32_t id = 0;
 };
 
 /**
@@ -64,14 +69,24 @@ public:
   /** @brief Find a kind by its id, if there is one. */
   std::optional<uint32_t> findKind(std::string const &id) const;
 
-  /** @brief Put a prop into the world. */
-  void add(Prop const &prop) { props.push_back(prop); }
+  /**
+   * @brief Put a prop into the world.
+   * @param prop The prop (its id is ignored).
+   * @return The id it was given, which no other prop that is there has.
+   */
+  uint32_t add(Prop prop);
 
   /** @brief Take a prop out of the world (the numbers of the others may change). */
   void remove(std::size_t index);
 
   /** @brief Take all of them out. */
-  void clear() { props.clear(); }
+  void clear();
+
+  /** @brief A number that goes up whenever a prop is put in, taken out or the props are replaced: whoever keeps something about them checks it. */
+  uint64_t getRevision() const { return revision; }
+
+  /** @brief A number that goes up whenever the props are all replaced (a new world, a load): the ids that were are not the ones that are. */
+  uint64_t getGeneration() const { return generation; }
 
   /** @brief How many there are. */
   std::size_t size() const { return props.size(); }
@@ -123,18 +138,26 @@ public:
    */
   void draw(Renderer &renderer) const;
 
+  /** @brief The version of the format write() makes (the save section's version). */
+  static constexpr uint32_t SAVE_VERSION = 2;
+
   /** @brief Write the props (by the id of their kinds, so that adding a model does not change what a world means). */
   void write(BinaryWriter &out) const;
 
   /**
    * @brief Replace the props with those that were written. A prop whose kind is not here any more (its file was taken away) is left out, and said so.
-   * @throws std::runtime_error If the data is cut short; nothing has changed then.
+   * @param in The data.
+   * @param version The version it was written in (1: from before the props had ids, which are given in the order they were written).
+   * @throws std::runtime_error If the data is cut short or wrong; nothing has changed then.
    */
-  void read(BinaryReader &in);
+  void read(BinaryReader &in, uint32_t version = SAVE_VERSION);
 
 private:
   std::vector<PropKind> kinds;
   std::vector<Prop> props;
+  uint32_t nextId = 1;
+  uint64_t revision = 0;
+  uint64_t generation = 0;
 };
 
 /**

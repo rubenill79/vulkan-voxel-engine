@@ -1,0 +1,171 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <glm/glm.hpp>
+
+#include "Engine/BinaryIO.hpp"
+#include "Engine/Renderer.hpp"
+#include "Props.hpp"
+
+/**
+ * @brief The factory: what the placed models with a role do (see MachineSpec).
+ *
+ * Belts, machines and chests are placed models (Props). Each has ports in the middle of some sides of its box, and an output that meets an input (at the same
+ * place, the items going the same way through both) is joined to it. A machine works by its recipe: it takes the items it needs from what is joined to its
+ * inputs, and after its time puts the items it makes on what is joined to its outputs (a machine with no inputs, a miner, needs nothing). A belt carries its
+ * items from the input they came in at to an output (the one that has room, if it has several: a splitter), and hands them to what is joined there, a belt
+ * which takes one when it has room, a machine which takes the ones its recipe uses, or a chest which keeps everything; an item that cannot move on waits, so
+ * that a full belt backs up to what feeds it. Items are positions along their belt, kept at least ITEM_SPACING apart, and drawn as models.
+ *
+ * What the factory knows is rebuilt, when the props change, from the props themselves (which stay the one list of what is placed); what it adds is the state of
+ * each machine, kept by the prop's id. It is stepped at the engine's fixed rate.
+ */
+class Factory {
+public:
+  /** @brief How far apart items on a belt are kept, in blocks. */
+  static constexpr float ITEM_SPACING = 0.4f;
+  /** @brief How near an output and an input have to be to be joined, in blocks. */
+  static constexpr float LINK_DISTANCE = 0.3f;
+  /** @brief How near a port that is placed has to be to another to be moved onto it, in blocks. */
+  static constexpr float SNAP_DISTANCE = 0.9f;
+  /** @brief The version of the format write() makes (the save section's version). */
+  static constexpr uint32_t SAVE_VERSION = 2;
+
+  /**
+   * @brief Make a factory over the props.
+   * @param props The placed models (must outlive the factory); their kinds say which have a role.
+   */
+  explicit Factory(Props &props) : props(props) {}
+
+  /**
+   * @brief Advance the factory.
+   * @param seconds How long a step is (the engine's fixed tick).
+   */
+  void step(float seconds);
+
+  /**
+   * @brief Give the renderer the items on the belts for this frame (call it every frame, like Props::draw()).
+   */
+  void draw(Renderer &renderer);
+
+  /**
+   * @brief Mark the ports of a model that is about to be placed, and the free ports of the machines near it, with an arrow through each in the way the items
+   * go: green for an input, orange for an output (call it every frame, like Props::draw()).
+   * @param prop The model, as it would be placed.
+   */
+  void drawPorts(Renderer &renderer, Prop const &prop);
+
+  /**
+   * @brief Mark the ports of a placed machine the same way (the ones that are joined are dimmer).
+   */
+  void drawPorts(Renderer &renderer, uint32_t propId);
+
+  /**
+   * @brief Move a model that is about to be placed onto a free port that is near one of its own, and turn it to face the way that port does, so that the two
+   * are joined.
+   * @param prop The model, as it would be placed.
+   * @return Where it is put instead, or nothing if it has no ports, or no free port is near.
+   */
+  std::optional<Prop> snap(Prop const &prop);
+
+  /**
+   * @brief Say what a placed machine is doing, in a line ("Chest: 12 Ore chunk"). Empty for a prop that is not a machine.
+   */
+  std::string describe(uint32_t propId);
+
+  /** @brief Write the state of every machine (what the props do not say: the items on the belts, what the machines and the chests hold). */
+  void write(BinaryWriter &out);
+
+  /**
+   * @brief Put back the state that was written, for the machines that are there now (read the props first). What does not fit (a machine or an item that is
+   * not there any more) is left out.
+   * @throws std::runtime_error If the data is cut short or wrong; nothing has changed then.
+   */
+  void read(BinaryReader &in, uint32_t version);
+
+  /** @brief How many machines there are. */
+  std::size_t getMachineCount();
+  /** @brief How many items are on belts. */
+  std::size_t getItemCount();
+  /** @brief The id of the machine that a machine's output port is joined to (0: none). */
+  uint32_t getNext(uint32_t propId, std::size_t outputPort = 0);
+  /** @brief How many of an item kind a chest keeps, or a machine has taken and not used yet. */
+  uint32_t getStored(uint32_t propId, uint32_t itemKind);
+  /** @brief How many items are on a belt. */
+  std::size_t getItemsOn(uint32_t propId);
+  /** @brief How many items a machine has made that are waiting to leave. */
+  std::size_t getWaiting(uint32_t propId);
+  /** @brief Where the items on a belt are along it, the furthest along first (0 is the middle; for checks). */
+  std::vector<float> getItemPositions(uint32_t propId);
+
+private:
+  /** @brief Nothing chosen yet: the output an item on a belt goes to is chosen when it comes to the middle. */
+  static constexpr uint8_t UNDECIDED = 255;
+
+  struct Port {
+    glm::vec3 position{0.0f};
+    glm::vec2 direction{1.0f, 0.0f}; // the way items go through it
+    float reach = 0.5f;              // how far it is from the middle of the machine
+    uint32_t link = 0;               // an output: the machine it is joined to; an input: the machine that is joined to it (0: none)
+    uint32_t linkPort = 0;           // an output: which input of that machine
+  };
+  struct Geometry {
+    glm::vec3 center{0.0f};
+    std::vector<Port> in;
+    std::vector<Port> out;
+  };
+  struct BeltItem {
+    float position;  // along the belt: 0 in the middle, minus on the way in from the input, plus on the way out to the output
+    uint32_t kind;   // the item's kind in the props
+    uint8_t entry;   // the input it came in at
+    uint8_t exit;    // the output it goes out at, or UNDECIDED
+  };
+  struct Term {
+    uint32_t kind;
+    uint32_t count;
+  };
+  struct Machine {
+    Role role = Role::None;
+    std::size_t propIndex = 0;
+    glm::vec3 center{0.0f};
+    std::vector<Port> in;
+    std::vector<Port> out;
+    float speed = 1.0f;
+    // A machine's recipe, with the item kinds found (it makes nothing if one is missing).
+    bool valid = false;
+    std::vector<Term> needs;
+    std::vector<Term> makes;
+    float time = 2.0f;
+    std::deque<BeltItem> items;          // a belt's, the one furthest along first
+    std::map<uint32_t, uint32_t> stored; // a chest's: how many of each item kind; a machine's: what it took and has not used
+    std::deque<uint32_t> waiting;        // a machine's: what it made and has not put anywhere yet
+    float timer = 0.0f;                  // a machine's: how long it has been working on this round
+    bool working = false;
+    uint32_t turn = 0; // which output goes next, when there are several
+  };
+
+  Props &props;
+  std::unordered_map<uint32_t, Machine> machines;
+  std::vector<uint32_t> order; // the ids, in order: the machines are stepped in it, so that a run does not depend on the hash table
+  uint64_t seenRevision = ~uint64_t{0};
+  uint64_t seenGeneration = ~uint64_t{0};
+
+  Geometry geometryOf(Prop const &prop) const;
+  static void drawPort(Renderer &renderer, Port const &port, bool output, float brightness);
+  void sync();
+  void rebuild();
+  bool accept(Machine &machine, std::size_t port, uint32_t kind, bool commit);
+  void stepBelt(Machine &machine, float seconds);
+  void stepMachine(Machine &machine, float seconds);
+  bool putOut(Machine &machine, uint32_t kind);
+  bool canWork(Machine const &machine) const;
+  float endOf(Machine const &machine, BeltItem const &item) const;
+};

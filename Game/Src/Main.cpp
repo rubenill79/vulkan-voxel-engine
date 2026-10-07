@@ -33,6 +33,7 @@
 #include "Engine/World.hpp"
 #include "LightingController.hpp"
 #include "MainMenu.hpp"
+#include "Factory.hpp"
 #include "Props.hpp"
 #include "WeatherController.hpp"
 #include "SaveWindow.hpp"
@@ -170,13 +171,30 @@ int main(int argc, char **argv) {
     Props props;
     for (ContentModel const &model : content.models) {
       try {
-        props.addKind({model.id, model.name, engine.getRenderer().createModel(model.data), model.scale, model.placeable});
+        props.addKind({model.id, model.name, engine.getRenderer().createModel(model.data), model.scale, model.placeable, model.machine});
       } catch (std::exception const &failure) {
         std::cerr << "Content: models/" << model.id << ": " << failure.what() << '\n';
       }
     }
     content.models.clear();
     content.models.shrink_to_fit();
+    // The items of a recipe have to be models of the folder with role = item, or the machine would do nothing.
+    for (PropKind const &kind : props.getKinds()) {
+      if (kind.machine.role != Role::Machine) {
+        continue;
+      }
+      for (std::vector<RecipeTerm> const *terms : {&kind.machine.recipe.inputs, &kind.machine.recipe.outputs}) {
+        for (RecipeTerm const &term : *terms) {
+          std::optional<uint32_t> item = props.findKind(term.item);
+          if (!item || props.getKinds()[*item].machine.role != Role::Item) {
+            std::cerr << "Content: models/" << kind.id << ": its recipe uses \"" << term.item << "\", which is not a model with role = item\n";
+          }
+        }
+      }
+    }
+    // What the models that have a role do together (belts, machines, chests): stepped at the engine's fixed rate.
+    Factory factory(props);
+    engine.addTickSystem([&factory](uint64_t, float seconds) { factory.step(seconds); });
 
     Entity *builder = engine.createEntity("Builder");
     auto *buildController = builder->addComponent<BuildController>(
@@ -234,6 +252,7 @@ int main(int argc, char **argv) {
                 << " models, " << content.problems.size() << " problems\n";
     }
     buildController->setProps(&props);
+    buildController->setFactory(&factory);
     // What the cursor points at is named after the biome it is in.
     buildController->setPlaceNamer(
         [&generator](glm::ivec3 block) { return std::string(biomeInfo(generator->biomeAt(block.x, block.y)).name); });
@@ -311,13 +330,12 @@ int main(int argc, char **argv) {
 
     // The things put anywhere (see Props), in a section of their own so that saves from before them still load.
     engine.addSaveSection(
-        "PROP", 1, [&props](BinaryWriter &out) { props.write(out); },
-        [&props](BinaryReader &in, uint32_t version) {
-          if (version != 1) {
-            throw std::runtime_error("the saved models have an unknown format!");
-          }
-          props.read(in);
-        });
+        "PROP", Props::SAVE_VERSION, [&props](BinaryWriter &out) { props.write(out); },
+        [&props](BinaryReader &in, uint32_t version) { props.read(in, version); });
+    // What the machines among them hold (the items on the belts, a miner's timer, what the chests keep), after the models themselves.
+    engine.addSaveSection(
+        "FACT", Factory::SAVE_VERSION, [&factory](BinaryWriter &out) { factory.write(out); },
+        [&factory](BinaryReader &in, uint32_t version) { factory.read(in, version); });
 
     // A new world: another random seed (small enough to be given on the command line again), and the camera back at
     // the start. The engine throws the old chunks away at the start of the next frame and then calls the lambda.

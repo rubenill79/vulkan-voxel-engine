@@ -169,8 +169,12 @@ timings need an unfrozen pose.
   the game reads it at start (mistakes are printed as `Content: ...` and the rest still loads), and the blocks come last in the Build menu. See its
   `README.md`. Models too: a glTF file in `Content/models/` is a thing that can be put anywhere (`Core/Src/GltfLoader.cpp` reads it with a small parser of our own,
   no dependency; `Core/Src/ModelRenderer.cpp` and `Game/Resources/Shaders/model.slang` draw it with a metallic-roughness material, lit like the world and casting a shadow;
-  `Game/Src/Props.cpp` keeps the ones placed, and they are saved in a `PROP` section by the file's name). `Tools/make_sample_models.py` writes the three samples.
-  Machines are not there yet.
+  `Game/Src/Props.cpp` keeps the ones placed, and they are saved in a `PROP` section by the file's name). `Tools/make_sample_models.py` writes the samples (a crate, a pipe, a lamp and the factory's).
+  A model with a `role` in `models.ini` (belt, machine, chest, item: `Game/Src/MachineSpec.hpp`) takes part in `Game/Src/Factory.cpp`: ports in the middle of the
+  sides of its box (back, front, left, right: `in`/`out`), an output joined to the input that is at the same place and has the items going the same way, belts moving items
+  (spaced 0.4 apart, backing up when blocked; several outputs are taken in turn: a splitter; several inputs: a merger; a turn is a belt whose output is at a side),
+  machines working by a recipe (`recipe = 2 ore_chunk -> ingot`, `time`; with nothing before the arrow, a miner), chests keeping what comes; stepped at the engine's
+  fixed rate, state kept by the props' ids and saved in a `FACT` section. The README in the folder says how to add a machine.
 - **Building** (`Game/Src/BuildController.cpp`, `Brush.hpp`): a click changes a brush of blocks, not one: a width (1 to 9, `[` and `]`), a depth (`-` and `=`) and a square or
   round footprint (`Tab`), across the face that is aimed at; the menu and the status line show it, and boxes outline what a break (red) and a place (yellow) would change.
 

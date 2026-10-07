@@ -16,6 +16,7 @@
 #include "Engine/Entity.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/World.hpp"
+#include "Factory.hpp"
 #include "Props.hpp"
 
 /**
@@ -105,6 +106,13 @@ public:
   void setProps(Props *newProps) { props = newProps; }
 
   /**
+   * @brief Give the controller the factory (it draws the items on the belts, joins a machine that is placed to a port that is near, and says what the machine
+   * that is pointed at is doing).
+   * @param newFactory The factory; it must outlive the controller. Null: none.
+   */
+  void setFactory(Factory *newFactory) { factory = newFactory; }
+
+  /**
    * @brief Write which block is chosen to place.
    * @param out Where to write.
    */
@@ -161,6 +169,9 @@ private:
   // The models: the kinds and the ones placed, which kind is chosen to place (none: blocks are), which way it faces (radians), how much bigger than it
   // is it is made, and which of SNAP_STEPS its position is rounded to.
   Props *props = nullptr;
+  Factory *factory = nullptr;
+  // The machine that is pointed at as of the last update, if any (its id).
+  std::optional<uint32_t> aimedProp;
   std::optional<uint32_t> chosenProp;
   float propYaw = 0.0f;
   float propScale = 1.0f;

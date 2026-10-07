@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -33,11 +34,25 @@ std::optional<uint32_t> Props::findKind(std::string const &id) const {
   return std::nullopt;
 }
 
+uint32_t Props::add(Prop prop) {
+  prop.id = nextId++;
+  props.push_back(prop);
+  ++revision;
+  return prop.id;
+}
+
 void Props::remove(std::size_t index) {
   if (index < props.size()) {
     props[index] = props.back();
     props.pop_back();
+    ++revision;
   }
+}
+
+void Props::clear() {
+  props.clear();
+  ++revision;
+  ++generation; // (the ids go on from where they were: the new ones are not the old ones)
 }
 
 Prop Props::placeAgainst(uint32_t kind, glm::vec3 const &point, glm::ivec3 const &normal, float yaw, float scale, float snap) const {
@@ -132,6 +147,7 @@ void Props::draw(Renderer &renderer) const {
 void Props::write(BinaryWriter &out) const {
   out.writeU32(static_cast<uint32_t>(props.size()));
   for (Prop const &prop : props) {
+    out.writeU32(prop.id);
     out.writeString(prop.kind < kinds.size() ? kinds[prop.kind].id : std::string());
     out.writeF32(prop.position.x);
     out.writeF32(prop.position.y);
@@ -141,7 +157,10 @@ void Props::write(BinaryWriter &out) const {
   }
 }
 
-void Props::read(BinaryReader &in) {
+void Props::read(BinaryReader &in, uint32_t version) {
+  if (version != 1 && version != 2) {
+    throw std::runtime_error("the saved models have an unknown format!");
+  }
   uint32_t const count = in.readU32();
   if (count > MAX_SAVED_PROPS) {
     throw std::runtime_error("the saved models are damaged (too many of them)");
@@ -149,9 +168,17 @@ void Props::read(BinaryReader &in) {
   std::vector<Prop> loaded;
   loaded.reserve(std::min<std::size_t>(count, in.remaining() / 20 + 1));
   std::size_t missing = 0;
+  std::set<uint32_t> ids;
+  uint32_t highest = 0;
   for (uint32_t i = 0; i < count; ++i) {
+    uint32_t const propId = version == 1 ? i + 1 : in.readU32();
+    if (propId == 0 || !ids.insert(propId).second) {
+      throw std::runtime_error("the saved models are damaged (a number that is not its own)");
+    }
+    highest = std::max(highest, propId);
     std::string const id = in.readString();
     Prop prop;
+    prop.id = propId;
     prop.position.x = in.readF32();
     prop.position.y = in.readF32();
     prop.position.z = in.readF32();
@@ -172,6 +199,9 @@ void Props::read(BinaryReader &in) {
     std::cerr << "Warning: " << missing << " saved models are of a kind that is not in the content folder any more, and were left out\n";
   }
   props = std::move(loaded);
+  nextId = std::max(nextId, highest + 1);
+  ++revision;
+  ++generation;
 }
 
 void addBoxLines(Renderer &renderer, std::array<glm::vec3, 8> const &corners, glm::vec3 const &color) {
