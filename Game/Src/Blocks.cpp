@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <utility>
 #include <glm/glm.hpp>
 
 namespace {
@@ -339,6 +340,28 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_FLOWER_BLUE, .sideTile = TILE_FLOWER_BLUE, .bottomTile = TILE_FLOWER_BLUE, .plant = true},
       {.topTile = TILE_FLOWER_WHITE, .sideTile = TILE_FLOWER_WHITE, .bottomTile = TILE_FLOWER_WHITE, .plant = true},
   };
+}
+
+std::optional<uint32_t> builtInTile(std::string_view name) {
+  static constexpr std::pair<std::string_view, uint32_t> TILES[] = {
+      {"stone", TILE_STONE}, {"dirt", TILE_DIRT}, {"grass_top", TILE_GRASS_TOP}, {"grass_side", TILE_GRASS_SIDE}, {"outline", TILE_OUTLINE},
+      {"sand", TILE_SAND}, {"water", TILE_WATER}, {"glass", TILE_GLASS}, {"snow", TILE_SNOW}, {"snow_side", TILE_SNOW_SIDE},
+      {"iron_ore", TILE_IRON_ORE}, {"copper_ore", TILE_COPPER_ORE}, {"coal_ore", TILE_COAL_ORE}, {"log_end", TILE_LOG_END},
+      {"log_bark", TILE_LOG_BARK}, {"leaves", TILE_LEAVES}, {"gravel", TILE_GRAVEL}, {"sandstone", TILE_SANDSTONE},
+      {"terracotta", TILE_TERRACOTTA}, {"ice", TILE_ICE}, {"mud", TILE_MUD}, {"podzol_top", TILE_PODZOL_TOP},
+      {"podzol_side", TILE_PODZOL_SIDE}, {"cactus_top", TILE_CACTUS_TOP}, {"cactus_side", TILE_CACTUS_SIDE},
+      {"birch_bark", TILE_BIRCH_BARK}, {"birch_end", TILE_BIRCH_END}, {"spruce_bark", TILE_SPRUCE_BARK}, {"spruce_end", TILE_SPRUCE_END},
+      {"acacia_bark", TILE_ACACIA_BARK}, {"acacia_end", TILE_ACACIA_END}, {"jungle_bark", TILE_JUNGLE_BARK}, {"jungle_end", TILE_JUNGLE_END},
+      {"dark_bark", TILE_DARK_BARK}, {"dark_end", TILE_DARK_END}, {"birch_leaves", TILE_BIRCH_LEAVES}, {"spruce_leaves", TILE_SPRUCE_LEAVES},
+      {"acacia_leaves", TILE_ACACIA_LEAVES}, {"tall_grass", TILE_TALL_GRASS}, {"fern", TILE_FERN}, {"dead_bush", TILE_DEAD_BUSH},
+      {"flower_red", TILE_FLOWER_RED}, {"flower_yellow", TILE_FLOWER_YELLOW}, {"flower_blue", TILE_FLOWER_BLUE}, {"flower_white", TILE_FLOWER_WHITE},
+  };
+  for (auto const &[tileName, tile] : TILES) {
+    if (tileName == name) {
+      return tile;
+    }
+  }
+  return std::nullopt;
 }
 
 std::vector<uint8_t> makeBlockTiles() {

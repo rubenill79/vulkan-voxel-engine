@@ -1,0 +1,292 @@
+#include "Content.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <fstream>
+#include <map>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string_view>
+
+#include <stb_image.h>
+
+#include "Blocks.hpp"
+
+namespace {
+
+std::string lower(std::string text) {
+  std::ranges::transform(text, text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return text;
+}
+
+std::string trim(std::string_view text) {
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+    text.remove_suffix(1);
+  }
+  return std::string(text);
+}
+
+std::optional<bool> parseBool(std::string const &text) {
+  std::string const value = lower(text);
+  if (value == "true" || value == "yes" || value == "1") {
+    return true;
+  }
+  if (value == "false" || value == "no" || value == "0") {
+    return false;
+  }
+  return std::nullopt;
+}
+
+std::optional<int> parseInt(std::string const &text) {
+  int value = 0;
+  auto const end = text.data() + text.size();
+  auto const result = std::from_chars(text.data(), end, value);
+  if (result.ec != std::errc() || result.ptr != end) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+std::optional<glm::vec3> parseColor(std::string const &text) {
+  std::istringstream in(text);
+  glm::vec3 color;
+  if (!(in >> color.x >> color.y >> color.z)) {
+    return std::nullopt;
+  }
+  std::string rest;
+  if (in >> rest) {
+    return std::nullopt;
+  }
+  return color;
+}
+
+// One section of blocks.ini as it was read.
+struct Section {
+  std::string name;
+  int line = 0;
+  std::map<std::string, std::pair<std::string, int>> values; // key -> (value, line)
+};
+
+} // namespace
+
+uint32_t Content::tileCount() const {
+  return static_cast<uint32_t>(tiles.size() / (std::size_t{TILE_SIZE} * TILE_SIZE * 4));
+}
+
+Content loadContent(std::filesystem::path const &directory) {
+  Content content;
+  auto problem = [&](std::string const &where, std::string const &what) { content.problems.push_back(where + ": " + what); };
+
+  // The tiles: every PNG in `tiles`, in the order of their names, so that a tile keeps its layer for as long as the files are the same.
+  std::map<std::string, uint32_t> tileLayers; // lower case name -> layer
+  std::error_code error;
+  std::vector<std::filesystem::path> files;
+  if (std::filesystem::is_directory(directory / "tiles", error)) {
+    for (auto const &entry : std::filesystem::directory_iterator(directory / "tiles", error)) {
+      if (entry.is_regular_file() && lower(entry.path().extension().string()) == ".png") {
+        files.push_back(entry.path());
+      }
+    }
+  }
+  std::ranges::sort(files);
+  for (std::filesystem::path const &tileFile : files) {
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    stbi_uc *pixels = stbi_load(tileFile.string().c_str(), &width, &height, &channels, 4);
+    std::string const label = "tiles/" + tileFile.filename().string();
+    if (!pixels) {
+      problem(label, "could not be read as a picture");
+      continue;
+    }
+    if (width != static_cast<int>(TILE_SIZE) || height != static_cast<int>(TILE_SIZE)) {
+      problem(label, "is " + std::to_string(width) + "x" + std::to_string(height) + " pixels, a tile has to be " + std::to_string(TILE_SIZE) +
+                         "x" + std::to_string(TILE_SIZE));
+    } else {
+      tileLayers[lower(tileFile.stem().string())] = TILE_COUNT + content.tileCount();
+      content.tiles.insert(content.tiles.end(), pixels, pixels + std::size_t{TILE_SIZE} * TILE_SIZE * 4);
+    }
+    stbi_image_free(pixels);
+  }
+  auto findTile = [&](std::string name) -> std::optional<uint32_t> {
+    name = lower(trim(name));
+    if (name.ends_with(".png")) {
+      name.resize(name.size() - 4);
+    }
+    if (auto it = tileLayers.find(name); it != tileLayers.end()) {
+      return it->second;
+    }
+    return builtInTile(name);
+  };
+
+  // blocks.ini: sections of `key = value` lines.
+  std::ifstream file(directory / "blocks.ini");
+  if (!file) {
+    return content;
+  }
+  std::vector<Section> sections;
+  std::string text;
+  int lineNumber = 0;
+  while (std::getline(file, text)) {
+    ++lineNumber;
+    // (A # after a space ends the line's text: a comment.)
+    for (std::size_t i = 1; i < text.size(); ++i) {
+      if (text[i] == '#' && std::isspace(static_cast<unsigned char>(text[i - 1]))) {
+        text.resize(i);
+        break;
+      }
+    }
+    std::string const line = trim(text);
+    std::string const where = "blocks.ini:" + std::to_string(lineNumber);
+    if (line.empty() || line[0] == '#' || line[0] == ';') {
+      continue;
+    }
+    if (line.front() == '[') {
+      if (line.back() != ']') {
+        problem(where, "a section's name has to end with ]");
+        sections.push_back(Section{"", lineNumber, {}}); // (its lines are skipped)
+        continue;
+      }
+      sections.push_back(Section{trim(std::string_view(line).substr(1, line.size() - 2)), lineNumber, {}});
+      continue;
+    }
+    std::size_t const equals = line.find('=');
+    if (equals == std::string::npos || sections.empty()) {
+      problem(where, sections.empty() ? "a line before the first [section]" : "a line has to be key = value");
+      continue;
+    }
+    sections.back().values[lower(trim(std::string_view(line).substr(0, equals)))] = {trim(std::string_view(line).substr(equals + 1)),
+                                                                                   lineNumber};
+  }
+
+  std::set<int> usedIds;
+  for (Section const &section : sections) {
+    if (section.name.empty()) {
+      continue;
+    }
+    std::string const where = "blocks.ini:[" + section.name + "]";
+    auto value = [&](std::string const &key) -> std::optional<std::string> {
+      auto it = section.values.find(key);
+      return it == section.values.end() ? std::nullopt : std::optional<std::string>(it->second.first);
+    };
+    bool ok = true;
+    auto fail = [&](std::string const &what) {
+      problem(where, what);
+      ok = false;
+    };
+    static std::set<std::string> const KNOWN = {"id",    "name",  "tile",     "top",       "side",        "bottom", "tint",
+                                                "translucent", "fluid", "reflective", "glossy", "plant", "placeable", "height", "landtint"};
+    for (auto const &[key, found] : section.values) {
+      if (!KNOWN.contains(key)) {
+        fail("line " + std::to_string(found.second) + ": there is no setting called \"" + key + "\"");
+      }
+    }
+    ContentBlock block;
+    block.name = value("name").value_or(section.name);
+    // The number.
+    if (auto id = value("id")) {
+      std::optional<int> number = parseInt(*id);
+      if (!number || *number < FIRST_CONTENT_BLOCK || *number > 255) {
+        fail("id has to be a whole number from " + std::to_string(FIRST_CONTENT_BLOCK) + " to 255 (the lower ones are the game's own)");
+      } else if (!usedIds.insert(*number).second) {
+        fail("id " + *id + " is used by another block");
+      } else {
+        block.id = static_cast<BlockId>(*number);
+      }
+    } else {
+      fail("it has no id");
+    }
+    // The tiles.
+    auto tileOf = [&](std::string const &key) -> std::optional<uint32_t> {
+      auto name = value(key);
+      if (!name) {
+        return std::nullopt;
+      }
+      std::optional<uint32_t> tile = findTile(*name);
+      if (!tile) {
+        fail(key + ": there is no tile called \"" + *name + "\" (a PNG in the tiles folder, or one of the game's own)");
+      }
+      return tile;
+    };
+    std::optional<uint32_t> all = tileOf("tile");
+    std::optional<uint32_t> top = tileOf("top");
+    std::optional<uint32_t> side = tileOf("side");
+    std::optional<uint32_t> bottom = tileOf("bottom");
+    top = top ? top : all;
+    side = side ? side : (all ? all : top);
+    bottom = bottom ? bottom : (all ? all : (value("side") ? side : top));
+    if (!top && ok) {
+      fail("it needs a tile (tile = ..., or top = ...)");
+    }
+    if (top) {
+      block.type.topTile = *top;
+      block.type.sideTile = side ? *side : *top;
+      block.type.bottomTile = bottom ? *bottom : *top;
+    }
+    // The rest.
+    auto flag = [&](std::string const &key, bool &out) {
+      if (auto flagText = value(key)) {
+        if (std::optional<bool> parsed = parseBool(*flagText)) {
+          out = *parsed;
+        } else {
+          fail(key + " has to be true or false");
+        }
+      }
+    };
+    flag("translucent", block.type.translucent);
+    flag("fluid", block.type.fluid);
+    flag("reflective", block.type.reflective);
+    flag("glossy", block.type.glossy);
+    flag("plant", block.type.plant);
+    flag("placeable", block.placeable);
+    if (auto tintText = value("tint")) {
+      if (std::optional<glm::vec3> color = parseColor(*tintText)) {
+        block.type.tint = *color;
+      } else {
+        fail("tint has to be three numbers, like 1 0.8 0.6");
+      }
+    }
+    if (auto heightText = value("height")) {
+      std::optional<int> sixteenths = parseInt(*heightText);
+      if (!sixteenths || *sixteenths < 1 || *sixteenths > 16) {
+        fail("height has to be a whole number from 1 to 16 (sixteenths of a block)");
+      } else {
+        block.type.height = static_cast<uint8_t>(*sixteenths);
+      }
+    }
+    if (auto landText = value("landtint")) {
+      std::string const kind = lower(*landText);
+      if (kind == "none") {
+        block.type.landTint = 0;
+      } else if (kind == "grass") {
+        block.type.landTint = LAND_TINT_GRASS;
+      } else if (kind == "sand") {
+        block.type.landTint = LAND_TINT_SAND;
+      } else if (kind == "foliage") {
+        block.type.landTint = LAND_TINT_FOLIAGE;
+      } else if (kind == "water") {
+        block.type.landTint = LAND_TINT_WATER;
+      } else {
+        fail("landTint has to be none, grass, sand, foliage or water");
+      }
+    }
+    if (ok) {
+      content.blocks.push_back(std::move(block));
+    }
+  }
+  return content;
+}
+
+void addContentTypes(std::vector<BlockType> &types, Content const &content) {
+  for (ContentBlock const &block : content.blocks) {
+    if (types.size() <= block.id) {
+      types.resize(std::size_t{block.id} + 1);
+    }
+    types[block.id] = block.type;
+  }
+}

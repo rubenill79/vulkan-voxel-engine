@@ -28,6 +28,14 @@ add_custom_command(TARGET Game POST_BUILD
     VERBATIM
 )
 
+# What anyone can add to the game without touching the code: blocks and the tiles they use (see Game/Src/Content.hpp and Resources/Content/README.md).
+# Copied on every build, so that a change shows at the next start.
+add_custom_command(TARGET Game POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Content" "$<TARGET_FILE_DIR:Game>/content"
+    COMMENT "Copying the content"
+    VERBATIM
+)
+
 # Slang shaders
 find_program(SLANGC_EXECUTABLE slangc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
 

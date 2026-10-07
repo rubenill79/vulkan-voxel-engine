@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 #include "Engine/Chunk.hpp"
@@ -113,6 +115,13 @@ constexpr uint32_t TILE_COUNT = 45;
  * @return The block type table, indexed by BlockId.
  */
 std::vector<BlockType> makeBlockTypes();
+
+/**
+ * @brief Find one of the game's own tiles by name (lower case, as in the tile constants without the TILE_: "stone", "grass_top", "log_bark" ...).
+ * @param name The name.
+ * @return The tile's layer, or nothing if there is no tile of that name.
+ */
+std::optional<uint32_t> builtInTile(std::string_view name);
 
 /**
  * @brief Draw the block tiles in code (placeholder art): the layers back to back, each row by row from the top,

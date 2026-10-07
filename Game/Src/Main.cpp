@@ -20,6 +20,7 @@
 #include "Blocks.hpp"
 #include "BuildController.hpp"
 #include "CameraController.hpp"
+#include "Content.hpp"
 #include "Engine/CameraComponent.hpp"
 #include "Engine/ChunkStreamer.hpp"
 #include "Engine/Chunk.hpp"
@@ -100,12 +101,20 @@ int main(int argc, char **argv) {
     Engine engine(engineConfig);
 
     // Nearest magnification keeps the pixel art crisp when zoomed in; mipmaps smooth it when far away.
+    // What the content folder adds (blocks.ini and the tiles they use: see Content.hpp) comes after the game's own tiles and blocks.
+    Content const content = loadContent("content");
+    for (std::string const &problem : content.problems) {
+      std::cerr << "Content: " << problem << '\n';
+    }
     auto tiles = makeBlockTiles();
-    auto texture = std::make_shared<Texture const>(engine.getDevice(), TILE_SIZE, TILE_SIZE, TILE_COUNT, tiles,
+    tiles.insert(tiles.end(), content.tiles.begin(), content.tiles.end());
+    auto texture = std::make_shared<Texture const>(engine.getDevice(), TILE_SIZE, TILE_SIZE, TILE_COUNT + content.tileCount(), tiles,
                                                    vk::Filter::eNearest);
 
     World &world = engine.getWorld();
-    world.setBlockTypes(makeBlockTypes());
+    std::vector<BlockType> blockTypes = makeBlockTypes();
+    addContentTypes(blockTypes, content);
+    world.setBlockTypes(std::move(blockTypes));
     auto material = engine.getRenderer().createMaterial(texture);
     world.setMaterial(material);
     engine.getFarTerrain().setMaterial(material);
@@ -201,6 +210,16 @@ int main(int argc, char **argv) {
             {FLOWER_BLUE, "Blue flower"},
             {FLOWER_WHITE, "White flower"}},
         cameraController->getReach());
+    // The blocks of the content folder follow the game's own.
+    for (ContentBlock const &block : content.blocks) {
+      if (block.placeable) {
+        buildController->addChoice({block.id, block.name});
+      }
+    }
+    if (!content.blocks.empty() || !content.problems.empty()) {
+      std::cout << "Content: " << content.blocks.size() << " blocks, " << content.tileCount() << " tiles, " << content.problems.size()
+                << " problems\n";
+    }
     // What the cursor points at is named after the biome it is in.
     buildController->setPlaceNamer(
         [&generator](glm::ivec3 block) { return std::string(biomeInfo(generator->biomeAt(block.x, block.y)).name); });
