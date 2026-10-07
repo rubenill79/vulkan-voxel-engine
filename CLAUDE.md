@@ -122,7 +122,14 @@ and no GPU it generates the terrain around a point, meshes it and runs the searc
 of the blocks, the meshes and the search results. A change that is meant to be only faster (the generator, the mesher, `Frustum`, the search) is
 checked by running it before and after with the same arguments: the hashes have to be equal. It is also what to run when the game must not be
 launched. (`GAME_BENCHMARK` runs the game itself on a scripted flight; with `GAME_BENCHMARK_POSE` and `GAME_BENCHMARK_FREEZE` it holds one frozen
-picture, for comparing pictures pixel by pixel; see `Game/Src/Benchmark.hpp`.)
+picture, for comparing pictures pixel by pixel; see `Game/Src/Benchmark.hpp`.) `cpu_check` also prints how many triangles the chunks' shadow meshes
+have next to their opaque faces.
+
+Measuring the GPU needs the game: run `GAME_BENCHMARK=1 Game.exe` from `build/Game` (the log is in `Logs/`), and split the frames by whether the sun's shadow
+pass was drawn (`shadow_meshes` > 1000 in `-frames.csv`): with `env.dayLength` at 10 the route mixes day and night frames, and the two cost very
+different amounts. Two things about pictures: `display.fullscreen = true` in `settings.ini` is captured as a white screen (use windowed), and the
+game's window has to be in front of the others when the screen is captured. A frozen pose (`GAME_BENCHMARK_FREEZE`) stops the performance log, so
+timings need an unfrozen pose.
 
 ## Folder architecture
 
