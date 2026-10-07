@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -7,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "Brush.hpp"
 #include "Engine/BinaryIO.hpp"
 #include "Engine/Chunk.hpp"
 #include "Engine/Engine.hpp"
@@ -31,6 +33,10 @@ MeshData makeBlockOutline(uint32_t tile);
  * Left click breaks the block under the cursor, right click places the chosen block against the face under
  * the cursor, and keys 1 to 9 (or the "Build" menu) choose which block to place. The block under
  * the cursor is marked by an outline entity that this component moves around.
+ *
+ * The brush makes that more than one block: a width (a square, or a disc, of blocks across the face that is aimed at, [ and ] change it) and a depth
+ * (how many blocks into the ground a break goes, or out from the face a place goes; - and = change it), and Tab changes the shape. A box
+ * outline around everything the next click would change is drawn when it is more than one block.
  */
 class BuildController final : public Component {
 public:
@@ -41,6 +47,9 @@ public:
     BlockId block;
     std::string name;
   };
+
+  /** @brief The widest and deepest the brush can be, in blocks. */
+  static constexpr int MAX_BRUSH = 9;
 
   /**
    * @brief Create a controller.
@@ -53,6 +62,12 @@ public:
   BuildController(Engine &engine, Entity *outline, std::vector<Choice> choices, float reach);
 
   void update(float deltaTime) override;
+
+  /**
+   * @brief Add a block to the ones the player can place (it comes last in the menu).
+   * @param choice The block and its name.
+   */
+  void addChoice(Choice choice) { choices.push_back(std::move(choice)); }
 
   /**
    * @brief Add the contents of the "Build" menu (the controls and the blocks to choose from) to the menu that is open.
@@ -81,7 +96,13 @@ public:
    * @brief Write which block is chosen to place.
    * @param out Where to write.
    */
-  void writeState(BinaryWriter &out) const { out.writeU32(static_cast<uint32_t>(chosen)); }
+  void writeState(BinaryWriter &out) const {
+    out.writeU32(static_cast<uint32_t>(chosen));
+    // (The brush follows the chosen block: saves from before it was made end after that.)
+    out.writeU8(static_cast<uint8_t>(brushWidth));
+    out.writeU8(static_cast<uint8_t>(brushDepth));
+    out.writeU8(static_cast<uint8_t>(brushShape));
+  }
 
   /**
    * @brief Restore which block is chosen to place.
@@ -90,7 +111,30 @@ public:
   void readState(BinaryReader &in) {
     std::size_t saved = in.readU32();
     chosen = saved < choices.size() ? saved : 0;
+    if (in.remaining() >= 3) {
+      brushWidth = std::clamp<int>(in.readU8(), 1, MAX_BRUSH);
+      brushDepth = std::clamp<int>(in.readU8(), 1, MAX_BRUSH);
+      brushShape = in.readU8() == 1 ? BrushShape::Round : BrushShape::Square;
+    }
   }
+
+  /** @brief Set how many blocks across the brush is (1 to MAX_BRUSH). */
+  void setBrushWidth(int blocks) { brushWidth = std::clamp(blocks, 1, MAX_BRUSH); }
+
+  /** @brief Set how many blocks deep the brush is (1 to MAX_BRUSH). */
+  void setBrushDepth(int blocks) { brushDepth = std::clamp(blocks, 1, MAX_BRUSH); }
+
+  /** @brief Set the shape of the brush's footprint. */
+  void setBrushShape(BrushShape shape) { brushShape = shape; }
+
+  /**
+   * @brief The blocks a click would change.
+   * @param first The block at the aimed face's side the brush starts from: the one that is aimed at (to break) or the one in front of the face (to place).
+   * @param normal The normal of the face that was aimed at (zero: it counts as the top).
+   * @param outward True to go out from the face (placing), false to go into the ground (breaking).
+   * @return The positions, the first one at `first`.
+   */
+  std::vector<glm::ivec3> brushCells(glm::ivec3 const &first, glm::ivec3 const &normal, bool outward) const;
 
 private:
   Engine &engine;
@@ -98,6 +142,9 @@ private:
   std::vector<Choice> choices;
   float reach;
   std::size_t chosen = 0;
+  int brushWidth = 1;
+  int brushDepth = 1;
+  BrushShape brushShape = BrushShape::Square;
   std::function<std::string(glm::ivec3)> placeNamer;
   // The block under the cursor as of the last update, if any.
   std::optional<BlockHit> target;

@@ -43,6 +43,11 @@ enum class Key : int {
   Left = GLFW_KEY_LEFT,
   Down = GLFW_KEY_DOWN,
   Up = GLFW_KEY_UP,
+  Tab = GLFW_KEY_TAB,
+  Minus = GLFW_KEY_MINUS,
+  Equal = GLFW_KEY_EQUAL,
+  LeftBracket = GLFW_KEY_LEFT_BRACKET,
+  RightBracket = GLFW_KEY_RIGHT_BRACKET,
   LeftShift = GLFW_KEY_LEFT_SHIFT,
   LeftControl = GLFW_KEY_LEFT_CONTROL,
 };

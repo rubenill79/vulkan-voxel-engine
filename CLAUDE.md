@@ -164,6 +164,9 @@ timings need an unfrozen pose.
   itself, see below); zstd's is a static library of just `lib/common`, `lib/compress` and
   `lib/decompress` (no dictionary builder, legacy formats or assembly: `ZSTD_DISABLE_ASM=1`).
 
+- **Building** (`Game/Src/BuildController.cpp`, `Brush.hpp`): a click changes a brush of blocks, not one: a width (1 to 9, `[` and `]`), a depth (`-` and `=`) and a square or
+  round footprint (`Tab`), across the face that is aimed at; the menu and the status line show it, and boxes outline what a break (red) and a place (yellow) would change.
+
 - **`Tools/`**: programs for working on the engine without the game, built only when asked for by name (`add_subdirectory(Tools EXCLUDE_FROM_ALL)`
   in the root `CMakeLists.txt`). Now `cpu_check` (see above); it compiles the world generator's sources of `Game/Src` itself and links `Core`.
 
