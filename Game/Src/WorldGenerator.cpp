@@ -1228,6 +1228,10 @@ std::vector<std::optional<Chunk>> WorldGenerator::generateColumn(glm::ivec2 colu
 // pushed in and out by noise. Returns whether any column was craggy.
 bool WorldGenerator::shapeGround(Terrain const &terrain, std::vector<BlockId> &blocks) const {
   bool craggy = false;
+  // For each column (x + CHUNK_SIZE * y): below `solidBelow` it is all stone and from `airFrom` up it is all air; in between, the noise decides.
+  std::array<int, CHUNK_SIZE * CHUNK_SIZE> solidBelow;
+  std::array<int, CHUNK_SIZE * CHUNK_SIZE> airFrom;
+  std::array<float, CHUNK_SIZE * CHUNK_SIZE> amplitudes;
   for (int y = 0; y < CHUNK_SIZE; ++y) {
     for (int x = 0; x < CHUNK_SIZE; ++x) {
       int height = terrain.heightAt(x, y);
@@ -1235,26 +1239,34 @@ bool WorldGenerator::shapeGround(Terrain const &terrain, std::vector<BlockId> &b
       if (height > seaLevel + CRAG_MIN_ABOVE_SEA) {
         amplitude = CRAG_AMPLITUDE * glm::smoothstep(CRAG_START, CRAG_FULL, terrain.sampleAt(x, y).mountain);
       }
-
-      // Below `solidBelow` it is all stone and from `airFrom` up it is all air; in between, the noise decides.
-      int solidBelow = height;
-      int airFrom = height;
+      auto const column = static_cast<std::size_t>(x + CHUNK_SIZE * y);
+      solidBelow[column] = height;
+      airFrom[column] = height;
       if (amplitude > 0.0f) {
         craggy = true;
-        solidBelow = std::max(0, height - CRAG_REACH);
-        airFrom = std::min(terrain.worldHeight, height + CRAG_REACH);
+        solidBelow[column] = std::max(0, height - CRAG_REACH);
+        airFrom[column] = std::min(terrain.worldHeight, height + CRAG_REACH);
       }
-      float worldX = static_cast<float>(terrain.origin.x + x);
-      float worldY = static_cast<float>(terrain.origin.y + y);
-      for (int z = 0; z < terrain.worldHeight; ++z) {
-        bool solid = z < solidBelow;
-        if (!solid && z < airFrom) {
-          float density = static_cast<float>(height - z) - 0.5f +
-                          amplitude * noise::gradient(worldX * CRAG_FREQUENCY, worldY * CRAG_FREQUENCY,
-                                                      static_cast<float>(z) * CRAG_FREQUENCY_Z, seed + 20);
+      amplitudes[column] = amplitude;
+    }
+  }
+  // A layer of the column at a time (its blocks are next to each other, x fastest, then y).
+  for (int z = 0; z < terrain.worldHeight; ++z) {
+    BlockId const open = z < seaLevel ? WATER : BLOCK_AIR;
+    BlockId *layer = blocks.data() + blockIndex(0, 0, z);
+    for (int y = 0; y < CHUNK_SIZE; ++y) {
+      for (int x = 0; x < CHUNK_SIZE; ++x) {
+        auto const column = static_cast<std::size_t>(x + CHUNK_SIZE * y);
+        bool solid = z < solidBelow[column];
+        if (!solid && z < airFrom[column]) {
+          float worldX = static_cast<float>(terrain.origin.x + x);
+          float worldY = static_cast<float>(terrain.origin.y + y);
+          float density = static_cast<float>(terrain.heightAt(x, y) - z) - 0.5f +
+                          amplitudes[column] * noise::gradient(worldX * CRAG_FREQUENCY, worldY * CRAG_FREQUENCY,
+                                                               static_cast<float>(z) * CRAG_FREQUENCY_Z, seed + 20);
           solid = density > 0.0f;
         }
-        blocks[blockIndex(x, y, z)] = solid ? STONE : z < seaLevel ? WATER : BLOCK_AIR;
+        layer[column] = solid ? STONE : open;
       }
     }
   }
@@ -1298,6 +1310,36 @@ void WorldGenerator::carveCaves(Terrain const &terrain, std::vector<BlockId> &bl
       }
     }
   }
+  // A cell between the nodes is blended from its eight corners, so the noise in it is never outside what the corners have: where no tunnel or
+  // cavern can be in the corners' range (with a little to spare for the rounding), nothing is cut there, and the cell is not looked at block by
+  // block. Nearly all of them are like that.
+  constexpr int CELLS_ACROSS = CHUNK_SIZE / CAVE_CELL;
+  auto const cellLevels = static_cast<std::size_t>(levels - 1);
+  std::vector<uint8_t> mayCarve(static_cast<std::size_t>(CELLS_ACROSS) * CELLS_ACROSS * cellLevels);
+  {
+    constexpr float SPARE = 1.0e-4f;
+    auto const nearestToZero = [](float low, float high) { return low <= 0.0f && high >= 0.0f ? 0.0f : std::min(low * low, high * high); };
+    for (int k = 0; k < levels - 1; ++k) {
+      for (int j = 0; j < CELLS_ACROSS; ++j) {
+        for (int i = 0; i < CELLS_ACROSS; ++i) {
+          float aLow = std::numeric_limits<float>::max(), aHigh = std::numeric_limits<float>::lowest();
+          float bLow = aLow, bHigh = aHigh, cavernLow = aLow;
+          for (int corner = 0; corner < 8; ++corner) {
+            std::size_t const index = nodeIndex(i + (corner & 1), j + ((corner >> 1) & 1), k + ((corner >> 2) & 1));
+            aLow = std::min(aLow, tunnelA[index]);
+            aHigh = std::max(aHigh, tunnelA[index]);
+            bLow = std::min(bLow, tunnelB[index]);
+            bHigh = std::max(bHigh, tunnelB[index]);
+            cavernLow = std::min(cavernLow, cavern[index]);
+          }
+          bool const tunnel = nearestToZero(aLow, aHigh) + nearestToZero(bLow, bHigh) < TUNNEL_WIDTH * TUNNEL_WIDTH + SPARE;
+          bool const hollow = cavernLow < CAVERN_THRESHOLD + SPARE;
+          mayCarve[(static_cast<std::size_t>(k) * CELLS_ACROSS + static_cast<std::size_t>(j)) * CELLS_ACROSS + static_cast<std::size_t>(i)] =
+              (tunnel || hollow) ? 1 : 0;
+        }
+      }
+    }
+  }
   auto blend = [&](std::vector<float> const &field, int x, int y, int z) {
     int i = x / CAVE_CELL;
     int j = y / CAVE_CELL;
@@ -1321,6 +1363,10 @@ void WorldGenerator::carveCaves(Terrain const &terrain, std::vector<BlockId> &bl
       for (int z = CAVE_FLOOR; z < ceiling; ++z) {
         BlockId &block = blocks[blockIndex(x, y, z)];
         if (block != STONE) {
+          continue;
+        }
+        if (!mayCarve[(static_cast<std::size_t>(z / CAVE_CELL) * CELLS_ACROSS + static_cast<std::size_t>(y / CAVE_CELL)) * CELLS_ACROSS +
+                      static_cast<std::size_t>(x / CAVE_CELL)]) {
           continue;
         }
         float a = blend(tunnelA, x, y, z);
