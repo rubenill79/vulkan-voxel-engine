@@ -167,7 +167,10 @@ timings need an unfrozen pose.
 - **Content** (`Game/Resources/Content/`, read by `Game/Src/Content.cpp`): blocks added without touching the code, so that adding one is a PNG tile and a few
   lines in `blocks.ini` (ids 41 to 255, explicit and never changed, since a saved world holds them); the build copies the folder to `build/Game/content`,
   the game reads it at start (mistakes are printed as `Content: ...` and the rest still loads), and the blocks come last in the Build menu. See its
-  `README.md`. Models (glTF) and machines are not read from it yet.
+  `README.md`. Models too: a glTF file in `Content/models/` is a thing that can be put anywhere (`Core/Src/GltfLoader.cpp` reads it with a small parser of our own,
+  no dependency; `Core/Src/ModelRenderer.cpp` and `Game/Resources/Shaders/model.slang` draw it with a metallic-roughness material, lit like the world and casting a shadow;
+  `Game/Src/Props.cpp` keeps the ones placed, and they are saved in a `PROP` section by the file's name). `Tools/make_sample_models.py` writes the three samples.
+  Machines are not there yet.
 - **Building** (`Game/Src/BuildController.cpp`, `Brush.hpp`): a click changes a brush of blocks, not one: a width (1 to 9, `[` and `]`), a depth (`-` and `=`) and a square or
   round footprint (`Tab`), across the face that is aimed at; the menu and the status line show it, and boxes outline what a break (red) and a place (yellow) would change.
 

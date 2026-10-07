@@ -133,6 +133,7 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
                    std::filesystem::path const &shaderDirectory, uint32_t shadowMapSize)
     : window(window), context(context), device(device), shadowMapSize(shadowMapSize),
       swapchain(device, context, window), pipeline(device, swapchain, shaderDirectory),
+      modelRenderer(device, swapchain, shaderDirectory, *pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
       cloudMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
       airMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
       mirrorMap(device, MAX_FRAMES_IN_FLIGHT), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
@@ -456,6 +457,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   // checked as a result here and does not need to be caught by an exception.
   if (result == vk::Result::eErrorOutOfDateKHR) {
     debugVertices.clear();
+    modelRenderer.clear();
     recreateSwapchain();
     return;
   }
@@ -1000,7 +1002,8 @@ void Renderer::recordShadowPass(FrameData const &frame) {
                                      .pDepthAttachment = &depthAttachmentInfo};
   commandBuffer.beginRendering(renderingInfo);
 
-  if (!shadowBatches.empty()) {
+  bool const modelShadows = sunShadow.enabled && modelRenderer.hasInstances();
+  if (!shadowBatches.empty() || modelShadows) {
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getShadowPipeline());
     // Unlike the scene, the shadow map isn't drawn with a flipped viewport: the shader turns clip space into
     // texture coordinates the same way this maps it to texels.
@@ -1025,6 +1028,9 @@ void Renderer::recordShadowPass(FrameData const &frame) {
             sizeof(vk::DrawIndexedIndirectCommand));
         stats.shadowDrawCalls++;
       }
+    }
+    if (modelShadows) {
+      modelRenderer.recordShadow(commandBuffer, frameIndex);
     }
   }
   commandBuffer.endRendering();
@@ -1200,6 +1206,7 @@ void Renderer::recordMirrors(FrameData const &frame) {
     }
     recordBackdrop(frame, lists.backdrop, extent);
     recordBatches(frame, lists.opaque);
+    modelRenderer.recordScene(commandBuffer, frameIndex, false);
     if (!lists.translucent.empty()) {
       commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline());
       recordBatches(frame, lists.translucent);
@@ -1254,6 +1261,10 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   stats.buildDrawsMs =
       std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
   uploadDebugLines(frame);
+  // The copies of models: sorted, culled against the camera and written into this frame slot's instance buffer.
+  modelRenderer.prepare(frameIndex, frameViewProjection);
+  stats.modelInstances = modelRenderer.getInstanceCount();
+  stats.modelsDrawn = modelRenderer.getVisibleCount();
 
   commandBuffer.begin({});
 
@@ -1404,6 +1415,8 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     recordBatches(frame, batches);
   } else {
     recordMainBatches(frame);
+    // The models go after the world's opaque surfaces: what they would be hidden behind is already in the depth buffer.
+    modelRenderer.recordScene(commandBuffer, frameIndex, true);
   }
   stamp(STAMP_OPAQUE_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (!translucentBatches.empty()) {

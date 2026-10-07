@@ -52,9 +52,12 @@ public:
    * @param rgbaPixels layerCount * width * height * 4 bytes of 8-bit RGBA data (sRGB): the layers one
    * after another, each one row by row from the top.
    * @param magFilter How the texture is filtered when magnified; eNearest keeps pixel art crisp.
+   * @param format How the pixels are read: eR8G8B8A8Srgb for colors (the default), eR8G8B8A8Unorm for numbers (the roughness
+   * and the normals of a model's material), which are not to be brightened by the sRGB curve.
    */
   Texture(Device const &device, uint32_t width, uint32_t height, uint32_t layerCount,
-          std::span<uint8_t const> rgbaPixels, vk::Filter magFilter = vk::Filter::eLinear);
+          std::span<uint8_t const> rgbaPixels, vk::Filter magFilter = vk::Filter::eLinear,
+          vk::Format format = vk::Format::eR8G8B8A8Srgb);
 
   /**
    * @brief Get the array view covering all of the texture's mip levels and layers.
@@ -73,5 +76,5 @@ private:
   vk::raii::Sampler sampler = nullptr;
 
   void create(Device const &device, uint32_t width, uint32_t height, uint32_t layerCount, void const *rgba,
-              vk::Filter magFilter);
+              vk::Filter magFilter, vk::Format format = vk::Format::eR8G8B8A8Srgb);
 };

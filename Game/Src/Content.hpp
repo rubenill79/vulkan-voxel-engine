@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Engine/Chunk.hpp"
+#include "Engine/ModelData.hpp"
 
 /**
  * @brief A block that a content folder adds to the game's own (see loadContent()).
@@ -19,13 +20,30 @@ struct ContentBlock {
 };
 
 /**
- * @brief What a content folder adds to the game: blocks, and the tiles they use.
+ * @brief A model (a glTF file) that a content folder adds to the game: something to put anywhere, not a block (see loadContent()).
+ */
+struct ContentModel {
+  /** @brief The file's name without its extension, in lower case: what a saved world calls the model. */
+  std::string id;
+  /** @brief What the Build menu calls it. */
+  std::string name;
+  ModelData data;
+  /** @brief How much bigger than the file it is made (1: a meter in the file is a block). */
+  float scale = 1.0f;
+  /** @brief Whether the Build menu offers it. */
+  bool placeable = true;
+};
+
+/**
+ * @brief What a content folder adds to the game: blocks and the tiles they use, and models.
  */
 struct Content {
   /** @brief The new tiles, TILE_SIZE x TILE_SIZE pixels of 8-bit RGBA each, one after another: the layers from TILE_COUNT on of the tile texture. */
   std::vector<uint8_t> tiles;
   /** @brief The blocks, in the order of the file. */
   std::vector<ContentBlock> blocks;
+  /** @brief The models, in the order of their files' names. */
+  std::vector<ContentModel> models;
   /** @brief What could not be loaded and why, one line each ("blocks.ini:12: ..."): the rest is loaded anyway. */
   std::vector<std::string> problems;
 
@@ -51,6 +69,10 @@ constexpr BlockId FIRST_CONTENT_BLOCK = 41;
  *   translucent, fluid, reflective, glossy, plant, placeable   true or false
  *   height      how tall it is, in sixteenths of a block (16): 2 is a layer of snow
  *   landTint    none, grass, sand, foliage or water: which color of the land it takes
+ *
+ * The models are the .glb and .gltf files in the folder `models` (see loadGltf()): each is there to be placed anywhere. `models.ini` is optional: a
+ * section named like a file (without its extension) can set `name` (what the Build menu calls it; the file's name if left out), `scale`
+ * (a number the model is made bigger or smaller by; 1) and `placeable` (true or false).
  *
  * A tile is named by a PNG of TILE_SIZE x TILE_SIZE pixels in the folder `tiles` (its name without ".png"), or is one of the game's own
  * (see builtInTile()). A section that has a mistake is left out, with a line in Content::problems, and the others are still loaded.

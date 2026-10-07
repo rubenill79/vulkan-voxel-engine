@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -15,6 +16,7 @@
 #include "Engine/Entity.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/World.hpp"
+#include "Props.hpp"
 
 /**
  * @brief Build the outline drawn around the block the player is pointing at.
@@ -37,6 +39,10 @@ MeshData makeBlockOutline(uint32_t tile);
  * The brush makes that more than one block: a width (a square, or a disc, of blocks across the face that is aimed at, [ and ] change it) and a depth
  * (how many blocks into the ground a break goes, or out from the face a place goes; - and = change it), and Tab changes the shape. A box
  * outline around everything the next click would change is drawn when it is more than one block.
+ *
+ * It also puts models (Props) anywhere: with one chosen from the menu, a right click puts it where the cursor points (on the grid of a fraction of a
+ * block, or not on a grid at all), `,` and `.` turn it (by 15 degrees, or 90 with shift), and a left click on a model takes it away. The things placed
+ * are drawn from here every frame.
  */
 class BuildController final : public Component {
 public:
@@ -93,6 +99,12 @@ public:
   void setReach(float newReach) { reach = newReach; }
 
   /**
+   * @brief Give the controller the models that can be placed (it draws them every frame and places and takes away the player's).
+   * @param newProps The models; they must outlive the controller. Null: none.
+   */
+  void setProps(Props *newProps) { props = newProps; }
+
+  /**
    * @brief Write which block is chosen to place.
    * @param out Where to write.
    */
@@ -146,6 +158,15 @@ private:
   int brushDepth = 1;
   BrushShape brushShape = BrushShape::Square;
   std::function<std::string(glm::ivec3)> placeNamer;
+  // The models: the kinds and the ones placed, which kind is chosen to place (none: blocks are), which way it faces (radians), how much bigger than it
+  // is it is made, and which of SNAP_STEPS its position is rounded to.
+  Props *props = nullptr;
+  std::optional<uint32_t> chosenProp;
+  float propYaw = 0.0f;
+  float propScale = 1.0f;
+  int propSnap = 3;
+  // What is typed in the menu's search box: the blocks and models whose names have it in them are listed.
+  std::array<char, 64> search{};
   // The block under the cursor as of the last update, if any.
   std::optional<BlockHit> target;
 };

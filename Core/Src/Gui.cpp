@@ -91,3 +91,7 @@ bool Gui::wantsMouse() const {
 bool Gui::wantsKeyboard() const {
   return ImGui::GetIO().WantCaptureKeyboard;
 }
+
+bool Gui::wantsTextInput() const {
+  return ImGui::GetIO().WantTextInput;
+}

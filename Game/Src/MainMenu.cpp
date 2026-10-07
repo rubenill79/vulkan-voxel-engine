@@ -424,6 +424,9 @@ void MainMenu::drawHelpMenu() {
   ImGui::SeparatorText("Building");
   ImGui::TextUnformatted("Left click: break a block    Right click: place one");
   ImGui::TextUnformatted("1 - 9: choose the block to place");
+  ImGui::TextUnformatted("[ and ]: how wide a click is    - and =: how deep    Tab: round or square");
+  ImGui::TextUnformatted("Build menu > Models: put a model anywhere (right click); , and . turn it (shift: a quarter turn)");
+  ImGui::TextUnformatted("Left click on a model: take it away");
   ImGui::SeparatorText("Keys");
   ImGui::TextUnformatted("F9 quick save    F11 quick load");
   ImGui::TextUnformatted("F1 wireframe    F2 performance log    F3 performance windows");

@@ -120,15 +120,15 @@ Texture::Texture(Device const &device, uint32_t width, uint32_t height, std::spa
     : Texture(device, width, height, 1, rgbaPixels) {}
 
 Texture::Texture(Device const &device, uint32_t width, uint32_t height, uint32_t layerCount,
-                 std::span<uint8_t const> rgbaPixels, vk::Filter magFilter) {
+                 std::span<uint8_t const> rgbaPixels, vk::Filter magFilter, vk::Format format) {
   if (layerCount == 0 || rgbaPixels.size() != size_t{width} * height * 4 * layerCount) {
     throw std::runtime_error("texture pixel data does not match its dimensions!");
   }
-  create(device, width, height, layerCount, rgbaPixels.data(), magFilter);
+  create(device, width, height, layerCount, rgbaPixels.data(), magFilter, format);
 }
 
 void Texture::create(Device const &device, uint32_t width, uint32_t height, uint32_t layerCount, void const *rgba,
-                     vk::Filter magFilter) {
+                     vk::Filter magFilter, vk::Format format) {
   int texWidth = static_cast<int>(width);
   int texHeight = static_cast<int>(height);
   vk::DeviceSize imageSize = vk::DeviceSize{width} * height * 4 * layerCount;
@@ -138,7 +138,7 @@ void Texture::create(Device const &device, uint32_t width, uint32_t height, uint
                        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
   stagingBuffer.write(rgba, imageSize);
 
-  image = Image(device, texWidth, texHeight, mipLevels, vk::SampleCountFlagBits::e1, vk::Format::eR8G8B8A8Srgb,
+  image = Image(device, texWidth, texHeight, mipLevels, vk::SampleCountFlagBits::e1, format,
                 vk::ImageTiling::eOptimal,
                 vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst |
                     vk::ImageUsageFlagBits::eSampled,
@@ -171,7 +171,7 @@ void Texture::create(Device const &device, uint32_t width, uint32_t height, uint
   commandBuffer.copyBufferToImage(stagingBuffer.getBuffer(), image.getImage(), vk::ImageLayout::eTransferDstOptimal,
                                   region);
 
-  generateMipmaps(device, commandBuffer, image.getImage(), vk::Format::eR8G8B8A8Srgb, texWidth, texHeight, mipLevels,
+  generateMipmaps(device, commandBuffer, image.getImage(), format, texWidth, texHeight, mipLevels,
                   layerCount);
   device.endSingleTimeCommands(std::move(commandBuffer));
 

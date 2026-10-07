@@ -46,6 +46,8 @@ enum class Key : int {
   Tab = GLFW_KEY_TAB,
   Minus = GLFW_KEY_MINUS,
   Equal = GLFW_KEY_EQUAL,
+  Comma = GLFW_KEY_COMMA,
+  Period = GLFW_KEY_PERIOD,
   LeftBracket = GLFW_KEY_LEFT_BRACKET,
   RightBracket = GLFW_KEY_RIGHT_BRACKET,
   LeftShift = GLFW_KEY_LEFT_SHIFT,

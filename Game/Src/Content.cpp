@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <optional>
@@ -52,6 +53,16 @@ std::optional<int> parseInt(std::string const &text) {
   return value;
 }
 
+std::optional<float> parseFloat(std::string const &text) {
+  float value = 0.0f;
+  auto const end = text.data() + text.size();
+  auto const result = std::from_chars(text.data(), end, value);
+  if (result.ec != std::errc() || result.ptr != end || !std::isfinite(value)) {
+    return std::nullopt;
+  }
+  return value;
+}
+
 std::optional<glm::vec3> parseColor(std::string const &text) {
   std::istringstream in(text);
   glm::vec3 color;
@@ -71,6 +82,50 @@ struct Section {
   int line = 0;
   std::map<std::string, std::pair<std::string, int>> values; // key -> (value, line)
 };
+
+// A file of sections of `key = value` lines (see loadContent()). A file that is not there has none. `label` is the file's name in the problems.
+std::vector<Section> readSections(std::filesystem::path const &path, std::string const &label, std::vector<std::string> &problems) {
+  std::vector<Section> sections;
+  std::ifstream file(path);
+  if (!file) {
+    return sections;
+  }
+  auto problem = [&](std::string const &where, std::string const &what) { problems.push_back(where + ": " + what); };
+  std::string text;
+  int lineNumber = 0;
+  while (std::getline(file, text)) {
+    ++lineNumber;
+    // (A # after a space ends the line's text: a comment.)
+    for (std::size_t i = 1; i < text.size(); ++i) {
+      if (text[i] == '#' && std::isspace(static_cast<unsigned char>(text[i - 1]))) {
+        text.resize(i);
+        break;
+      }
+    }
+    std::string const line = trim(text);
+    std::string const where = label + ":" + std::to_string(lineNumber);
+    if (line.empty() || line[0] == '#' || line[0] == ';') {
+      continue;
+    }
+    if (line.front() == '[') {
+      if (line.back() != ']') {
+        problem(where, "a section's name has to end with ]");
+        sections.push_back(Section{"", lineNumber, {}}); // (its lines are skipped)
+        continue;
+      }
+      sections.push_back(Section{trim(std::string_view(line).substr(1, line.size() - 2)), lineNumber, {}});
+      continue;
+    }
+    std::size_t const equals = line.find('=');
+    if (equals == std::string::npos || sections.empty()) {
+      problem(where, sections.empty() ? "a line before the first [section]" : "a line has to be key = value");
+      continue;
+    }
+    sections.back().values[lower(trim(std::string_view(line).substr(0, equals)))] = {trim(std::string_view(line).substr(equals + 1)),
+                                                                                   lineNumber};
+  }
+  return sections;
+}
 
 } // namespace
 
@@ -125,44 +180,7 @@ Content loadContent(std::filesystem::path const &directory) {
   };
 
   // blocks.ini: sections of `key = value` lines.
-  std::ifstream file(directory / "blocks.ini");
-  if (!file) {
-    return content;
-  }
-  std::vector<Section> sections;
-  std::string text;
-  int lineNumber = 0;
-  while (std::getline(file, text)) {
-    ++lineNumber;
-    // (A # after a space ends the line's text: a comment.)
-    for (std::size_t i = 1; i < text.size(); ++i) {
-      if (text[i] == '#' && std::isspace(static_cast<unsigned char>(text[i - 1]))) {
-        text.resize(i);
-        break;
-      }
-    }
-    std::string const line = trim(text);
-    std::string const where = "blocks.ini:" + std::to_string(lineNumber);
-    if (line.empty() || line[0] == '#' || line[0] == ';') {
-      continue;
-    }
-    if (line.front() == '[') {
-      if (line.back() != ']') {
-        problem(where, "a section's name has to end with ]");
-        sections.push_back(Section{"", lineNumber, {}}); // (its lines are skipped)
-        continue;
-      }
-      sections.push_back(Section{trim(std::string_view(line).substr(1, line.size() - 2)), lineNumber, {}});
-      continue;
-    }
-    std::size_t const equals = line.find('=');
-    if (equals == std::string::npos || sections.empty()) {
-      problem(where, sections.empty() ? "a line before the first [section]" : "a line has to be key = value");
-      continue;
-    }
-    sections.back().values[lower(trim(std::string_view(line).substr(0, equals)))] = {trim(std::string_view(line).substr(equals + 1)),
-                                                                                   lineNumber};
-  }
+  std::vector<Section> const sections = readSections(directory / "blocks.ini", "blocks.ini", content.problems);
 
   std::set<int> usedIds;
   for (Section const &section : sections) {
@@ -277,6 +295,78 @@ Content loadContent(std::filesystem::path const &directory) {
     }
     if (ok) {
       content.blocks.push_back(std::move(block));
+    }
+  }
+
+  // The models: every .glb and .gltf in `models`, in the order of their names, set up by the sections of models.ini named after them.
+  std::vector<std::filesystem::path> modelFiles;
+  if (std::filesystem::is_directory(directory / "models", error)) {
+    for (auto const &entry : std::filesystem::directory_iterator(directory / "models", error)) {
+      std::string const extension = lower(entry.path().extension().string());
+      if (entry.is_regular_file() && (extension == ".glb" || extension == ".gltf")) {
+        modelFiles.push_back(entry.path());
+      }
+    }
+  }
+  std::ranges::sort(modelFiles);
+  std::vector<Section> const modelSections = readSections(directory / "models.ini", "models.ini", content.problems);
+  std::set<std::string> modelIds;
+  for (std::filesystem::path const &modelFile : modelFiles) {
+    ContentModel model;
+    model.id = lower(modelFile.stem().string());
+    if (!modelIds.insert(model.id).second) {
+      problem("models/" + modelFile.filename().string(), "there is another model with this name (a .glb and a .gltf?)");
+      continue;
+    }
+    model.name = modelFile.stem().string();
+    std::ranges::replace(model.name, '_', ' ');
+    if (!model.name.empty()) {
+      model.name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(model.name[0])));
+    }
+    bool ok = true;
+    for (Section const &section : modelSections) {
+      if (lower(section.name) != model.id) {
+        continue;
+      }
+      std::string const where = "models.ini:[" + section.name + "]";
+      for (auto const &[key, found] : section.values) {
+        if (key == "name") {
+          model.name = found.first;
+        } else if (key == "scale") {
+          std::optional<float> scale = parseFloat(found.first);
+          if (scale && *scale >= 0.001f && *scale <= 1000.0f) {
+            model.scale = *scale;
+          } else {
+            problem(where, "scale has to be a number from 0.001 to 1000");
+            ok = false;
+          }
+        } else if (key == "placeable") {
+          if (std::optional<bool> flag = parseBool(found.first)) {
+            model.placeable = *flag;
+          } else {
+            problem(where, "placeable has to be true or false");
+            ok = false;
+          }
+        } else {
+          problem(where, "line " + std::to_string(found.second) + ": there is no setting called \"" + key + "\"");
+          ok = false;
+        }
+      }
+    }
+    if (!ok) {
+      continue;
+    }
+    try {
+      model.data = loadGltf(modelFile);
+    } catch (std::exception const &failure) {
+      problem("models", failure.what());
+      continue;
+    }
+    content.models.push_back(std::move(model));
+  }
+  for (Section const &section : modelSections) {
+    if (!section.name.empty() && !modelIds.contains(lower(section.name))) {
+      problem("models.ini:[" + section.name + "]", "there is no model file called " + section.name + ".glb (or .gltf) in the models folder");
     }
   }
   return content;

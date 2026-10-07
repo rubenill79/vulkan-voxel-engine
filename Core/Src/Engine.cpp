@@ -70,6 +70,11 @@ Engine::Engine(EngineConfig const &config)
 
   window.setResizeCallback([this](int, int) { renderer.notifyResized(); });
   window.setKeyCallback([this](int key, bool pressed) {
+    // Typing into a text field (a save's name, a search) is not for the game: W is a letter then, not a step forward. (Releases always go through, so no
+    // key is left stuck down.)
+    if (pressed && gui.wantsTextInput()) {
+      return;
+    }
     if (pressed && key == static_cast<int>(Key::F3)) {
       // Hides both diagnostic windows if either is shown, and shows both otherwise.
       bool const anyShown = showPerformanceWindow || showThreadsWindow;
@@ -692,12 +697,9 @@ void Engine::addChunkBorders() {
 }
 
 void Engine::render() {
-  if (!activeCamera) {
-    return;
-  }
-
   auto const &extent = renderer.getExtent();
-  if (extent.width == 0 || extent.height == 0) {
+  if (!activeCamera || extent.width == 0 || extent.height == 0) {
+    renderer.discardPending(); // (nothing is drawn this frame: the lines and models that were added for it are not kept for the next)
     return;
   }
   activeCamera->setAspectRatio(static_cast<float>(extent.width) / static_cast<float>(extent.height));

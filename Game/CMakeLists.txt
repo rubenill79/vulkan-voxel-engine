@@ -76,6 +76,7 @@ add_slang_shader(cloud cloudVertMain cloudFragMain) # the clouds
 add_slang_shader(sky skyVertMain skyFragMain)      # the sky: gradient, sun, moon and stars
 add_slang_shader(precip precipVertMain precipFragMain) # the rain and the snow
 add_slang_shader(wireframe wireVertMain wireFragMain) # the wireframe debug view
+add_slang_shader(model modelVertMain modelFragMain modelShadowVertMain) # glTF models: metallic-roughness materials, lit like the world
 add_slang_shader(occlusion depthReduceMain)            # shrinks the depth buffer for occlusion culling (compute)
 add_slang_shader(cloudmap cloudMapBakeMain)            # bakes the blocky clouds' pattern into a picture (compute)
 add_slang_shader(airmap airMapBakeMain)                # works out how much of the air the sun lights, for the shafts of light (compute)

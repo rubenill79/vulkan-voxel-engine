@@ -28,6 +28,8 @@
 #include "Engine/MeshPool.hpp"
 #include "Engine/Mirror.hpp"
 #include "Engine/MirrorMap.hpp"
+#include "Engine/ModelData.hpp"
+#include "Engine/ModelRenderer.hpp"
 #include "Engine/OcclusionBuffer.hpp"
 #include "Engine/OcclusionReducer.hpp"
 #include "Engine/Pipeline.hpp"
@@ -194,6 +196,9 @@ struct RenderStats {
   uint32_t shadowDrawCalls = 0;
   /** @brief Triangles submitted for the shadow map in the frame. */
   uint32_t shadowTriangles = 0;
+  /** @brief Copies of models given to the frame (see Renderer::drawModel()), and how many of them the camera sees. */
+  uint32_t modelInstances = 0;
+  uint32_t modelsDrawn = 0;
 };
 
 /**
@@ -258,6 +263,22 @@ public:
    * @return The mesh. It must not outlive the renderer.
    */
   std::shared_ptr<Mesh> createMesh(MeshData const &data);
+
+  /**
+   * @brief Upload a glTF model (see loadGltf()) to the GPU, to be drawn with drawModel().
+   * @param data The model.
+   * @return The model. The renderer keeps it for as long as it lives, so it must not be used after the renderer is gone.
+   * @throws std::runtime_error If it cannot be made (for one thing, there are too many materials in the models: ModelRenderer::MAX_PARTS).
+   */
+  std::shared_ptr<Model const> createModel(ModelData const &data) { return modelRenderer.createModel(data); }
+
+  /**
+   * @brief Add a copy of a model to the next frame (immediate mode, like the debug lines: it is forgotten once that frame is rendered,
+   * so add it again every frame). It is drawn lit like the world, casts a shadow and is seen in the water.
+   * @param model The model (from createModel()).
+   * @param transform Where it is: its own space (Z up, in blocks) to the world's. A move, a turn and an even scale.
+   */
+  void drawModel(Model const &model, glm::mat4 const &transform) { modelRenderer.add(model, transform); }
 
   /**
    * @brief Get the pool all meshes drawn by this renderer live in.
@@ -368,6 +389,15 @@ public:
   void addDebugLine(glm::vec3 const &from, glm::vec3 const &to, glm::vec3 const &color) {
     debugVertices.push_back({from, color});
     debugVertices.push_back({to, color});
+  }
+
+  /**
+   * @brief Forget the debug lines and the models that were added for a frame that is not going to be rendered (a minimized window has no
+   * picture to draw, but what draws the lines and the models still runs, and they would pile up).
+   */
+  void discardPending() {
+    debugVertices.clear();
+    modelRenderer.clear();
   }
 
   /**
@@ -536,6 +566,7 @@ private:
   // descriptor pool, before that pool, before the pipeline and swap chain).
   Swapchain swapchain;
   Pipeline pipeline;
+  ModelRenderer modelRenderer; // glTF models, with pipelines of their own
   CloudMap cloudMap; // the blocky clouds' pattern, baked once a frame for the scene's shaders to read
   AirMap airMap;     // how much of the air the sun lights, worked out once a frame for the shafts of light
   MirrorMap mirrorMap; // the pictures of the reflections of the water

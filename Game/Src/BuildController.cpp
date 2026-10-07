@@ -1,9 +1,12 @@
 #include "BuildController.hpp"
 
 #include <array>
+#include <cctype>
+#include <cmath>
 #include <utility>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/constants.hpp>
 #include <imgui.h>
 
 #include "Engine/Input.hpp"
@@ -47,6 +50,17 @@ void addBox(MeshData &mesh, glm::vec3 const &min, glm::vec3 const &max, uint32_t
   }
 }
 
+std::string lowerCase(std::string text) {
+  for (char &c : text) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return text;
+}
+
+// What a model's position can be rounded to when it is placed, in blocks (0: not at all). The menu lists them in this order.
+constexpr std::array<float, 6> SNAP_STEPS = {0.0f, 1.0f / 16.0f, 1.0f / 8.0f, 0.25f, 0.5f, 1.0f};
+constexpr std::array<char const *, 6> SNAP_NAMES = {"Free", "1/16 block", "1/8 block", "1/4 block", "1/2 block", "1 block"};
+
 } // namespace
 
 MeshData makeBlockOutline(uint32_t tile) {
@@ -87,9 +101,15 @@ void BuildController::update(float) {
   Input const &input = engine.getInput();
   World &world = engine.getWorld();
 
+  // The models that are placed (they are drawn again every frame).
+  if (props) {
+    props->draw(engine.getRenderer());
+  }
+
   for (std::size_t i = 0; i < choices.size() && i < 9; ++i) {
     if (input.wasKeyPressed(static_cast<Key>(static_cast<int>(Key::Num1) + static_cast<int>(i)))) {
       chosen = i;
+      chosenProp.reset();
     }
   }
 
@@ -109,11 +129,37 @@ void BuildController::update(float) {
     brushShape = brushShape == BrushShape::Square ? BrushShape::Round : BrushShape::Square;
   }
 
+  bool const placingProp = props && chosenProp && *chosenProp < props->getKinds().size();
+  if (placingProp) {
+    float const step = glm::radians(input.isKeyDown(Key::LeftShift) ? 90.0f : 15.0f);
+    if (input.wasKeyPressed(Key::Comma)) {
+      propYaw -= step;
+    }
+    if (input.wasKeyPressed(Key::Period)) {
+      propYaw += step;
+    }
+    propYaw = std::remainder(propYaw, glm::two_pi<float>());
+  }
+
   // Aim at the block under the cursor, unless the cursor is over a GUI window.
   target.reset();
+  std::optional<Ray> ray;
   if (!engine.isMouseOverGui()) {
-    if (std::optional<Ray> ray = engine.getCursorRay()) {
+    ray = engine.getCursorRay();
+    if (ray) {
       target = world.raycast(*ray, reach);
+    }
+  }
+
+  // A model in front of that block is what is aimed at instead: it is outlined, and a left click takes it away.
+  if (props && ray) {
+    if (std::optional<Props::Hit> aimed = props->pick(*ray, target ? target->distance : reach)) {
+      addBoxLines(engine.getRenderer(), props->cornersOf(props->all()[aimed->index]), glm::vec3(1.0f, 0.3f, 0.2f));
+      if (input.wasMouseButtonPressed(MouseButton::Left)) {
+        props->remove(aimed->index);
+      }
+      outline->setActive(false);
+      return;
     }
   }
 
@@ -130,9 +176,20 @@ void BuildController::update(float) {
   glm::ivec3 const placeFirst = aimedAtPlant ? target->block : target->block + target->normal;
   bool const canPlace = !choices.empty() && (target->normal != glm::ivec3(0) || aimedAtPlant);
 
+  // A model about to be placed is shown where it would go, in a box, and a right click puts it there.
+  if (placingProp && target->normal != glm::ivec3(0)) {
+    Prop const prop = props->placeAgainst(*chosenProp, ray->origin + ray->direction * target->distance, target->normal, propYaw, propScale,
+                                         SNAP_STEPS[static_cast<std::size_t>(propSnap)]);
+    engine.getRenderer().drawModel(*props->getKinds()[prop.kind].model, props->transformOf(prop));
+    addBoxLines(engine.getRenderer(), props->cornersOf(prop), OUTLINE_COLOR);
+    if (input.wasMouseButtonPressed(MouseButton::Right)) {
+      props->add(prop);
+    }
+  }
+
   // What a click would change, outlined when it is more than the one block: the blocks a break would take (into the ground) in red, and the
   // ones a place would fill (out from the face) in yellow.
-  if (brushWidth > 1 || brushDepth > 1) {
+  if (!placingProp && (brushWidth > 1 || brushDepth > 1)) {
     auto const outlineBox = [&](std::vector<glm::ivec3> const &cells, glm::vec3 const &color) {
       glm::ivec3 low = cells.front();
       glm::ivec3 high = cells.front();
@@ -172,7 +229,7 @@ void BuildController::update(float) {
         world.setBlock(above, BLOCK_AIR);
       }
     }
-  } else if (input.wasMouseButtonPressed(MouseButton::Right) && canPlace) {
+  } else if (input.wasMouseButtonPressed(MouseButton::Right) && canPlace && !placingProp) {
     for (glm::ivec3 const &cell : brushCells(placeFirst, target->normal, true)) {
       BlockId const existing = world.getBlock(cell);
       BlockType const *existingType = world.getBlockType(existing);
@@ -194,17 +251,46 @@ void BuildController::drawMenu() {
     brushShape = round ? BrushShape::Round : BrushShape::Square;
   }
   ImGui::Separator();
+  // A box to search the blocks and models by name (the list grows with every one the content folder adds). It has the keyboard when the menu opens.
+  if (ImGui::IsWindowAppearing()) {
+    ImGui::SetKeyboardFocusHere();
+  }
+  ImGui::InputTextWithHint("##search", "Search...", search.data(), search.size());
+  std::string const wanted = lowerCase(search.data());
+  auto const listed = [&](std::string const &name) { return wanted.empty() || lowerCase(name).find(wanted) != std::string::npos; };
   for (std::size_t i = 0; i < choices.size(); ++i) {
-    std::string label = std::to_string(i + 1) + "  " + choices[i].name;
-    if (ImGui::MenuItem(label.c_str(), nullptr, chosen == i)) {
-      chosen = i;
+    if (!listed(choices[i].name)) {
+      continue;
     }
+    std::string label = std::to_string(i + 1) + "  " + choices[i].name;
+    if (ImGui::MenuItem(label.c_str(), nullptr, !chosenProp && chosen == i)) {
+      chosen = i;
+      chosenProp.reset();
+    }
+  }
+  if (props && !props->getKinds().empty()) {
+    // Models go anywhere, not on the grid of blocks: turn them with , and . (shift: a quarter turn), take one away with a left click.
+    ImGui::Separator();
+    ImGui::TextDisabled("Models   ( , and . turn them )");
+    for (std::size_t i = 0; i < props->getKinds().size(); ++i) {
+      if (!props->getKinds()[i].placeable || !listed(props->getKinds()[i].name)) {
+        continue;
+      }
+      if (ImGui::MenuItem(props->getKinds()[i].name.c_str(), nullptr, chosenProp && *chosenProp == i)) {
+        chosenProp = static_cast<uint32_t>(i);
+      }
+    }
+    ImGui::SliderFloat("Size", &propScale, 0.25f, 4.0f, "x %.2f");
+    ImGui::SliderInt("Position", &propSnap, 0, static_cast<int>(SNAP_STEPS.size()) - 1, SNAP_NAMES[static_cast<std::size_t>(propSnap)]);
+    ImGui::TextDisabled("%zu placed", props->size());
   }
 }
 
 std::string BuildController::getStatus() const {
   std::string status = choices.empty() ? "" : "Placing " + choices[chosen].name;
-  if (brushWidth > 1 || brushDepth > 1) {
+  if (props && chosenProp && *chosenProp < props->getKinds().size()) {
+    status = "Placing " + props->getKinds()[*chosenProp].name + " (turned " + std::to_string(static_cast<int>(std::lround(glm::degrees(propYaw)))) + " degrees)";
+  } else if (brushWidth > 1 || brushDepth > 1) {
     status += " (" + std::to_string(brushWidth) + (brushShape == BrushShape::Round ? " round" : "") + " x " + std::to_string(brushDepth) + ")";
   }
   if (target) {

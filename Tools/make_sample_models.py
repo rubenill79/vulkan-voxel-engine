@@ -276,7 +276,7 @@ def make_lamp():
     g = Glb()
     g.materials.append({'name': 'iron', 'pbrMetallicRoughness': {'baseColorFactor': [0.12, 0.12, 0.13, 1.0], 'metallicFactor': 0.9, 'roughnessFactor': 0.45}})
     g.materials.append({'name': 'glow', 'pbrMetallicRoughness': {'baseColorFactor': [1.0, 0.85, 0.55, 1.0], 'metallicFactor': 0.0, 'roughnessFactor': 0.2},
-                        'emissiveFactor': [1.0, 0.78, 0.4], 'extensions': {'KHR_materials_emissive_strength': {'emissiveStrength': 4.0}}})
+                        'emissiveFactor': [1.0, 0.78, 0.4], 'extensions': {'KHR_materials_emissive_strength': {'emissiveStrength': 1.6}}})
     stand, bulb = Mesh(), Mesh()
     stand.cylinder_y(0.0, 0.08, 0.28)
     stand.cylinder_y(0.08, 1.0, 0.04)

@@ -195,6 +195,9 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
                 stats.shadowTriangles);
     ImGui::Text("Water reflections: %u drawn, %llu triangles", stats.mirrorPasses,
                 static_cast<unsigned long long>(stats.mirrorTriangles));
+    if (stats.modelInstances > 0) {
+      ImGui::Text("Models: %u placed, %u in view", stats.modelInstances, stats.modelsDrawn);
+    }
     ImGui::Text("Frustum culling: %s (F4)   Sun shadows: %s (F5)", scene.culling ? "on" : "off",
                 scene.shadows ? "on" : "off");
 

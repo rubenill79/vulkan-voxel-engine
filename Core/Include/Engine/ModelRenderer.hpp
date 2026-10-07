@@ -1,0 +1,173 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <glm/glm.hpp>
+#include <vulkan/vulkan_raii.hpp>
+
+#include "Engine/Buffer.hpp"
+#include "Engine/Device.hpp"
+#include "Engine/ModelData.hpp"
+#include "Engine/Swapchain.hpp"
+#include "Engine/Texture.hpp"
+
+/**
+ * @brief A model on the GPU: its triangles and the materials they are drawn with (see Renderer::createModel()).
+ *
+ * Plain geometry, drawn many times: a frame says where each copy of it is (Renderer::drawModel()), and all the copies are drawn
+ * with one instanced draw for each material. It must not outlive the renderer that made it (which keeps it alive itself).
+ */
+class Model {
+public:
+  /** @brief What the model is called (its file's name, without the extension). */
+  std::string const &getName() const { return name; }
+  /** @brief The corners of the box that holds the model, in its own space (Z up, in blocks). */
+  glm::vec3 const &getBoundsMin() const { return boundsMin; }
+  glm::vec3 const &getBoundsMax() const { return boundsMax; }
+  /** @brief The triangles in the model. */
+  uint32_t getTriangleCount() const { return triangleCount; }
+
+  /**
+   * @brief Used by ModelRenderer::createModel(); make models through that.
+   */
+  Model(std::string name, glm::vec3 boundsMin, glm::vec3 boundsMax, uint32_t triangleCount)
+      : name(std::move(name)), boundsMin(boundsMin), boundsMax(boundsMax), triangleCount(triangleCount) {}
+
+private:
+  friend class ModelRenderer;
+
+  /** @brief The triangles that are drawn with one material. */
+  struct Part {
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    bool doubleSided = false;
+    vk::raii::DescriptorSet descriptorSet = nullptr;
+  };
+
+  std::string name;
+  glm::vec3 boundsMin;
+  glm::vec3 boundsMax;
+  uint32_t triangleCount;
+  Buffer vertexBuffer;
+  Buffer indexBuffer;
+  std::vector<Part> parts;
+  std::vector<std::shared_ptr<Texture const>> textures; // (the pictures of the parts' materials, kept alive)
+};
+
+/**
+ * @brief Draws glTF models: metallic-roughness materials lit by the sun, the sky and the shadows, in the same pictures as the world.
+ *
+ * Immediate mode, like the debug lines: a frame is given the copies to draw (add()), they are uploaded and culled when the frame is
+ * recorded (prepare()), and forgotten afterwards. A copy is a transform (a move, a turn and an even scale; a stretch that is not even
+ * would skew the lighting). It is drawn into the sun's shadow map, the camera's picture and the reflections of the water.
+ */
+class ModelRenderer {
+public:
+  /**
+   * @brief Create the pipelines and the material descriptor set layout.
+   * @param device The device to create them on.
+   * @param swapchain Supplies the attachment formats the scene is drawn in.
+   * @param shaderDirectory Where model.spv is.
+   * @param globalSetLayout The layout of set 0, the per-frame uniforms, which the renderer binds.
+   * @param framesInFlight How many frames can be recorded before the first is finished (each has an instance buffer).
+   */
+  ModelRenderer(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory,
+                vk::DescriptorSetLayout globalSetLayout, uint32_t framesInFlight);
+
+  /**
+   * @brief Upload a model's geometry and pictures to the GPU.
+   * @param data The model (see loadGltf()).
+   * @return The model. The renderer keeps it for as long as it lives.
+   * @throws std::runtime_error If there are too many materials in all the models (MAX_PARTS).
+   */
+  std::shared_ptr<Model const> createModel(ModelData const &data);
+
+  /** @brief How many materials all the models together can have. */
+  static constexpr uint32_t MAX_PARTS = 512;
+
+  /**
+   * @brief Say that a copy of a model is to be drawn in the next frame.
+   * @param model The model (made by createModel()).
+   * @param transform Where it is: the model's space to the world's. Scale evenly.
+   */
+  void add(Model const &model, glm::mat4 const &transform) { pending.push_back({&model, transform}); }
+
+  /** @brief Forget the copies that were added. */
+  void clear() { pending.clear(); }
+
+  /**
+   * @brief Sort what was added by model, cull it against the camera, write it into the frame slot's instance buffer, and forget it.
+   * Call it once a frame before recordShadow() and recordScene(), when the frame slot's buffer is not being drawn from.
+   * @param frame The frame slot.
+   * @param viewProjection The camera's projection times its view.
+   */
+  void prepare(uint32_t frame, glm::mat4 const &viewProjection);
+
+  /**
+   * @brief Draw the copies into the sun's shadow map (inside its rendering; the viewport is set and set 0 bound).
+   * @param commandBuffer The frame's commands.
+   * @param frame The frame slot.
+   */
+  void recordShadow(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame) const;
+
+  /**
+   * @brief Draw the copies into the scene (inside its rendering; the viewport is set and set 0 bound).
+   * @param commandBuffer The frame's commands.
+   * @param frame The frame slot.
+   * @param onlyVisible True to draw only the copies the camera sees (the main picture); false to draw them all (a reflection).
+   */
+  void recordScene(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, bool onlyVisible) const;
+
+  /** @brief True if anything is to be drawn this frame. */
+  bool hasInstances() const { return !allRuns.empty(); }
+  /** @brief How many copies the last prepare() was given. */
+  uint32_t getInstanceCount() const { return instanceCount; }
+  /** @brief How many of them the camera sees. */
+  uint32_t getVisibleCount() const { return visibleCount; }
+
+private:
+  struct Instance {
+    Model const *model;
+    glm::mat4 transform;
+  };
+  /** @brief A stretch of the instance buffer: copies of one model. */
+  struct Run {
+    Model const *model;
+    uint32_t first;
+    uint32_t count;
+  };
+  struct FrameBuffer {
+    Buffer instances;
+    uint32_t capacity = 0;
+  };
+
+  Device const &device;
+  vk::raii::DescriptorSetLayout materialLayout = nullptr;
+  vk::raii::PipelineLayout pipelineLayout = nullptr;
+  vk::raii::Pipeline scenePipeline = nullptr;
+  vk::raii::Pipeline shadowPipeline = nullptr;
+  // The pool comes before the models: their descriptor sets are made from it, and are destroyed first.
+  vk::raii::DescriptorPool pool = nullptr;
+  Buffer materialBuffer; // the factors of every part's material, a slot each
+  vk::DeviceSize materialStride = 256;
+  uint32_t partsUsed = 0;
+  std::shared_ptr<Texture const> whiteColor;  // stand-ins for the pictures a material does not have
+  std::shared_ptr<Texture const> whiteNumbers;
+  std::shared_ptr<Texture const> flatNormal;
+  std::vector<std::shared_ptr<Model const>> models;
+  std::vector<Instance> pending;
+  std::vector<uint32_t> visibleScratch;
+  std::vector<FrameBuffer> frameBuffers;
+  std::vector<Run> allRuns;     // the copies of every model, in the buffer from the start
+  std::vector<Run> visibleRuns; // and the ones the camera sees, after them
+  uint32_t instanceCount = 0;
+  uint32_t visibleCount = 0;
+
+  void drawRuns(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, std::vector<Run> const &runs, bool withMaterials) const;
+};

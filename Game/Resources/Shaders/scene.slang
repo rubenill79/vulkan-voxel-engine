@@ -217,49 +217,6 @@ float3 waterReflection(float3 world, float3 viewDirection, float3 normal)
     return color;
 }
 
-// How much of the sun reaches a point, from 0 (in shadow) to 1: the average of a 3x3 block of shadow map
-// comparisons, each of which the hardware already averages over four texels. Only the edges of shadows need all nine: the corners of
-// the block are looked at first, and where they agree (all lit, or all in shadow: nearly everywhere) that is the answer.
-float sunVisibility(float3 shadowCoord)
-{
-    if (globals.shadowParams.w < 0.5)
-    {
-        return 1.0;
-    }
-    // Outside the shadow map nothing is known, and nothing is shadowed: terrain far away, past where the map reaches,
-    // is lit. (The margin keeps the blur below from reading past the edge.)
-    float texel = globals.shadowParams.y;
-    float margin = 2.0 * texel;
-    if (shadowCoord.x < margin || shadowCoord.y < margin || shadowCoord.x > 1.0 - margin ||
-        shadowCoord.y > 1.0 - margin || shadowCoord.z < 0.0 || shadowCoord.z > 1.0)
-    {
-        return 1.0;
-    }
-    if (globals.mirrorClip.x > 0.5)
-    {
-        // A reflection is blurry anyway: one comparison, which the hardware already averages over four texels, is enough.
-        return shadowMap.SampleCmpLevelZero(shadowCoord.xy, shadowCoord.z);
-    }
-    float corners = shadowMap.SampleCmpLevelZero(shadowCoord.xy + float2(-texel, -texel), shadowCoord.z) +
-                    shadowMap.SampleCmpLevelZero(shadowCoord.xy + float2(texel, -texel), shadowCoord.z) +
-                    shadowMap.SampleCmpLevelZero(shadowCoord.xy + float2(-texel, texel), shadowCoord.z) +
-                    shadowMap.SampleCmpLevelZero(shadowCoord.xy + float2(texel, texel), shadowCoord.z);
-    if (corners > 3.99)
-    {
-        return 1.0;
-    }
-    if (corners < 0.01)
-    {
-        return 0.0;
-    }
-    float rest = shadowMap.SampleCmpLevelZero(shadowCoord.xy, shadowCoord.z) +
-                 shadowMap.SampleCmpLevelZero(shadowCoord.xy + float2(-texel, 0.0), shadowCoord.z) +
-                 shadowMap.SampleCmpLevelZero(shadowCoord.xy + float2(texel, 0.0), shadowCoord.z) +
-                 shadowMap.SampleCmpLevelZero(shadowCoord.xy + float2(0.0, -texel), shadowCoord.z) +
-                 shadowMap.SampleCmpLevelZero(shadowCoord.xy + float2(0.0, texel), shadowCoord.z);
-    return (corners + rest) / 9.0;
-}
-
 // The tile's color at a pixel, tinted by the vertex's color. On an opaque surface the tile's alpha says how much of the tint the pixel
 // takes: 1 all of it, 0 none (the dirt of a side of grass, which the color of the land does not color, next to the grass that it does).
 // The alpha the tile has on a see-through surface is how see-through it is, and the tint takes all of it there.

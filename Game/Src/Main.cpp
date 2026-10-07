@@ -33,6 +33,7 @@
 #include "Engine/World.hpp"
 #include "LightingController.hpp"
 #include "MainMenu.hpp"
+#include "Props.hpp"
 #include "WeatherController.hpp"
 #include "SaveWindow.hpp"
 #include "SettingsFile.hpp"
@@ -102,7 +103,7 @@ int main(int argc, char **argv) {
 
     // Nearest magnification keeps the pixel art crisp when zoomed in; mipmaps smooth it when far away.
     // What the content folder adds (blocks.ini and the tiles they use: see Content.hpp) comes after the game's own tiles and blocks.
-    Content const content = loadContent("content");
+    Content content = loadContent("content");
     for (std::string const &problem : content.problems) {
       std::cerr << "Content: " << problem << '\n';
     }
@@ -165,6 +166,18 @@ int main(int argc, char **argv) {
     outline->getComponent<MeshComponent>()->setCastsShadow(false);
     outline->setActive(false);
 
+    // The models of the content folder go to the GPU, and can then be put anywhere. (Their pictures are not needed in memory after that.)
+    Props props;
+    for (ContentModel const &model : content.models) {
+      try {
+        props.addKind({model.id, model.name, engine.getRenderer().createModel(model.data), model.scale, model.placeable});
+      } catch (std::exception const &failure) {
+        std::cerr << "Content: models/" << model.id << ": " << failure.what() << '\n';
+      }
+    }
+    content.models.clear();
+    content.models.shrink_to_fit();
+
     Entity *builder = engine.createEntity("Builder");
     auto *buildController = builder->addComponent<BuildController>(
         engine, outline,
@@ -216,10 +229,11 @@ int main(int argc, char **argv) {
         buildController->addChoice({block.id, block.name});
       }
     }
-    if (!content.blocks.empty() || !content.problems.empty()) {
-      std::cout << "Content: " << content.blocks.size() << " blocks, " << content.tileCount() << " tiles, " << content.problems.size()
-                << " problems\n";
+    if (!content.blocks.empty() || !props.getKinds().empty() || !content.problems.empty()) {
+      std::cout << "Content: " << content.blocks.size() << " blocks, " << content.tileCount() << " tiles, " << props.getKinds().size()
+                << " models, " << content.problems.size() << " problems\n";
     }
+    buildController->setProps(&props);
     // What the cursor points at is named after the biome it is in.
     buildController->setPlaceNamer(
         [&generator](glm::ivec3 block) { return std::string(biomeInfo(generator->biomeAt(block.x, block.y)).name); });
@@ -280,6 +294,7 @@ int main(int argc, char **argv) {
           cameraController->readState(in);
           lightingController->readState(in);
           buildController->readState(in);
+          props.clear(); // (the models follow in their own section, if the save has one)
 
           // The chunks in the save are only the ones that were changed; the terrain around them is generated again,
           // so if the generator makes a different terrain now, the two won't fit together.
@@ -294,12 +309,23 @@ int main(int argc, char **argv) {
           }
         });
 
+    // The things put anywhere (see Props), in a section of their own so that saves from before them still load.
+    engine.addSaveSection(
+        "PROP", 1, [&props](BinaryWriter &out) { props.write(out); },
+        [&props](BinaryReader &in, uint32_t version) {
+          if (version != 1) {
+            throw std::runtime_error("the saved models have an unknown format!");
+          }
+          props.read(in);
+        });
+
     // A new world: another random seed (small enough to be given on the command line again), and the camera back at
     // the start. The engine throws the old chunks away at the start of the next frame and then calls the lambda.
     auto startNewWorld = [&] {
       engine.requestNewWorld([&] {
         uint32_t seed = std::random_device{}() & static_cast<uint32_t>(INT_MAX);
         useGenerator(seed, worldConfig.layers);
+        props.clear();
         cameraController->jumpTo(glm::vec3(0.0f, 0.0f, static_cast<float>(generator->getSeaLevel())));
         std::cout << "New world: seed " << seed << std::endl;
       });

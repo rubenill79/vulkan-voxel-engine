@@ -26,6 +26,29 @@ A tile can also be one of the game's own: `stone`, `dirt`, `grass_top`, `glass`,
 
 The ids 1 to 40 are the game's own blocks (the world generator uses them), so a content block never changes the terrain by itself.
 
+## A model
+
+A model is not a block: it goes anywhere (not on the grid of blocks), at any angle and size, and is drawn with a real material: metal that
+mirrors the sky, rough wood, a glow. Put a **.glb** (or a .gltf with its pictures beside it) in `models/`. That is all: it is in the Build menu
+under "Models" the next time the game starts, and `models/crate.glb`, `copper_pipe.glb` and `lamp.glb` are there to look at
+(`Tools/make_sample_models.py` writes them).
+
+* **Making one.** Any tool that exports glTF: in Blender, *File > Export > glTF 2.0*, format *glTF Binary (.glb)*. Blender's own axes are the
+  game's: Z up, a unit is a block (a meter), the model's front looks toward -Y. Its origin (0, 0, 0) is the point that stands on the ground, so
+  put the bottom of the model there. Move the scale and the rotation in before exporting (*Apply > All Transforms*).
+* **What is read:** triangles with normals and one set of texture coordinates; the metallic-roughness material with its base color, metallic-roughness,
+  normal, occlusion and emissive pictures (PNG or JPEG), `KHR_materials_emissive_strength`, double sided materials, and alpha MASK and BLEND (both
+  as a cut-out). **Not read, and ignored:** animations, skins (a rigged model stands still, in its rest pose), cameras, lights, vertex colors, texture
+  transforms. A file that needs Draco, meshopt or KTX2 is refused, with the reason printed as `Content: ...`.
+* **`models.ini`** is optional. A section named like a file (`[crate]`) can say `name = Wooden crate` (what the menu calls it), `scale = 2` (how much
+  bigger than the file it is made) and `placeable = false` (not in the menu, but a saved world can still have it).
+* **In the game:** choose it in the Build menu, point at a surface, and a right click puts it where you point (the Position slider rounds that to a
+  fraction of a block, or leaves it free); `,` and `.` turn it by 15 degrees (shift: a quarter turn), the Size slider scales it; a left click on a
+  placed model takes it away. A saved world holds the models by their file's name (not their order), so adding files never changes a world.
+
+The materials are lit like the world: the sun with the shadows of the terrain and the clouds (and the model's own shadow falls on the ground),
+the sky and the haze. A model has at most as many materials as its file does, and all the models together can have 512 (`ModelRenderer::MAX_PARTS`).
+
 ## Not here yet
 
-Models (glTF) and machines are not read from this folder yet.
+Machines (a model that does something), animations, and models that stand on a grid with ports.

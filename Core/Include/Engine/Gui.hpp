@@ -66,6 +66,12 @@ public:
    */
   bool wantsKeyboard() const;
 
+  /**
+   * @brief Check whether a text field of ImGui is being typed into: the keys are letters for it, not commands for the game.
+   * @return True if key presses should not reach the game.
+   */
+  bool wantsTextInput() const;
+
 private:
   Device const &device;
   // The pipeline rendering info handed to ImGui points at this, so it must stay put.
