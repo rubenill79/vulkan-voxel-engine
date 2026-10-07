@@ -38,6 +38,7 @@ Engine::Engine(EngineConfig const &config)
   shadowMapSize = config.shadowMapSize;
   requestedMsaaSamples = config.msaaSamples;
   setShadowDistance(config.shadowDistance);
+  farTerrain.setCoverQuery([this](glm::vec2 low, glm::vec2 high) { return world.chunksMeshedOver(low, high); });
   chunkBorderRadius = config.chunkBorderRadius;
   ticksPerSecond = std::max(1u, config.ticksPerSecond);
   saveDirectory = config.saveDirectory;
@@ -510,6 +511,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setFloat("graphics.plantDistance", world.getPlantDistance());
   out.setBool("culling.caves", world.isCaveCullingEnabled());
   out.setBool("culling.occlusion", world.isOcclusionCullingEnabled());
+  out.setBool("culling.farTerrainUnderChunks", farTerrain.isSkippingCovered());
   out.setBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled());
   out.setBool("culling.directions", world.isDirectionCullingEnabled());
   out.setBool("culling.nearestFirst", world.isNearestFirstEnabled());
@@ -538,6 +540,7 @@ void Engine::loadSettings(Settings const &in) {
   world.setPlantDistance(std::clamp(in.getFloat("graphics.plantDistance", world.getPlantDistance()), 0.0f, 2048.0f));
   world.setCaveCulling(in.getBool("culling.caves", world.isCaveCullingEnabled()));
   world.setOcclusionCulling(in.getBool("culling.occlusion", world.isOcclusionCullingEnabled()));
+  farTerrain.setSkipCovered(in.getBool("culling.farTerrainUnderChunks", farTerrain.isSkippingCovered()));
   world.setShadowOcclusionCulling(in.getBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled()));
   world.setDirectionCulling(in.getBool("culling.directions", world.isDirectionCullingEnabled()));
   world.setNearestFirst(in.getBool("culling.nearestFirst", world.isNearestFirstEnabled()));
@@ -815,8 +818,12 @@ void Engine::render() {
                                                       shadowMargin >= 0 ? &shadowPicture : nullptr, shadowMargin,
                                                       mirrors.count > 0 ? &mirrors : nullptr, &seenWater, shadowDirections,
                                                       sunFrustum ? &shadow : nullptr);
+  if (world.getEpoch() != farCoverEpoch) {
+    farCoverEpoch = world.getEpoch(); // (a world was loaded: what the chunks covered before is not there)
+    farTerrain.forgetCover();
+  }
   farTerrain.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr, mirrors.count > 0 ? &mirrors : nullptr,
-                             &seenWater);
+                             &seenWater, &chunkFade);
   waterLevels = seenWater;
   lastCullMs = elapsedMs(shadowFitDone, Clock::now());
   lastSceneCounts = SceneCounts{.simulation = {.tickCount = tickCount,

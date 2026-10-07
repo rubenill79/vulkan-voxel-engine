@@ -1,6 +1,7 @@
 #include "Engine/World.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstdlib>
 #include <array>
 #include <atomic>
@@ -52,6 +53,7 @@ void World::insertChunk(glm::ivec3 const &coord, Chunk chunk, bool modified) {
   auto it = chunks.find(coord);
   if (it == chunks.end()) {
     it = chunks.emplace(coord, ChunkEntry{std::move(chunk)}).first;
+    ++columnMeshes[glm::ivec2(coord)].chunks;
   } else {
     // Keep the old mesh, so the chunk doesn't vanish while it waits to be rebuilt.
     it->second.chunk = std::move(chunk);
@@ -81,6 +83,13 @@ void World::removeChunk(glm::ivec3 const &coord) {
   }
   setMeshes(coord, entry, ChunkBounds{}, 0, RenderableMeshes{}); // drops its meshes and its place in the draw order
   setEntryState(entry, false, false);
+  if (auto const column = columnMeshes.find(glm::ivec2(coord)); column != columnMeshes.end()) {
+    --column->second.chunks;
+    column->second.meshed = static_cast<uint16_t>(column->second.meshed - (entry.meshed ? 1 : 0));
+    if (column->second.chunks == 0) {
+      columnMeshes.erase(column);
+    }
+  }
   chunks.erase(it);
   visibility.remove(coord);
 }
@@ -170,6 +179,44 @@ bool World::neighbourColumnsLoaded(glm::ivec3 const &coord) const {
   return true;
 }
 
+bool World::chunksMeshedOver(glm::vec2 low, glm::vec2 high) const {
+  if (!streaming) {
+    return false;
+  }
+  int const firstX = static_cast<int>(std::floor(low.x / CHUNK_SIZE));
+  int const firstY = static_cast<int>(std::floor(low.y / CHUNK_SIZE));
+  int const lastX = static_cast<int>(std::ceil(high.x / CHUNK_SIZE)) - 1;
+  int const lastY = static_cast<int>(std::ceil(high.y / CHUNK_SIZE)) - 1;
+  bool covered = true;
+  for (int y = firstY; y <= lastY && covered; ++y) {
+    for (int x = firstX; x <= lastX && covered; ++x) {
+      if (!loadedColumns.contains({x, y})) {
+        covered = false;
+        break;
+      }
+      auto const column = columnMeshes.find({x, y});
+      if (column != columnMeshes.end() && column->second.meshed != column->second.chunks) {
+        covered = false;
+      }
+    }
+  }
+#ifndef NDEBUG
+  // The counts above against the chunks themselves.
+  bool counted = true;
+  for (int y = firstY; y <= lastY && counted; ++y) {
+    for (int x = firstX; x <= lastX && counted; ++x) {
+      counted = loadedColumns.contains({x, y});
+      for (int z = seenMinZ; z <= seenMaxZ && counted; ++z) {
+        auto const found = chunks.find({x, y, z});
+        counted = found == chunks.end() || found->second.meshed;
+      }
+    }
+  }
+  assert(counted == covered);
+#endif
+  return covered;
+}
+
 std::optional<std::pair<glm::vec3, glm::vec3>> World::getBounds() const {
   if (renderables.empty()) {
     return std::nullopt;
@@ -211,6 +258,7 @@ void World::clear() {
   seenMinZ = 0;
   seenMaxZ = 0;
   loadedColumns.clear();
+  columnMeshes.clear();
   editedChunks.clear();
   visibility.clear();
 }
@@ -369,6 +417,7 @@ bool World::setBlock(glm::ivec3 const &position, BlockId id) {
       return false;
     }
     it = chunks.emplace(coord, ChunkEntry{}).first;
+    ++columnMeshes[glm::ivec2(coord)].chunks;
   }
   if (it->second.chunk.getBlock(local) == id) {
     return false;
@@ -502,6 +551,10 @@ void World::applyMeshResult(MeshResult &result) {
     return;
   }
   entry.regions = result.meshes.regions;
+  if (!entry.meshed) {
+    entry.meshed = true;
+    ++columnMeshes[glm::ivec2(result.coord)].meshed;
+  }
   visibility.setChunk(result.coord, entry.regions);
 
   // Creating a mesh copies its data into the staging buffer; the GPU copy is recorded with the next frame.

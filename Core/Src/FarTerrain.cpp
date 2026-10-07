@@ -40,6 +40,13 @@ void FarTerrain::setSampler(Sampler newSampler, uint32_t newPlainTile) {
   clear();
 }
 
+void FarTerrain::forgetCover() {
+  for (auto &[key, tile] : tiles) {
+    tile.covered = false;
+    tile.coverAsked = false;
+  }
+}
+
 void FarTerrain::clear() {
   tiles.clear();
   {
@@ -265,10 +272,14 @@ void FarTerrain::update(glm::vec3 const &focus, float budgetMs) {
 }
 
 void FarTerrain::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum, MirrorCulling const *mirror,
-                                 WaterLevels *waterLevels) const {
+                                 WaterLevels *waterLevels, ChunkFade const *fade) const {
   if (!enabled || !material) {
     return;
   }
+  // How many draw lists since a tile's chunks were asked about, at most, before they are asked again (a covered tile may stop being covered when
+  // the camera comes back to where chunks were unloaded); the tiles are asked at different times.
+  constexpr uint32_t COVER_REFRESH = 16;
+  ++drawCount;
   int const mirrorCount = mirror ? mirror->count : 0;
   std::vector<Frustum> mirrorFrustums;
   for (int i = 0; i < mirrorCount; ++i) {
@@ -295,13 +306,36 @@ void FarTerrain::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const 
       float const size = tile.boxMax.x - tile.boxMin.x;
       waterLevels->add(tile.waterHeight, size * size / static_cast<float>(CHUNK_SIZE * CHUNK_SIZE));
     }
-    if (!seen && !mirrored) {
+    // The chunks are drawn over the tile, so nothing of it is seen where they cover all of the ground under it: leave it out of the camera's picture
+    // (the water it has is still counted above: that is the choice of the mirrors).
+    bool coveredByChunks = false;
+    if (seen && cover && skipCovered) {
+      // (Where the chunks dissolve into the tile, they only partly cover it: the tile has to reach no farther than where they start to.)
+      bool inside = true;
+      if (fade && fade->enabled) {
+        glm::vec2 const low(tile.boxMin.x, tile.boxMin.y);
+        glm::vec2 const high(tile.boxMax.x, tile.boxMax.y);
+        glm::vec2 const farthestPoint(std::abs(fade->center.x - low.x) > std::abs(fade->center.x - high.x) ? low.x : high.x,
+                                      std::abs(fade->center.y - low.y) > std::abs(fade->center.y - high.y) ? low.y : high.y);
+        inside = glm::distance(fade->center, farthestPoint) <= fade->start;
+      }
+      if (inside) {
+        auto const phase = static_cast<uint32_t>((key.x * 7 + key.y * 13 + key.z * 3) & 0xFFFF);
+        if (!tile.coverAsked || (drawCount + phase) % COVER_REFRESH == 0) {
+          tile.covered = cover(glm::vec2(tile.boxMin.x, tile.boxMin.y), glm::vec2(tile.boxMax.x, tile.boxMax.y));
+          tile.coverAsked = true;
+        }
+        coveredByChunks = tile.covered;
+      }
+    }
+    bool const drawn = seen && !coveredByChunks;
+    if (!drawn && !mirrored) {
       continue;
     }
     glm::mat4 model(1.0f);
     model[3] = glm::vec4(tile.boxMin.x, tile.boxMin.y, 0.0f, 1.0f);
     DrawItem item{model, drawMaterial, tile.range,
-                  static_cast<uint8_t>((seen ? DRAW_BACKDROP : 0) | (mirrored ? DRAW_MIRROR_BACKDROP : 0)),
+                  static_cast<uint8_t>((drawn ? DRAW_BACKDROP : 0) | (mirrored ? DRAW_MIRROR_BACKDROP : 0)),
                   static_cast<uint8_t>(key.z)};
     item.mirrors = mirrored;
     drawList.push_back(item);

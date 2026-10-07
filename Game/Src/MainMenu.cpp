@@ -257,6 +257,13 @@ void MainMenu::drawGraphicsMenu() {
     if (ImGui::Checkbox("Skip chunks hidden behind the ground", &occlusionCulling)) {
       world.setOcclusionCulling(occlusionCulling);
     }
+    // The far terrain is drawn under the chunks too (it is what shows where chunks aren't ready yet): where the chunks are all there, none of it
+    // can be seen, so it is not drawn. (A chunk that is left out for a moment shows the sky there, not the far terrain.)
+    FarTerrain &farUnderChunks = engine.getFarTerrain();
+    bool skipCovered = farUnderChunks.isSkippingCovered();
+    if (ImGui::Checkbox("Skip the far terrain under the chunks", &skipCovered)) {
+      farUnderChunks.setSkipCovered(skipCovered);
+    }
     // The same for the sun's shadow map: what the sun sees behind nearer ground changes no shadow.
     bool shadowOcclusionCulling = world.isShadowOcclusionCullingEnabled();
     if (ImGui::Checkbox("Leave chunks hidden from the sun out of the shadows", &shadowOcclusionCulling)) {

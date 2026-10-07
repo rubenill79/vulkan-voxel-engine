@@ -566,6 +566,8 @@ private:
   std::function<void()> guiFunction;
   bool cullingEnabled = true;
   bool chunkFadeEnabled = true;
+  // The world's epoch when the far terrain last forgot which tiles the chunks cover.
+  uint32_t farCoverEpoch = 0;
   float chunkFadeWidth = 0.0f;
   bool shadowsEnabled = true;
   uint32_t shadowMapSize = 0;

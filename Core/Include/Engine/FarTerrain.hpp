@@ -13,6 +13,7 @@
 #include <glm/gtx/hash.hpp>
 
 #include "Engine/Frustum.hpp"
+#include "Engine/Lighting.hpp"
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/MeshPool.hpp"
@@ -123,6 +124,42 @@ public:
   void setInnerRadius(float blocks) { innerRadius = blocks; }
 
   /**
+   * @brief Tells whether the chunks cover the ground over a rectangle of the world (low and high corners, x and y in blocks): see
+   * World::chunksMeshedOver().
+   */
+  using CoverQuery = std::function<bool(glm::vec2 low, glm::vec2 high)>;
+
+  /**
+   * @brief Say how to find out whether the chunks cover a place, and whether to use it: a tile that the chunks cover all over is not
+   * drawn into the picture of the camera, since the chunks are drawn over it and nothing of it could be seen (a tile near the edge of the
+   * chunks, where they dissolve into it, is always drawn). The ground under the chunks is a good part of what the far terrain draws, and
+   * every pixel of it is worked out for nothing. The reflections are not changed. The only difference in the picture is where a chunk is
+   * left out for a moment that was drawn over the tile (a late chunk behind something that hid it a moment ago): the sky shows there.
+   * @param query How to find out; null draws every tile.
+   */
+  void setCoverQuery(CoverQuery query) {
+    cover = std::move(query);
+    forgetCover();
+  }
+
+  /**
+   * @brief Turn leaving out the tiles that the chunks cover on or off (see setCoverQuery(); it starts on).
+   * @param skip True to leave them out.
+   */
+  void setSkipCovered(bool skip) { skipCovered = skip; }
+
+  /**
+   * @brief Get whether the tiles that the chunks cover are left out.
+   * @return True if they are.
+   */
+  bool isSkippingCovered() const { return skipCovered; }
+
+  /**
+   * @brief Forget which tiles the chunks were found to cover (the world was cleared: they are asked about again).
+   */
+  void forgetCover();
+
+  /**
    * @brief Build the tiles that are needed around a point and drop the ones that aren't: call once a frame.
    *
    * The work is spread over frames: adding a finished tile to the GPU stops when the budget is used up (after at
@@ -140,9 +177,11 @@ public:
    * draw item can be in the main pass too). Null draws none.
    * @param waterLevels Told the height of the water surface of the tiles the camera sees, and how much of it there is, so
    * that the next frame's mirrors can be chosen. Null skips it.
+   * @param fade Where the chunks dissolve into the far terrain; a tile that reaches into it is always drawn. Null: the chunks do not
+   * dissolve.
    */
   void appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum, MirrorCulling const *mirror = nullptr,
-                       WaterLevels *waterLevels = nullptr) const;
+                       WaterLevels *waterLevels = nullptr, ChunkFade const *fade = nullptr) const;
 
   /**
    * @brief Get what the far terrain is doing.
@@ -164,6 +203,9 @@ private:
     glm::vec3 boxMin{0.0f};
     glm::vec3 boxMax{0.0f};
     float waterHeight = NO_WATER;
+    // Whether the chunks were found to cover the ground under the tile, and when that was asked (see appendDrawItems()).
+    mutable bool covered = false;
+    mutable bool coverAsked = false;
   };
 
   struct BuiltTile {
@@ -188,6 +230,10 @@ private:
   float innerRadius = 0.0f;
 
   std::unordered_map<glm::ivec3, Tile> tiles;
+  CoverQuery cover;
+  bool skipCovered = true;
+  // How many times the draw items were asked for (the tiles' answers to `cover` are used for a number of them, and asked again after that).
+  mutable uint32_t drawCount = 0;
   std::size_t inFlight = 0;
   std::size_t maxInFlight;
   // Bumped whenever the state is thrown away, so that results of jobs from before it are dropped.

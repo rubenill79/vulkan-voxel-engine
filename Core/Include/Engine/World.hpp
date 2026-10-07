@@ -189,6 +189,16 @@ public:
   uint32_t getEpoch() const { return epoch; }
 
   /**
+   * @brief Check whether the chunks cover the ground over a rectangle, so that anything drawn under them there (the far terrain) can't be
+   * seen: every column of chunks that the rectangle touches is loaded, and every chunk in those columns has been meshed (a chunk that is
+   * meshed again is drawn as it was until then). Only a streaming world can say yes; it reads many chunks, so ask now and then.
+   * @param low The rectangle's corner with the smallest x and y, in blocks.
+   * @param high The corner with the largest x and y.
+   * @return True if it is covered.
+   */
+  bool chunksMeshedOver(glm::vec2 low, glm::vec2 high) const;
+
+  /**
    * @brief Remove every chunk (and mesh), leaving an empty world. Meshes still being built are thrown away
    * when they arrive.
    */
@@ -507,6 +517,8 @@ private:
     // The see-through space of the chunk in regions (see ChunkMeshes::regions); it is all assumed to be one until the chunk has been
     // meshed.
     ChunkRegions regions = ChunkRegions::unknown();
+    // True once a mesh of the chunk has been made (it may have none: no visible faces); the chunk is drawn as it was until the next one is.
+    bool meshed = false;
   };
 
   // A mesh a worker has finished, on its way back to the main thread.
@@ -604,6 +616,12 @@ private:
   // Streaming: see setStreaming(). The loaded columns, and the modified chunks of columns that were unloaded.
   bool streaming = false;
   std::unordered_set<glm::ivec2> loadedColumns;
+  // How many chunks each loaded column has, and how many of them have been meshed (see chunksMeshedOver()).
+  struct ColumnMeshes {
+    uint16_t chunks = 0;
+    uint16_t meshed = 0;
+  };
+  std::unordered_map<glm::ivec2, ColumnMeshes> columnMeshes;
   std::unordered_map<glm::ivec3, Chunk> editedChunks;
   uint32_t versionCounter = 0;
   // Running totals over all chunk meshes, for getStats().
