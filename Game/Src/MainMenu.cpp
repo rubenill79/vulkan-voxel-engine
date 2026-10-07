@@ -47,9 +47,10 @@ char const *shadowCullLabel(vk::CullModeFlagBits mode) {
 
 MainMenu::MainMenu(Engine &engine, uint32_t const &seed, BuildController &build, CameraController &camera,
                    LightingController &lighting, WeatherController &weather, SaveWindow &saves, std::function<void(int)> onViewDistanceChanged,
-                   std::function<void()> onNewWorld)
+                   std::function<void()> onNewWorld, std::function<void()> onFactoryDemo)
     : engine(engine), seed(seed), build(build), camera(camera), lighting(lighting), weather(weather), saves(saves),
-      onViewDistanceChanged(std::move(onViewDistanceChanged)), onNewWorld(std::move(onNewWorld)) {}
+      onViewDistanceChanged(std::move(onViewDistanceChanged)), onNewWorld(std::move(onNewWorld)),
+      onFactoryDemo(std::move(onFactoryDemo)) {}
 
 void MainMenu::drawGui() {
   if (ImGui::BeginMainMenuBar()) {
@@ -116,6 +117,13 @@ void MainMenu::drawFileMenu() {
 void MainMenu::drawWorldMenu() {
   if (ImGui::MenuItem("New world...")) {
     askNewWorld = true;
+  }
+  // A small factory that works, on flat ground where the camera looks: to see what the models with a role do, and to try the chests and machines by hand.
+  if (ImGui::MenuItem("Factory demo here")) {
+    onFactoryDemo();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Builds a flat platform with miners, belts, a splitter, mergers, smelters and chests\nwhere the camera looks (what stood there is taken away).");
   }
   ImGui::Separator();
   ImGui::TextDisabled("Seed %u (infinite, generated as you go)", seed);
@@ -428,6 +436,7 @@ void MainMenu::drawHelpMenu() {
   ImGui::TextUnformatted("Build menu > Models: put a model anywhere (right click); , and . turn it (shift: a quarter turn)");
   ImGui::TextUnformatted("Left click on a model: take it away (what a chest or machine held comes with you)");
   ImGui::SeparatorText("Factory");
+  ImGui::TextUnformatted("World > Factory demo here: a small working factory on flat ground where the camera looks");
   ImGui::TextUnformatted("Right click on a chest or machine: see what is in it, take items out and put some in");
   ImGui::TextUnformatted("I: what you carry");
   ImGui::SeparatorText("Keys");

@@ -107,6 +107,12 @@ public:
   bool isFollowingTerrain() const { return followTerrain; }
 
   /**
+   * @brief Get the point on the ground the camera looks at (where it is easing to).
+   * @return The point, in blocks.
+   */
+  glm::vec3 getFocus() const { return targetFocus; }
+
+  /**
    * @brief Get how far the camera is from what it looks at (where it is easing to).
    * @return The distance, in blocks.
    */

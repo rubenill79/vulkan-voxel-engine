@@ -34,6 +34,7 @@
 #include "LightingController.hpp"
 #include "MainMenu.hpp"
 #include "Factory.hpp"
+#include "FactoryDemo.hpp"
 #include "Inventory.hpp"
 #include "InventoryWindow.hpp"
 #include "Props.hpp"
@@ -361,10 +362,36 @@ int main(int argc, char **argv) {
       });
     };
 
+    // The factory demo (see FactoryDemo.cpp): flat ground and a small plant working on it, centered where the camera looks.
+    auto placeFactoryDemoHere = [&] {
+      World &world = engine.getWorld();
+      glm::vec3 const focus = cameraController->getFocus();
+      glm::ivec2 const middle(static_cast<int>(std::floor(focus.x)), static_cast<int>(std::floor(focus.y)));
+      glm::ivec2 const origin = middle - (FACTORY_DEMO_LOW + FACTORY_DEMO_HIGH) / 2;
+      auto solid = [&world](BlockId id) {
+        BlockType const *type = world.getBlockType(id);
+        return id != BLOCK_AIR && type && !type->fluid && !type->plant;
+      };
+      // The top of the platform is the ground at its middle (looked for around the height the camera stands at), and never under the water.
+      int top = static_cast<int>(std::floor(focus.z)) - 1;
+      for (int z = static_cast<int>(std::floor(focus.z)) + 3; z >= static_cast<int>(std::floor(focus.z)) - 8; --z) {
+        if (solid(world.getBlock(glm::ivec3(middle.x, middle.y, z)))) {
+          top = z;
+          break;
+        }
+      }
+      top = std::max(top, generator->getSeaLevel());
+      DemoGround ground{[&world](glm::ivec3 const &at) { return world.getBlock(at); }, [&world](glm::ivec3 const &at, BlockId id) { world.setBlock(at, id); }, solid};
+      prepareFactoryDemoGround(ground, origin, top);
+      int const placed = placeFactoryDemo(props, factory, inventory, origin, top);
+      cameraController->setView(26.0f, glm::radians(50.0f));
+      std::cout << "Factory demo: " << placed << " models on a platform at " << origin.x << ", " << origin.y << ", height " << top << std::endl;
+    };
+
     // Every option lives in the menu bar along the top; the list of saves is the one window, opened from its File menu.
     SaveWindow saveWindow(engine);
     MainMenu mainMenu(engine, worldConfig.seed, *buildController, *cameraController, *lightingController, *weatherController, saveWindow,
-                      setViewDistance, startNewWorld);
+                      setViewDistance, startNewWorld, placeFactoryDemoHere);
     // The settings kept from the last run are put back now that everything they are about exists; from here on the file is
     // kept up to date as they change (checked once a second, from the GUI function, which runs every frame).
     engine.loadSettings(settingsFile.get());

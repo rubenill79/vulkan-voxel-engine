@@ -94,6 +94,10 @@ role = item          # what rides on the belts; it is not placed by hand
 * **Saving.** The items on the belts, what the machines hold and are doing and what the chests keep are saved with the world (the `FACT` section), by the id each
   placed model has.
 
+`World > Factory demo here` builds an example on flat ground where the camera looks (`Game/Src/FactoryDemo.cpp` lists its models, which are the samples): three miners
+that feed a merger, a splitter that shares the ore between a smelter on each side and a chest, and a last merger that joins what comes out; apart from it, a chest with ore, a
+smelter and a chest, to try by hand. Doing it again in the same place gives one demo, not two.
+
 ## Not here yet
 
 Power, choosing a recipe for a machine, ore in the ground for a miner to dig, a cost to build, belts that go up and down, and animations.

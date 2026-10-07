@@ -41,10 +41,11 @@ public:
    * @param onViewDistanceChanged Called with the new view distance, in chunks, when the slider is moved.
    * @param onNewWorld Called when starting a new world is confirmed; it throws the current world away and starts another
    * from a different seed.
+   * @param onFactoryDemo Called when the "Factory demo" item is chosen; it builds the demo where the camera looks.
    */
   MainMenu(Engine &engine, uint32_t const &seed, BuildController &build, CameraController &camera,
            LightingController &lighting, WeatherController &weather, SaveWindow &saves, std::function<void(int)> onViewDistanceChanged,
-           std::function<void()> onNewWorld);
+           std::function<void()> onNewWorld, std::function<void()> onFactoryDemo);
 
   /**
    * @brief Add the menu bar to the current ImGui frame.
@@ -61,6 +62,7 @@ private:
   SaveWindow &saves;
   std::function<void(int)> onViewDistanceChanged;
   std::function<void()> onNewWorld;
+  std::function<void()> onFactoryDemo;
 
   // Set by the "New world..." item; the confirmation popup is opened from outside the menus.
   bool askNewWorld = false;
