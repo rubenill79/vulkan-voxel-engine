@@ -426,7 +426,10 @@ void MainMenu::drawHelpMenu() {
   ImGui::TextUnformatted("1 - 9: choose the block to place");
   ImGui::TextUnformatted("[ and ]: how wide a click is    - and =: how deep    Tab: round or square");
   ImGui::TextUnformatted("Build menu > Models: put a model anywhere (right click); , and . turn it (shift: a quarter turn)");
-  ImGui::TextUnformatted("Left click on a model: take it away");
+  ImGui::TextUnformatted("Left click on a model: take it away (what a chest or machine held comes with you)");
+  ImGui::SeparatorText("Factory");
+  ImGui::TextUnformatted("Right click on a chest or machine: see what is in it, take items out and put some in");
+  ImGui::TextUnformatted("I: what you carry");
   ImGui::SeparatorText("Keys");
   ImGui::TextUnformatted("F9 quick save    F11 quick load");
   ImGui::TextUnformatted("F1 wireframe    F2 performance log    F3 performance windows");

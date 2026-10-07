@@ -17,6 +17,7 @@
 #include "Engine/Mesh.hpp"
 #include "Engine/World.hpp"
 #include "Factory.hpp"
+#include "InventoryWindow.hpp"
 #include "Props.hpp"
 
 /**
@@ -42,8 +43,9 @@ MeshData makeBlockOutline(uint32_t tile);
  * outline around everything the next click would change is drawn when it is more than one block.
  *
  * It also puts models (Props) anywhere: with one chosen from the menu, a right click puts it where the cursor points (on the grid of a fraction of a
- * block, or not on a grid at all), `,` and `.` turn it (by 15 degrees, or 90 with shift), and a left click on a model takes it away. The things placed
- * are drawn from here every frame.
+ * block, or not on a grid at all), `,` and `.` turn it (by 15 degrees, or 90 with shift), and a left click on a model takes it away (what a chest or machine
+ * held goes to the player's inventory). A right click on a chest or machine opens its window, and I the inventory's. The things placed are drawn from here
+ * every frame.
  */
 class BuildController final : public Component {
 public:
@@ -113,6 +115,13 @@ public:
   void setFactory(Factory *newFactory) { factory = newFactory; }
 
   /**
+   * @brief Give the controller the windows for carrying items (I opens the inventory, a right click on a chest or machine opens its window, and what a chest or
+   * machine that is taken away held goes into the inventory).
+   * @param newWindow The windows; they must outlive the controller. Null: none.
+   */
+  void setInventoryWindow(InventoryWindow *newWindow) { inventoryWindow = newWindow; }
+
+  /**
    * @brief Write which block is chosen to place.
    * @param out Where to write.
    */
@@ -170,6 +179,7 @@ private:
   // is it is made, and which of SNAP_STEPS its position is rounded to.
   Props *props = nullptr;
   Factory *factory = nullptr;
+  InventoryWindow *inventoryWindow = nullptr;
   // The machine that is pointed at as of the last update, if any (its id).
   std::optional<uint32_t> aimedProp;
   std::optional<uint32_t> chosenProp;

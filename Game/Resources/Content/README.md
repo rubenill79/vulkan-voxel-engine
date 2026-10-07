@@ -86,9 +86,14 @@ role = item          # what rides on the belts; it is not placed by hand
   joined to its outputs, in turn if there are several. A recipe with nothing before the arrow (`recipe = -> ore_chunk`) needs nothing: that is a miner. The items of
   a recipe have to be models with `role = item`. When what it made has nowhere to go it stops after one more round. Point at it to read what it is doing.
 * **Chests** keep everything that comes to them (point at one to read what it holds).
+* **By hand.** `I` (or Build > Inventory) shows what you carry. A right click on a chest or a machine opens its window: what is inside (for a machine, the items it
+  took and has not used and the ones it made and could not put anywhere), with buttons to take them out, and what you carry that fits, to put in (a chest takes
+  anything, a machine the items of its recipe, up to two rounds' worth). A left click takes the model away, and whatever it held (a chest's items, what a machine
+  took or made, what was on a belt) comes to your inventory. The inventory window has a "Give myself" section with a button for every item, to try a machine
+  without mining for it. What you carry is saved with the world (the `INVT` section).
 * **Saving.** The items on the belts, what the machines hold and are doing and what the chests keep are saved with the world (the `FACT` section), by the id each
   placed model has.
 
 ## Not here yet
 
-Power, choosing a recipe for a machine, taking items out of a chest, belts that go up and down, and animations.
+Power, choosing a recipe for a machine, ore in the ground for a miner to dig, a cost to build, belts that go up and down, and animations.

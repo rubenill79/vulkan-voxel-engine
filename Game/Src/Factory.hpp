@@ -81,6 +81,43 @@ public:
    */
   std::string describe(uint32_t propId);
 
+  /** @brief What a placed machine is called (its model's name); empty for a prop that is not a machine. */
+  std::string getName(uint32_t propId);
+
+  /** @brief Whether a placed model is a chest or a machine: something that holds items, which can be taken out and put in by hand. */
+  bool holdsItems(uint32_t propId);
+
+  /**
+   * @brief What a chest keeps, or a machine holds: the items it took and has not used, and the ones it made and has not put anywhere yet.
+   * @return Item kind to count; empty for anything else.
+   */
+  std::map<uint32_t, uint32_t> getHeld(uint32_t propId);
+
+  /**
+   * @brief How many more of an item a chest or machine takes from the hand: any (up to Inventory::MAX_COUNT) for a chest, what its recipe still uses for a machine,
+   * none for anything else.
+   */
+  uint32_t getRoom(uint32_t propId, uint32_t itemKind);
+
+  /**
+   * @brief Take some of an item out of a chest or machine (what a machine took comes first, then what it made).
+   * @return How many came out.
+   */
+  uint32_t take(uint32_t propId, uint32_t itemKind, uint32_t count);
+
+  /**
+   * @brief Put some of an item into a chest or machine.
+   * @return How many went in (see getRoom()).
+   */
+  uint32_t put(uint32_t propId, uint32_t itemKind, uint32_t count);
+
+  /**
+   * @brief Take everything out of a machine, belt or chest that is about to be removed: what it holds, what is on it and, for a machine that is working, the
+   * items it took for this round (it stops).
+   * @return Item kind to count.
+   */
+  std::map<uint32_t, uint32_t> takeAll(uint32_t propId);
+
   /** @brief Write the state of every machine (what the props do not say: the items on the belts, what the machines and the chests hold). */
   void write(BinaryWriter &out);
 

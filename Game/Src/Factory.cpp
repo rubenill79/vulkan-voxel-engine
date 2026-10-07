@@ -20,6 +20,9 @@ constexpr uint32_t INPUT_ROUNDS = 2;
 // How far from the middle of a belt an item's direction is turned from the way it came in to the way it goes out, in blocks (each side).
 constexpr float TURN_BLEND = 0.15f;
 
+// The most of one item a chest keeps (the same as an inventory: nothing can overflow).
+constexpr uint32_t MAX_HELD = 1'000'000'000;
+
 // A saved factory cannot hold more than this many of anything on one machine (a damaged count would otherwise ask for gigabytes).
 constexpr uint32_t MAX_SAVED_ENTRIES = 1'000'000;
 
@@ -230,11 +233,16 @@ bool Factory::accept(Machine &machine, std::size_t port, uint32_t kind, bool com
     }
     return true;
   }
-  case Role::Chest:
+  case Role::Chest: {
+    auto held = machine.stored.find(kind);
+    if (held != machine.stored.end() && held->second >= MAX_HELD) {
+      return false;
+    }
     if (commit) {
       ++machine.stored[kind];
     }
     return true;
+  }
   case Role::Machine: {
     if (!machine.valid) {
       return false;
@@ -591,6 +599,117 @@ std::string Factory::describe(uint32_t propId) {
   default:
     return std::string();
   }
+}
+
+std::string Factory::getName(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() ? std::string() : props.getKinds()[props.all()[found->second.propIndex].kind].name;
+}
+
+bool Factory::holdsItems(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found != machines.end() && (found->second.role == Role::Chest || found->second.role == Role::Machine);
+}
+
+std::map<uint32_t, uint32_t> Factory::getHeld(uint32_t propId) {
+  sync();
+  std::map<uint32_t, uint32_t> held;
+  auto found = machines.find(propId);
+  if (found != machines.end() && (found->second.role == Role::Chest || found->second.role == Role::Machine)) {
+    held = found->second.stored;
+    for (uint32_t kind : found->second.waiting) {
+      ++held[kind];
+    }
+  }
+  return held;
+}
+
+uint32_t Factory::getRoom(uint32_t propId, uint32_t itemKind) {
+  sync();
+  auto found = machines.find(propId);
+  if (found == machines.end()) {
+    return 0;
+  }
+  Machine const &machine = found->second;
+  auto held = machine.stored.find(itemKind);
+  uint32_t const have = held == machine.stored.end() ? 0 : held->second;
+  if (machine.role == Role::Chest) {
+    return MAX_HELD - std::min(have, MAX_HELD);
+  }
+  if (machine.role == Role::Machine && machine.valid) {
+    for (Term const &need : machine.needs) {
+      if (need.kind == itemKind) {
+        return std::max(need.count * INPUT_ROUNDS, have) - have;
+      }
+    }
+  }
+  return 0;
+}
+
+uint32_t Factory::take(uint32_t propId, uint32_t itemKind, uint32_t count) {
+  sync();
+  auto found = machines.find(propId);
+  if (found == machines.end() || (found->second.role != Role::Chest && found->second.role != Role::Machine)) {
+    return 0;
+  }
+  Machine &machine = found->second;
+  uint32_t taken = 0;
+  auto held = machine.stored.find(itemKind);
+  if (held != machine.stored.end()) {
+    taken = std::min(count, held->second);
+    held->second -= taken;
+    if (held->second == 0) {
+      machine.stored.erase(held);
+    }
+  }
+  // What a machine made and has not put out comes after what it took.
+  for (auto it = machine.waiting.begin(); it != machine.waiting.end() && taken < count;) {
+    if (*it == itemKind) {
+      it = machine.waiting.erase(it);
+      ++taken;
+    } else {
+      ++it;
+    }
+  }
+  return taken;
+}
+
+uint32_t Factory::put(uint32_t propId, uint32_t itemKind, uint32_t count) {
+  uint32_t const accepted = std::min(count, getRoom(propId, itemKind));
+  if (accepted > 0) {
+    machines.at(propId).stored[itemKind] += accepted;
+  }
+  return accepted;
+}
+
+std::map<uint32_t, uint32_t> Factory::takeAll(uint32_t propId) {
+  sync();
+  std::map<uint32_t, uint32_t> everything;
+  auto found = machines.find(propId);
+  if (found == machines.end()) {
+    return everything;
+  }
+  Machine &machine = found->second;
+  everything = std::move(machine.stored);
+  machine.stored.clear();
+  for (uint32_t kind : machine.waiting) {
+    ++everything[kind];
+  }
+  machine.waiting.clear();
+  for (BeltItem const &item : machine.items) {
+    ++everything[item.kind];
+  }
+  machine.items.clear();
+  if (machine.working) {
+    for (Term const &need : machine.needs) {
+      everything[need.kind] += need.count;
+    }
+    machine.working = false;
+    machine.timer = 0.0f;
+  }
+  return everything;
 }
 
 void Factory::write(BinaryWriter &out) {

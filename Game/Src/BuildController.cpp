@@ -110,6 +110,10 @@ void BuildController::update(float) {
   }
   aimedProp.reset();
 
+  if (inventoryWindow && input.wasKeyPressed(Key::I)) {
+    inventoryWindow->toggle();
+  }
+
   for (std::size_t i = 0; i < choices.size() && i < 9; ++i) {
     if (input.wasKeyPressed(static_cast<Key>(static_cast<int>(Key::Num1) + static_cast<int>(i)))) {
       chosen = i;
@@ -164,7 +168,16 @@ void BuildController::update(float) {
       }
       addBoxLines(engine.getRenderer(), props->cornersOf(props->all()[aimed->index]), glm::vec3(1.0f, 0.3f, 0.2f));
       if (input.wasMouseButtonPressed(MouseButton::Left)) {
+        // What it held (a chest's items, what is on a belt, what a machine took) goes to the player.
+        if (factory && inventoryWindow) {
+          for (auto const &[kind, count] : factory->takeAll(*aimedProp)) {
+            inventoryWindow->getInventory().add(kind, count);
+          }
+        }
         props->remove(aimed->index);
+      }
+      if (input.wasMouseButtonPressed(MouseButton::Right) && !placingProp && factory && inventoryWindow && factory->holdsItems(*aimedProp)) {
+        inventoryWindow->openMachine(*aimedProp);
       }
       outline->setActive(false);
       return;
@@ -259,6 +272,9 @@ void BuildController::update(float) {
 
 void BuildController::drawMenu() {
   ImGui::TextDisabled("Left click: break    Right click: place");
+  if (inventoryWindow) {
+    ImGui::MenuItem("Inventory", "I", &inventoryWindow->visible());
+  }
   ImGui::Separator();
   // How much one click changes: a square or a disc of blocks across the face that is aimed at, and how deep.
   ImGui::SliderInt("Width  ( [ and ] )", &brushWidth, 1, MAX_BRUSH, "%d blocks");
@@ -312,7 +328,7 @@ std::string BuildController::getStatus() const {
   }
   if (aimedProp && factory) {
     if (std::string const machine = factory->describe(*aimedProp); !machine.empty()) {
-      status += std::string(status.empty() ? "" : "   |   ") + machine;
+      status += std::string(status.empty() ? "" : "   |   ") + machine + (factory->holdsItems(*aimedProp) ? "  (right click: open)" : "");
     }
   }
   if (target) {

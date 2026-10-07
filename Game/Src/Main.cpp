@@ -34,6 +34,8 @@
 #include "LightingController.hpp"
 #include "MainMenu.hpp"
 #include "Factory.hpp"
+#include "Inventory.hpp"
+#include "InventoryWindow.hpp"
 #include "Props.hpp"
 #include "WeatherController.hpp"
 #include "SaveWindow.hpp"
@@ -195,6 +197,9 @@ int main(int argc, char **argv) {
     // What the models that have a role do together (belts, machines, chests): stepped at the engine's fixed rate.
     Factory factory(props);
     engine.addTickSystem([&factory](uint64_t, float seconds) { factory.step(seconds); });
+    // What the player carries, and the windows to take items out of chests and machines and put some in.
+    Inventory inventory;
+    InventoryWindow inventoryWindow(props, factory, inventory);
 
     Entity *builder = engine.createEntity("Builder");
     auto *buildController = builder->addComponent<BuildController>(
@@ -253,6 +258,7 @@ int main(int argc, char **argv) {
     }
     buildController->setProps(&props);
     buildController->setFactory(&factory);
+    buildController->setInventoryWindow(&inventoryWindow);
     // What the cursor points at is named after the biome it is in.
     buildController->setPlaceNamer(
         [&generator](glm::ivec3 block) { return std::string(biomeInfo(generator->biomeAt(block.x, block.y)).name); });
@@ -314,6 +320,7 @@ int main(int argc, char **argv) {
           lightingController->readState(in);
           buildController->readState(in);
           props.clear(); // (the models follow in their own section, if the save has one)
+          inventory.clear(); // (and so does what the player carries)
 
           // The chunks in the save are only the ones that were changed; the terrain around them is generated again,
           // so if the generator makes a different terrain now, the two won't fit together.
@@ -337,6 +344,10 @@ int main(int argc, char **argv) {
         "FACT", Factory::SAVE_VERSION, [&factory](BinaryWriter &out) { factory.write(out); },
         [&factory](BinaryReader &in, uint32_t version) { factory.read(in, version); });
 
+    engine.addSaveSection(
+        "INVT", Inventory::SAVE_VERSION, [&inventory, &props](BinaryWriter &out) { inventory.write(out, props); },
+        [&inventory, &props](BinaryReader &in, uint32_t version) { inventory.read(in, version, props); });
+
     // A new world: another random seed (small enough to be given on the command line again), and the camera back at
     // the start. The engine throws the old chunks away at the start of the next frame and then calls the lambda.
     auto startNewWorld = [&] {
@@ -344,6 +355,7 @@ int main(int argc, char **argv) {
         uint32_t seed = std::random_device{}() & static_cast<uint32_t>(INT_MAX);
         useGenerator(seed, worldConfig.layers);
         props.clear();
+        inventory.clear();
         cameraController->jumpTo(glm::vec3(0.0f, 0.0f, static_cast<float>(generator->getSeaLevel())));
         std::cout << "New world: seed " << seed << std::endl;
       });
@@ -366,9 +378,10 @@ int main(int argc, char **argv) {
       cameraController->saveSettings(out);
       out.setInt("graphics.viewDistance", engine.getStreamer().getViewRadius());
     });
-    engine.setGuiFunction([&mainMenu, &saveWindow, &settingsFile] {
+    engine.setGuiFunction([&mainMenu, &saveWindow, &inventoryWindow, &settingsFile] {
       mainMenu.drawGui();
       saveWindow.drawGui();
+      inventoryWindow.drawGui();
       settingsFile.update();
     });
 

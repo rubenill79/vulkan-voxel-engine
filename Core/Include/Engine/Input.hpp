@@ -26,6 +26,7 @@ enum class Key : int {
   Q = GLFW_KEY_Q,
   R = GLFW_KEY_R,
   F = GLFW_KEY_F,
+  I = GLFW_KEY_I,
   S = GLFW_KEY_S,
   W = GLFW_KEY_W,
   Escape = GLFW_KEY_ESCAPE,
