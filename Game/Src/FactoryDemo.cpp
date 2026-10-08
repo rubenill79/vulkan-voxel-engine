@@ -52,8 +52,9 @@ std::vector<DemoPiece> const &factoryDemoPieces() {
       {"merger", 9, 0, 0},
       {"belt", 10, 0, 0},
       {"chest", 11, 0, 0},
-      // Apart, to try by hand: a chest with ore in it, a smelter, and a chest for what it makes (take the ore out, put it into the smelter, take the ingots).
-      {"chest", -1, 6, 0, "ore_chunk", 40},
+      // Apart: a chest that unloads the ore in it onto a belt to a smelter, and a chest for what that makes. Open them (right click) to take ore out or put some in by hand.
+      {"unloader", -1, 6, 0, "ore_chunk", 60},
+      {"belt", 0, 6, 0},
       {"smelter", 1, 6, 0},
       {"belt", 2, 6, 0},
       {"chest", 3, 6, 0},

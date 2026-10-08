@@ -439,6 +439,7 @@ void MainMenu::drawHelpMenu() {
   ImGui::TextUnformatted("World > Factory demo here: a small working factory on flat ground where the camera looks");
   ImGui::TextUnformatted("Right click on a chest or machine: see what is in it, take items out and put some in");
   ImGui::TextUnformatted("I: what you carry");
+  ImGui::TextUnformatted("Build > Free building: off, placing a model costs items from what you carry (and taking it away gives them back)");
   ImGui::SeparatorText("Keys");
   ImGui::TextUnformatted("F9 quick save    F11 quick load");
   ImGui::TextUnformatted("F1 wireframe    F2 performance log    F3 performance windows");

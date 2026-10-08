@@ -201,6 +201,15 @@ int main(int argc, char **argv) {
         }
       }
     }
+    // The items of a cost have to be models with role = item, or the model would be placed for nothing.
+    for (PropKind const &kind : props.getKinds()) {
+      for (RecipeTerm const &term : kind.machine.cost) {
+        std::optional<uint32_t> item = props.findKind(term.item);
+        if (!item || props.getKinds()[*item].machine.role != Role::Item) {
+          std::cerr << "Content: models/" << kind.id << ": it costs \"" << term.item << "\", which is not a model with role = item\n";
+        }
+      }
+    }
     // What the models that have a role do together (belts, machines, chests): stepped at the engine's fixed rate.
     Factory factory(props);
     engine.addTickSystem([&factory](uint64_t, float seconds) { factory.step(seconds); });

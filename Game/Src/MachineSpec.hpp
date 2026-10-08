@@ -89,6 +89,10 @@ struct MachineSpec {
   std::vector<Side> outputs;
   /** @brief How high the ports are, in the model's own units (what a belt's surface is at). */
   float portHeight = 0.3f;
+  /** @brief For a chest that has an output: how many items a second it puts out on what is joined to it (it keeps taking in what comes to its inputs). */
+  float rate = 1.0f;
+  /** @brief What it costs to place (any model that is placed, not only the ones with a role): taken from the player's inventory unless building is free. */
+  std::vector<RecipeTerm> cost;
 
   /** @brief The sides that have an input port, with the role's default when `inputs` is empty. */
   std::vector<Side> inputSides() const {
@@ -101,7 +105,7 @@ struct MachineSpec {
   /** @brief The sides that have an output port, with the role's default when `outputs` is empty. */
   std::vector<Side> outputSides() const {
     if (!outputs.empty()) {
-      return role == Role::Belt || role == Role::Machine ? outputs : std::vector<Side>();
+      return role == Role::Belt || role == Role::Machine || role == Role::Chest ? outputs : std::vector<Side>();
     }
     bool const gives = role == Role::Belt || (role == Role::Machine && (!recipe.outputs.empty() || !mines.empty()));
     return gives ? std::vector<Side>{Side::Front} : std::vector<Side>();

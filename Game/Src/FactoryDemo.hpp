@@ -29,7 +29,7 @@ struct DemoPiece {
 
 /**
  * @brief The factory demo: three miners (each on a patch of iron ore that it digs, and uses up) that feed a merger, a splitter that shares what comes out between a smelter on each side and a chest, the smelters' ingots
- * and the rest joined again by another merger into a chest, and, apart, a chest with ore in it, a smelter and a chest of its own to try by hand. A few crates,
+ * and the rest joined again by another merger into a chest, and, apart, a chest that unloads the ore in it onto a belt to a smelter of its own and a chest, to try by hand. A few crates,
  * pipes and lamps stand around. It uses the sample models of the content folder (belt, belt_left, belt_right, merger, splitter, miner, smelter, chest, crate,
  * copper_pipe, lamp).
  */

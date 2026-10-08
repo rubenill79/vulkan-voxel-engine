@@ -30,6 +30,18 @@ public:
    */
   uint32_t remove(uint32_t kind, uint32_t count);
 
+  /** @brief Whether there is at least this much of every item. */
+  bool has(ItemCounts const &needed) const;
+
+  /**
+   * @brief Take this much of every item, or, when something is short, nothing.
+   * @return Whether it was all there (and is taken).
+   */
+  bool take(ItemCounts const &needed);
+
+  /** @brief Put this much of every item in. */
+  void give(ItemCounts const &given);
+
   /** @brief How many of an item there are. */
   uint32_t count(uint32_t kind) const;
 

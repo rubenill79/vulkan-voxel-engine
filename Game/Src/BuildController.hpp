@@ -46,6 +46,9 @@ MeshData makeBlockOutline(uint32_t tile);
  * block, or not on a grid at all), `,` and `.` turn it (by 15 degrees, or 90 with shift), and a left click on a model takes it away (what a chest or machine
  * held goes to the player's inventory). A right click on a chest or machine opens its window, and I the inventory's. The things placed are drawn from here
  * every frame.
+ *
+ * Placing a model costs what its `cost` in models.ini says, taken from the inventory, and taking one away gives that back; "Free building" in the menu (on to begin
+ * with) turns that off.
  */
 class BuildController final : public Component {
 public:
@@ -136,6 +139,7 @@ public:
     out.writeU8(static_cast<uint8_t>(brushWidth));
     out.writeU8(static_cast<uint8_t>(brushDepth));
     out.writeU8(static_cast<uint8_t>(brushShape));
+    out.writeU8(freeBuilding ? 1 : 0);
   }
 
   /**
@@ -149,6 +153,9 @@ public:
       brushWidth = std::clamp<int>(in.readU8(), 1, MAX_BRUSH);
       brushDepth = std::clamp<int>(in.readU8(), 1, MAX_BRUSH);
       brushShape = in.readU8() == 1 ? BrushShape::Round : BrushShape::Square;
+      if (in.remaining() >= 1) {
+        freeBuilding = in.readU8() != 0;
+      }
     }
   }
 
@@ -175,6 +182,10 @@ private:
   Entity *outline;
   std::vector<Choice> choices;
   float reach;
+  // The inventory the cost of a model is taken from, if there is one and building is not free.
+  Inventory *payingInventory() const { return freeBuilding || !inventoryWindow ? nullptr : &inventoryWindow->getInventory(); }
+  // What a model costs, as the text of the status line and the menu ("6 Iron ingot, 2 Copper ingot"); empty if it is free.
+  std::string costText(uint32_t kind) const;
   std::size_t chosen = 0;
   int brushWidth = 1;
   int brushDepth = 1;
@@ -187,6 +198,8 @@ private:
   InventoryWindow *inventoryWindow = nullptr;
   // The machine that is pointed at as of the last update, if any (its id).
   std::optional<uint32_t> aimedProp;
+  // Whether placing a model costs nothing (and taking it away gives nothing back).
+  bool freeBuilding = true;
   // What the model that is about to be placed would do where it is (a miner: how much ore it reaches), for the status line.
   std::string placementHint;
   std::optional<uint32_t> chosenProp;

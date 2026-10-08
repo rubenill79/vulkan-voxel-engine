@@ -459,13 +459,21 @@ Content loadContent(std::filesystem::path const &directory) {
             problem(where, "role has to be none, belt, machine, chest or item");
             ok = false;
           }
-        } else if (key == "speed" || key == "time" || key == "port_height") {
+        } else if (key == "speed" || key == "time" || key == "port_height" || key == "rate") {
           std::optional<float> number = parseFloat(found.first);
           if (!number || *number <= 0.0f || *number > 1000.0f) {
             problem(where, key + " has to be a number above 0");
             ok = false;
           } else {
-            (key == "speed" ? model.machine.speed : key == "time" ? model.machine.recipe.time : model.machine.portHeight) = *number;
+            (key == "speed" ? model.machine.speed : key == "time" ? model.machine.recipe.time : key == "rate" ? model.machine.rate : model.machine.portHeight) = *number;
+          }
+        } else if (key == "cost") {
+          std::optional<std::vector<RecipeTerm>> terms = parseTerms(found.first);
+          if (!terms || terms->empty()) {
+            problem(where, "cost has to be like \"2 ingot + copper_ingot\" (the items it takes to place it, a count before a name when it is not 1)");
+            ok = false;
+          } else {
+            model.machine.cost = std::move(*terms);
           }
         } else if (key == "mines") {
           std::optional<std::vector<MineTerm>> terms = parseMines(found.first);
@@ -537,8 +545,12 @@ Content loadContent(std::filesystem::path const &directory) {
       problem("models.ini:[" + model.id + "]", "only a belt, a machine or a chest has inputs");
       ok = false;
     }
-    if (!model.machine.outputs.empty() && model.machine.role != Role::Belt && model.machine.role != Role::Machine) {
-      problem("models.ini:[" + model.id + "]", "only a belt or a machine has outputs");
+    if (!model.machine.outputs.empty() && model.machine.role != Role::Belt && model.machine.role != Role::Machine && model.machine.role != Role::Chest) {
+      problem("models.ini:[" + model.id + "]", "only a belt, a machine or a chest has outputs");
+      ok = false;
+    }
+    if (model.machine.role == Role::Item && !model.machine.cost.empty()) {
+      problem("models.ini:[" + model.id + "]", "an item is not placed: it has no cost");
       ok = false;
     }
     if (!ok) {

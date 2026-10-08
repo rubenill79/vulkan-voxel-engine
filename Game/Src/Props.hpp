@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -15,6 +16,9 @@
 #include "Engine/ModelRenderer.hpp"
 #include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
+
+/** @brief Some items: (item kind, how many) pairs, the kind being an index into Props::getKinds(). */
+using ItemCounts = std::vector<std::pair<uint32_t, uint32_t>>;
 
 /**
  * @brief A kind of thing that can be put anywhere in the world: a model, and how big it is made (see Content's models).
@@ -68,6 +72,13 @@ public:
 
   /** @brief Find a kind by its id, if there is one. */
   std::optional<uint32_t> findKind(std::string const &id) const;
+
+  /**
+   * @brief What placing a model costs, as the items it names (a term whose item is not a model with role = item is left out).
+   * @param kind The model's kind.
+   * @return The items; empty if it is free.
+   */
+  ItemCounts costOf(uint32_t kind) const;
 
   /**
    * @brief Put a prop into the world.

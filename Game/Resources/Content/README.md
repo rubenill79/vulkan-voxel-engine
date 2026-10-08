@@ -101,7 +101,13 @@ role = item          # what rides on the belts; it is not placed by hand
   one block share what is left of it). With none in reach it says so ("no ore in reach") and looks again every second, so ore that is found or placed later is
   dug. The patches of iron, copper and coal that the world has on the ground are what the sample miner digs: while a miner is being placed, the blocks it would dig
   are outlined and counted in the status line. The items it gives have to be models with `role = item`; the blocks of the content folder can be dug too.
-* **Chests** keep everything that comes to them (point at one to read what it holds).
+* **Chests** keep everything that comes to them (point at one to read what it holds). A chest with an output (`out = front`, and `rate`, the items a second) also puts what it
+  holds out on what is joined to it, one kind after the other: the sample `unloader`. One in the middle of a line is a buffer, and one at the start feeds a line from what you
+  put in it.
+* **Costs.** Any model can have a `cost` (`cost = 6 ingot + 2 copper_ingot`, items like a recipe's). While `Build > Free building` is on (it is to begin with) nothing is
+  taken. Off, placing a model takes its cost from your inventory (the status line says what it costs, or what you lack, and a right click without enough places nothing),
+  and a left click on it gives the cost back, with what it held. The costs of the samples are in iron and copper ingots; the inventory's "Give myself" is where the
+  first ones come from.
 * **By hand.** `I` (or Build > Inventory) shows what you carry. A right click on a chest or a machine opens its window: what is inside (for a machine, the items it
   took and has not used and the ones it made and could not put anywhere), with buttons to take them out, and what you carry that fits, to put in (a chest takes
   anything, a machine the items of its recipe, up to two rounds' worth). A left click takes the model away, and whatever it held (a chest's items, what a machine
@@ -111,8 +117,8 @@ role = item          # what rides on the belts; it is not placed by hand
   placed model has.
 
 `World > Factory demo here` builds an example on flat ground where the camera looks (`Game/Src/FactoryDemo.cpp` lists its models, which are the samples): three miners
-(each on a patch of iron ore that it digs, and uses up) that feed a merger, a splitter that shares the ore between a smelter on each side and a chest, and a last merger that joins what comes out; apart from it, a chest with ore, a
-smelter and a chest, to try by hand. Doing it again in the same place gives one demo, not two.
+(each on a patch of iron ore that it digs, and uses up) that feed a merger, a splitter that shares the ore between a smelter on each side and a chest, and a last merger that joins what comes out; apart from it, a chest that unloads
+ore onto a belt to a smelter and a chest, to try by hand. Doing it again in the same place gives one demo, not two.
 
 ## Not here yet
 

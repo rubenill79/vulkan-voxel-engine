@@ -34,6 +34,20 @@ std::optional<uint32_t> Props::findKind(std::string const &id) const {
   return std::nullopt;
 }
 
+ItemCounts Props::costOf(uint32_t kind) const {
+  ItemCounts cost;
+  if (kind >= kinds.size()) {
+    return cost;
+  }
+  for (RecipeTerm const &term : kinds[kind].machine.cost) {
+    std::optional<uint32_t> item = findKind(term.item);
+    if (item && kinds[*item].machine.role == Role::Item) {
+      cost.emplace_back(*item, std::max(term.count, 1u));
+    }
+  }
+  return cost;
+}
+
 uint32_t Props::add(Prop prop) {
   prop.id = nextId++;
   props.push_back(prop);

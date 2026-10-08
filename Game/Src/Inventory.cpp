@@ -34,6 +34,31 @@ uint32_t Inventory::remove(uint32_t kind, uint32_t count) {
   return taken;
 }
 
+bool Inventory::has(ItemCounts const &needed) const {
+  // (The same item twice is asked for the sum.)
+  std::map<uint32_t, uint64_t> total;
+  for (auto const &[kind, count] : needed) {
+    total[kind] += count;
+  }
+  return std::ranges::all_of(total, [this](auto const &item) { return count(item.first) >= item.second; });
+}
+
+bool Inventory::take(ItemCounts const &needed) {
+  if (!has(needed)) {
+    return false;
+  }
+  for (auto const &[kind, count] : needed) {
+    remove(kind, count);
+  }
+  return true;
+}
+
+void Inventory::give(ItemCounts const &given) {
+  for (auto const &[kind, count] : given) {
+    add(kind, count);
+  }
+}
+
 uint32_t Inventory::count(uint32_t kind) const {
   auto found = items.find(kind);
   return found == items.end() ? 0 : found->second;

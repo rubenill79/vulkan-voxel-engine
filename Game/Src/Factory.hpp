@@ -220,6 +220,7 @@ private:
     float timer = 0.0f;                  // a machine's: how long it has been working on this round
     bool working = false;
     uint32_t turn = 0; // which output goes next, when there are several
+    uint32_t lastOut = 0; // a chest's: the item kind it put out last (the next kind goes after it)
     // A machine that digs: what it digs and how far it reaches, the block it is using up, the item this round gives, whether it found nothing last time, and
     // how long until it looks again.
     bool mining = false;
@@ -249,6 +250,7 @@ private:
   bool accept(Machine &machine, std::size_t port, uint32_t kind, bool commit);
   void stepBelt(Machine &machine, float seconds);
   void stepMachine(Machine &machine, float seconds);
+  void stepChest(Machine &machine, float seconds);
   bool putOut(Machine &machine, uint32_t kind);
   std::vector<MineSource> sourcesOf(MachineSpec const &spec) const;
   std::vector<glm::ivec3> oreAround(glm::vec3 const &where, std::vector<MineSource> const &sources, int depth, int radius) const;

@@ -93,6 +93,17 @@ MeshData makeBlockOutline(uint32_t tile) {
   return mesh;
 }
 
+std::string BuildController::costText(uint32_t kind) const {
+  std::string text;
+  if (!props) {
+    return text;
+  }
+  for (auto const &[item, count] : props->costOf(kind)) {
+    text += std::string(text.empty() ? "" : ", ") + std::to_string(count) + " " + props->getKinds()[item].name;
+  }
+  return text;
+}
+
 BuildController::BuildController(Engine &engine, Entity *outline, std::vector<Choice> choices, float reach)
     : engine(engine), outline(outline), choices(std::move(choices)), reach(reach) {}
 
@@ -172,11 +183,14 @@ void BuildController::update(float) {
       }
       addBoxLines(engine.getRenderer(), props->cornersOf(props->all()[aimed->index]), glm::vec3(1.0f, 0.3f, 0.2f));
       if (input.wasMouseButtonPressed(MouseButton::Left)) {
-        // What it held (a chest's items, what is on a belt, what a machine took) goes to the player.
+        // What it held (a chest's items, what is on a belt, what a machine took) goes to the player, and so does what it cost to place.
         if (factory && inventoryWindow) {
           for (auto const &[kind, count] : factory->takeAll(*aimedProp)) {
             inventoryWindow->getInventory().add(kind, count);
           }
+        }
+        if (Inventory *paying = payingInventory()) {
+          paying->give(props->costOf(props->all()[aimed->index].kind));
         }
         props->remove(aimed->index);
       }
@@ -228,7 +242,17 @@ void BuildController::update(float) {
         }
       }
     }
-    if (input.wasMouseButtonPressed(MouseButton::Right)) {
+    // Placing takes what the model costs from the inventory (unless building is free); without it, nothing is placed and the status says what is missing.
+    Inventory *paying = payingInventory();
+    ItemCounts const cost = props->costOf(prop.kind);
+    bool const affordable = !paying || paying->has(cost);
+    if (!cost.empty() && !freeBuilding) {
+      placementHint += std::string(placementHint.empty() ? "" : ", ") + (affordable ? "costs " : "needs ") + costText(prop.kind);
+    }
+    if (input.wasMouseButtonPressed(MouseButton::Right) && affordable) {
+      if (paying) {
+        paying->take(cost);
+      }
       props->add(prop);
     }
   }
@@ -291,6 +315,10 @@ void BuildController::drawMenu() {
   if (inventoryWindow) {
     ImGui::MenuItem("Inventory", "I", &inventoryWindow->visible());
   }
+  ImGui::Checkbox("Free building (no cost)", &freeBuilding);
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Off: placing a model takes what it costs from your inventory (I), and taking it away gives that back.");
+  }
   ImGui::Separator();
   // How much one click changes: a square or a disc of blocks across the face that is aimed at, and how deep.
   ImGui::SliderInt("Width  ( [ and ] )", &brushWidth, 1, MAX_BRUSH, "%d blocks");
@@ -327,6 +355,9 @@ void BuildController::drawMenu() {
       }
       if (ImGui::MenuItem(props->getKinds()[i].name.c_str(), nullptr, chosenProp && *chosenProp == i)) {
         chosenProp = static_cast<uint32_t>(i);
+      }
+      if (std::string const cost = costText(static_cast<uint32_t>(i)); !cost.empty() && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Costs %s%s", cost.c_str(), freeBuilding ? " (building is free)" : "");
       }
     }
     ImGui::SliderFloat("Size", &propScale, 0.25f, 4.0f, "x %.2f");

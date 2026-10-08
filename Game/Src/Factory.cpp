@@ -145,7 +145,8 @@ void Factory::rebuild() {
     machine.in = std::move(geometry.in);
     machine.out = std::move(geometry.out);
     machine.speed = spec.speed;
-    machine.time = std::max(spec.recipe.time, 0.01f);
+    // (A chest that has an output puts one item out each `time`: a round of a machine, here.)
+    machine.time = spec.role == Role::Chest ? 1.0f / std::max(spec.rate, 0.01f) : std::max(spec.recipe.time, 0.01f);
     // The recipe's items have to be found, and be items.
     machine.valid = spec.role == Role::Machine && !spec.recipe.outputs.empty();
     machine.needs.clear();
@@ -508,6 +509,29 @@ std::optional<std::vector<glm::ivec3>> Factory::getOreInReach(Prop const &prop) 
   return oreAround(prop.position, sourcesOf(spec), spec.digDepth, spec.digRadius);
 }
 
+void Factory::stepChest(Machine &machine, float seconds) {
+  if (machine.out.empty()) {
+    return;
+  }
+  machine.timer = std::min(machine.timer + seconds, machine.time);
+  if (machine.timer < machine.time || machine.stored.empty()) {
+    return;
+  }
+  // The next kind after the one put out last, so that a chest with several gives them in turn.
+  auto next = machine.stored.upper_bound(machine.lastOut);
+  if (next == machine.stored.end()) {
+    next = machine.stored.begin();
+  }
+  uint32_t const kind = next->first;
+  if (putOut(machine, kind)) {
+    machine.lastOut = kind;
+    if (--next->second == 0) {
+      machine.stored.erase(next);
+    }
+    machine.timer -= machine.time;
+  }
+}
+
 void Factory::step(float seconds) {
   sync();
   for (uint32_t id : order) {
@@ -516,6 +540,8 @@ void Factory::step(float seconds) {
       stepBelt(machine, seconds);
     } else if (machine.role == Role::Machine) {
       stepMachine(machine, seconds);
+    } else if (machine.role == Role::Chest) {
+      stepChest(machine, seconds);
     }
   }
 }
@@ -721,8 +747,13 @@ std::string Factory::describe(uint32_t propId) {
     }
     return text;
   }
-  case Role::Chest:
-    return machine.stored.empty() ? name + ": empty" : name + ": " + list(machine.stored);
+  case Role::Chest: {
+    std::string text = machine.stored.empty() ? name + ": empty" : name + ": " + list(machine.stored);
+    if (!machine.out.empty() && std::ranges::none_of(machine.out, [](Port const &port) { return port.link != 0; })) {
+      text += " (nothing joined to its output)";
+    }
+    return text;
+  }
   default:
     return std::string();
   }
@@ -999,7 +1030,7 @@ void Factory::read(BinaryReader &in, uint32_t version) {
       continue;
     }
     Saved &entry = found->second;
-    machine.timer = machine.role == Role::Machine ? std::min(entry.timer, machine.time) : 0.0f;
+    machine.timer = machine.role == Role::Machine || machine.role == Role::Chest ? std::min(entry.timer, machine.time) : 0.0f;
     machine.working = machine.role == Role::Machine && machine.valid && entry.working;
     if (machine.mining) {
       // A machine that digs goes on with its round only if it knows what the round gives (a save from before it dug starts the round again).
