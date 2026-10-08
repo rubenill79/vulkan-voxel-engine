@@ -349,17 +349,17 @@ def make_chest():
     g.save(os.path.join(OUT, 'chest.glb'), [g.mesh(body, 0), g.mesh(lid, 1), g.mesh(brass, 2), g.mesh(slot, 3)], 'chest')
 
 
-def make_ore():
+def make_ore(name='ore_chunk', color=(0.52, 0.34, 0.26), metallic=0.35, seed=21):
     g = Glb()
-    g.materials.append({'name': 'ore', 'pbrMetallicRoughness': {'baseColorFactor': [0.52, 0.34, 0.26, 1.0], 'metallicFactor': 0.35, 'roughnessFactor': 0.55}})
+    g.materials.append({'name': 'ore', 'pbrMetallicRoughness': {'baseColorFactor': [color[0], color[1], color[2], 1.0], 'metallicFactor': metallic, 'roughnessFactor': 0.55}})
     rock = Mesh()
     rock.sphere((0.0, 0.0, 0.0), 0.11, rings=6, segments=9)
     # Lumpy, a little flat, and standing on its origin.
     for i, (px, py, pz) in enumerate(rock.positions):
         ring, seg = divmod(i, 10)
-        lump = 1.0 if ring in (0, 6) else 0.82 + 0.36 * noise(ring, seg % 9, 21)
+        lump = 1.0 if ring in (0, 6) else 0.82 + 0.36 * noise(ring, seg % 9, seed)
         rock.positions[i] = (px * lump, 0.09 + py * 0.8 * lump, pz * lump)
-    g.save(os.path.join(OUT, 'ore_chunk.glb'), [g.mesh(rock, 0)], 'ore_chunk')
+    g.save(os.path.join(OUT, name + '.glb'), [g.mesh(rock, 0)], name)
 
 
 # ---- Belts that turn, split and merge, a smelter, and the ingot it makes. A belt that turns or joins is a block by a block, with its ports in the middle of
@@ -416,10 +416,10 @@ def make_junction(name, color):
     g.save(os.path.join(OUT, name + '.glb'), [g.mesh(plate, 0), g.mesh(arms, 1), g.mesh(posts, 0), g.mesh(middle, 2)], name)
 
 
-def make_smelter():
+def make_smelter(name='smelter', brick=(0.36, 0.17, 0.13)):
     g = Glb()
     g.materials.append(STEEL)
-    g.materials.append({'name': 'brick', 'pbrMetallicRoughness': {'baseColorFactor': [0.36, 0.17, 0.13, 1.0], 'metallicFactor': 0.0, 'roughnessFactor': 0.9}})
+    g.materials.append({'name': 'brick', 'pbrMetallicRoughness': {'baseColorFactor': [brick[0], brick[1], brick[2], 1.0], 'metallicFactor': 0.0, 'roughnessFactor': 0.9}})
     g.materials.append({'name': 'dark', 'pbrMetallicRoughness': {'baseColorFactor': [0.02, 0.02, 0.02, 1.0], 'metallicFactor': 0.0, 'roughnessFactor': 0.9}})
     g.materials.append({'name': 'fire', 'pbrMetallicRoughness': {'baseColorFactor': [1.0, 0.55, 0.15, 1.0], 'metallicFactor': 0.0, 'roughnessFactor': 0.3},
                         'emissiveFactor': [1.0, 0.45, 0.1], 'extensions': {'KHR_materials_emissive_strength': {'emissiveStrength': 2.5}}})
@@ -432,12 +432,12 @@ def make_smelter():
     dark.box((0.455, 0.14, -0.26), (0.47, 0.56, 0.26))  # the mouth, on the +X side where it comes out
     dark.box((-0.5, 0.2, -0.18), (-0.485, 0.4, 0.18))   # and the slot the ore goes in at, on the -X side
     fire.box((0.47, 0.18, -0.2), (0.48, 0.5, 0.2))
-    g.save(os.path.join(OUT, 'smelter.glb'), [g.mesh(steel, 0), g.mesh(brick, 1), g.mesh(dark, 2), g.mesh(fire, 3)], 'smelter')
+    g.save(os.path.join(OUT, name + '.glb'), [g.mesh(steel, 0), g.mesh(brick, 1), g.mesh(dark, 2), g.mesh(fire, 3)], name)
 
 
-def make_ingot():
+def make_ingot(name='ingot', color=(0.86, 0.82, 0.74)):
     g = Glb()
-    g.materials.append({'name': 'metal', 'pbrMetallicRoughness': {'baseColorFactor': [0.86, 0.82, 0.74, 1.0], 'metallicFactor': 1.0, 'roughnessFactor': 0.3}})
+    g.materials.append({'name': 'metal', 'pbrMetallicRoughness': {'baseColorFactor': [color[0], color[1], color[2], 1.0], 'metallicFactor': 1.0, 'roughnessFactor': 0.3}})
     bar = Mesh()
     # A bar a little narrower at the top than at the bottom, along X, standing on its origin.
     x0, x1, h, wide, narrow = -0.1, 0.1, 0.06, 0.06, 0.04
@@ -449,7 +449,7 @@ def make_ingot():
     bar.quad([(x1, 0, -wide), (x0, 0, -wide), (x0, h, -narrow), (x1, h, -narrow)], (0, slope[1] / length, -slope[2] / length))
     bar.quad([(x1, 0, wide), (x1, 0, -wide), (x1, h, -narrow), (x1, h, narrow)], (1, 0, 0))
     bar.quad([(x0, 0, -wide), (x0, 0, wide), (x0, h, narrow), (x0, h, -narrow)], (-1, 0, 0))
-    g.save(os.path.join(OUT, 'ingot.glb'), [g.mesh(bar, 0)], 'ingot')
+    g.save(os.path.join(OUT, name + '.glb'), [g.mesh(bar, 0)], name)
 
 
 if __name__ == '__main__':
@@ -467,4 +467,9 @@ if __name__ == '__main__':
     make_junction('merger', [0.9, 0.62, 0.12, 1.0])
     make_smelter()
     make_ingot()
+    # The other ores of the ground: copper (smelted into copper ingots in its own smelter) and coal (a thing to collect, for now).
+    make_ore('copper_chunk', (0.80, 0.42, 0.25), 0.8, 22)
+    make_ore('coal_chunk', (0.07, 0.07, 0.08), 0.1, 23)
+    make_ingot('copper_ingot', (0.95, 0.52, 0.36))
+    make_smelter('copper_smelter', (0.30, 0.20, 0.14))
     sys.exit(0)
