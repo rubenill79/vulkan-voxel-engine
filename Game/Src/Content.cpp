@@ -510,6 +510,20 @@ Content loadContent(std::filesystem::path const &directory) {
             model.machine.recipe.inputs = std::move(*inputs);
             model.machine.recipe.outputs = std::move(*outputs);
           }
+        } else if (key == "takes_back" || key == "takes_front" || key == "takes_left" || key == "takes_right") {
+          std::istringstream words(found.first);
+          std::vector<std::string> items;
+          std::string word;
+          while (words >> word) {
+            items.push_back(lower(word));
+          }
+          if (items.empty()) {
+            problem(where, key + " has to name the items that input takes (like takes_back = gear)");
+            ok = false;
+          } else {
+            std::size_t const side = key == "takes_back" ? 0 : key == "takes_front" ? 1 : key == "takes_left" ? 2 : 3;
+            model.machine.takes[side] = std::move(items);
+          }
         } else if (key == "in" || key == "out") {
           std::optional<std::vector<Side>> sides = parseSides(found.first);
           if (!sides) {
@@ -548,6 +562,17 @@ Content loadContent(std::filesystem::path const &directory) {
     if (!model.machine.outputs.empty() && model.machine.role != Role::Belt && model.machine.role != Role::Machine && model.machine.role != Role::Chest) {
       problem("models.ini:[" + model.id + "]", "only a belt, a machine or a chest has outputs");
       ok = false;
+    }
+    for (std::size_t side = 0; side < model.machine.takes.size(); ++side) {
+      if (model.machine.takes[side].empty()) {
+        continue;
+      }
+      std::vector<Side> const inputs = model.machine.inputSides();
+      if (std::ranges::find(inputs, static_cast<Side>(side)) == inputs.end()) {
+        char const *names[] = {"back", "front", "left", "right"};
+        problem("models.ini:[" + model.id + "]", std::string("takes_") + names[side] + ": there is no input on that side");
+        ok = false;
+      }
     }
     if (model.machine.role == Role::Item && !model.machine.cost.empty()) {
       problem("models.ini:[" + model.id + "]", "an item is not placed: it has no cost");

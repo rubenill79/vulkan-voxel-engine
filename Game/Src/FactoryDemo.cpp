@@ -58,6 +58,20 @@ std::vector<DemoPiece> const &factoryDemoPieces() {
       {"smelter", 1, 6, 0},
       {"belt", 2, 6, 0},
       {"chest", 3, 6, 0},
+      // A second line in the east that makes circuits: ingots go through a press to make gears, which come in at the back of the assembler; copper ingots go through a wire
+      // drawer, and the wire comes in at its right (each input takes only its own item); the circuits end in a chest.
+      {"unloader", 4, 8, 0, "ingot", 40},
+      {"belt", 5, 8, 0},
+      {"press", 6, 8, 0},
+      {"belt", 7, 8, 0},
+      {"belt", 8, 8, 0},
+      {"assembler", 9, 8, 0},
+      {"unloader", 9, 4, 90, "copper_ingot", 40},
+      {"belt", 9, 5, 90},
+      {"wire_drawer", 9, 6, 90},
+      {"belt", 9, 7, 90},
+      {"belt", 10, 8, 0},
+      {"chest", 11, 8, 0},
       // Things to look at.
       {"lamp", -2.5f, 1.5f, 0},
       {"lamp", 12.5f, 2.5f, 0},

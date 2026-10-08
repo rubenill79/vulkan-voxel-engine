@@ -201,6 +201,17 @@ int main(int argc, char **argv) {
         }
       }
     }
+    // The items an input takes have to be models with role = item.
+    for (PropKind const &kind : props.getKinds()) {
+      for (std::vector<std::string> const &names : kind.machine.takes) {
+        for (std::string const &name : names) {
+          std::optional<uint32_t> item = props.findKind(name);
+          if (!item || props.getKinds()[*item].machine.role != Role::Item) {
+            std::cerr << "Content: models/" << kind.id << ": one of its inputs takes \"" << name << "\", which is not a model with role = item\n";
+          }
+        }
+      }
+    }
     // The items of a cost have to be models with role = item, or the model would be placed for nothing.
     for (PropKind const &kind : props.getKinds()) {
       for (RecipeTerm const &term : kind.machine.cost) {

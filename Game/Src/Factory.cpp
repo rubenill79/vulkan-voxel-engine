@@ -82,6 +82,16 @@ Factory::Geometry Factory::geometryOf(Prop const &prop) const {
     port.position = glm::vec3(transform * glm::vec4(at, height, 1.0f));
     port.direction = turned(output ? outward : -outward, prop.yaw);
     port.reach = std::max(glm::distance(port.position, geometry.center), 0.01f);
+    // An input of a machine or a chest may take only the items its model names.
+    std::vector<std::string> const &takes = kind.machine.takes[static_cast<std::size_t>(side)];
+    if (!output && !takes.empty()) {
+      port.restricted = true;
+      for (std::string const &name : takes) {
+        if (std::optional<uint32_t> item = props.findKind(name)) {
+          port.only.push_back(*item);
+        }
+      }
+    }
     return port;
   };
   for (Side side : kind.machine.inputSides()) {
@@ -246,6 +256,9 @@ bool Factory::accept(Machine &machine, std::size_t port, uint32_t kind, bool com
     return true;
   }
   case Role::Chest: {
+    if (port < machine.in.size() && machine.in[port].restricted && !std::ranges::contains(machine.in[port].only, kind)) {
+      return false;
+    }
     auto held = machine.stored.find(kind);
     if (held != machine.stored.end() && held->second >= MAX_HELD) {
       return false;
@@ -257,6 +270,9 @@ bool Factory::accept(Machine &machine, std::size_t port, uint32_t kind, bool com
   }
   case Role::Machine: {
     if (!machine.valid) {
+      return false;
+    }
+    if (port < machine.in.size() && machine.in[port].restricted && !std::ranges::contains(machine.in[port].only, kind)) {
       return false;
     }
     for (Term const &need : machine.needs) {

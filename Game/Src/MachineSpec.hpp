@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -91,6 +92,11 @@ struct MachineSpec {
   float portHeight = 0.3f;
   /** @brief For a chest that has an output: how many items a second it puts out on what is joined to it (it keeps taking in what comes to its inputs). */
   float rate = 1.0f;
+  /**
+   * @brief For a machine or a chest: the items an input port takes, by its side (indexed by Side); an empty list takes whatever the machine can use. A machine that needs
+   * two items from separate belts has a port for each (`takes_back = gear`, `takes_right = wire`), so that one item cannot block the belt of the other.
+   */
+  std::array<std::vector<std::string>, 4> takes;
   /** @brief What it costs to place (any model that is placed, not only the ones with a role): taken from the player's inventory unless building is free. */
   std::vector<RecipeTerm> cost;
 

@@ -174,7 +174,7 @@ timings need an unfrozen pose.
   sides of its box (back, front, left, right: `in`/`out`), an output joined to the input that is at the same place and has the items going the same way, belts moving items
   (spaced 0.4 apart, backing up when blocked; several outputs are taken in turn: a splitter; several inputs: a merger; a turn is a belt whose output is at a side),
   machines working by a recipe (`recipe = 2 ore_chunk -> ingot`, `time`) or digging the blocks under them (`mines = iron_ore -> ore_chunk`, `yield`, `dig_depth`, `dig_radius`: a miner uses
-  blocks of the world up, through `Factory::Ground` that `Main.cpp` gives it, and the half-dug blocks are kept in the `FACT` section), chests keeping what comes (and, with an `out`, putting it out at a `rate`); stepped at the engine's
+  blocks of the world up, through `Factory::Ground` that `Main.cpp` gives it, and the half-dug blocks are kept in the `FACT` section), chests keeping what comes (and, with an `out`, putting it out at a `rate`); an input can take only some items (`takes_back = gear`); stepped at the engine's
   fixed rate, state kept by the props' ids and saved in a `FACT` section. The README in the folder says how to add a machine. What the player carries is `Game/Src/Inventory.cpp` (saved in
   an `INVT` section); `Game/Src/InventoryWindow.cpp` has the windows (`I`: the inventory; a right click on a chest or machine, from `BuildController`: what is in it, with
   take and put buttons, through `Factory::take()`/`put()`), and taking a model away gives what it held to the inventory (`Factory::takeAll()`). A model's `cost` (`Props::costOf()`) is taken from the inventory by

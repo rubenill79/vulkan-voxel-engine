@@ -178,6 +178,8 @@ private:
     glm::vec3 position{0.0f};
     glm::vec2 direction{1.0f, 0.0f}; // the way items go through it
     float reach = 0.5f;              // how far it is from the middle of the machine
+    bool restricted = false;         // an input that takes only some items (the ones in `only`)
+    std::vector<uint32_t> only;
     uint32_t link = 0;               // an output: the machine it is joined to; an input: the machine that is joined to it (0: none)
     uint32_t linkPort = 0;           // an output: which input of that machine
   };

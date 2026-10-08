@@ -85,6 +85,11 @@ role = item          # what rides on the belts; it is not placed by hand
 * **Machines.** A machine takes the items of its recipe that come to its inputs (up to two rounds' worth), works for `time` seconds, and puts what it made on what is
   joined to its outputs, in turn if there are several. A recipe with nothing before the arrow (`recipe = -> ore_chunk`) needs nothing. The items of
   a recipe have to be models with `role = item`. When what it made has nowhere to go it stops after one more round. Point at it to read what it is doing.
+* **Machines with several ingredients.** A machine whose recipe needs different items (`recipe = gear + 2 wire -> circuit`) takes them at any input, which on one belt that
+  carries both can jam it: when the item at the front of the belt is one the machine has enough of, the other, behind it, never arrives. Give each ingredient a belt and an
+  input of its own, and say what each input takes: `in = back right`, `takes_back = gear`, `takes_right = wire` (the item names, several if you like; a belt that brings
+  something the input does not take stops at its end, and the right one is not affected). An input with no `takes_` line takes whatever the machine can use. By hand
+  (the machine's window) any ingredient can be put in.
 * **Digging.** A machine can dig instead of working by a recipe, which makes it a miner:
 
   ```ini
@@ -118,7 +123,7 @@ role = item          # what rides on the belts; it is not placed by hand
 
 `World > Factory demo here` builds an example on flat ground where the camera looks (`Game/Src/FactoryDemo.cpp` lists its models, which are the samples): three miners
 (each on a patch of iron ore that it digs, and uses up) that feed a merger, a splitter that shares the ore between a smelter on each side and a chest, and a last merger that joins what comes out; apart from it, a chest that unloads
-ore onto a belt to a smelter and a chest, to try by hand. Doing it again in the same place gives one demo, not two.
+ore onto a belt to a smelter and a chest, to try by hand, and a line of circuits (a press, a wire drawer and an assembler). Doing it again in the same place gives one demo, not two.
 
 ## Not here yet
 
