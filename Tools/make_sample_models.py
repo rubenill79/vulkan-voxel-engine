@@ -455,6 +455,69 @@ def make_ingot(name='ingot', color=(0.86, 0.82, 0.74)):
     g.save(os.path.join(OUT, name + '.glb'), [g.mesh(bar, 0)], name)
 
 
+# ---- A second chain: a press makes gears out of ingots, a wire drawer makes wire out of copper ingots, and an assembler makes circuits out of both (a gear in at its
+# back, wire in at its right: the two inputs take only their own item, see `takes_back` in models.ini). ----
+
+def make_gear():
+    g = Glb()
+    g.materials.append({'name': 'steel', 'pbrMetallicRoughness': {'baseColorFactor': [0.62, 0.64, 0.68, 1.0], 'metallicFactor': 1.0, 'roughnessFactor': 0.35}})
+    cog = Mesh()
+    cog.cylinder_y(0.0, 0.04, 0.095, segments=10)  # (ten sides: it reads as teeth at this size)
+    cog.cylinder_y(0.04, 0.065, 0.035, segments=12)
+    g.save(os.path.join(OUT, 'gear.glb'), [g.mesh(cog, 0)], 'gear')
+
+
+def make_wire():
+    g = Glb()
+    g.materials.append({'name': 'copper', 'pbrMetallicRoughness': {'baseColorFactor': [0.95, 0.52, 0.36, 1.0], 'metallicFactor': 1.0, 'roughnessFactor': 0.3}})
+    g.materials.append({'name': 'reel', 'pbrMetallicRoughness': {'baseColorFactor': [0.2, 0.2, 0.22, 1.0], 'metallicFactor': 0.2, 'roughnessFactor': 0.7}})
+    coil, reel = Mesh(), Mesh()
+    coil.cylinder_y(0.012, 0.062, 0.05, segments=20)
+    reel.cylinder_y(0.0, 0.012, 0.075, segments=20)
+    reel.cylinder_y(0.062, 0.074, 0.075, segments=20)
+    g.save(os.path.join(OUT, 'wire.glb'), [g.mesh(coil, 0), g.mesh(reel, 1)], 'wire')
+
+
+def make_circuit():
+    g = Glb()
+    g.materials.append({'name': 'board', 'pbrMetallicRoughness': {'baseColorFactor': [0.04, 0.34, 0.16, 1.0], 'metallicFactor': 0.1, 'roughnessFactor': 0.6}})
+    g.materials.append({'name': 'chip', 'pbrMetallicRoughness': {'baseColorFactor': [0.03, 0.03, 0.035, 1.0], 'metallicFactor': 0.3, 'roughnessFactor': 0.4}})
+    g.materials.append({'name': 'gold', 'pbrMetallicRoughness': {'baseColorFactor': [0.95, 0.75, 0.25, 1.0], 'metallicFactor': 1.0, 'roughnessFactor': 0.3}})
+    board, chip, gold = Mesh(), Mesh(), Mesh()
+    board.box((-0.1, 0.0, -0.07), (0.1, 0.014, 0.07))
+    chip.box((-0.045, 0.014, -0.03), (0.02, 0.03, 0.03))
+    chip.box((0.045, 0.014, -0.045), (0.08, 0.024, -0.015))
+    for z in (-0.05, -0.025, 0.0, 0.025, 0.05):
+        gold.box((-0.095, 0.014, z - 0.004), (-0.05, 0.016, z + 0.004))
+    g.save(os.path.join(OUT, 'circuit.glb'), [g.mesh(board, 0), g.mesh(chip, 1), g.mesh(gold, 2)], 'circuit')
+
+
+def make_machine(name, body, accent, top):
+    """A block-sized machine with a slot at the back and at the front (its ports) and something on top that says what it does."""
+    g = Glb()
+    g.materials.append(STEEL)
+    g.materials.append({'name': 'body', 'pbrMetallicRoughness': {'baseColorFactor': [body[0], body[1], body[2], 1.0], 'metallicFactor': 0.4, 'roughnessFactor': 0.5}})
+    g.materials.append({'name': 'accent', 'pbrMetallicRoughness': {'baseColorFactor': [accent[0], accent[1], accent[2], 1.0], 'metallicFactor': 0.8, 'roughnessFactor': 0.3}})
+    g.materials.append({'name': 'dark', 'pbrMetallicRoughness': {'baseColorFactor': [0.02, 0.02, 0.02, 1.0], 'metallicFactor': 0.0, 'roughnessFactor': 0.9}})
+    steel, shell, trim, dark = Mesh(), Mesh(), Mesh(), Mesh()
+    steel.box((-0.5, 0.0, -0.5), (0.5, 0.12, 0.5))
+    shell.box((-0.46, 0.12, -0.46), (0.46, 0.7, 0.46))
+    dark.box((-0.5, 0.2, -0.18), (-0.485, 0.4, 0.18))  # where the items come in, on the -X side
+    dark.box((0.485, 0.2, -0.18), (0.5, 0.4, 0.18))    # where they go out, on the +X side
+    if top == 'piston':
+        steel.cylinder_y(0.7, 1.0, 0.09, segments=20)
+        trim.cylinder_y(1.0, 1.12, 0.22, segments=24)
+    elif top == 'spool':
+        trim.cylinder_y(0.7, 0.76, 0.32, segments=28)
+        trim.cylinder_y(0.76, 0.98, 0.2, segments=28)
+        trim.cylinder_y(0.98, 1.04, 0.32, segments=28)
+    else:  # an arm: a column and a beam over the middle
+        trim.box((-0.38, 0.7, -0.1), (-0.22, 1.1, 0.1))
+        trim.box((-0.38, 0.96, -0.1), (0.2, 1.1, 0.1))
+        steel.box((0.12, 0.8, -0.06), (0.2, 0.96, 0.06))
+    g.save(os.path.join(OUT, name + '.glb'), [g.mesh(steel, 0), g.mesh(shell, 1), g.mesh(trim, 2), g.mesh(dark, 3)], name)
+
+
 if __name__ == '__main__':
     os.makedirs(OUT, exist_ok=True)
     make_crate()
@@ -477,4 +540,10 @@ if __name__ == '__main__':
     make_smelter('copper_smelter', (0.30, 0.20, 0.14))
     # A chest that puts out what it holds (a slot on its +X end: its output).
     make_chest('unloader', (0.16, 0.38, 0.34), (0.1, 0.26, 0.24), spout=True)
+    make_gear()
+    make_wire()
+    make_circuit()
+    make_machine('press', (0.3, 0.33, 0.38), (0.75, 0.78, 0.82), 'piston')
+    make_machine('wire_drawer', (0.42, 0.26, 0.16), (0.95, 0.52, 0.36), 'spool')
+    make_machine('assembler', (0.12, 0.3, 0.5), (0.95, 0.75, 0.25), 'arm')
     sys.exit(0)
