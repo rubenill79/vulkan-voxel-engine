@@ -2,7 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <array>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -12,6 +14,7 @@
 #include <glm/glm.hpp>
 
 #include "Engine/BinaryIO.hpp"
+#include "Engine/Chunk.hpp"
 #include "Engine/Renderer.hpp"
 #include "Props.hpp"
 
@@ -37,13 +40,31 @@ public:
   /** @brief How near a port that is placed has to be to another to be moved onto it, in blocks. */
   static constexpr float SNAP_DISTANCE = 0.9f;
   /** @brief The version of the format write() makes (the save section's version). */
-  static constexpr uint32_t SAVE_VERSION = 2;
+  static constexpr uint32_t SAVE_VERSION = 3;
+  /** @brief How long a machine that digs waits, in seconds, after it found no ore in reach before it looks again. */
+  static constexpr float DIG_RETRY_SECONDS = 1.0f;
+
+  /**
+   * @brief How the factory reaches the blocks of the world, for the machines that dig.
+   */
+  struct Ground {
+    std::function<BlockId(glm::ivec3 const &)> get;
+    /** @brief Changes a block (a block that is used up becomes BLOCK_AIR). */
+    std::function<void(glm::ivec3 const &, BlockId)> set;
+    /** @brief The blocks by the names models.ini calls them ("iron_ore"). */
+    std::unordered_map<std::string, BlockId> blocks;
+  };
 
   /**
    * @brief Make a factory over the props.
    * @param props The placed models (must outlive the factory); their kinds say which have a role.
    */
   explicit Factory(Props &props) : props(props) {}
+
+  /**
+   * @brief Give the factory the world's blocks (before the machines that dig are placed, or they do nothing); the machines are looked at again.
+   */
+  void setGround(Ground newGround);
 
   /**
    * @brief Advance the factory.
@@ -83,6 +104,12 @@ public:
 
   /** @brief What a placed machine is called (its model's name); empty for a prop that is not a machine. */
   std::string getName(uint32_t propId);
+
+  /**
+   * @brief For a model that is about to be placed and digs (a miner): the blocks it would dig, nearest first.
+   * @return Nothing if the model does not dig; an empty list if there is no ore in its reach.
+   */
+  std::optional<std::vector<glm::ivec3>> getOreInReach(Prop const &prop);
 
   /** @brief Whether a placed model is a chest or a machine: something that holds items, which can be taken out and put in by hand. */
   bool holdsItems(uint32_t propId);
@@ -169,9 +196,15 @@ private:
     uint32_t kind;
     uint32_t count;
   };
+  // A block a machine digs and the item it gives (the spec's names found).
+  struct MineSource {
+    BlockId block;
+    uint32_t item;
+  };
   struct Machine {
     Role role = Role::None;
     std::size_t propIndex = 0;
+    glm::vec3 where{0.0f};
     glm::vec3 center{0.0f};
     std::vector<Port> in;
     std::vector<Port> out;
@@ -187,9 +220,23 @@ private:
     float timer = 0.0f;                  // a machine's: how long it has been working on this round
     bool working = false;
     uint32_t turn = 0; // which output goes next, when there are several
+    // A machine that digs: what it digs and how far it reaches, the block it is using up, the item this round gives, whether it found nothing last time, and
+    // how long until it looks again.
+    bool mining = false;
+    std::vector<MineSource> sources;
+    uint32_t yield = 6;
+    int digDepth = 8;
+    int digRadius = 1;
+    std::optional<glm::ivec3> digging;
+    uint32_t workItem = 0;
+    bool noOre = false;
+    float retry = 0.0f;
   };
 
   Props &props;
+  Ground ground;
+  // The blocks that have been dug into but are not used up yet, and how many items are left in each (the machines that dig share them).
+  std::map<std::array<int, 3>, uint32_t> partial;
   std::unordered_map<uint32_t, Machine> machines;
   std::vector<uint32_t> order; // the ids, in order: the machines are stepped in it, so that a run does not depend on the hash table
   uint64_t seenRevision = ~uint64_t{0};
@@ -203,6 +250,9 @@ private:
   void stepBelt(Machine &machine, float seconds);
   void stepMachine(Machine &machine, float seconds);
   bool putOut(Machine &machine, uint32_t kind);
+  std::vector<MineSource> sourcesOf(MachineSpec const &spec) const;
+  std::vector<glm::ivec3> oreAround(glm::vec3 const &where, std::vector<MineSource> const &sources, int depth, int radius) const;
+  bool beginDig(Machine &machine);
   bool canWork(Machine const &machine) const;
   float endOf(Machine const &machine, BeltItem const &item) const;
 };

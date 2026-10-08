@@ -96,6 +96,7 @@ Factory::Geometry Factory::geometryOf(Prop const &prop) const {
 void Factory::sync() {
   if (props.getGeneration() != seenGeneration) {
     machines.clear();
+    partial.clear();
     order.clear();
     seenGeneration = props.getGeneration();
     seenRevision = ~uint64_t{0};
@@ -138,6 +139,7 @@ void Factory::rebuild() {
     Machine &machine = machines[id];
     machine.role = spec.role;
     machine.propIndex = i;
+    machine.where = prop.position;
     Geometry geometry = geometryOf(prop);
     machine.center = geometry.center;
     machine.in = std::move(geometry.in);
@@ -160,6 +162,15 @@ void Factory::rebuild() {
     };
     resolve(spec.recipe.inputs, machine.needs);
     resolve(spec.recipe.outputs, machine.makes);
+    // A machine that digs works from what is under it, not from a recipe.
+    machine.mining = spec.role == Role::Machine && !spec.mines.empty();
+    machine.sources = machine.mining ? sourcesOf(spec) : std::vector<MineSource>();
+    machine.yield = std::max(spec.yield, 1u);
+    machine.digDepth = spec.digDepth;
+    machine.digRadius = spec.digRadius;
+    if (machine.mining) {
+      machine.valid = !machine.sources.empty();
+    }
     order.push_back(id);
   }
   std::ranges::sort(order);
@@ -354,6 +365,9 @@ void Factory::stepMachine(Machine &machine, float seconds) {
   if (machine.working) {
     machine.timer += seconds;
     if (machine.timer >= machine.time) {
+      if (machine.mining) {
+        machine.waiting.push_back(machine.workItem);
+      }
       for (Term const &term : machine.makes) {
         for (uint32_t i = 0; i < term.count; ++i) {
           machine.waiting.push_back(term.kind);
@@ -365,6 +379,17 @@ void Factory::stepMachine(Machine &machine, float seconds) {
   }
   if (!machine.waiting.empty() && putOut(machine, machine.waiting.front())) {
     machine.waiting.pop_front();
+  }
+  if (machine.mining) {
+    // A machine that digs takes one item out of the ground for each round; when there is none in reach it looks again after a while.
+    machine.retry = std::max(machine.retry - seconds, 0.0f);
+    if (!machine.working && machine.valid && machine.waiting.size() <= 1 && machine.retry <= 0.0f && beginDig(machine)) {
+      machine.working = true;
+    }
+    if (!machine.working) {
+      machine.timer = 0.0f;
+    }
+    return;
   }
   if (!machine.working && canWork(machine)) {
     for (Term const &need : machine.needs) {
@@ -379,6 +404,108 @@ void Factory::stepMachine(Machine &machine, float seconds) {
   if (!machine.working) {
     machine.timer = 0.0f;
   }
+}
+
+std::vector<Factory::MineSource> Factory::sourcesOf(MachineSpec const &spec) const {
+  std::vector<MineSource> sources;
+  if (!ground.get) {
+    return sources;
+  }
+  for (MineTerm const &term : spec.mines) {
+    auto block = ground.blocks.find(term.block);
+    std::optional<uint32_t> item = props.findKind(term.item);
+    if (block != ground.blocks.end() && item && props.getKinds()[*item].machine.role == Role::Item) {
+      sources.push_back({block->second, *item});
+    }
+  }
+  return sources;
+}
+
+// The blocks a machine at a place could dig, nearest first: from the block it stands on down, and a few blocks to each side.
+std::vector<glm::ivec3> Factory::oreAround(glm::vec3 const &where, std::vector<MineSource> const &sources, int depth, int radius) const {
+  struct Found {
+    glm::ivec3 block;
+    int distance;
+  };
+  std::vector<Found> found;
+  glm::ivec3 const base(static_cast<int>(std::floor(where.x)), static_cast<int>(std::floor(where.y)), static_cast<int>(std::floor(where.z)) - 1);
+  for (int d = 0; d < depth; ++d) {
+    for (int dx = -radius; dx <= radius; ++dx) {
+      for (int dy = -radius; dy <= radius; ++dy) {
+        glm::ivec3 const block = base + glm::ivec3(dx, dy, -d);
+        BlockId const id = ground.get(block);
+        if (std::ranges::any_of(sources, [id](MineSource const &source) { return source.block == id; })) {
+          found.push_back({block, dx * dx + dy * dy + d * d});
+        }
+      }
+    }
+  }
+  std::ranges::stable_sort(found, [](Found const &a, Found const &b) { return a.distance < b.distance; });
+  std::vector<glm::ivec3> blocks;
+  for (Found const &one : found) {
+    blocks.push_back(one.block);
+  }
+  return blocks;
+}
+
+bool Factory::beginDig(Machine &machine) {
+  auto itemOf = [&machine](BlockId id) -> std::optional<uint32_t> {
+    for (MineSource const &source : machine.sources) {
+      if (source.block == id) {
+        return source.item;
+      }
+    }
+    return std::nullopt;
+  };
+  // The block that was being used up may have been changed since (by the player, or used up by another machine).
+  if (machine.digging && !itemOf(ground.get(*machine.digging))) {
+    partial.erase({machine.digging->x, machine.digging->y, machine.digging->z});
+    machine.digging.reset();
+  }
+  if (!machine.digging) {
+    std::vector<glm::ivec3> const ore = oreAround(machine.where, machine.sources, machine.digDepth, machine.digRadius);
+    if (ore.empty()) {
+      machine.noOre = true;
+      machine.retry = DIG_RETRY_SECONDS;
+      return false;
+    }
+    machine.digging = ore.front();
+  }
+  // One item out of the block; the last of it uses the block up.
+  std::array<int, 3> const key{machine.digging->x, machine.digging->y, machine.digging->z};
+  auto dug = partial.find(key);
+  uint32_t left = dug == partial.end() ? machine.yield : dug->second;
+  machine.workItem = *itemOf(ground.get(*machine.digging));
+  --left;
+  if (left == 0) {
+    ground.set(*machine.digging, BLOCK_AIR);
+    partial.erase(key);
+    machine.digging.reset();
+  } else {
+    partial[key] = left;
+  }
+  machine.noOre = false;
+  return true;
+}
+
+void Factory::setGround(Ground newGround) {
+  ground = std::move(newGround);
+  seenRevision = ~uint64_t{0}; // (what a machine digs is found again)
+}
+
+std::optional<std::vector<glm::ivec3>> Factory::getOreInReach(Prop const &prop) {
+  sync();
+  if (prop.kind >= props.getKinds().size()) {
+    return std::nullopt;
+  }
+  MachineSpec const &spec = props.getKinds()[prop.kind].machine;
+  if (spec.role != Role::Machine || spec.mines.empty()) {
+    return std::nullopt;
+  }
+  if (!ground.get) {
+    return std::vector<glm::ivec3>();
+  }
+  return oreAround(prop.position, sourcesOf(spec), spec.digDepth, spec.digRadius);
 }
 
 void Factory::step(float seconds) {
@@ -568,7 +695,7 @@ std::string Factory::describe(uint32_t propId) {
       return name + ": makes nothing";
     }
     std::string text = name + ": ";
-    std::size_t made = 0;
+    std::size_t made = machine.mining ? 1 : 0;
     for (Term const &term : machine.makes) {
       made += term.count;
     }
@@ -581,12 +708,12 @@ std::string Factory::describe(uint32_t propId) {
       for (Term const &term : machine.needs) {
         needs += std::string(needs.empty() ? "" : ", ") + std::to_string(term.count) + " " + itemName(term.kind);
       }
-      text += needs.empty() ? "idle" : "waiting for " + needs;
+      text += needs.empty() ? (machine.mining && machine.noOre ? "no ore in reach" : "idle") : "waiting for " + needs;
     }
     if (!machine.stored.empty()) {
       text += " (has " + list(machine.stored) + ")";
     }
-    if (!machine.makes.empty() && !machine.waiting.empty()) {
+    if ((machine.mining || !machine.makes.empty()) && !machine.waiting.empty()) {
       text += " (" + std::to_string(machine.waiting.size()) + " to put out)";
     }
     if (!machine.out.empty() && std::ranges::none_of(machine.out, [](Port const &port) { return port.link != 0; })) {
@@ -739,6 +866,21 @@ void Factory::write(BinaryWriter &out) {
     for (uint32_t kind : machine.waiting) {
       out.writeString(kindId(kind));
     }
+    // (From the third version on: the block a machine that digs is using up, and the item of its round.)
+    out.writeBool(machine.digging.has_value());
+    glm::ivec3 const digging = machine.digging.value_or(glm::ivec3(0));
+    out.writeI32(digging.x);
+    out.writeI32(digging.y);
+    out.writeI32(digging.z);
+    out.writeString(kindId(machine.workItem));
+  }
+  // And after the machines, the blocks that have been dug into but are not used up.
+  out.writeU32(static_cast<uint32_t>(partial.size()));
+  for (auto const &[block, left] : partial) {
+    out.writeI32(block[0]);
+    out.writeI32(block[1]);
+    out.writeI32(block[2]);
+    out.writeU32(left);
   }
 }
 
@@ -746,7 +888,7 @@ void Factory::read(BinaryReader &in, uint32_t version) {
   if (version == 1) {
     return; // (from the first factory, whose belts had one way in and one out and whose miners had a timer: its items are not carried over)
   }
-  if (version != SAVE_VERSION) {
+  if (version != 2 && version != SAVE_VERSION) {
     throw std::runtime_error("the saved factory has an unknown format!");
   }
   sync();
@@ -755,6 +897,8 @@ void Factory::read(BinaryReader &in, uint32_t version) {
     float timer = 0.0f;
     bool working = false;
     uint32_t turn = 0;
+    std::optional<glm::ivec3> digging;
+    std::optional<uint32_t> workItem;
     std::vector<BeltItem> items;
     std::map<uint32_t, uint32_t> stored;
     std::deque<uint32_t> waiting;
@@ -815,8 +959,39 @@ void Factory::read(BinaryReader &in, uint32_t version) {
         entry.waiting.push_back(*kind);
       }
     }
+    if (version >= 3) {
+      bool const digging = in.readBool();
+      glm::ivec3 block;
+      block.x = in.readI32();
+      block.y = in.readI32();
+      block.z = in.readI32();
+      entry.workItem = itemKind(in.readString());
+      if (digging) {
+        entry.digging = block;
+      }
+    }
     saved[id] = std::move(entry);
   }
+
+  std::map<std::array<int, 3>, uint32_t> savedPartial;
+  if (version >= 3) {
+    uint32_t const partialCount = in.readU32();
+    if (partialCount > MAX_SAVED_ENTRIES) {
+      throw damaged("too many blocks dug into");
+    }
+    for (uint32_t i = 0; i < partialCount; ++i) {
+      std::array<int, 3> block;
+      block[0] = in.readI32();
+      block[1] = in.readI32();
+      block[2] = in.readI32();
+      uint32_t const left = in.readU32();
+      if (left == 0 || left > MAX_SAVED_ENTRIES) {
+        throw damaged("a number that cannot be");
+      }
+      savedPartial[block] = left;
+    }
+  }
+  partial = std::move(savedPartial);
 
   for (auto &[id, machine] : machines) {
     auto found = saved.find(id);
@@ -826,6 +1001,14 @@ void Factory::read(BinaryReader &in, uint32_t version) {
     Saved &entry = found->second;
     machine.timer = machine.role == Role::Machine ? std::min(entry.timer, machine.time) : 0.0f;
     machine.working = machine.role == Role::Machine && machine.valid && entry.working;
+    if (machine.mining) {
+      // A machine that digs goes on with its round only if it knows what the round gives (a save from before it dug starts the round again).
+      machine.working = machine.working && entry.workItem.has_value();
+      machine.workItem = entry.workItem.value_or(0);
+      machine.digging = entry.digging;
+      machine.noOre = false;
+      machine.retry = 0.0f;
+    }
     machine.turn = machine.out.empty() ? 0 : entry.turn % static_cast<uint32_t>(machine.out.size());
     machine.items.clear();
     if (machine.role == Role::Belt) {

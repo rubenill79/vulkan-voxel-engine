@@ -98,6 +98,37 @@ std::optional<std::vector<RecipeTerm>> parseTerms(std::string const &text) {
   }
 }
 
+// What a machine digs: "iron_ore -> ore_chunk, copper_ore -> copper_chunk" (a block, an arrow, an item; each at most once).
+std::optional<std::vector<MineTerm>> parseMines(std::string const &text) {
+  std::vector<MineTerm> terms;
+  std::size_t start = 0;
+  while (true) {
+    std::size_t const comma = text.find(',', start);
+    std::string const part = text.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+    std::size_t const arrow = part.find("->");
+    if (arrow == std::string::npos) {
+      return std::nullopt;
+    }
+    std::istringstream blockWords(part.substr(0, arrow));
+    std::istringstream itemWords(part.substr(arrow + 2));
+    std::string block;
+    std::string item;
+    std::string rest;
+    if (!(blockWords >> block) || (blockWords >> rest) || !(itemWords >> item) || (itemWords >> rest)) {
+      return std::nullopt;
+    }
+    MineTerm term{lower(block), lower(item)};
+    if (std::ranges::any_of(terms, [&](MineTerm const &other) { return other.block == term.block; })) {
+      return std::nullopt;
+    }
+    terms.push_back(std::move(term));
+    if (comma == std::string::npos) {
+      return terms;
+    }
+    start = comma + 1;
+  }
+}
+
 // The sides of a model that have ports: "back left" (each at most once).
 std::optional<std::vector<Side>> parseSides(std::string const &text) {
   std::vector<Side> sides;
@@ -436,6 +467,26 @@ Content loadContent(std::filesystem::path const &directory) {
           } else {
             (key == "speed" ? model.machine.speed : key == "time" ? model.machine.recipe.time : model.machine.portHeight) = *number;
           }
+        } else if (key == "mines") {
+          std::optional<std::vector<MineTerm>> terms = parseMines(found.first);
+          if (!terms) {
+            problem(where, "mines has to be like \"iron_ore -> ore_chunk, copper_ore -> copper_chunk\" (a block, an arrow and an item, each block once)");
+            ok = false;
+          } else {
+            model.machine.mines = std::move(*terms);
+          }
+        } else if (key == "yield" || key == "dig_depth" || key == "dig_radius") {
+          std::optional<int> number = parseInt(found.first);
+          int const low = key == "dig_radius" ? 0 : 1;
+          int const high = key == "yield" ? 1000 : key == "dig_depth" ? 64 : 8;
+          if (!number || *number < low || *number > high) {
+            problem(where, key + " has to be a whole number from " + std::to_string(low) + " to " + std::to_string(high));
+            ok = false;
+          } else if (key == "yield") {
+            model.machine.yield = static_cast<unsigned>(*number);
+          } else {
+            (key == "dig_depth" ? model.machine.digDepth : model.machine.digRadius) = *number;
+          }
         } else if (key == "recipe") {
           std::size_t const arrow = found.first.find("->");
           std::optional<std::vector<RecipeTerm>> inputs;
@@ -472,11 +523,14 @@ Content loadContent(std::filesystem::path const &directory) {
     bool const recipe = !model.machine.recipe.inputs.empty() || !model.machine.recipe.outputs.empty();
     if (!ok) {
       // (nothing more)
-    } else if (model.machine.role == Role::Machine && model.machine.recipe.outputs.empty()) {
-      problem("models.ini:[" + model.id + "]", "a machine needs a recipe (recipe = 2 ore_chunk -> 1 ingot)");
+    } else if (model.machine.role == Role::Machine && model.machine.recipe.outputs.empty() && model.machine.mines.empty()) {
+      problem("models.ini:[" + model.id + "]", "a machine needs a recipe (recipe = 2 ore_chunk -> 1 ingot) or something to dig (mines = iron_ore -> ore_chunk)");
       ok = false;
-    } else if (model.machine.role != Role::Machine && recipe) {
-      problem("models.ini:[" + model.id + "]", "only a model with role = machine has a recipe");
+    } else if (model.machine.role != Role::Machine && (recipe || !model.machine.mines.empty())) {
+      problem("models.ini:[" + model.id + "]", "only a model with role = machine has a recipe or digs");
+      ok = false;
+    } else if (!model.machine.mines.empty() && recipe) {
+      problem("models.ini:[" + model.id + "]", "a machine has a recipe or digs, not both");
       ok = false;
     }
     if (!model.machine.inputs.empty() && model.machine.role != Role::Belt && model.machine.role != Role::Machine && model.machine.role != Role::Chest) {

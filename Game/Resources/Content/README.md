@@ -83,8 +83,24 @@ role = item          # what rides on the belts; it is not placed by hand
   that has room. With several outputs (a splitter) the items go to the ones that are joined and have room, in turn; with several inputs (a merger) the items of all
   of them go on one after the other. An item that cannot go on waits, so a full belt backs up to what feeds it.
 * **Machines.** A machine takes the items of its recipe that come to its inputs (up to two rounds' worth), works for `time` seconds, and puts what it made on what is
-  joined to its outputs, in turn if there are several. A recipe with nothing before the arrow (`recipe = -> ore_chunk`) needs nothing: that is a miner. The items of
+  joined to its outputs, in turn if there are several. A recipe with nothing before the arrow (`recipe = -> ore_chunk`) needs nothing. The items of
   a recipe have to be models with `role = item`. When what it made has nowhere to go it stops after one more round. Point at it to read what it is doing.
+* **Digging.** A machine can dig instead of working by a recipe, which makes it a miner:
+
+  ```ini
+  [miner]
+  role = machine
+  mines = iron_ore -> ore_chunk, copper_ore -> copper_chunk   # a block, an arrow, the item it gives (the block's name in the Build menu, in lower case, _ for spaces)
+  yield = 6          # items from one block
+  time = 2           # seconds for each item
+  dig_depth = 8      # how many blocks down it reaches, from the one it stands on
+  dig_radius = 1     # and how many to each side
+  ```
+
+  It takes the nearest of those blocks under it, one item for each round, and when a block has given `yield` items it is gone (it becomes air; two miners that reach
+  one block share what is left of it). With none in reach it says so ("no ore in reach") and looks again every second, so ore that is found or placed later is
+  dug. The patches of iron, copper and coal that the world has on the ground are what the sample miner digs: while a miner is being placed, the blocks it would dig
+  are outlined and counted in the status line. The items it gives have to be models with `role = item`; the blocks of the content folder can be dug too.
 * **Chests** keep everything that comes to them (point at one to read what it holds).
 * **By hand.** `I` (or Build > Inventory) shows what you carry. A right click on a chest or a machine opens its window: what is inside (for a machine, the items it
   took and has not used and the ones it made and could not put anywhere), with buttons to take them out, and what you carry that fits, to put in (a chest takes
@@ -95,9 +111,9 @@ role = item          # what rides on the belts; it is not placed by hand
   placed model has.
 
 `World > Factory demo here` builds an example on flat ground where the camera looks (`Game/Src/FactoryDemo.cpp` lists its models, which are the samples): three miners
-that feed a merger, a splitter that shares the ore between a smelter on each side and a chest, and a last merger that joins what comes out; apart from it, a chest with ore, a
+(each on a patch of iron ore that it digs, and uses up) that feed a merger, a splitter that shares the ore between a smelter on each side and a chest, and a last merger that joins what comes out; apart from it, a chest with ore, a
 smelter and a chest, to try by hand. Doing it again in the same place gives one demo, not two.
 
 ## Not here yet
 
-Power, choosing a recipe for a machine, ore in the ground for a miner to dig, a cost to build, belts that go up and down, and animations.
+Power, choosing a recipe for a machine, a cost to build, belts that go up and down, and animations.

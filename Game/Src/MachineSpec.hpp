@@ -54,6 +54,16 @@ struct Recipe {
 };
 
 /**
+ * @brief What a machine that digs takes out of the ground: a block, and the item it gives.
+ */
+struct MineTerm {
+  /** @brief The name of the block (its name in the Build menu, in lower case, with _ for spaces: "iron_ore"). */
+  std::string block;
+  /** @brief The id of the item model that comes out of it (the file's name in lower case). */
+  std::string item;
+};
+
+/**
  * @brief How a model takes part in the factory, as models.ini gives it (see Content): its role and what the role needs.
  *
  * A model's ports are in the middle of the sides of its box, `portHeight` above its origin: an input takes items in, an output lets them out, the way the side
@@ -65,6 +75,14 @@ struct MachineSpec {
   float speed = 1.0f;
   /** @brief For a machine: what it makes. */
   Recipe recipe;
+  /** @brief For a machine that digs (a miner), instead of a recipe: the blocks it digs out of the ground under it, and what each gives. A block is used up. */
+  std::vector<MineTerm> mines;
+  /** @brief For a machine that digs: how many items one block gives. */
+  unsigned yield = 6;
+  /** @brief For a machine that digs: how many blocks down it reaches, from the one it stands on. */
+  int digDepth = 8;
+  /** @brief For a machine that digs: how many blocks to each side it reaches (0: only under itself). */
+  int digRadius = 1;
   /** @brief The sides with an input port; empty: the role's own (a belt's, a chest's and a machine's that needs items: the back). */
   std::vector<Side> inputs;
   /** @brief The sides with an output port; empty: the role's own (a belt's and a machine's that makes items: the front). */
@@ -85,7 +103,7 @@ struct MachineSpec {
     if (!outputs.empty()) {
       return role == Role::Belt || role == Role::Machine ? outputs : std::vector<Side>();
     }
-    bool const gives = role == Role::Belt || (role == Role::Machine && !recipe.outputs.empty());
+    bool const gives = role == Role::Belt || (role == Role::Machine && (!recipe.outputs.empty() || !mines.empty()));
     return gives ? std::vector<Side>{Side::Front} : std::vector<Side>();
   }
 };

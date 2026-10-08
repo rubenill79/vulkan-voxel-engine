@@ -24,6 +24,9 @@ constexpr float OUTLINE_THICKNESS = 0.06f;
 // The outline's corners are fractions of a block: units of 1/512 of one (the vertices hold up to about 32000 of them).
 constexpr float OUTLINE_POSITION_UNIT = 512.0f;
 constexpr glm::vec3 OUTLINE_COLOR = {1.0f, 0.9f, 0.2f};
+// The blocks a miner that is about to be placed would dig are outlined (this many at most, nearest first).
+constexpr std::size_t MAX_ORE_OUTLINES = 40;
+constexpr glm::vec3 ORE_OUTLINE_COLOR = {1.0f, 0.55f, 0.1f};
 
 // The corners of the six faces of a unit cube, counter-clockwise seen from outside (the same faces the chunk
 // mesher builds, in the same order: +X, -X, +Y, -Y, +Z, -Z), and one texture corner per face corner.
@@ -109,6 +112,7 @@ void BuildController::update(float) {
     factory->draw(engine.getRenderer());
   }
   aimedProp.reset();
+  placementHint.clear();
 
   if (inventoryWindow && input.wasKeyPressed(Key::I)) {
     inventoryWindow->toggle();
@@ -211,6 +215,18 @@ void BuildController::update(float) {
     addBoxLines(engine.getRenderer(), props->cornersOf(prop), OUTLINE_COLOR);
     if (factory) {
       factory->drawPorts(engine.getRenderer(), prop);
+      // A machine that digs shows the blocks it would dig (the nearest ones), and says how many there are.
+      if (std::optional<std::vector<glm::ivec3>> ore = factory->getOreInReach(prop)) {
+        placementHint = ore->empty() ? "no ore in reach" : std::to_string(ore->size()) + (ore->size() == 1 ? " ore block in reach" : " ore blocks in reach");
+        for (std::size_t i = 0; i < ore->size() && i < MAX_ORE_OUTLINES; ++i) {
+          glm::vec3 const low(ore->at(i));
+          std::array<glm::vec3, 8> corners;
+          for (std::size_t c = 0; c < 8; ++c) {
+            corners[c] = low + glm::vec3((c & 1) ? 1.0f : 0.0f, (c & 2) ? 1.0f : 0.0f, (c & 4) ? 1.0f : 0.0f);
+          }
+          addBoxLines(engine.getRenderer(), corners, ORE_OUTLINE_COLOR);
+        }
+      }
     }
     if (input.wasMouseButtonPressed(MouseButton::Right)) {
       props->add(prop);
@@ -322,7 +338,8 @@ void BuildController::drawMenu() {
 std::string BuildController::getStatus() const {
   std::string status = choices.empty() ? "" : "Placing " + choices[chosen].name;
   if (props && chosenProp && *chosenProp < props->getKinds().size()) {
-    status = "Placing " + props->getKinds()[*chosenProp].name + " (turned " + std::to_string(static_cast<int>(std::lround(glm::degrees(propYaw)))) + " degrees)";
+    status = "Placing " + props->getKinds()[*chosenProp].name + " (turned " + std::to_string(static_cast<int>(std::lround(glm::degrees(propYaw)))) + " degrees)" +
+             (placementHint.empty() ? "" : ", " + placementHint);
   } else if (brushWidth > 1 || brushDepth > 1) {
     status += " (" + std::to_string(brushWidth) + (brushShape == BrushShape::Round ? " round" : "") + " x " + std::to_string(brushDepth) + ")";
   }

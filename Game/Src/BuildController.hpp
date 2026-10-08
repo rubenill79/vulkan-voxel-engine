@@ -79,6 +79,11 @@ public:
   void addChoice(Choice choice) { choices.push_back(std::move(choice)); }
 
   /**
+   * @brief The blocks the player can place, in the order of the menu.
+   */
+  std::vector<Choice> const &getChoices() const { return choices; }
+
+  /**
    * @brief Add the contents of the "Build" menu (the controls and the blocks to choose from) to the menu that is open.
    */
   void drawMenu();
@@ -182,6 +187,8 @@ private:
   InventoryWindow *inventoryWindow = nullptr;
   // The machine that is pointed at as of the last update, if any (its id).
   std::optional<uint32_t> aimedProp;
+  // What the model that is about to be placed would do where it is (a miner: how much ore it reaches), for the status line.
+  std::string placementHint;
   std::optional<uint32_t> chosenProp;
   float propYaw = 0.0f;
   float propScale = 1.0f;

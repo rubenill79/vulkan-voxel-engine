@@ -194,6 +194,12 @@ int main(int argc, char **argv) {
           }
         }
       }
+      for (MineTerm const &term : kind.machine.mines) {
+        std::optional<uint32_t> item = props.findKind(term.item);
+        if (!item || props.getKinds()[*item].machine.role != Role::Item) {
+          std::cerr << "Content: models/" << kind.id << ": it digs \"" << term.block << "\" for \"" << term.item << "\", which is not a model with role = item\n";
+        }
+      }
     }
     // What the models that have a role do together (belts, machines, chests): stepped at the engine's fixed rate.
     Factory factory(props);
@@ -256,6 +262,35 @@ int main(int argc, char **argv) {
     if (!content.blocks.empty() || !props.getKinds().empty() || !content.problems.empty()) {
       std::cout << "Content: " << content.blocks.size() << " blocks, " << content.tileCount() << " tiles, " << props.getKinds().size()
                 << " models, " << content.problems.size() << " problems\n";
+    }
+    // The machines that dig reach the world's blocks, by the names of the Build menu ("Iron ore" is iron_ore; the content folder's blocks have theirs too).
+    {
+      Factory::Ground ground;
+      ground.get = [&engine](glm::ivec3 const &at) { return engine.getWorld().getBlock(at); };
+      ground.set = [&engine](glm::ivec3 const &at, BlockId id) { engine.getWorld().setBlock(at, id); };
+      auto nameOf = [](std::string name) {
+        for (char &c : name) {
+          c = c == ' ' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return name;
+      };
+      for (BuildController::Choice const &choice : buildController->getChoices()) {
+        ground.blocks[nameOf(choice.name)] = choice.block;
+      }
+      for (ContentBlock const &block : content.blocks) {
+        ground.blocks[nameOf(block.name)] = block.id;
+      }
+      ground.blocks["iron_ore"] = IRON_ORE;
+      ground.blocks["copper_ore"] = COPPER_ORE;
+      ground.blocks["coal_ore"] = COAL_ORE;
+      for (PropKind const &kind : props.getKinds()) {
+        for (MineTerm const &term : kind.machine.mines) {
+          if (!ground.blocks.contains(term.block)) {
+            std::cerr << "Content: models/" << kind.id << ": it digs \"" << term.block << "\", which is not a block\n";
+          }
+        }
+      }
+      factory.setGround(std::move(ground));
     }
     buildController->setProps(&props);
     buildController->setFactory(&factory);

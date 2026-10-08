@@ -28,7 +28,7 @@ struct DemoPiece {
 };
 
 /**
- * @brief The factory demo: three miners that feed a merger, a splitter that shares what comes out between a smelter on each side and a chest, the smelters' ingots
+ * @brief The factory demo: three miners (each on a patch of iron ore that it digs, and uses up) that feed a merger, a splitter that shares what comes out between a smelter on each side and a chest, the smelters' ingots
  * and the rest joined again by another merger into a chest, and, apart, a chest with ore in it, a smelter and a chest of its own to try by hand. A few crates,
  * pipes and lamps stand around. It uses the sample models of the content folder (belt, belt_left, belt_right, merger, splitter, miner, smelter, chest, crate,
  * copper_pipe, lamp).
@@ -50,8 +50,8 @@ struct DemoGround {
 };
 
 /**
- * @brief Make the ground for the demo flat: a platform of stone (gravel at its edge) whose top blocks are at height `top`, filled down to the ground under it, with
- * everything above it cleared.
+ * @brief Make the ground for the demo flat: a platform of stone (gravel at its edge, at least four blocks thick) whose top blocks are at height `top`, filled down to
+ * the ground under it, with everything above it cleared, and a patch of iron ore under each miner for it to dig.
  * @param ground The world's blocks.
  * @param origin The block the demo's origin is in (x and y).
  * @param top The z of the platform's top blocks.

@@ -1,6 +1,8 @@
 #include "FactoryDemo.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <string_view>
 
 #include "Blocks.hpp"
 
@@ -9,6 +11,9 @@ namespace {
 // How far below the platform's top it is filled to reach the ground (a deeper pit is left with a hole under the platform's edge), and how high above it is cleared.
 constexpr int MAX_FILL = 24;
 constexpr int CLEAR_HEIGHT = 10;
+// The platform is at least this many blocks thick, whatever is under it, and a patch of iron ore this many layers deep (and three blocks wide) is under each miner.
+constexpr int MIN_THICKNESS = 4;
+constexpr int PATCH_DEPTH = 3;
 
 } // namespace
 
@@ -78,7 +83,7 @@ void prepareFactoryDemoGround(DemoGround const &ground, glm::ivec2 const &origin
       for (int z = top; z >= std::max(0, top - MAX_FILL); --z) {
         glm::ivec3 const at(column.x, column.y, z);
         BlockId const id = ground.get(at);
-        if (z < top && ground.solid(id)) {
+        if (z < top - (MIN_THICKNESS - 1) && ground.solid(id)) {
           break;
         }
         if (id != floor) {
@@ -90,6 +95,21 @@ void prepareFactoryDemoGround(DemoGround const &ground, glm::ivec2 const &origin
         glm::ivec3 const at(column.x, column.y, z);
         if (ground.get(at) != BLOCK_AIR) {
           ground.set(at, BLOCK_AIR);
+        }
+      }
+    }
+  }
+  // Under each miner, a patch of iron ore for it to dig (what it digs is used up).
+  for (DemoPiece const &piece : factoryDemoPieces()) {
+    if (std::string_view(piece.model) != "miner") {
+      continue;
+    }
+    int const centerX = origin.x + static_cast<int>(std::lround(piece.x));
+    int const centerY = origin.y + static_cast<int>(std::lround(piece.y));
+    for (int dx = -1; dx <= 1; ++dx) {
+      for (int dy = -1; dy <= 1; ++dy) {
+        for (int depth = 0; depth < PATCH_DEPTH; ++depth) {
+          ground.set(glm::ivec3(centerX + dx, centerY + dy, top - depth), IRON_ORE);
         }
       }
     }

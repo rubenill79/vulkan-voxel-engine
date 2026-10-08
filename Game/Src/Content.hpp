@@ -77,7 +77,8 @@ constexpr BlockId FIRST_CONTENT_BLOCK = 41;
  * section named like a file (without its extension) can set `name` (what the Build menu calls it; the file's name if left out), `scale`
  * (a number the model is made bigger or smaller by; 1) and `placeable` (true or false). A model can also take part in the factory, with `role` (`belt`,
  * `machine`, `chest` or `item`: see MachineSpec), and what the role needs: `speed` (a belt's, in blocks a second), `recipe` and `time` (a machine's: `2 ore_chunk
- * -> 1 ingot`, and the seconds it takes), `in` and `out` (the sides of the model that have ports: some of `back`, `front`, `left` and `right`) and
+ * -> 1 ingot`, and the seconds it takes) or, for a machine that digs, `mines` (`iron_ore -> ore_chunk`: the block it digs out of the ground under it and the item it gives),
+ * `yield` (how many items one block gives), `dig_depth` and `dig_radius` (how far down and to the sides it reaches), `in` and `out` (the sides of the model that have ports: some of `back`, `front`, `left` and `right`) and
  * `port_height` (how high the ports are above the model's origin; 0.3).
  *
  * A tile is named by a PNG of TILE_SIZE x TILE_SIZE pixels in the folder `tiles` (its name without ".png"), or is one of the game's own
