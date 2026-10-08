@@ -334,10 +334,10 @@ def make_miner():
     g.save(os.path.join(OUT, 'miner.glb'), [g.mesh(base, 0), g.mesh(body, 1), g.mesh(steel, 2)], 'miner')
 
 
-def make_chest():
+def make_chest(name='chest', body=(0.25, 0.32, 0.42), lid_color=(0.18, 0.22, 0.3), spout=False):
     g = Glb()
-    g.materials.append({'name': 'body', 'pbrMetallicRoughness': {'baseColorFactor': [0.25, 0.32, 0.42, 1.0], 'metallicFactor': 0.7, 'roughnessFactor': 0.5}})
-    g.materials.append({'name': 'lid', 'pbrMetallicRoughness': {'baseColorFactor': [0.18, 0.22, 0.3, 1.0], 'metallicFactor': 0.7, 'roughnessFactor': 0.4}})
+    g.materials.append({'name': 'body', 'pbrMetallicRoughness': {'baseColorFactor': [body[0], body[1], body[2], 1.0], 'metallicFactor': 0.7, 'roughnessFactor': 0.5}})
+    g.materials.append({'name': 'lid', 'pbrMetallicRoughness': {'baseColorFactor': [lid_color[0], lid_color[1], lid_color[2], 1.0], 'metallicFactor': 0.7, 'roughnessFactor': 0.4}})
     g.materials.append({'name': 'brass', 'pbrMetallicRoughness': {'baseColorFactor': [0.85, 0.65, 0.25, 1.0], 'metallicFactor': 1.0, 'roughnessFactor': 0.35}})
     g.materials.append({'name': 'slot', 'pbrMetallicRoughness': {'baseColorFactor': [0.02, 0.02, 0.02, 1.0], 'metallicFactor': 0.0, 'roughnessFactor': 0.9}})
     body, lid, brass, slot = Mesh(), Mesh(), Mesh(), Mesh()
@@ -346,7 +346,10 @@ def make_chest():
     for x in (-0.36, 0.24):
         brass.box((x, 0.0, -0.41), (x + 0.12, 0.68, 0.41))
     slot.box((-0.5, 0.2, -0.18), (-0.485, 0.4, 0.18))  # where the belt comes in, on the -X side
-    g.save(os.path.join(OUT, 'chest.glb'), [g.mesh(body, 0), g.mesh(lid, 1), g.mesh(brass, 2), g.mesh(slot, 3)], 'chest')
+    if spout:
+        slot.box((0.485, 0.2, -0.18), (0.5, 0.4, 0.18))  # where it puts things out, on the +X side
+        brass.box((0.46, 0.42, -0.2), (0.5, 0.47, 0.2))
+    g.save(os.path.join(OUT, name + '.glb'), [g.mesh(body, 0), g.mesh(lid, 1), g.mesh(brass, 2), g.mesh(slot, 3)], name)
 
 
 def make_ore(name='ore_chunk', color=(0.52, 0.34, 0.26), metallic=0.35, seed=21):
@@ -472,4 +475,6 @@ if __name__ == '__main__':
     make_ore('coal_chunk', (0.07, 0.07, 0.08), 0.1, 23)
     make_ingot('copper_ingot', (0.95, 0.52, 0.36))
     make_smelter('copper_smelter', (0.30, 0.20, 0.14))
+    # A chest that puts out what it holds (a slot on its +X end: its output).
+    make_chest('unloader', (0.16, 0.38, 0.34), (0.1, 0.26, 0.24), spout=True)
     sys.exit(0)
