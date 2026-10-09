@@ -40,7 +40,9 @@ public:
   /** @brief How near a port that is placed has to be to another to be moved onto it, in blocks. */
   static constexpr float SNAP_DISTANCE = 0.9f;
   /** @brief The version of the format write() makes (the save section's version). */
-  static constexpr uint32_t SAVE_VERSION = 3;
+  static constexpr uint32_t SAVE_VERSION = 4;
+  /** @brief How many items of fuel a machine keeps (it takes more only as it burns them). */
+  static constexpr uint32_t FUEL_CAPACITY = 4;
   /** @brief How long a machine that digs waits, in seconds, after it found no ore in reach before it looks again. */
   static constexpr float DIG_RETRY_SECONDS = 1.0f;
 
@@ -167,6 +169,8 @@ public:
   std::size_t getItemsOn(uint32_t propId);
   /** @brief How many items a machine has made that are waiting to leave. */
   std::size_t getWaiting(uint32_t propId);
+  /** @brief How many seconds of work are left in the item of fuel a machine is burning (0 if it is not burning one). */
+  float getFuelLeft(uint32_t propId);
   /** @brief Where the items on a belt are along it, the furthest along first (0 is the middle; for checks). */
   std::vector<float> getItemPositions(uint32_t propId);
 
@@ -225,6 +229,11 @@ private:
     uint32_t lastOut = 0; // a chest's: the item kind it put out last (the next kind goes after it)
     // A machine that digs: what it digs and how far it reaches, the block it is using up, the item this round gives, whether it found nothing last time, and
     // how long until it looks again.
+    // A machine that burns fuel: the kind, the seconds of work one item lasts, and how many seconds of the one being burned are left.
+    bool burns = false;
+    uint32_t fuelKind = 0;
+    float burn = 10.0f;
+    float fuelLeft = 0.0f;
     bool mining = false;
     std::vector<MineSource> sources;
     uint32_t yield = 6;
@@ -260,5 +269,7 @@ private:
   std::vector<glm::ivec3> oreAround(glm::vec3 const &where, std::vector<MineSource> const &sources, int depth, int radius) const;
   bool beginDig(Machine &machine);
   bool canWork(Machine const &machine) const;
+  static bool hasFuel(Machine const &machine);
+  static float burnFuel(Machine &machine, float seconds);
   float endOf(Machine const &machine, BeltItem const &item) const;
 };

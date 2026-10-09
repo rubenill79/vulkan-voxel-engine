@@ -104,6 +104,13 @@ struct MachineSpec {
    * (a sorter: `gives_left = copper_ingot`), and otherwise at one that names nothing, which takes every item no other output claims.
    */
   std::array<std::vector<std::string>, 4> gives;
+  /**
+   * @brief For a machine: the item it burns while it works (the id of an item model), or none. It takes the fuel at its inputs and from the hand, keeps a few, and uses one
+   * up for each `burn` seconds of work; with none left it stops where it is until it has some.
+   */
+  std::string fuel;
+  /** @brief How many seconds of work one item of fuel lasts. */
+  float burn = 10.0f;
 
   /** @brief The sides that have an input port, with the role's default when `inputs` is empty. */
   std::vector<Side> inputSides() const {

@@ -176,6 +176,24 @@ def make_sorter(out):
     g.save(os.path.join(out, 'sorter.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap), g.mesh(arrow, cap)], 'sorter')
 
 
+def make_sorter(out):
+    """A belt that goes straight on and has a branch at the left, where the items its models.ini names go out (a sorter); the middle is violet."""
+    g = Glb()
+    s, r = g.surface(steel()), g.surface(rubber_plain())
+    cap = g.surface(surface('cap_sorter', lambda: sf.plastic((150, 84, 214), name='sorter cap', roughness=0.35, seed=14)))
+    plate, arms, posts, middle, arrow = Mesh(), Mesh(), Mesh(), Mesh(), Mesh()
+    plate.bevel_box((-0.5, 0.0, -0.5), (0.5, 0.2, 0.5), 0.025, uv_scale=1.0)
+    arms.bevel_box((-0.5, 0.2, -0.33), (0.5, 0.28, 0.33), 0.01, uv_scale=1.0)    # straight on
+    arms.bevel_box((-0.33, 0.2, -0.5), (0.33, 0.28, -0.1), 0.01, uv_scale=1.0)   # the way out at the left (toward -Z)
+    for x in (-0.5, 0.33):
+        for zz in (-0.5, 0.33):
+            posts.bevel_box((x, 0.2, zz), (x + 0.17, 0.34, zz + 0.17), 0.02, uv_scale=1.0)
+    middle.cylinder_y(0.28, 0.35, 0.15, segments=24, uv_scale=0.3, top_radius=0.13)
+    # A little arrow plate on the branch that says where the named items go.
+    arrow.bevel_box((-0.07, 0.28, -0.46), (0.07, 0.31, -0.22), 0.008, uv_scale=0.5)
+    g.save(os.path.join(out, 'sorter.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap), g.mesh(arrow, cap)], 'sorter')
+
+
 # ---- Machines ----
 
 def make_miner(out):
@@ -213,6 +231,10 @@ def make_smelter(out, name='smelter', tone=(112, 54, 42)):
     openings.box((0.48, 0.2, -0.22), (0.49, 0.52, 0.22))
     openings.box((-0.49, 0.2, -0.2), (-0.48, 0.44, 0.2))
     flame.box((0.49, 0.25, -0.17), (0.495, 0.46, 0.17))
+    # A little hatch on each side that the fuel goes in at.
+    for z0, z1, sign in ((0.44, 0.49, 1), (-0.49, -0.44, -1)):
+        mouth.bevel_box((-0.2, 0.14, z0), (0.2, 0.46, z1), 0.015, uv_scale=0.5)
+        openings.box((-0.15, 0.2, 0.49 if sign > 0 else -0.495), (0.15, 0.4, 0.495 if sign > 0 else -0.49))
     g.save(os.path.join(out, name + '.glb'), [g.mesh(base, plate), g.mesh(body, bricks), g.mesh(top, steel_m), g.mesh(mouth, steel_m), g.mesh(openings, dark), g.mesh(flame, fire)], name)
 
 
@@ -342,6 +364,7 @@ def make_all(out):
     make_turn(out, False, 'belt_right')
     make_junction(out, 'splitter', (50, 115, 220))
     make_junction(out, 'merger', (232, 160, 30))
+    make_sorter(out)
     make_sorter(out)
     make_miner(out)
     make_smelter(out)

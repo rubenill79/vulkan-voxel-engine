@@ -210,6 +210,12 @@ int main(int argc, char **argv) {
           std::cerr << "Content: models/" << kind.id << ": it digs \"" << term.block << "\" for \"" << term.item << "\", which is not a model with role = item\n";
         }
       }
+      if (!kind.machine.fuel.empty()) {
+        std::optional<uint32_t> item = props.findKind(kind.machine.fuel);
+        if (!item || props.getKinds()[*item].machine.role != Role::Item) {
+          std::cerr << "Content: models/" << kind.id << ": its fuel is \"" << kind.machine.fuel << "\", which is not a model with role = item\n";
+        }
+      }
     }
     // The items an input takes, and an output lets out, have to be models with role = item.
     for (PropKind const &kind : props.getKinds()) {

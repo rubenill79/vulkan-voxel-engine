@@ -544,13 +544,27 @@ Content loadContent(std::filesystem::path const &directory) {
             problem(where, "role has to be none, belt, machine, chest or item");
             ok = false;
           }
-        } else if (key == "speed" || key == "time" || key == "port_height" || key == "rate") {
+        } else if (key == "speed" || key == "time" || key == "port_height" || key == "rate" || key == "burn") {
           std::optional<float> number = parseFloat(found.first);
           if (!number || *number <= 0.0f || *number > 1000.0f) {
             problem(where, key + " has to be a number above 0");
             ok = false;
           } else {
-            (key == "speed" ? model.machine.speed : key == "time" ? model.machine.recipe.time : key == "rate" ? model.machine.rate : model.machine.portHeight) = *number;
+            (key == "speed"  ? model.machine.speed
+             : key == "time" ? model.machine.recipe.time
+             : key == "rate" ? model.machine.rate
+             : key == "burn" ? model.machine.burn
+                             : model.machine.portHeight) = *number;
+          }
+        } else if (key == "fuel") {
+          std::istringstream words(found.first);
+          std::string item;
+          std::string rest;
+          if (!(words >> item) || (words >> rest)) {
+            problem(where, "fuel has to be the name of one item (like fuel = coal_chunk)");
+            ok = false;
+          } else {
+            model.machine.fuel = lower(item);
           }
         } else if (key == "cost") {
           std::optional<std::vector<RecipeTerm>> terms = parseTerms(found.first);
@@ -679,6 +693,10 @@ Content loadContent(std::filesystem::path const &directory) {
         problem("models.ini:[" + model.id + "]", std::string("gives_") + names[side] + ": there is no output on that side");
         ok = false;
       }
+    }
+    if (!model.machine.fuel.empty() && model.machine.role != Role::Machine) {
+      problem("models.ini:[" + model.id + "]", "only a model with role = machine burns fuel");
+      ok = false;
     }
     if (model.machine.role == Role::Item && !model.machine.cost.empty()) {
       problem("models.ini:[" + model.id + "]", "an item is not placed: it has no cost");

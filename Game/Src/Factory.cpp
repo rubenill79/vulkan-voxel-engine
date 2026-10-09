@@ -173,6 +173,18 @@ void Factory::rebuild() {
     };
     resolve(spec.recipe.inputs, machine.needs);
     resolve(spec.recipe.outputs, machine.makes);
+    // The fuel it burns has to be an item too.
+    machine.burns = spec.role == Role::Machine && !spec.fuel.empty();
+    machine.burn = std::max(spec.burn, 0.01f);
+    if (machine.burns) {
+      std::optional<uint32_t> fuel = props.findKind(spec.fuel);
+      if (fuel && kinds[*fuel].machine.role == Role::Item) {
+        machine.fuelKind = *fuel;
+      } else {
+        machine.burns = false;
+        machine.valid = false;
+      }
+    }
     // A machine that digs works from what is under it, not from a recipe.
     machine.mining = spec.role == Role::Machine && !spec.mines.empty();
     machine.sources = machine.mining ? sourcesOf(spec) : std::vector<MineSource>();
@@ -275,6 +287,16 @@ bool Factory::accept(Machine &machine, std::size_t port, uint32_t kind, bool com
     }
     if (port < machine.in.size() && machine.in[port].restricted && !std::ranges::contains(machine.in[port].only, kind)) {
       return false;
+    }
+    if (machine.burns && kind == machine.fuelKind) {
+      auto held = machine.stored.find(kind);
+      if (held != machine.stored.end() && held->second >= FUEL_CAPACITY) {
+        return false;
+      }
+      if (commit) {
+        ++machine.stored[kind];
+      }
+      return true;
     }
     for (Term const &need : machine.needs) {
       if (need.kind == kind) {
@@ -382,8 +404,45 @@ bool Factory::putOut(Machine &machine, uint32_t kind) {
   return false;
 }
 
+// Whether a machine that burns fuel can burn some now: it is burning an item, or has one to start. (One that does not burn fuel always can.)
+bool Factory::hasFuel(Machine const &machine) {
+  if (!machine.burns) {
+    return true;
+  }
+  if (machine.fuelLeft > 0.0f) {
+    return true;
+  }
+  auto held = machine.stored.find(machine.fuelKind);
+  return held != machine.stored.end() && held->second > 0;
+}
+
+// Burns fuel for `seconds` of work: the item being burned lasts `burn` seconds, and the next is taken when it is gone. Gives how many of the seconds were worked (fewer
+// when the fuel ran out).
+float Factory::burnFuel(Machine &machine, float seconds) {
+  if (!machine.burns) {
+    return seconds;
+  }
+  float left = seconds;
+  while (left > 1e-6f) {
+    if (machine.fuelLeft <= 0.0f) {
+      auto held = machine.stored.find(machine.fuelKind);
+      if (held == machine.stored.end() || held->second == 0) {
+        break;
+      }
+      if (--held->second == 0) {
+        machine.stored.erase(held);
+      }
+      machine.fuelLeft = machine.burn;
+    }
+    float const used = std::min(left, machine.fuelLeft);
+    machine.fuelLeft -= used;
+    left -= used;
+  }
+  return seconds - left;
+}
+
 bool Factory::canWork(Machine const &machine) const {
-  if (!machine.valid) {
+  if (!machine.valid || !hasFuel(machine)) {
     return false;
   }
   // (What it has made and could not put anywhere yet is kept up to one more round; past that it stops.)
@@ -405,7 +464,7 @@ bool Factory::canWork(Machine const &machine) const {
 
 void Factory::stepMachine(Machine &machine, float seconds) {
   if (machine.working) {
-    machine.timer += seconds;
+    machine.timer += burnFuel(machine, seconds); // (with no fuel left it waits where it is)
     if (machine.timer >= machine.time) {
       if (machine.mining) {
         machine.waiting.push_back(machine.workItem);
@@ -425,7 +484,7 @@ void Factory::stepMachine(Machine &machine, float seconds) {
   if (machine.mining) {
     // A machine that digs takes one item out of the ground for each round; when there is none in reach it looks again after a while.
     machine.retry = std::max(machine.retry - seconds, 0.0f);
-    if (!machine.working && machine.valid && machine.waiting.size() <= 1 && machine.retry <= 0.0f && beginDig(machine)) {
+    if (!machine.working && machine.valid && machine.waiting.size() <= 1 && machine.retry <= 0.0f && hasFuel(machine) && beginDig(machine)) {
       machine.working = true;
     }
     if (!machine.working) {
@@ -768,8 +827,12 @@ std::string Factory::describe(uint32_t propId) {
     }
     if (machine.waiting.size() > made) {
       text += "blocked";
+    } else if (machine.working && !hasFuel(machine)) {
+      text += "out of fuel (needs " + itemName(machine.fuelKind) + ")";
     } else if (machine.working) {
       text += "working " + std::to_string(static_cast<int>(100.0f * std::min(machine.timer / machine.time, 1.0f))) + "%";
+    } else if (machine.burns && !hasFuel(machine)) {
+      text += "needs fuel (" + itemName(machine.fuelKind) + ")";
     } else {
       std::string needs;
       for (Term const &term : machine.needs) {
@@ -838,6 +901,9 @@ uint32_t Factory::getRoom(uint32_t propId, uint32_t itemKind) {
     return MAX_HELD - std::min(have, MAX_HELD);
   }
   if (machine.role == Role::Machine && machine.valid) {
+    if (machine.burns && itemKind == machine.fuelKind) {
+      return std::max(FUEL_CAPACITY, have) - have;
+    }
     for (Term const &need : machine.needs) {
       if (need.kind == itemKind) {
         return std::max(need.count * INPUT_ROUNDS, have) - have;
@@ -945,6 +1011,8 @@ void Factory::write(BinaryWriter &out) {
     out.writeI32(digging.y);
     out.writeI32(digging.z);
     out.writeString(kindId(machine.workItem));
+    // (From the fourth version on: how much of the fuel being burned is left.)
+    out.writeF32(machine.fuelLeft);
   }
   // And after the machines, the blocks that have been dug into but are not used up.
   out.writeU32(static_cast<uint32_t>(partial.size()));
@@ -960,7 +1028,7 @@ void Factory::read(BinaryReader &in, uint32_t version) {
   if (version == 1) {
     return; // (from the first factory, whose belts had one way in and one out and whose miners had a timer: its items are not carried over)
   }
-  if (version != 2 && version != SAVE_VERSION) {
+  if (version != 2 && version != 3 && version != SAVE_VERSION) {
     throw std::runtime_error("the saved factory has an unknown format!");
   }
   sync();
@@ -971,6 +1039,7 @@ void Factory::read(BinaryReader &in, uint32_t version) {
     uint32_t turn = 0;
     std::optional<glm::ivec3> digging;
     std::optional<uint32_t> workItem;
+    float fuelLeft = 0.0f;
     std::vector<BeltItem> items;
     std::map<uint32_t, uint32_t> stored;
     std::deque<uint32_t> waiting;
@@ -1042,6 +1111,12 @@ void Factory::read(BinaryReader &in, uint32_t version) {
         entry.digging = block;
       }
     }
+    if (version >= 4) {
+      entry.fuelLeft = in.readF32();
+      if (!std::isfinite(entry.fuelLeft) || entry.fuelLeft < 0.0f || entry.fuelLeft > 1.0e6f) {
+        throw damaged("a number that cannot be");
+      }
+    }
     saved[id] = std::move(entry);
   }
 
@@ -1081,6 +1156,7 @@ void Factory::read(BinaryReader &in, uint32_t version) {
       machine.noOre = false;
       machine.retry = 0.0f;
     }
+    machine.fuelLeft = machine.burns ? std::min(entry.fuelLeft, machine.burn) : 0.0f;
     machine.turn = machine.out.empty() ? 0 : entry.turn % static_cast<uint32_t>(machine.out.size());
     machine.items.clear();
     if (machine.role == Role::Belt) {
@@ -1130,6 +1206,12 @@ uint32_t Factory::getStored(uint32_t propId, uint32_t itemKind) {
   }
   auto stored = found->second.stored.find(itemKind);
   return stored == found->second.stored.end() ? 0 : stored->second;
+}
+
+float Factory::getFuelLeft(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() ? 0.0f : found->second.fuelLeft;
 }
 
 std::size_t Factory::getItemsOn(uint32_t propId) {
