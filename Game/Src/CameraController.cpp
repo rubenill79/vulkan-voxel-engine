@@ -303,7 +303,7 @@ void CameraController::loadSettings(Settings const &in) {
   followTerrain = in.getBool("camera.followTerrain", followTerrain);
   edgeScrolling = in.getBool("camera.edgeScrolling", edgeScrolling);
   invertTilt = in.getBool("camera.invertTilt", invertTilt);
-  fieldOfView = std::clamp(in.getFloat("camera.fieldOfView", fieldOfView), 20.0f, 90.0f);
+  fieldOfView = std::clamp(in.getFloat("camera.fieldOfView", fieldOfView), 20.0f, 110.0f);
 }
 
 void CameraController::drawMenu() {
@@ -314,7 +314,7 @@ void CameraController::drawMenu() {
   ImGui::Checkbox("Follow terrain height", &followTerrain);
   ImGui::Checkbox("Edge scrolling", &edgeScrolling);
   ImGui::Checkbox("Invert tilt drag", &invertTilt);
-  ImGui::SliderFloat("Field of view", &fieldOfView, 20.0f, 90.0f, "%.0f deg");
+  ImGui::SliderFloat("Field of view", &fieldOfView, 20.0f, 110.0f, "%.0f deg");
   ImGui::Separator();
   ImGui::TextDisabled("Distance %.0f   Tilt %.0f deg (negative: looking up)", static_cast<double>(distance),
                       static_cast<double>(glm::degrees(pitch)));

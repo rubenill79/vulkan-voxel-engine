@@ -19,6 +19,7 @@
 #include "Engine/ChunkStreamer.hpp"
 #include "Engine/Context.hpp"
 #include "Engine/DebugOverlay.hpp"
+#include "Engine/FrameLimiter.hpp"
 #include "Engine/FarTerrain.hpp"
 #include "Engine/Device.hpp"
 #include "Engine/Entity.hpp"
@@ -264,7 +265,59 @@ public:
    * @param mode The resolution: of the picture in fullscreen, and of the window otherwise. A width of 0 means the
    * window's size from before fullscreen (only when going back to a window).
    */
-  void requestDisplay(bool fullscreen, DisplayMode const &mode) { pendingDisplay = DisplayRequest{fullscreen, mode}; }
+  void requestDisplay(bool fullscreen, DisplayMode const &mode) {
+    pendingDisplay = DisplayRequest{fullscreen ? WindowMode::Fullscreen : WindowMode::Windowed, mode};
+  }
+
+  /**
+   * @brief Change how the window sits on the screen and the resolution, at the start of the next frame.
+   * @param windowMode A window, a borderless window over the whole monitor, or the monitor to itself.
+   * @param mode The resolution: of the picture in fullscreen, and of the window when it is a window. Borderless covers the monitor whatever it says. A width of 0
+   * means the window's size from before (when going back to a window).
+   */
+  void requestWindowMode(WindowMode windowMode, DisplayMode const &mode) { pendingDisplay = DisplayRequest{windowMode, mode}; }
+
+  /**
+   * @brief Get how the window sits on the screen.
+   * @return The mode.
+   */
+  WindowMode getWindowMode() const { return window.getMode(); }
+
+  /**
+   * @brief Get the size the window has (or will have again) on the desktop.
+   * @return The width and height, in screen coordinates.
+   */
+  std::pair<int, int> getWindowedSize() const { return window.getWindowedSize(); }
+
+  /**
+   * @brief Hold the game to a number of frames a second (it waits at the end of each frame; the GPU and the CPU idle meanwhile).
+   * @param framesPerSecond The limit; 0 for none.
+   */
+  void setFrameRateLimit(int framesPerSecond) { frameLimiter.setLimit(framesPerSecond); }
+
+  /** @brief Get the frame rate limit (0: none). */
+  int getFrameRateLimit() const { return frameLimiter.getLimit(); }
+
+  /**
+   * @brief Choose the size of the sun's shadow maps (see Renderer::setShadowMapSize()); the new one is made at the start of the next frame.
+   * @param size The width and height, in texels.
+   */
+  void setShadowMapSize(uint32_t size) {
+    shadowMapSize = std::clamp(size, 512u, 8192u);
+    renderer.setShadowMapSize(shadowMapSize);
+  }
+
+  /** @brief Get the size of the shadow maps, in texels. */
+  uint32_t getShadowMapSize() const { return shadowMapSize; }
+
+  /**
+   * @brief Choose the anisotropic filtering of the textures (see Renderer::setAnisotropy()).
+   * @param level 1 for none, up to 16.
+   */
+  void setAnisotropy(float level) { renderer.setAnisotropy(level); }
+
+  /** @brief Get the anisotropic filtering level. */
+  float getAnisotropy() const { return renderer.getAnisotropy(); }
 
   /**
    * @brief Close the game, as if the window's close button was pressed; the main loop ends after this frame.
@@ -522,17 +575,20 @@ public:
   void loadSettings(Settings const &in);
 
   /**
-   * @brief Get how many anti-aliasing samples the next start will ask for (0: as many as the GPU has). What is in use
-   * (Device::getMsaaSamples()) can't change while the game runs: the pipelines and the images are made for it.
+   * @brief Get how many anti-aliasing samples were asked for (0: as many as the GPU has). What is in use is Device::getMsaaSamples().
    * @return The samples per pixel.
    */
   uint32_t getRequestedMsaaSamples() const { return requestedMsaaSamples; }
 
   /**
-   * @brief Choose how many anti-aliasing samples the next start asks for; it is kept with the settings.
+   * @brief Choose how many anti-aliasing samples to draw with. It takes effect at the start of the next frame (the images the scene is drawn into and the pipelines are
+   * made again: a moment's pause), and is kept with the settings.
    * @param samples 0 for as many as the GPU has, else a count from Device::getSupportedSampleCounts().
    */
-  void setRequestedMsaaSamples(uint32_t samples) { requestedMsaaSamples = samples; }
+  void setRequestedMsaaSamples(uint32_t samples) {
+    requestedMsaaSamples = samples;
+    renderer.setMsaaSamples(samples);
+  }
 
 private:
   // Declared in creation order: C++ destroys members in reverse declaration order, so the entities
@@ -606,9 +662,10 @@ private:
   std::optional<std::string> pendingLoad;
   std::function<void()> pendingNewWorld;
   struct DisplayRequest {
-    bool fullscreen;
+    WindowMode windowMode;
     DisplayMode mode;
   };
+  FrameLimiter frameLimiter;
   std::optional<DisplayRequest> pendingDisplay;
   std::string saveStatus;
   // Debug chunk borders (F6): 0 off, 1 hidden by the terrain, 2 shown through it.

@@ -175,7 +175,13 @@ void Texture::create(Device const &device, uint32_t width, uint32_t height, uint
                   layerCount);
   device.endSingleTimeCommands(std::move(commandBuffer));
 
-  vk::PhysicalDeviceProperties properties = device.getPhysicalDevice().getProperties();
+  this->magFilter = magFilter;
+  sampler = makeSampler(device, device.getPhysicalDevice().getProperties().limits.maxSamplerAnisotropy);
+}
+
+vk::raii::Sampler Texture::makeSampler(Device const &device, float anisotropy) const {
+  float const limit = device.getPhysicalDevice().getProperties().limits.maxSamplerAnisotropy;
+  float const level = std::clamp(anisotropy, 1.0f, limit);
   vk::SamplerCreateInfo samplerInfo{.magFilter = magFilter,
                                     .minFilter = vk::Filter::eLinear,
                                     .mipmapMode = vk::SamplerMipmapMode::eLinear,
@@ -183,11 +189,15 @@ void Texture::create(Device const &device, uint32_t width, uint32_t height, uint
                                     .addressModeV = vk::SamplerAddressMode::eRepeat,
                                     .addressModeW = vk::SamplerAddressMode::eRepeat,
                                     .mipLodBias = 0.0f,
-                                    .anisotropyEnable = vk::True,
-                                    .maxAnisotropy = properties.limits.maxSamplerAnisotropy,
+                                    .anisotropyEnable = level > 1.0f ? vk::True : vk::False,
+                                    .maxAnisotropy = level,
                                     .compareEnable = vk::False,
                                     .compareOp = vk::CompareOp::eAlways,
                                     .minLod = 0.0f,
                                     .maxLod = vk::LodClampNone};
-  sampler = vk::raii::Sampler(device.getDevice(), samplerInfo);
+  return vk::raii::Sampler(device.getDevice(), samplerInfo);
+}
+
+void Texture::setAnisotropy(Device const &device, float level) const {
+  sampler = makeSampler(device, level);
 }

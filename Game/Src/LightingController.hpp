@@ -84,6 +84,11 @@ public:
    */
   void readState(BinaryReader &in);
 
+  /** @brief The clouds, the water and the air as the menus set them (the weather and the time of day make what is drawn from them), for the settings window. */
+  Clouds &getClouds() { return clouds; }
+  Water &getWater() { return water; }
+  Atmosphere &getAtmosphere() { return atmosphere; }
+
   /**
    * @brief Put the settings of the "Environment" menu (the sun's path, the colors, the sky, the clouds and the water) into
    * `out`, to be kept in a file. The time of day and the moon's phase are not among them: they belong to the world, and a

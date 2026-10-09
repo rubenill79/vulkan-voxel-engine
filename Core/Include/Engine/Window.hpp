@@ -12,6 +12,18 @@
 #include <GLFW/glfw3.h>
 
 /**
+ * @brief How the game's window sits on the screen.
+ */
+enum class WindowMode {
+  /** @brief A window on the desktop, with its title bar and borders. */
+  Windowed,
+  /** @brief A window without borders that covers a whole monitor at the desktop's resolution: it is switched to and from quickly, and other windows can sit over it. */
+  Borderless,
+  /** @brief The window has the monitor to itself, at a resolution the monitor offers. */
+  Fullscreen,
+};
+
+/**
  * @brief A size of the picture the display shows, as the monitor offers it.
  */
 struct DisplayMode {
@@ -120,6 +132,31 @@ public:
   void enterFullscreen(DisplayMode const &mode);
 
   /**
+   * @brief Get how the window sits on the screen.
+   * @return The mode.
+   */
+  WindowMode getMode() const;
+
+  /**
+   * @brief Take away the window's borders and make it cover the monitor it is on, at the desktop's resolution (leaving fullscreen first if it is in it). The place and
+   * the size the window had are remembered for leaveBorderless() and leaveFullscreen().
+   */
+  void enterBorderless();
+
+  /**
+   * @brief Give the window its borders back, and its place and size from before (or the size asked for).
+   * @param width The window's width; 0 for what it was before.
+   * @param height The window's height; 0 for what it was before.
+   */
+  void leaveBorderless(int width, int height);
+
+  /**
+   * @brief Get the size the window has on the desktop: what it is now if it is a window, and what it was before if it covers the monitor.
+   * @return The width and height, in screen coordinates.
+   */
+  std::pair<int, int> getWindowedSize() const;
+
+  /**
    * @brief Go back from fullscreen to a window on the desktop.
    * @param width The window's width; 0 for what it was before fullscreen.
    * @param height The window's height; 0 for what it was before fullscreen.
@@ -193,6 +230,7 @@ private:
   int windowedY = 100;
   int windowedWidth = 1280;
   int windowedHeight = 720;
+  bool borderless = false;
 
   GLFWmonitor *currentMonitor() const;
 

@@ -40,6 +40,7 @@
 #include "Props.hpp"
 #include "WeatherController.hpp"
 #include "SaveWindow.hpp"
+#include "SettingsWindow.hpp"
 #include "SettingsFile.hpp"
 #include "WorldGenerator.hpp"
 
@@ -458,7 +459,8 @@ int main(int argc, char **argv) {
 
     // Every option lives in the menu bar along the top; the list of saves is the one window, opened from its File menu.
     SaveWindow saveWindow(engine);
-    MainMenu mainMenu(engine, worldConfig.seed, *buildController, *cameraController, *lightingController, *weatherController, saveWindow,
+    SettingsWindow settingsWindow(engine, *cameraController, *lightingController, setViewDistance);
+    MainMenu mainMenu(engine, worldConfig.seed, *buildController, *cameraController, *lightingController, *weatherController, saveWindow, settingsWindow,
                       setViewDistance, startNewWorld, placeFactoryDemoHere);
     // The settings kept from the last run are put back now that everything they are about exists; from here on the file is
     // kept up to date as they change (checked once a second, from the GUI function, which runs every frame).
@@ -473,9 +475,47 @@ int main(int argc, char **argv) {
       cameraController->saveSettings(out);
       out.setInt("graphics.viewDistance", engine.getStreamer().getViewRadius());
     });
-    engine.setGuiFunction([&mainMenu, &saveWindow, &inventoryWindow, &settingsFile] {
+    // (GAME_TEST_CHANGES=1: the settings that take effect while the game runs are changed one after the other, a second apart, as the settings window does: the
+    // anti-aliasing, the shadow map's size, the texture filtering, the traced shadows on and off, the window's borders. For finding out in a build with the validation layers
+    // whether what is made again between frames is made right.)
+    if (std::getenv("GAME_TEST_CHANGES")) {
+      auto clock = std::make_shared<float>(0.0f);
+      auto step = std::make_shared<int>(0);
+      engine.addTickSystem([clock, step, &engine](uint64_t, float seconds) {
+        *clock += seconds;
+        if (*clock < 3.0f + static_cast<float>(*step)) {
+          return;
+        }
+        Renderer &renderer = engine.getRenderer();
+        RayTracingOptions rays = renderer.getRayTracing();
+        switch ((*step)++) {
+        case 0: engine.setRequestedMsaaSamples(4); break;
+        case 1: engine.setShadowMapSize(2048); break;
+        case 2: engine.setAnisotropy(4.0f); break;
+        case 3: rays.shadows = true; renderer.setRayTracing(rays); break;
+        case 4: engine.setRequestedMsaaSamples(2); break;
+        case 5: engine.setRequestedMsaaSamples(8); break;
+        case 6: rays.shadows = false; renderer.setRayTracing(rays); break;
+        case 7: engine.setShadowMapSize(4096); break;
+        case 8: engine.setAnisotropy(16.0f); break;
+        case 9: engine.requestWindowMode(WindowMode::Borderless, DisplayMode{}); break;
+        case 10: engine.requestWindowMode(WindowMode::Windowed, DisplayMode{1600, 900, 0}); break;
+        default: break;
+        }
+        std::cout << "Test change " << *step - 1 << std::endl;
+      });
+    }
+    // (GAME_SHOW_SETTINGS=Graphics: the settings window is open on that tab at the start, for pictures of it.)
+    if (char const *tab = std::getenv("GAME_SHOW_SETTINGS")) {
+      settingsWindow.showTab(tab);
+    }
+    engine.setGuiFunction([&engine, &mainMenu, &saveWindow, &settingsWindow, &inventoryWindow, &settingsFile] {
+      if (engine.getInput().wasKeyPressed(Key::F10)) {
+        settingsWindow.visible() = !settingsWindow.visible();
+      }
       mainMenu.drawGui();
       saveWindow.drawGui();
+      settingsWindow.drawGui();
       inventoryWindow.drawGui();
       settingsFile.update();
     });

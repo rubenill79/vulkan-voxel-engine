@@ -477,9 +477,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   vk::raii::Device const &vulkanDevice = device.getDevice();
   FrameData &frame = frames[frameIndex];
 
-  if (pipelinesStale) {
-    rebuildPipelines();
-  }
+  applyPendingChanges();
 
   // Note: the fence, present-complete semaphore and command buffer are per frame in flight (indexed by
   // frameIndex), while renderFinishedSemaphores is indexed by imageIndex
@@ -1137,6 +1135,70 @@ void Renderer::setRayTracing(RayTracingOptions const &options) {
   // The shaders with the ray queries cost registers even where they are not used: they are only loaded while something needs them.
   if ((rayOptions.shadows || rayOptions.reflections) != usingRayTracingShaders) {
     pipelinesStale = true;
+  }
+}
+
+// What was asked for since the last frame and has to be made again: they are done between frames, with the GPU idle.
+void Renderer::applyPendingChanges() {
+  if (pendingMsaa) {
+    vk::SampleCountFlagBits const before = device.getMsaaSamples();
+    device.setMsaaLimit(*pendingMsaa);
+    pendingMsaa.reset();
+    if (device.getMsaaSamples() != before) {
+      // The multisampled pictures (the scene's, and the reflections') and every pipeline that draws into them were made for the old count.
+      recreateSwapchain();
+      pipelinesStale = true;
+    }
+  }
+  if (pendingShadowMapSize) {
+    uint32_t const size = *pendingShadowMapSize;
+    pendingShadowMapSize.reset();
+    if (size != shadowMapSize) {
+      device.waitIdle();
+      shadowMapSize = size;
+      shadowMaps.clear();
+      for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        shadowMaps.emplace_back(device, shadowMapSize);
+      }
+      updateShadowDescriptors();
+    }
+  }
+  if (pendingAnisotropy) {
+    float const level = *pendingAnisotropy;
+    pendingAnisotropy.reset();
+    if (std::abs(level - anisotropy) > 1e-3f) {
+      device.waitIdle();
+      anisotropy = level;
+      for (std::shared_ptr<Material> const &material : materials) {
+        material->setAnisotropy(device, level);
+      }
+      modelRenderer.setAnisotropy(level);
+    }
+  }
+  if (pipelinesStale) {
+    rebuildPipelines();
+  }
+}
+
+// The descriptor sets name the shadow map of their frame slot: the maps were made again.
+void Renderer::updateShadowDescriptors() {
+  for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
+    vk::DescriptorImageInfo shadowInfo{.sampler = shadowMaps[frame].getSampler(),
+                                       .imageView = shadowMaps[frame].getImageView(),
+                                       .imageLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal};
+    auto write = [&](vk::DescriptorSet set) {
+      device.getDevice().updateDescriptorSets(vk::WriteDescriptorSet{.dstSet = set,
+                                                                     .dstBinding = 1,
+                                                                     .dstArrayElement = 0,
+                                                                     .descriptorCount = 1,
+                                                                     .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                                                     .pImageInfo = &shadowInfo},
+                                              {});
+    };
+    write(*globalDescriptorSets[frame]);
+    for (uint32_t mirror = 0; mirror < MAX_MIRRORS; ++mirror) {
+      write(*mirrorDescriptorSets[frame * MAX_MIRRORS + mirror]);
+    }
   }
 }
 

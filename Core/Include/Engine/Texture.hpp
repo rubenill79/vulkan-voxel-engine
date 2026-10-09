@@ -71,9 +71,20 @@ public:
    */
   vk::Sampler getSampler() const { return *sampler; }
 
+  /**
+   * @brief Make the sampler again with another level of anisotropic filtering (how many texels along the stretched side of a pixel's footprint it averages: it keeps
+   * a surface seen at a low angle sharp). Whatever descriptor names the sampler has to be written again, and the GPU must not be using it.
+   * @param device The device.
+   * @param level 1 for none (trilinear), up to the GPU's limit (16 at most is used).
+   */
+  void setAnisotropy(Device const &device, float level) const;
+
 private:
   Image image;
-  vk::raii::Sampler sampler = nullptr;
+  mutable vk::raii::Sampler sampler = nullptr; // (the descriptors of what uses the texture are what makes a change to it a matter for the renderer)
+  vk::Filter magFilter = vk::Filter::eLinear;
+
+  vk::raii::Sampler makeSampler(Device const &device, float anisotropy) const;
 
   void create(Device const &device, uint32_t width, uint32_t height, uint32_t layerCount, void const *rgba,
               vk::Filter magFilter, vk::Format format = vk::Format::eR8G8B8A8Srgb);

@@ -107,6 +107,18 @@ public:
   bool isFollowingTerrain() const { return followTerrain; }
 
   /**
+   * @brief Get the camera's field of view, the angle the picture covers from the bottom to the top.
+   * @return The angle, in degrees.
+   */
+  float getFieldOfView() const { return fieldOfView; }
+
+  /**
+   * @brief Set the field of view.
+   * @param degrees The angle, from 20 to 110.
+   */
+  void setFieldOfView(float degrees) { fieldOfView = std::clamp(degrees, 20.0f, 110.0f); }
+
+  /**
    * @brief Get the point on the ground the camera looks at (where it is easing to).
    * @return The point, in blocks.
    */

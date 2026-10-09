@@ -16,39 +16,19 @@
 #include "LightingController.hpp"
 #include "WeatherController.hpp"
 #include "SaveWindow.hpp"
+#include "SettingsWindow.hpp"
 
 namespace {
 
 // How long the result of a save or load stays in the menu bar.
 constexpr double STATUS_SECONDS = 6.0;
 
-char const *presentModeLabel(vk::PresentModeKHR mode) {
-  switch (mode) {
-  case vk::PresentModeKHR::eFifo:
-    return "VSync (FIFO)";
-  case vk::PresentModeKHR::eMailbox:
-    return "Mailbox (newest frame, no tearing)";
-  case vk::PresentModeKHR::eImmediate:
-    return "Off (immediate, may tear)";
-  case vk::PresentModeKHR::eFifoRelaxed:
-    return "VSync unless late (FIFO relaxed)";
-  default:
-    return "Other";
-  }
-}
-
-char const *shadowCullLabel(vk::CullModeFlagBits mode) {
-  return mode == vk::CullModeFlagBits::eFront  ? "Skip faces turned away from the sun"
-         : mode == vk::CullModeFlagBits::eBack ? "Skip faces turned toward the sun"
-                                               : "Draw every face";
-}
-
 } // namespace
 
 MainMenu::MainMenu(Engine &engine, uint32_t const &seed, BuildController &build, CameraController &camera,
-                   LightingController &lighting, WeatherController &weather, SaveWindow &saves, std::function<void(int)> onViewDistanceChanged,
-                   std::function<void()> onNewWorld, std::function<void()> onFactoryDemo)
-    : engine(engine), seed(seed), build(build), camera(camera), lighting(lighting), weather(weather), saves(saves),
+                   LightingController &lighting, WeatherController &weather, SaveWindow &saves, SettingsWindow &settings,
+                   std::function<void(int)> onViewDistanceChanged, std::function<void()> onNewWorld, std::function<void()> onFactoryDemo)
+    : engine(engine), seed(seed), build(build), camera(camera), lighting(lighting), weather(weather), saves(saves), settings(settings),
       onViewDistanceChanged(std::move(onViewDistanceChanged)), onNewWorld(std::move(onNewWorld)),
       onFactoryDemo(std::move(onFactoryDemo)) {}
 
@@ -150,12 +130,26 @@ void MainMenu::drawCameraMenu() {
 }
 
 void MainMenu::drawGraphicsMenu() {
-  // The picture: fullscreen (at the monitor's own resolution), and the resolution of the window or of the fullscreen mode.
-  bool fullscreen = engine.isFullscreen();
-  if (ImGui::Checkbox("Fullscreen", &fullscreen)) {
-    engine.requestDisplay(fullscreen, fullscreen ? engine.getDesktopMode() : DisplayMode{});
+  // The options are in the settings window; here are the way to it, the presets, and what is skipped when drawing.
+  ImGui::MenuItem("Settings...", "F10", &settings.visible());
+  if (ImGui::BeginMenu("Quality preset")) {
+    int const current = settings.currentPreset();
+    for (int i = 0; i < SettingsWindow::presetCount(); ++i) {
+      if (ImGui::MenuItem(SettingsWindow::presetName(i), nullptr, i == current)) {
+        settings.applyPreset(i);
+      }
+    }
+    if (current < 0) {
+      ImGui::MenuItem("Custom", nullptr, true, false);
+    }
+    ImGui::EndMenu();
   }
-  // The world's surfaces as materials: each tile has a roughness, a metalness and a normal map, so the sun shines on them and the sky is mirrored in them (wet ground most).
+  ImGui::Separator();
+
+  bool shadows = engine.isShadowsEnabled();
+  if (ImGui::Checkbox("Shadows (F5)", &shadows)) {
+    engine.setShadowsEnabled(shadows);
+  }
   bool pbr = engine.getRenderer().isTerrainPbr();
   if (ImGui::Checkbox("PBR materials", &pbr)) {
     engine.getRenderer().setTerrainPbr(pbr);
@@ -163,196 +157,13 @@ void MainMenu::drawGraphicsMenu() {
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("Off: the world's surfaces are flat colors lit by diffuse light alone (a little faster).");
   }
-  if (ImGui::BeginMenu("Resolution")) {
-    DisplayMode current = engine.getDisplayMode();
-    ImGui::TextDisabled("Now %d x %d", current.width, current.height);
-    ImGui::Separator();
-    for (DisplayMode const &mode : engine.getVideoModes()) {
-      char label[64];
-      if (mode.refreshRate > 0) {
-        std::snprintf(label, sizeof(label), "%d x %d  (%d Hz)", mode.width, mode.height, mode.refreshRate);
-      } else {
-        std::snprintf(label, sizeof(label), "%d x %d", mode.width, mode.height);
-      }
-      if (ImGui::MenuItem(label, nullptr, mode == current)) {
-        engine.requestDisplay(fullscreen, mode);
-      }
-    }
-    ImGui::EndMenu();
-  }
-
-  // How finished frames reach the screen: it decides how long the GPU and the CPU wait for the display.
-  Renderer &renderer = engine.getRenderer();
-  if (ImGui::BeginMenu("VSync")) {
-    std::vector<vk::PresentModeKHR> const modes = renderer.getSupportedPresentModes();
-    for (vk::PresentModeKHR mode : modes) {
-      if (ImGui::MenuItem(presentModeLabel(mode), nullptr, mode == renderer.getPresentMode())) {
-        renderer.setPresentMode(mode);
-      }
-    }
-    ImGui::Separator();
-    ImGui::TextDisabled("Off shows the real speed: no waiting for the display.");
-    ImGui::EndMenu();
-  }
-  drawAntiAliasingMenu();
-  ImGui::Separator();
-
-  bool shadows = engine.isShadowsEnabled();
-  if (ImGui::Checkbox("Shadows (F5)", &shadows)) {
-    engine.setShadowsEnabled(shadows);
-  }
-  // The sun only casts shadows this far from what the camera looks at: closer means sharper shadows and much less GPU work
-  // when a lot of world is loaded.
-  float shadowDistance = engine.getShadowDistance();
-  if (ImGui::SliderFloat("Shadow distance", &shadowDistance, 0.0f, 2048.0f,
-                         shadowDistance > 0.0f ? "%.0f blocks" : "unlimited")) {
-    engine.setShadowDistance(shadowDistance);
-  }
-  // The shadow pass draws every chunk that could cast a shadow; skipping the faces turned away from the sun halves its
-  // triangles without changing the shadow. If the shadows look wrong with one mode, try another.
-  if (ImGui::BeginMenu("Shadow pass culling")) {
-    for (vk::CullModeFlagBits mode :
-         {vk::CullModeFlagBits::eFront, vk::CullModeFlagBits::eBack, vk::CullModeFlagBits::eNone}) {
-      if (ImGui::MenuItem(shadowCullLabel(mode), nullptr, mode == renderer.getShadowCullMode())) {
-        renderer.setShadowCullMode(mode);
-      }
-    }
-    ImGui::EndMenu();
-  }
-  ImGui::Separator();
-
-  // How far around the camera the world is loaded and drawn; it also decides how far the camera can zoom out and see.
-  ChunkStreamer &streamer = engine.getStreamer();
-  int radius = streamer.getViewRadius();
-  if (ImGui::SliderInt("View distance", &radius, 4, ChunkStreamer::MAX_VIEW_RADIUS, "%d chunks")) {
-    onViewDistanceChanged(radius);
-  }
-  ImGui::TextDisabled("= %d blocks in every direction", radius * CHUNK_SIZE);
-
-  // The coarse tiles that cover the land beyond the chunks, out to about 4 km.
-  FarTerrain &farTerrain = engine.getFarTerrain();
-  bool farEnabled = farTerrain.isEnabled();
-  if (ImGui::Checkbox("Far terrain (beyond the chunks)", &farEnabled)) {
-    farTerrain.setEnabled(farEnabled);
-  }
-  if (farEnabled) {
-    // The chunks dissolve into the far terrain under them at the edge of the loaded world, instead of ending in a line.
-    bool blend = engine.isChunkFadeEnabled();
-    if (ImGui::Checkbox("Blend the chunks into it at their edge", &blend)) {
-      engine.setChunkFadeEnabled(blend);
-    }
-    if (blend) {
-      float width = engine.getChunkFadeWidth();
-      if (ImGui::SliderFloat("Blend width", &width, 0.0f, 256.0f, width > 0.0f ? "%.0f blocks" : "automatic")) {
-        engine.setChunkFadeWidth(width);
-      }
-    }
-  }
-  // The plants (grass, ferns, flowers) are many and small: past this distance they are left out.
-  float plantDistance = engine.getWorld().getPlantDistance();
-  if (ImGui::SliderFloat("Plants drawn out to", &plantDistance, 0.0f, 1024.0f, plantDistance > 0.0f ? "%.0f blocks" : "none")) {
-    engine.getWorld().setPlantDistance(plantDistance);
-  }
   ImGui::Separator();
 
   // What is skipped when drawing, because it can't be seen.
   if (ImGui::BeginMenu("Culling")) {
-    bool frustum = engine.isCullingEnabled();
-    if (ImGui::Checkbox("Skip what is outside the view (F4)", &frustum)) {
-      engine.setCullingEnabled(frustum);
-    }
-    World &world = engine.getWorld();
-    // Chunks nothing can be seen into from the camera (closed-off caves, the rock under a hill) are not drawn.
-    bool caveCulling = world.isCaveCullingEnabled();
-    if (ImGui::Checkbox("Skip chunks that can't be seen (caves)", &caveCulling)) {
-      world.setCaveCulling(caveCulling);
-    }
-    // Chunks that a recent frame showed hidden behind nearer ground are not drawn either (a chunk that comes out from
-    // behind something can take a few frames to appear).
-    bool occlusionCulling = world.isOcclusionCullingEnabled();
-    if (ImGui::Checkbox("Skip chunks hidden behind the ground", &occlusionCulling)) {
-      world.setOcclusionCulling(occlusionCulling);
-    }
-    // The far terrain is drawn under the chunks too (it is what shows where chunks aren't ready yet): where the chunks are all there, none of it
-    // can be seen, so it is not drawn. (A chunk that is left out for a moment shows the sky there, not the far terrain.)
-    FarTerrain &farUnderChunks = engine.getFarTerrain();
-    bool skipCovered = farUnderChunks.isSkippingCovered();
-    if (ImGui::Checkbox("Skip the far terrain under the chunks", &skipCovered)) {
-      farUnderChunks.setSkipCovered(skipCovered);
-    }
-    // The same for the sun's shadow map: what the sun sees behind nearer ground changes no shadow.
-    bool shadowOcclusionCulling = world.isShadowOcclusionCullingEnabled();
-    if (ImGui::Checkbox("Leave chunks hidden from the sun out of the shadows", &shadowOcclusionCulling)) {
-      world.setShadowOcclusionCulling(shadowOcclusionCulling);
-    }
-    // The faces of a chunk that look away from the camera (or the sun, or a reflection) are culled after the vertex shader anyway:
-    // not sending them saves the GPU about half its triangles, and changes nothing on the screen.
-    // The sun's shadow map is fitted around a bigger area than what is seen: what lies outside the outline of what is seen (along
-    // the sun's rays) shadows nothing that is seen, so it is left out of the map.
-    bool shadowOutline = world.isShadowOutlineCullingEnabled();
-    if (ImGui::Checkbox("Leave out what can't shadow anything seen", &shadowOutline)) {
-      world.setShadowOutlineCulling(shadowOutline);
-    }
-    // Drawing the nearest chunks first lets the depth test stop what is behind them before it is shaded: same picture, less
-    // shading.
-    bool nearestFirst = world.isNearestFirstEnabled();
-    if (ImGui::Checkbox("Draw the nearest chunks first", &nearestFirst)) {
-      world.setNearestFirst(nearestFirst);
-    }
-    bool directionCulling = world.isDirectionCullingEnabled();
-    if (ImGui::Checkbox("Leave out the faces that look away", &directionCulling)) {
-      world.setDirectionCulling(directionCulling);
-    }
-    if (directionCulling) {
-      // Each stretch of a chunk's faces that is drawn is a draw command; a small group between two that are drawn is drawn too.
-      int gap = static_cast<int>(world.getDirectionRunGap());
-      if (ImGui::SliderInt("Join runs across gaps under", &gap, 0, 4096, "%d indices")) {
-        world.setDirectionRunGap(static_cast<uint32_t>(gap));
-      }
-    }
+    SettingsWindow::drawCullingControls(engine);
     ImGui::EndMenu();
   }
-}
-
-void MainMenu::drawAntiAliasingMenu() {
-  // The samples per pixel are built into the pipelines and the images the scene is drawn into, so a change is kept with
-  // the settings and takes effect the next time the game starts.
-  Device const &device = engine.getDevice();
-  std::vector<uint32_t> const supported = device.getSupportedSampleCounts();
-  uint32_t const inUse = static_cast<uint32_t>(device.getMsaaSamples());
-  if (supported.empty()) {
-    ImGui::TextDisabled("Anti-aliasing %ux", inUse);
-    return;
-  }
-  if (!ImGui::BeginMenu("Anti-aliasing")) {
-    return;
-  }
-  uint32_t const requested = engine.getRequestedMsaaSamples();
-  ImGui::TextDisabled("Now %ux", inUse);
-  ImGui::Separator();
-  if (ImGui::MenuItem("Most the GPU has", nullptr, requested == 0)) {
-    engine.setRequestedMsaaSamples(0);
-  }
-  for (uint32_t samples : supported) {
-    char label[16];
-    std::snprintf(label, sizeof(label), "%ux", samples);
-    if (ImGui::MenuItem(label, nullptr, requested == samples)) {
-      engine.setRequestedMsaaSamples(samples);
-    }
-  }
-  // What the next start will use (the most the GPU has that is within what was asked for: see Device), if it is not what
-  // is in use now.
-  uint32_t next = supported.front();
-  for (uint32_t samples : supported) {
-    if (requested == 0 || samples <= std::max(requested, 2u)) {
-      next = samples;
-    }
-  }
-  if (next != inUse) {
-    ImGui::Separator();
-    ImGui::TextDisabled("%ux from the next start of the game", next);
-  }
-  ImGui::EndMenu();
 }
 
 void MainMenu::drawPerformanceMenu() {

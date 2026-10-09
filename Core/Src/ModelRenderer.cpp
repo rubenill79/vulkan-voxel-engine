@@ -236,6 +236,7 @@ std::shared_ptr<Model const> ModelRenderer::createModel(ModelData const &data) {
                                                               textureFor(material.normalImage, false, flatNormal),
                                                               textureFor(material.occlusionImage, false, whiteNumbers),
                                                               textureFor(material.emissiveImage, true, whiteColor)};
+    part.pictures = textures;
     std::array<vk::DescriptorImageInfo, 5> imageInfos;
     std::array<vk::WriteDescriptorSet, 6> writes;
     for (uint32_t i = 0; i < 5; ++i) {
@@ -265,6 +266,28 @@ std::shared_ptr<Model const> ModelRenderer::createModel(ModelData const &data) {
   }
   models.push_back(model);
   return model;
+}
+
+void ModelRenderer::setAnisotropy(float level) {
+  for (std::shared_ptr<Model const> const &model : models) {
+    for (std::shared_ptr<Texture const> const &texture : model->textures) {
+      texture->setAnisotropy(device, level);
+    }
+    for (Model::Part const &part : model->parts) {
+      std::array<vk::DescriptorImageInfo, 5> imageInfos;
+      std::array<vk::WriteDescriptorSet, 5> writes;
+      for (uint32_t i = 0; i < 5; ++i) {
+        imageInfos[i] = {.sampler = part.pictures[i]->getSampler(), .imageView = part.pictures[i]->getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+        writes[i] = {.dstSet = *part.descriptorSet,
+                     .dstBinding = i,
+                     .dstArrayElement = 0,
+                     .descriptorCount = 1,
+                     .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                     .pImageInfo = &imageInfos[i]};
+      }
+      device.getDevice().updateDescriptorSets(writes, {});
+    }
+  }
 }
 
 void ModelRenderer::prepare(uint32_t frame, glm::mat4 const &viewProjection) {

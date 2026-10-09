@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -54,6 +55,7 @@ private:
     uint32_t indexCount = 0;
     bool doubleSided = false;
     vk::raii::DescriptorSet descriptorSet = nullptr;
+    std::array<std::shared_ptr<Texture const>, 5> pictures; // what the descriptor set names (kept to write it again)
   };
 
   std::string name;
@@ -97,6 +99,12 @@ public:
   void recreatePipelines(Swapchain const &swapchain, std::filesystem::path const &shaderDirectory, bool rayTracingShaders) {
     createPipelines(swapchain, shaderDirectory, rayTracingShaders);
   }
+
+  /**
+   * @brief Change the anisotropic filtering of every model's pictures (see Texture::setAnisotropy()). The device must be idle.
+   * @param level 1 for none, up to the GPU's limit.
+   */
+  void setAnisotropy(float level);
 
   /**
    * @brief Upload a model's geometry and pictures to the GPU.

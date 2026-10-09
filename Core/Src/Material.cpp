@@ -9,7 +9,16 @@ Material::Material(Device const &device, vk::raii::DescriptorPool const &pool, v
   vk::DescriptorSetAllocateInfo allocInfo{.descriptorPool = *pool, .descriptorSetCount = 1, .pSetLayouts = &*layout};
   auto descriptorSets = device.getDevice().allocateDescriptorSets(allocInfo);
   descriptorSet = std::move(descriptorSets.front());
+  writeDescriptors(device);
+}
 
+void Material::setAnisotropy(Device const &device, float level) {
+  texture->setAnisotropy(device, level);
+  numbers->setAnisotropy(device, level);
+  writeDescriptors(device);
+}
+
+void Material::writeDescriptors(Device const &device) {
   std::array<vk::DescriptorImageInfo, 2> imageInfos{
       vk::DescriptorImageInfo{.sampler = this->texture->getSampler(), .imageView = this->texture->getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal},
       vk::DescriptorImageInfo{.sampler = this->numbers->getSampler(), .imageView = this->numbers->getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal}};

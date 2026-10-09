@@ -300,6 +300,33 @@ public:
   bool isTerrainPbr() const { return terrainPbr; }
 
   /**
+   * @brief Choose the most anti-aliasing samples per pixel to draw with (the highest the GPU supports that is not more than this; at least two: the scene is resolved
+   * from multisampled images). It takes effect at the start of the next frame: the pictures the scene is drawn into and the pipelines are made again.
+   * @param maxSamples 2, 4, 8 ...; 0 means as many as the GPU supports.
+   */
+  void setMsaaSamples(uint32_t maxSamples) { pendingMsaa = maxSamples; }
+
+  /**
+   * @brief Choose the size of the sun's shadow maps (one for each frame in flight); it takes effect at the start of the next frame. A bigger map is sharper, and takes
+   * the size squared times 4 bytes of GPU memory (64 MB at 4096) for each frame in flight. Not used while the shadows are traced.
+   * @param size The width and height, in texels; 512 to 8192.
+   */
+  void setShadowMapSize(uint32_t size) { pendingShadowMapSize = std::clamp(size, 512u, 8192u); }
+
+  /** @brief Get the size of the shadow maps (as it was last changed; the maps are made at the start of the next frame). */
+  uint32_t getShadowMapSize() const { return pendingShadowMapSize ? *pendingShadowMapSize : shadowMapSize; }
+
+  /**
+   * @brief Choose how many texels along a stretched pixel footprint the textures are filtered with (anisotropic filtering), for the world's tiles and the models'
+   * pictures; it takes effect at the start of the next frame.
+   * @param level 1 for none (trilinear), up to the GPU's limit (16 at most is used).
+   */
+  void setAnisotropy(float level) { pendingAnisotropy = level; }
+
+  /** @brief Get the anisotropic filtering level that is, or is about to be, in use. */
+  float getAnisotropy() const { return pendingAnisotropy ? *pendingAnisotropy : anisotropy; }
+
+  /**
    * @brief Check whether the GPU can trace rays (see Device::supportsRayTracing()), so that setRayTracing() has an effect.
    * @return True if it can.
    */
@@ -656,7 +683,7 @@ private:
   glm::mat4 frameViewProjection{1.0f}; // the camera of the frame being drawn
   glm::mat4 frameProjection{1.0f};
   vk::raii::DescriptorPool descriptorPool = nullptr;
-  std::vector<std::shared_ptr<Material const>> materials; // every material made, so that draw items can point at them
+  std::vector<std::shared_ptr<Material>> materials; // every material made, so that draw items can point at them
   std::vector<ShadowMap> shadowMaps; // one per frame in flight, so frames never share one
   std::vector<Buffer> globalUniformBuffers;
   std::vector<vk::raii::DescriptorSet> globalDescriptorSets;
@@ -734,6 +761,10 @@ private:
   RayTracingOptions rayOptions;
   bool usingRayTracingShaders = false; // which variant of the shaders the pipelines were made from
   bool pipelinesStale = false;         // they are made again at the start of the next frame
+  std::optional<uint32_t> pendingMsaa;          // changes asked for, made at the start of the next frame
+  std::optional<uint32_t> pendingShadowMapSize;
+  std::optional<float> pendingAnisotropy;
+  float anisotropy = 16.0f;
   bool tracedShadows = false;          // whether the frame being drawn traces the sun's shadows
   uint64_t frameCounter = 0;
   std::filesystem::path shaderDirectory;
@@ -761,6 +792,8 @@ private:
   void recordShadowPass(FrameData const &frame);
   void recordUnusedShadowMap(FrameData const &frame);
   void rebuildPipelines();
+  void applyPendingChanges();
+  void updateShadowDescriptors();
   void recordBatch(FrameData const &frame, Batch const &batch, Material const *&boundMaterial);
   void recordBatches(FrameData const &frame, std::vector<Batch> const &list);
   void recordMainBatches(FrameData const &frame);

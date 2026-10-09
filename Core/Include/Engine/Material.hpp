@@ -39,8 +39,18 @@ public:
    */
   std::shared_ptr<Texture const> const &getTexture() const { return texture; }
 
+  /**
+   * @brief Change the anisotropic filtering of the material's textures (see Texture::setAnisotropy()); the descriptor set is written again, so the GPU must not be
+   * using it.
+   * @param device The device.
+   * @param level 1 for none, up to the GPU's limit.
+   */
+  void setAnisotropy(Device const &device, float level);
+
 private:
   std::shared_ptr<Texture const> texture;
   std::shared_ptr<Texture const> numbers;
   vk::raii::DescriptorSet descriptorSet = nullptr;
+
+  void writeDescriptors(Device const &device);
 };

@@ -68,7 +68,7 @@ public:
    * images the scene is drawn into) has to be made again by the caller.
    * @param maxMsaaSamples The most samples per pixel; 0 means as many as the GPU supports.
    */
-  void setMsaaLimit(uint32_t maxMsaaSamples) { msaaSamples = getMaxUsableSampleCount(maxMsaaSamples); }
+  void setMsaaLimit(uint32_t maxMsaaSamples) const { msaaSamples = getMaxUsableSampleCount(maxMsaaSamples); }
 
   /**
    * @brief Get the name of the GPU in use.
@@ -131,7 +131,7 @@ public:
 
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
-  vk::SampleCountFlagBits msaaSamples = vk::SampleCountFlagBits::e1;
+  mutable vk::SampleCountFlagBits msaaSamples = vk::SampleCountFlagBits::e1; // (it changes while the game runs: see Renderer::setMsaaSamples())
   bool wireframeSupported = false;
   bool rayTracingSupported = false;
   vk::DeviceSize scratchAlignment = 0;

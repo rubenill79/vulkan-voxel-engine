@@ -139,7 +139,52 @@ DisplayMode Window::getDisplayMode() const {
   return DisplayMode{width, height, 0};
 }
 
+WindowMode Window::getMode() const {
+  return isFullscreen() ? WindowMode::Fullscreen : (borderless ? WindowMode::Borderless : WindowMode::Windowed);
+}
+
+std::pair<int, int> Window::getWindowedSize() const {
+  if (isFullscreen() || borderless) {
+    return {windowedWidth, windowedHeight};
+  }
+  return getSize();
+}
+
+void Window::enterBorderless() {
+  if (isFullscreen()) {
+    leaveFullscreen(0, 0);
+  }
+  GLFWmonitor *monitor = currentMonitor();
+  GLFWvidmode const *mode = glfwGetVideoMode(monitor);
+  if (!mode) {
+    return;
+  }
+  if (!borderless) {
+    glfwGetWindowPos(window, &windowedX, &windowedY);
+    glfwGetWindowSize(window, &windowedWidth, &windowedHeight);
+  }
+  int monitorX = 0, monitorY = 0;
+  glfwGetMonitorPos(monitor, &monitorX, &monitorY);
+  glfwSetWindowAttrib(window, GLFW_DECORATED, GLFW_FALSE);
+  glfwSetWindowPos(window, monitorX, monitorY);
+  glfwSetWindowSize(window, mode->width, mode->height);
+  borderless = true;
+}
+
+void Window::leaveBorderless(int width, int height) {
+  if (!borderless) {
+    return;
+  }
+  glfwSetWindowAttrib(window, GLFW_DECORATED, GLFW_TRUE);
+  glfwSetWindowPos(window, windowedX, windowedY);
+  glfwSetWindowSize(window, width > 0 ? width : windowedWidth, height > 0 ? height : windowedHeight);
+  borderless = false;
+}
+
 void Window::enterFullscreen(DisplayMode const &mode) {
+  if (borderless) {
+    leaveBorderless(0, 0); // (the place and size the window had come back, and are what fullscreen remembers)
+  }
   GLFWmonitor *monitor = glfwGetWindowMonitor(window);
   if (!monitor) {
     glfwGetWindowPos(window, &windowedX, &windowedY);

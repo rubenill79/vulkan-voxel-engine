@@ -10,6 +10,7 @@ class Engine;
 class LightingController;
 class WeatherController;
 class SaveWindow;
+class SettingsWindow;
 
 /**
  * @brief The menu bar along the top of the window, which gathers every option of the game in submenus:
@@ -19,7 +20,7 @@ class SaveWindow;
  * - Build: which block to place.
  * - Camera: turning toward the sun and the moon, and the camera's settings.
  * - Environment: the time of day, the sun, the moon, the sky, the ambient light, the clouds and the water.
- * - Graphics: fullscreen and resolution, VSync, shadows, view distance, what is skipped when drawing.
+ * - Graphics: the settings window (display, graphics, ray tracing), the quality presets, what is skipped when drawing.
  * - Performance: the frame rate, the windows with the detailed performance and thread numbers, and the performance log.
  * - Debug: wireframe, chunk borders, pausing the simulation and its speed.
  * - Help: the controls.
@@ -38,14 +39,15 @@ public:
    * @param lighting The lighting controller, for the "Environment" menu.
    * @param weather The weather, for its submenu of the "Environment" menu.
    * @param saves The saves window, which the "Saves..." item opens.
+   * @param settings The settings window, which the "Settings..." item of the "Graphics" menu opens.
    * @param onViewDistanceChanged Called with the new view distance, in chunks, when the slider is moved.
    * @param onNewWorld Called when starting a new world is confirmed; it throws the current world away and starts another
    * from a different seed.
    * @param onFactoryDemo Called when the "Factory demo" item is chosen; it builds the demo where the camera looks.
    */
   MainMenu(Engine &engine, uint32_t const &seed, BuildController &build, CameraController &camera,
-           LightingController &lighting, WeatherController &weather, SaveWindow &saves, std::function<void(int)> onViewDistanceChanged,
-           std::function<void()> onNewWorld, std::function<void()> onFactoryDemo);
+           LightingController &lighting, WeatherController &weather, SaveWindow &saves, SettingsWindow &settings,
+           std::function<void(int)> onViewDistanceChanged, std::function<void()> onNewWorld, std::function<void()> onFactoryDemo);
 
   /**
    * @brief Add the menu bar to the current ImGui frame.
@@ -60,6 +62,7 @@ private:
   LightingController &lighting;
   WeatherController &weather;
   SaveWindow &saves;
+  SettingsWindow &settings;
   std::function<void(int)> onViewDistanceChanged;
   std::function<void()> onNewWorld;
   std::function<void()> onFactoryDemo;
@@ -74,7 +77,6 @@ private:
   void drawWorldMenu();
   void drawCameraMenu();
   void drawGraphicsMenu();
-  void drawAntiAliasingMenu();
   void drawPerformanceMenu();
   void drawDebugMenu();
   void drawHelpMenu();

@@ -300,6 +300,7 @@ void Engine::run() {
     lastGuiMs = millisecondsBetween(guiStart, guiDone);
 
     render();
+    frameLimiter.wait();
   }
 
   device.waitIdle();
@@ -471,12 +472,22 @@ void Engine::handleDisplayRequest() {
   DisplayRequest request = *pendingDisplay;
   pendingDisplay.reset();
   // The window's resize callback tells the renderer, which makes a swap chain of the new size.
-  if (request.fullscreen) {
+  switch (request.windowMode) {
+  case WindowMode::Fullscreen:
     window.enterFullscreen(request.mode);
-  } else if (window.isFullscreen()) {
-    window.leaveFullscreen(request.mode.width, request.mode.height);
-  } else {
-    window.setWindowedSize(request.mode.width, request.mode.height);
+    break;
+  case WindowMode::Borderless:
+    window.enterBorderless();
+    break;
+  case WindowMode::Windowed:
+    if (window.isFullscreen()) {
+      window.leaveFullscreen(request.mode.width, request.mode.height);
+    } else if (window.getMode() == WindowMode::Borderless) {
+      window.leaveBorderless(request.mode.width, request.mode.height);
+    } else {
+      window.setWindowedSize(request.mode.width, request.mode.height);
+    }
+    break;
   }
 }
 
@@ -496,14 +507,23 @@ void Engine::saveSettings(Settings &out) const {
   // brings back the size the window had.
   DisplayMode const mode = window.getDisplayMode();
   bool const fullscreen = window.isFullscreen();
+  WindowMode const windowMode = window.getMode();
   out.setBool("display.fullscreen", fullscreen);
-  if (mode.width > 0 && mode.height > 0) { // (a minimized window has no size)
-    out.setInt(fullscreen ? "display.modeWidth" : "display.width", mode.width);
-    out.setInt(fullscreen ? "display.modeHeight" : "display.height", mode.height);
-    if (fullscreen) {
-      out.setInt("display.modeRefreshRate", mode.refreshRate);
-    }
+  out.setString("display.windowMode", windowMode == WindowMode::Fullscreen ? "fullscreen" : windowMode == WindowMode::Borderless ? "borderless" : "windowed");
+  if (fullscreen && mode.width > 0 && mode.height > 0) { // (a minimized window has no size)
+    out.setInt("display.modeWidth", mode.width);
+    out.setInt("display.modeHeight", mode.height);
+    out.setInt("display.modeRefreshRate", mode.refreshRate);
   }
+  // (The size of the window is what it is on the desktop, also while it covers the monitor.)
+  auto const [windowWidth, windowHeight] = window.getWindowedSize();
+  if (windowWidth > 0 && windowHeight > 0) {
+    out.setInt("display.width", windowWidth);
+    out.setInt("display.height", windowHeight);
+  }
+  out.setInt("display.frameLimit", frameLimiter.getLimit());
+  out.setInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize));
+  out.setFloat("graphics.anisotropy", renderer.getAnisotropy());
   out.setString("display.presentMode", vk::to_string(renderer.getPresentMode()));
 
   out.setInt("graphics.msaa", static_cast<int>(requestedMsaaSamples));
@@ -590,9 +610,18 @@ void Engine::loadSettings(Settings const &in) {
     }
   }
 
+  frameLimiter.setLimit(std::clamp(in.getInt("display.frameLimit", frameLimiter.getLimit()), 0, 1000));
+  setShadowMapSize(static_cast<uint32_t>(std::clamp(in.getInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize)), 512, 8192)));
+  setAnisotropy(std::clamp(in.getFloat("graphics.anisotropy", renderer.getAnisotropy()), 1.0f, 16.0f));
+
+  // How the window sits (an older file has only whether it is fullscreen).
+  std::string const savedMode = in.getString("display.windowMode", in.getBool("display.fullscreen", false) ? "fullscreen" : "windowed");
+  if (savedMode == "borderless") {
+    requestWindowMode(WindowMode::Borderless, DisplayMode{});
+  }
   // Fullscreen at the saved resolution if the monitor still has it, else at its own. (The window's size was already used
   // to create it, see applyStartupSettings().)
-  if (in.getBool("display.fullscreen", false)) {
+  if (savedMode == "fullscreen") {
     DisplayMode mode{in.getInt("display.modeWidth", 0), in.getInt("display.modeHeight", 0),
                      in.getInt("display.modeRefreshRate", 0)};
     std::vector<DisplayMode> const modes = window.getVideoModes();
