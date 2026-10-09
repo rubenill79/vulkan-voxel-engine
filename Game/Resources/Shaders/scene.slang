@@ -7,8 +7,10 @@
 // there is only sky.
 [[vk::binding(3, 0)]] Sampler2DArray mirrorMap;
 
-// Set 1: per-material texture array (a plain texture is an array with one layer).
+// Set 1: per-material texture array (a plain texture is an array with one layer), and the numbers about the surface of each of its layers: the x and y of the
+// normal (0 to 1 for -1 to 1, in the tile's own directions: right and up the picture), z: the roughness, w: the metalness.
 [[vk::binding(0, 1)]] Sampler2DArray albedo;
+[[vk::binding(1, 1)]] Sampler2DArray materialMap;
 
 // Every value a vertex passes on is worked out again for each triangle that is drawn (most of them a few pixels big, so that this is what
 // costs, not what the pixels do with them): there are as few as can be. The light is two numbers (the ambient light's share and the sun's,
@@ -31,6 +33,9 @@ static const uint FLAG_GLOSS = 512u;   // the top of ice, which has a sheen of t
 static const uint FLAG_CUTOUT = 1024u; // a plant, whose tile is left out where it is see-through
 static const uint FLAG_UNLIT = 2048u;  // a surface without a normal: it is drawn at its own color
 static const uint FLAG_UP = 4096u;     // a surface that faces up (snow lies on it)
+static const float MATERIAL_FADE_START = 90.0; // (blocks from the camera)
+static const float MATERIAL_FADE_END = 150.0;
+static const uint FACE_SHIFT = 13u;    // and 3 bits from here say which way the face looks: 2 * the axis (x, y, z) + 1 if it looks toward the larger numbers
 
 [shader("vertex")]
 VSOutput vertMain(VSInput input)
@@ -64,6 +69,15 @@ VSOutput vertMain(VSInput input)
         // Bit 15 marks a surface with a sheen (ice); only its top has it.
         flags |= ((input.inPosition.w >> 15) & 1) != 0 && worldNormal.z > 0.5 ? FLAG_GLOSS : 0u;
         flags |= worldNormal.z > 0.5 ? FLAG_UP : 0u;
+        // The face looks along an axis: which one and which way (the pixel's normal and its normal map's directions come from it). Only the
+        // surfaces that are lit as materials need it.
+        if (globals.materialParams.x > 0.5)
+        {
+            float3 axes = abs(worldNormal);
+            uint axis = (axes.x >= axes.y && axes.x >= axes.z) ? 0u : (axes.y >= axes.z ? 1u : 2u);
+            float along = axis == 0u ? worldNormal.x : (axis == 1u ? worldNormal.y : worldNormal.z);
+            flags |= (axis * 2u + (along > 0.0 ? 1u : 0u)) << FACE_SHIFT;
+        }
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
         ambientShare = input.inLighting.w;
         sunShare = diffuse * input.inLighting.w;
@@ -226,6 +240,14 @@ float4 tintedTexel(float4 texel, float3 tint, bool opaque)
     return float4(texel.rgb * lerp(float3(1.0, 1.0, 1.0), tint, share), opaque ? 1.0 : texel.a);
 }
 
+// The direction a face looks in, from the three bits of the flags.
+float3 faceNormal(uint face)
+{
+    float sign = (face & 1u) != 0u ? 1.0 : -1.0;
+    uint axis = face >> 1u;
+    return axis == 0u ? float3(sign, 0.0, 0.0) : (axis == 1u ? float3(0.0, sign, 0.0) : float3(0.0, 0.0, sign));
+}
+
 float4 shadeFragment(VSOutput vertIn, bool opaque)
 {
     uint flags = vertIn.fragLayerFlags;
@@ -234,8 +256,17 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
     {
         discard; // (a plant, where its tile is see-through: before any of the lighting is worked out)
     }
+    // The surfaces that have a material: the opaque ones that have a normal and are not water, ice or a plant, not seen in the water's mirror (where
+    // they are blurred and far smaller than the picture they are in). Their light is worked out from the roughness and the metalness of the tile.
+    bool shaded = (flags & (FLAG_MIRROR | FLAG_GLOSS | FLAG_CUTOUT | FLAG_UNLIT)) == 0u;
+    // Far away the relief of a tile is far smaller than a pixel and only sparkles: the material fades out between MATERIAL_FADE_START and MATERIAL_FADE_END.
+    float materialShare = 1.0 - smoothstep(MATERIAL_FADE_START, MATERIAL_FADE_END, distance(vertIn.fragWorld, globals.cameraPosition.xyz));
+    bool material = opaque && shaded && globals.materialParams.x > 0.5 && globals.mirrorClip.x < 0.5 && materialShare > 0.0;
+    float wetLocal = (opaque && shaded && globals.weatherSurface.x > 0.001) ? weatherWetCover(vertIn.fragWorld.xy) : 0.0;
     float3 light = (flags & FLAG_UNLIT) != 0u ? float3(1.0, 1.0, 1.0) : globals.ambientColor.rgb * vertIn.fragLight.x;
+    float3 lightFlat = light; // (with the sun's diffuse light added: what the surface is lit by as a flat color)
     float3 sunLight = globals.sunColor.rgb * vertIn.fragLight.y;
+    float sunAmount = 0.0;
     if (sunLight.x + sunLight.y + sunLight.z > 0.0)
     {
         // The sun reaches the surface, less where the clouds between them take their share (their shadows, worked out here
@@ -244,16 +275,76 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         float clouds = cloudSunTransmittance(vertIn.fragWorld, globals.sunDirection.xyz);
         if (clouds > 0.0)
         {
-            light += sunLight * (clouds * sunVisibility(vertIn.fragShadowCoord));
+            sunAmount = clouds * sunVisibility(vertIn.fragShadowCoord);
+            lightFlat += sunLight * sunAmount;
         }
     }
-    float4 color = tintedTexel(texel, vertIn.fragTint, opaque) * float4(light, 1.0);
+    float4 base = tintedTexel(texel, vertIn.fragTint, opaque);
+    float4 color = base * float4(material ? light : lightFlat, 1.0);
+    // What the surface mirrors of the sun and the sky (added after the wet and the snow, which take it into account).
+    float3 specular = float3(0.0, 0.0, 0.0);
+    float specularShare = 1.0;
+    if (material)
+    {
+        float4 numbers = materialMap.Sample(float3(vertIn.fragTexCoord, float(flags & LAYER_MASK)));
+        float metallic = numbers.a;
+        float roughness = numbers.z;
+        float occlusion = vertIn.fragLight.x;
+        // The normal: the face's, bent by the tile's normal map. The map's directions are right and up the picture, which the pixel's change of position
+        // and of texture coordinates between neighbours give (as for a model).
+        float3 geometric = faceNormal((flags >> FACE_SHIFT) & 7u);
+        float3 N = geometric;
+        float3 position1 = ddx(vertIn.fragWorld);
+        float3 position2 = ddy(vertIn.fragWorld);
+        float2 uv1 = ddx(vertIn.fragTexCoord);
+        float2 uv2 = ddy(vertIn.fragTexCoord);
+        float determinant = uv1.x * uv2.y - uv2.x * uv1.y;
+        if (abs(determinant) > 1e-12)
+        {
+            float3 tangent = (position1 * uv2.y - position2 * uv1.y) / determinant;
+            tangent = tangent - geometric * dot(geometric, tangent);
+            if (dot(tangent, tangent) > 1e-20)
+            {
+                tangent = normalize(tangent);
+                float3 bitangent = cross(geometric, tangent);
+                float2 slope = numbers.xy * 2.0 - 1.0;
+                float3 bent = float3(slope, sqrt(saturate(1.0 - dot(slope, slope))));
+                N = normalize(tangent * bent.x + bitangent * bent.y + geometric * bent.z);
+            }
+        }
+        // Wet ground is smooth: the sun glints in it and the sky is in it (the darkening and the puddles are below).
+        roughness = lerp(roughness, 0.12, saturate(wetLocal * (((flags & FLAG_UP) != 0u) ? 0.95 : 0.4)));
+        roughness = max(roughness, 0.12); // (a rough surface does not sparkle: the relief of a tile is a texel wide, far finer than the pixels)
+
+        float3 V = normalize(globals.cameraPosition.xyz - vertIn.fragWorld);
+        float NdotV = max(dot(N, V), 1e-3);
+        float3 f0 = lerp(float3(0.04, 0.04, 0.04), base.rgb, metallic);
+        float3 diffuseColor = base.rgb * (1.0 - metallic);
+        float a2 = roughness * roughness * roughness * roughness;
+
+        // The sun: diffuse and shine, where the sun reaches (the face has to look toward it, which the corners worked out: they have it as fragLight.y).
+        float3 toSun = globals.sunDirection.xyz;
+        float NdotL = vertIn.fragLight.y > 0.0 ? saturate(dot(N, toSun)) : 0.0;
+        float3 sun = globals.sunColor.rgb * (NdotL * occlusion * sunAmount);
+        if (NdotL * sunAmount > 0.0)
+        {
+            float3 H = normalize(V + toSun);
+            float NdotH = saturate(dot(N, H));
+            float VdotH = saturate(dot(V, H));
+            float3 F = fresnelSchlick(f0, VdotH);
+            specular += F * (distributionGGX(NdotH, a2) * visibilitySmith(NdotL, NdotV, a2) * PI) * sun;
+        }
+        // The sky and the ground, mirrored more the smoother and the more slanted the surface is.
+        specular += environmentAt(reflect(-V, N), roughness) * environmentBrdf(f0, roughness, NdotV) * occlusion;
+        // (In the band where it fades out, the flat color it was before is mixed in.)
+        color.rgb = lerp(base.rgb * lightFlat, diffuseColor * (light + sun), materialShare);
+        specular *= materialShare;
+    }
     // Wet ground: darker (the water in it) on the tops and a little on the sides, and on flat ground (grass, dirt, sand, gravel, mud, podzol)
     // puddles in blocky patches that mirror the sky, with the rings of the drops falling into them. It builds up while it rains and dries when
     // it stops. Not on water, ice, plants, or what has no normal.
     if (opaque && globals.weatherSurface.x > 0.001 && (flags & (FLAG_MIRROR | FLAG_GLOSS | FLAG_CUTOUT | FLAG_UNLIT)) == 0u)
     {
-        float wetLocal = weatherWetCover(vertIn.fragWorld.xy);
         if (wetLocal > 0.001)
         {
             bool up = (flags & FLAG_UP) != 0u;
@@ -299,9 +390,11 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
                 amount = lerp(covered, saturate(local * 1.1), smoothstep(90.0, 240.0, dist));
             }
             float grain = lerp(0.9, 1.05, saturate(dot(texel.rgb, float3(0.33, 0.33, 0.33)) * 1.5)) * (0.96 + 0.06 * patch);
-            color.rgb = lerp(color.rgb, float3(0.93, 0.96, 1.0) * light * grain, amount * 0.94);
+            color.rgb = lerp(color.rgb, float3(0.93, 0.96, 1.0) * lightFlat * grain, amount * 0.94);
+            specularShare = 1.0 - amount * 0.94; // (snow is a matte white: what shone through it does not)
         }
     }
+    color.rgb += specular * specularShare;
     if ((flags & FLAG_MIRROR) != 0u && globals.waterParams.z > 0.5)
     {
         // The top of the water: what it looks like is more and more the sky's mirror image the lower the angle it is seen

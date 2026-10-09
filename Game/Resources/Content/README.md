@@ -24,6 +24,10 @@ layer of snow), `landTint = none | grass | sand | foliage | water` (take the col
 A tile can also be one of the game's own: `stone`, `dirt`, `grass_top`, `glass`, `log_bark` ... (the names are in `builtInTile()` in
 `Game/Src/Blocks.cpp`).
 
+The world's surfaces are lit as materials (`Graphics > PBR materials`): each tile of the content folder gets a normal map made from its own picture (its brighter pixels
+are higher, so the pixel art has relief that the sun catches) and the defaults of a rough rock (roughness 0.85, not metal). A tile that should shine differently has no setting
+yet; the game's own tiles have theirs in `Game/Src/Blocks.cpp`.
+
 The ids 1 to 40 are the game's own blocks (the world generator uses them), so a content block never changes the terrain by itself.
 
 ## A model

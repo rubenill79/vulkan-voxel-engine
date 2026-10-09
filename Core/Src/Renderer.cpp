@@ -86,6 +86,8 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 weatherHand;
   // x: how wet the ground is, y: how hard it rains where the camera looks.
   alignas(16) glm::vec4 weatherSurface;
+  // x: 1 if the world's surfaces are lit as materials (see Renderer::setTerrainPbr()).
+  alignas(16) glm::vec4 materialParams;
   // The climate map (see Weather::climate).
   alignas(16) std::array<glm::vec4, WEATHER_GRID * WEATHER_GRID> weatherClimate;
 };
@@ -354,9 +356,8 @@ void Renderer::createTimestampQueries() {
   timestampsSupported = true;
 }
 
-std::shared_ptr<Material> Renderer::createMaterial(std::shared_ptr<Texture const> texture) {
-  auto material =
-      std::make_shared<Material>(device, descriptorPool, pipeline.getMaterialSetLayout(), std::move(texture));
+std::shared_ptr<Material> Renderer::createMaterial(std::shared_ptr<Texture const> texture, std::shared_ptr<Texture const> numbers) {
+  auto material = std::make_shared<Material>(device, descriptorPool, pipeline.getMaterialSetLayout(), std::move(texture), std::move(numbers));
   materials.push_back(material);
   return material;
 }
@@ -544,6 +545,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .weatherView = glm::vec4(weather.focus, std::clamp(weather.rainAmount, 0.0f, 2.0f), std::clamp(weather.snowAmount, 0.0f, 2.0f)),
         .weatherHand = glm::vec4(weather.handCenter, weather.handInner, std::max(weather.handOuter, weather.handInner + 1.0f)),
         .weatherSurface = glm::vec4(std::clamp(weather.wetCover, 0.0f, 1.0f), std::clamp(weather.rainNow, 0.0f, 1.0f), 0.0f, 0.0f),
+        .materialParams = glm::vec4(terrainPbr ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f),
         .weatherClimate = weather.climate};
   };
   GlobalUniforms uniforms = makeUniforms(view, proj, -1);

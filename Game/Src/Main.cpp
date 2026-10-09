@@ -122,7 +122,12 @@ int main(int argc, char **argv) {
     std::vector<BlockType> blockTypes = makeBlockTypes();
     addContentTypes(blockTypes, content);
     world.setBlockTypes(std::move(blockTypes));
-    auto material = engine.getRenderer().createMaterial(texture);
+    // The numbers the world's surfaces are lit by (a normal map, roughness and metalness for each tile: see makeBlockMaterials()).
+    uint32_t const tileLayers = TILE_COUNT + content.tileCount();
+    std::vector<uint8_t> const tileMaterials = makeBlockMaterials(tiles, tileLayers);
+    auto materialTexture = std::make_shared<Texture const>(engine.getDevice(), TILE_SIZE, TILE_SIZE, tileLayers, tileMaterials, vk::Filter::eNearest,
+                                                           vk::Format::eR8G8B8A8Unorm);
+    auto material = engine.getRenderer().createMaterial(texture, materialTexture);
     world.setMaterial(material);
     engine.getFarTerrain().setMaterial(material);
 

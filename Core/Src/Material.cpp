@@ -1,23 +1,26 @@
 #include "Engine/Material.hpp"
 
+#include <array>
 #include <utility>
 
-Material::Material(Device const &device, vk::raii::DescriptorPool const &pool,
-                   vk::raii::DescriptorSetLayout const &layout, std::shared_ptr<Texture const> texture)
-    : texture(std::move(texture)) {
-  vk::DescriptorSetAllocateInfo allocInfo{
-      .descriptorPool = *pool, .descriptorSetCount = 1, .pSetLayouts = &*layout};
+Material::Material(Device const &device, vk::raii::DescriptorPool const &pool, vk::raii::DescriptorSetLayout const &layout, std::shared_ptr<Texture const> texture,
+                   std::shared_ptr<Texture const> numbers)
+    : texture(std::move(texture)), numbers(numbers ? std::move(numbers) : this->texture) {
+  vk::DescriptorSetAllocateInfo allocInfo{.descriptorPool = *pool, .descriptorSetCount = 1, .pSetLayouts = &*layout};
   auto descriptorSets = device.getDevice().allocateDescriptorSets(allocInfo);
   descriptorSet = std::move(descriptorSets.front());
 
-  vk::DescriptorImageInfo imageInfo{.sampler = this->texture->getSampler(),
-                                    .imageView = this->texture->getImageView(),
-                                    .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
-  vk::WriteDescriptorSet descriptorWrite{.dstSet = *descriptorSet,
-                                         .dstBinding = 0,
-                                         .dstArrayElement = 0,
-                                         .descriptorCount = 1,
-                                         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
-                                         .pImageInfo = &imageInfo};
-  device.getDevice().updateDescriptorSets(descriptorWrite, {});
+  std::array<vk::DescriptorImageInfo, 2> imageInfos{
+      vk::DescriptorImageInfo{.sampler = this->texture->getSampler(), .imageView = this->texture->getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal},
+      vk::DescriptorImageInfo{.sampler = this->numbers->getSampler(), .imageView = this->numbers->getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal}};
+  std::array<vk::WriteDescriptorSet, 2> writes;
+  for (uint32_t binding = 0; binding < 2; ++binding) {
+    writes[binding] = vk::WriteDescriptorSet{.dstSet = *descriptorSet,
+                                             .dstBinding = binding,
+                                             .dstArrayElement = 0,
+                                             .descriptorCount = 1,
+                                             .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                             .pImageInfo = &imageInfos[binding]};
+  }
+  device.getDevice().updateDescriptorSets(writes, {});
 }

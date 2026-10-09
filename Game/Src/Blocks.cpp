@@ -1,6 +1,7 @@
 #include "Blocks.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <utility>
@@ -384,4 +385,121 @@ std::vector<uint8_t> makeBlockTiles() {
     }
   }
   return pixels;
+}
+
+namespace {
+
+// How a tile's surface is: how rough (1: chalk, 0: a mirror), how metal, and how much its picture's relief is made of a normal map.
+struct TileMaterial {
+  float roughness;
+  float metallic;
+  float bump;
+};
+
+TileMaterial builtInMaterial(uint32_t tile) {
+  switch (tile) {
+  case TILE_STONE: return {0.85f, 0.0f, 1.0f};
+  case TILE_DIRT: return {0.95f, 0.0f, 0.8f};
+  case TILE_GRASS_TOP: return {0.9f, 0.0f, 0.5f};
+  case TILE_GRASS_SIDE: return {0.9f, 0.0f, 0.7f};
+  case TILE_OUTLINE: return {0.5f, 0.0f, 0.0f};
+  case TILE_SAND: return {0.95f, 0.0f, 0.4f};
+  case TILE_WATER: return {0.08f, 0.0f, 0.0f};
+  case TILE_GLASS: return {0.05f, 0.0f, 0.0f};
+  case TILE_SNOW: return {0.7f, 0.0f, 0.25f};
+  case TILE_SNOW_SIDE: return {0.7f, 0.0f, 0.4f};
+  case TILE_IRON_ORE: return {0.75f, 0.0f, 1.2f};
+  case TILE_COPPER_ORE: return {0.75f, 0.0f, 1.2f};
+  case TILE_COAL_ORE: return {0.7f, 0.0f, 1.2f};
+  case TILE_LOG_END: return {0.85f, 0.0f, 0.8f};
+  case TILE_LOG_BARK: return {0.95f, 0.0f, 1.5f};
+  case TILE_LEAVES: return {0.8f, 0.0f, 0.4f};
+  case TILE_GRAVEL: return {0.9f, 0.0f, 1.4f};
+  case TILE_SANDSTONE: return {0.9f, 0.0f, 0.7f};
+  case TILE_TERRACOTTA: return {0.85f, 0.0f, 0.6f};
+  case TILE_ICE: return {0.08f, 0.0f, 0.15f};
+  case TILE_MUD: return {0.7f, 0.0f, 0.6f};
+  case TILE_PODZOL_TOP:
+  case TILE_PODZOL_SIDE: return {0.95f, 0.0f, 0.7f};
+  case TILE_CACTUS_TOP: return {0.7f, 0.0f, 0.5f};
+  case TILE_CACTUS_SIDE: return {0.6f, 0.0f, 0.7f};
+  case TILE_BIRCH_BARK:
+  case TILE_SPRUCE_BARK:
+  case TILE_ACACIA_BARK:
+  case TILE_JUNGLE_BARK:
+  case TILE_DARK_BARK: return {0.95f, 0.0f, 1.5f};
+  case TILE_BIRCH_END:
+  case TILE_SPRUCE_END:
+  case TILE_ACACIA_END:
+  case TILE_JUNGLE_END:
+  case TILE_DARK_END: return {0.85f, 0.0f, 0.8f};
+  case TILE_BIRCH_LEAVES:
+  case TILE_SPRUCE_LEAVES:
+  case TILE_ACACIA_LEAVES: return {0.8f, 0.0f, 0.4f};
+  default:
+    if (tile >= TILE_TALL_GRASS && tile < TILE_COUNT) {
+      return {0.8f, 0.0f, 0.3f}; // (the plants)
+    }
+    return {0.85f, 0.0f, 0.8f}; // (a tile of the content folder: a rough rock)
+  }
+}
+
+} // namespace
+
+std::vector<uint8_t> makeBlockMaterials(std::span<uint8_t const> albedoTiles, uint32_t layerCount) {
+  constexpr int SIZE = static_cast<int>(TILE_SIZE);
+  constexpr std::size_t TILE_BYTES = std::size_t{TILE_SIZE} * TILE_SIZE * 4;
+  std::vector<uint8_t> materials(std::size_t{layerCount} * TILE_BYTES);
+  for (uint32_t layer = 0; layer < layerCount; ++layer) {
+    uint8_t const *tile = albedoTiles.data() + std::size_t{layer} * TILE_BYTES;
+    uint8_t *out = materials.data() + std::size_t{layer} * TILE_BYTES;
+    TileMaterial const material = builtInMaterial(layer);
+
+    // The height of each pixel: how bright it is. The tile wraps round, as it does when blocks lie side by side.
+    std::array<float, TILE_SIZE * TILE_SIZE> height{};
+    float mean = 0.0f;
+    float highest = 0.0f;
+    for (int i = 0; i < SIZE * SIZE; ++i) {
+      float const luminance = (0.299f * tile[i * 4] + 0.587f * tile[i * 4 + 1] + 0.114f * tile[i * 4 + 2]) / 255.0f;
+      height[static_cast<std::size_t>(i)] = luminance;
+      mean += luminance / static_cast<float>(SIZE * SIZE);
+      highest = std::max(highest, luminance);
+    }
+    auto at = [&](int x, int y) { return height[static_cast<std::size_t>(((y + SIZE) % SIZE) * SIZE + (x + SIZE) % SIZE)]; };
+
+    for (int y = 0; y < SIZE; ++y) {
+      for (int x = 0; x < SIZE; ++x) {
+        // The slope to the right and downward; the normal leans away from what is higher (its y is up the picture, the way the shader reads it).
+        float const slopeX = (at(x + 1, y) - at(x - 1, y)) * 0.5f;
+        float const slopeY = (at(x, y + 1) - at(x, y - 1)) * 0.5f;
+        float nx = -slopeX * material.bump * 1.1f;
+        float ny = slopeY * material.bump * 1.1f;
+        float const length = std::sqrt(nx * nx + ny * ny + 1.0f);
+        nx /= length;
+        ny /= length;
+
+        float roughness = material.roughness;
+        float metallic = material.metallic;
+        float const luminance = at(x, y);
+        // The flecks of ore: the pixels brighter than the rock around them shine like metal (iron and copper), or are glossy (coal, whose flecks are the dark ones).
+        if (layer == TILE_IRON_ORE || layer == TILE_COPPER_ORE) {
+          if (luminance > mean + 0.12f) {
+            metallic = 0.5f; // (half metal: all metal would be dark, the pixel art's flecks have to stay bright)
+            roughness = 0.4f;
+          }
+        } else if (layer == TILE_COAL_ORE) {
+          if (luminance < mean - 0.08f) {
+            roughness = 0.22f;
+          }
+        }
+        std::size_t const o = static_cast<std::size_t>(y * SIZE + x) * 4;
+        out[o + 0] = static_cast<uint8_t>(std::lround((nx * 0.5f + 0.5f) * 255.0f));
+        out[o + 1] = static_cast<uint8_t>(std::lround((ny * 0.5f + 0.5f) * 255.0f));
+        out[o + 2] = static_cast<uint8_t>(std::lround(std::clamp(roughness, 0.0f, 1.0f) * 255.0f));
+        out[o + 3] = static_cast<uint8_t>(std::lround(std::clamp(metallic, 0.0f, 1.0f) * 255.0f));
+      }
+    }
+    (void)highest;
+  }
+  return materials;
 }

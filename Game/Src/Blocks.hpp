@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -129,3 +130,16 @@ std::optional<uint32_t> builtInTile(std::string_view name);
  * @return TILE_COUNT * TILE_SIZE * TILE_SIZE * 4 bytes.
  */
 std::vector<uint8_t> makeBlockTiles();
+
+/**
+ * @brief Work out the material of every tile from its picture: the numbers the scene shader lights the world's surfaces by.
+ *
+ * Each tile gets a roughness and a metalness (the game's own tiles from a table: stone and bark rough, ice and water smooth, the flecks of ore metal or glossy;
+ * a tile of the content folder gets the defaults of a rough rock) and a normal map made from its own picture, taking the brighter pixels for higher ones (the
+ * pixel art's own relief, a texel at a time). The picture is not changed.
+ * @param albedoTiles The tiles as makeBlockTiles() gives them (and the content folder's after them): 8-bit RGBA, each row by row from the top.
+ * @param layerCount How many tiles there are.
+ * @return The same number of layers, 8-bit RGBA, not for the sRGB curve: red and green are the normal's x and y (0 to 1 for -1 to 1: the tile's right and its
+ * top, z is what makes it a unit vector), blue is the roughness, alpha the metalness.
+ */
+std::vector<uint8_t> makeBlockMaterials(std::span<uint8_t const> albedoTiles, uint32_t layerCount);

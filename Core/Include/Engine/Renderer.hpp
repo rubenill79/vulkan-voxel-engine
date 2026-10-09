@@ -253,10 +253,20 @@ public:
   /**
    * @brief Create a material binding a texture to a descriptor set of this renderer's pool.
    * @param texture The texture to sample.
+   * @param numbers The numbers about its surfaces, a texture with the same layers (see Material); none: the texture again.
    * @return The material. The renderer keeps it alive until it is destroyed itself (draw items point at materials
    * without owning them), so it is never freed early.
    */
-  std::shared_ptr<Material> createMaterial(std::shared_ptr<Texture const> texture);
+  std::shared_ptr<Material> createMaterial(std::shared_ptr<Texture const> texture, std::shared_ptr<Texture const> numbers = nullptr);
+
+  /**
+   * @brief Choose whether the world's surfaces are lit as materials (a roughness and a metalness for each tile, a normal map from the tile's own picture, the sun's shine on
+   * them and the sky's in them, wet ground that shines) or as flat colors lit by diffuse light alone, as before.
+   */
+  void setTerrainPbr(bool on) { terrainPbr = on; }
+
+  /** @brief Whether the world's surfaces are lit as materials. */
+  bool isTerrainPbr() const { return terrainPbr; }
 
   /**
    * @brief Create a mesh in this renderer's mesh pool, uploading its geometry to the GPU.
@@ -668,6 +678,7 @@ private:
   std::vector<DebugLineVertex> debugVertices; // lines added since the last frame was rendered
   bool debugLineDepthTest = true;
   RenderStats stats;
+  bool terrainPbr = true;
   std::function<void(vk::CommandBuffer)> overlay;
   struct ScreenshotRequest {
     std::filesystem::path path;

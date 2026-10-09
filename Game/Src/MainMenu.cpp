@@ -155,6 +155,14 @@ void MainMenu::drawGraphicsMenu() {
   if (ImGui::Checkbox("Fullscreen", &fullscreen)) {
     engine.requestDisplay(fullscreen, fullscreen ? engine.getDesktopMode() : DisplayMode{});
   }
+  // The world's surfaces as materials: each tile has a roughness, a metalness and a normal map, so the sun shines on them and the sky is mirrored in them (wet ground most).
+  bool pbr = engine.getRenderer().isTerrainPbr();
+  if (ImGui::Checkbox("PBR materials", &pbr)) {
+    engine.getRenderer().setTerrainPbr(pbr);
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Off: the world's surfaces are flat colors lit by diffuse light alone (a little faster).");
+  }
   if (ImGui::BeginMenu("Resolution")) {
     DisplayMode current = engine.getDisplayMode();
     ImGui::TextDisabled("Now %d x %d", current.width, current.height);

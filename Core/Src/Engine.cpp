@@ -505,6 +505,7 @@ void Engine::saveSettings(Settings &out) const {
 
   out.setInt("graphics.msaa", static_cast<int>(requestedMsaaSamples));
   out.setBool("graphics.shadows", shadowsEnabled);
+  out.setBool("graphics.pbr", renderer.isTerrainPbr());
   out.setFloat("graphics.shadowDistance", shadowDistance);
   vk::CullModeFlagBits const shadowCull = renderer.getShadowCullMode();
   out.setString("graphics.shadowPassCulling", shadowCull == vk::CullModeFlagBits::eFront  ? "front"
@@ -530,6 +531,7 @@ void Engine::saveSettings(Settings &out) const {
 
 void Engine::loadSettings(Settings const &in) {
   shadowsEnabled = in.getBool("graphics.shadows", shadowsEnabled);
+  renderer.setTerrainPbr(in.getBool("graphics.pbr", renderer.isTerrainPbr()));
   setShadowDistance(std::min(in.getFloat("graphics.shadowDistance", shadowDistance), 8192.0f));
   std::string const shadowCull = in.getString("graphics.shadowPassCulling", "");
   if (shadowCull == "front") {

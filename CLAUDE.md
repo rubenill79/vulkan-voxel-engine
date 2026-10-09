@@ -187,6 +187,12 @@ timings need an unfrozen pose.
   take and put buttons, through `Factory::take()`/`put()`), and taking a model away gives what it held to the inventory (`Factory::takeAll()`). A model's `cost` (`Props::costOf()`) is taken from the inventory by
   `BuildController` unless "Free building" is on (it is by default; saved with the build state). `World > Factory demo here`
   (`Game/Src/FactoryDemo.cpp`, wired in `Main.cpp`) flattens the ground where the camera looks and puts a working plant of the sample models on it.
+- **PBR** (the world's surfaces are lit as materials, `Graphics > PBR materials`, `graphics.pbr` in `settings.ini`): each tile has a normal map made from its own picture (the brighter
+  pixels are higher), a roughness and a metalness (`makeBlockMaterials()` in `Game/Src/Blocks.cpp`: a table for the game's own tiles, the flecks of ore metal or glossy), in a
+  second texture bound beside the tiles (`Material`'s `numbers`, binding 1 of set 1). `scene.slang` works the sun's GGX shine and the sky's mirror image out per pixel (the
+  BRDF functions in `common.slang`, shared with `model.slang`), from the face's direction (3 bits of the vertex flags) and the normal map's frame (from derivatives, as for a model);
+  wet ground gets smooth, snow hides the shine; it fades out between 90 and 150 blocks from the camera, where the relief is smaller than a pixel (that is why it costs next to
+  nothing in a far view: measured +0.1 ms near, within the noise far away). Not on water, ice, plants, or in the water's reflections.
 - **Building** (`Game/Src/BuildController.cpp`, `Brush.hpp`): a click changes a brush of blocks, not one: a width (1 to 9, `[` and `]`), a depth (`-` and `=`) and a square or
   round footprint (`Tab`), across the face that is aimed at; the menu and the status line show it, and boxes outline what a break (red) and a place (yellow) would change.
 

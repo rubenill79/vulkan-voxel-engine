@@ -83,49 +83,6 @@ ModelShadowOutput modelShadowVertMain(ModelShadowInput input)
     return output;
 }
 
-static const float PI = 3.14159265;
-
-// The share of light a surface mirrors, from f0 (head on) to all of it (at a grazing angle).
-float3 fresnelSchlick(float3 f0, float cosine)
-{
-    return f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0);
-}
-
-// How many of a rough surface's tiny facets face the half vector (GGX).
-float distributionGGX(float NdotH, float a2)
-{
-    float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
-    return a2 / (PI * d * d);
-}
-
-// How many of them are hidden from the light or the eye by their neighbours (Smith, height correlated), over 4 N.L N.V.
-float visibilitySmith(float NdotL, float NdotV, float a2)
-{
-    float v = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
-    float l = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
-    return 0.5 / max(v + l, 1e-5);
-}
-
-// What a surface mirrors of the whole sky together, given how rough it is and how head on it is seen (a fit to the integral, Karis).
-float3 environmentBrdf(float3 f0, float roughness, float NdotV)
-{
-    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
-    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
-    float4 r = roughness * c0 + c1;
-    float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
-    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
-    return f0 * ab.x + ab.y;
-}
-
-// What is mirrored in a direction: the sky above the horizon and the ground below it, blurred toward the average light as the surface gets rougher.
-float3 environmentAt(float3 dir, float roughness)
-{
-    float3 sky = skyGradient(normalize(float3(dir.xy, max(dir.z, 0.03))));
-    float3 ground = globals.ambientColor.rgb * 0.7;
-    float3 color = lerp(ground, sky, smoothstep(-0.2, 0.05, dir.z));
-    return lerp(color, globals.ambientColor.rgb, roughness * roughness * 0.85);
-}
-
 [shader("fragment")]
 float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_TARGET
 {

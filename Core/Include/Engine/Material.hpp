@@ -21,9 +21,11 @@ public:
    * @param pool The pool to allocate the descriptor set from.
    * @param layout The material descriptor set layout (a single combined image sampler at binding 0).
    * @param texture The texture to sample.
+   * @param numbers A second texture, with the same layers, of numbers about the first one's surfaces (binding 1: the world's tiles have a normal, roughness and
+   * metalness each; see makeBlockMaterials()); the first texture is bound there too when there is none.
    */
   Material(Device const &device, vk::raii::DescriptorPool const &pool, vk::raii::DescriptorSetLayout const &layout,
-           std::shared_ptr<Texture const> texture);
+           std::shared_ptr<Texture const> texture, std::shared_ptr<Texture const> numbers = nullptr);
 
   /**
    * @brief Get the descriptor set to bind while drawing with this material.
@@ -39,5 +41,6 @@ public:
 
 private:
   std::shared_ptr<Texture const> texture;
+  std::shared_ptr<Texture const> numbers;
   vk::raii::DescriptorSet descriptorSet = nullptr;
 };

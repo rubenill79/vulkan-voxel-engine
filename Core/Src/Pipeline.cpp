@@ -59,11 +59,17 @@ void Pipeline::createDescriptorSetLayouts(Device const &device) {
                                                      .pBindings = globalBindings.data()};
   globalSetLayout = vk::raii::DescriptorSetLayout(device.getDevice(), globalLayoutInfo);
 
-  vk::DescriptorSetLayoutBinding materialBinding{.binding = 0,
-                                                 .descriptorType = vk::DescriptorType::eCombinedImageSampler,
-                                                 .descriptorCount = 1,
-                                                 .stageFlags = vk::ShaderStageFlagBits::eFragment};
-  vk::DescriptorSetLayoutCreateInfo materialLayoutInfo{.bindingCount = 1, .pBindings = &materialBinding};
+  // The material: the picture of the tiles, and the numbers about their surfaces.
+  std::array<vk::DescriptorSetLayoutBinding, 2> materialBindings{
+      vk::DescriptorSetLayoutBinding{.binding = 0,
+                                     .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                     .descriptorCount = 1,
+                                     .stageFlags = vk::ShaderStageFlagBits::eFragment},
+      vk::DescriptorSetLayoutBinding{.binding = 1,
+                                     .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                     .descriptorCount = 1,
+                                     .stageFlags = vk::ShaderStageFlagBits::eFragment}};
+  vk::DescriptorSetLayoutCreateInfo materialLayoutInfo{.bindingCount = static_cast<uint32_t>(materialBindings.size()), .pBindings = materialBindings.data()};
   materialSetLayout = vk::raii::DescriptorSetLayout(device.getDevice(), materialLayoutInfo);
 }
 
