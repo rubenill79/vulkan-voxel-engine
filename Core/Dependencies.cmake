@@ -7,8 +7,8 @@ set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
 
 # Each of these is a git submodule under Core/Dependencies/, added as a subproject.
 # glfw: windowing/input. glm: math (vectors/matrices). imgui-docking builds core ImGui plus the
-# GLFW/Vulkan backends via a CMakeLists.txt hand-written by us (upstream ships none). stb and
-# tinyobjloader are both single-header libraries; stb ships no CMakeLists.txt of its own so we
+# GLFW/Vulkan backends via a CMakeLists.txt hand-written by us (upstream ships none). stb, tinyobjloader
+# and tinygltf are all header-only libraries; stb ships no CMakeLists.txt of its own so we
 # hand-write one, while tinyobjloader ships one but it builds a full project (tests, examples,
 # install rules) we don't need, so we hand-write a minimal one instead - either way, both just
 # expose their one header's directory as an include path, nothing to compile. See each file for
@@ -19,4 +19,5 @@ add_subdirectory(Dependencies/glm)
 add_subdirectory(Dependencies/imgui-docking)
 add_subdirectory(Dependencies/stb)
 add_subdirectory(Dependencies/tinyobjloader)
+add_subdirectory(Dependencies/tinygltf)
 add_subdirectory(Dependencies/zstd)

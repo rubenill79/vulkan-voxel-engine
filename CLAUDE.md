@@ -144,7 +144,7 @@ timings need an unfrozen pose.
   globbed from `Core/Src/*.cpp` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure).
   Public headers live in `Core/Include/Engine/` (include dir `Core/Include`, so they're included as
   `"Engine/Window.hpp"`). Links `glfw`, `glm`, `imgui`, `stb`, `tinyobjloader`, `zstd`, `Vulkan::Vulkan`
-  `PUBLIC`, so anything linking `Core` gets these transitively.
+  `PUBLIC`, so anything linking `Core` gets these transitively (`tinygltf` privately: only `GltfLoader.cpp` includes it).
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from
   `Game/Src/*.cpp`. Owns `Game/Resources/` (assets, shaders, textures). The Slang shader
   (`Game/Resources/Shaders/*.slang`: `scene`, `shadow`, `lines`, `cloud`, `sky`, `wireframe` and the compute shaders `occlusion`, `cloudmap` and `airmap`, sharing `common.slang`) gets compiled
@@ -159,9 +159,10 @@ timings need an unfrozen pose.
   (windowing/input), `glm` (math), `imgui-docking/imgui` (Dear ImGui, docking branch), `stb/stb`
   (`nothings/stb`, only `stb_image.h` is actually used), `tinyobjloader/tinyobjloader`
   (`tinyobjloader/tinyobjloader`, OBJ model loading), `zstd/zstd` (Zstandard v1.5.7, compresses
-  saved chunks). Lives under `Core/` (not the repo root)
+  saved chunks), `tinygltf/tinygltf` (`syoyo/tinygltf`, on the tag v2.9.7, the last of version 2: the default branch is a C rewrite with another API; header-only
+  `tiny_gltf.h` and its `json.hpp`, glTF loading). Lives under `Core/` (not the repo root)
   because `Core` is what links them. `imgui-docking/CMakeLists.txt`, `stb/CMakeLists.txt`,
-  `tinyobjloader/CMakeLists.txt`, and `zstd/CMakeLists.txt` are all hand-written by us —
+  `tinyobjloader/CMakeLists.txt`, `tinygltf/CMakeLists.txt` and `zstd/CMakeLists.txt` are all hand-written by us —
   imgui-docking's because upstream ships none at all, the others because upstream's own build (stb:
   none exists; tinyobjloader: a full project with tests/examples/install rules; zstd: the CMake
   project lives in `build/cmake` and builds the CLI, tests and shared library too) isn't what we
@@ -174,8 +175,7 @@ timings need an unfrozen pose.
 - **Content** (`Game/Resources/Content/`, read by `Game/Src/Content.cpp`): blocks added without touching the code, so that adding one is a PNG tile and a few
   lines in `blocks.ini` (ids 41 to 255, explicit and never changed, since a saved world holds them); the build copies the folder to `build/Game/content`,
   the game reads it at start (mistakes are printed as `Content: ...` and the rest still loads), and the blocks come last in the Build menu. See its
-  `README.md`. Models too: a glTF file in `Content/models/` is a thing that can be put anywhere (`Core/Src/GltfLoader.cpp` reads it with a small parser of our own,
-  no dependency; `Core/Src/ModelRenderer.cpp` and `Game/Resources/Shaders/model.slang` draw it with a metallic-roughness material, lit like the world and casting a shadow;
+  `README.md`. Models too: a glTF file in `Content/models/` is a thing that can be put anywhere (`Core/Src/GltfLoader.cpp` reads it with tinygltf, as the tutorial's "Loading glTF" chapter does, and turns what it read into a `ModelData`; `Core/Src/ModelRenderer.cpp` and `Game/Resources/Shaders/model.slang` draw it with a metallic-roughness material, lit like the world and casting a shadow;
   `Game/Src/Props.cpp` keeps the ones placed, and they are saved in a `PROP` section by the file's name). `Tools/make_sample_models.py` writes the samples (a crate, a pipe, a lamp and the factory's, in
   `Tools/factory_models.py`: beveled metal parts, from `Tools/glb.py`, with procedural PBR pictures from `Tools/surfaces.py`: painted and brushed metal with seams, rivets and chips,
   rubber with tread, brick, ore; plain Python, no libraries).
@@ -208,10 +208,12 @@ timings need an unfrozen pose.
   subdirectory added afterwards (`Core`, `Core/Dependencies/imgui-docking`, ...) without repeating
   the call — don't re-add it there.
 - `Core/CMakeLists.txt` does `include(Dependencies.cmake)` before defining the `Core` target, so
-  the `glfw`/`glm`/`imgui`/`stb`/`tinyobjloader`/`zstd` targets exist by the time `Core` links against
+  the `glfw`/`glm`/`imgui`/`stb`/`tinyobjloader`/`tinygltf`/`zstd` targets exist by the time `Core` links against
   them. Build order is root → `Core` (→ its own dependencies) → `Game`.
 - Single-config generator (Ninja) is assumed throughout; there's no `$<CONFIG>`-subdirectory
   handling for multi-config generators (Visual Studio / Ninja Multi-Config) since they aren't used.
+- `#define TINYGLTF_IMPLEMENTATION` lives in `Core/Src/GltfLoader.cpp` (which leaves tinygltf's own stb_image out: `TINYGLTF_NO_INCLUDE_STB_IMAGE`, so the pictures are
+  decoded by the one stb_image of `Texture.cpp`, and `TINYGLTF_NO_STB_IMAGE_WRITE`: nothing is written).
 - `#define STB_IMAGE_IMPLEMENTATION` lives in `Core/Src/Texture.cpp`,
   `#define STB_IMAGE_WRITE_IMPLEMENTATION` in `Core/Src/ImageFile.cpp` and
   `#define TINYOBJLOADER_IMPLEMENTATION` in `Core/Src/ModelLoader.cpp` (which pull in

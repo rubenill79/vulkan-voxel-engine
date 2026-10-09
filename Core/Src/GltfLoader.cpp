@@ -3,368 +3,62 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <cstring>
-#include <fstream>
-#include <limits>
+#include <iostream>
 #include <map>
-#include <memory>
 #include <stdexcept>
-#include <string_view>
+#include <string>
 #include <utility>
 
 #include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
+
+// tinygltf reads the file (see the "Loading glTF" chapter of the engine tutorial): this file turns what it read into a ModelData. The pictures are decoded by the
+// stb_image that Texture.cpp has the code of (so tinygltf does not bring a copy of its own), and nothing is written.
 #include <stb_image.h>
+#define TINYGLTF_NO_INCLUDE_STB_IMAGE
+#define TINYGLTF_NO_STB_IMAGE_WRITE
+#define TINYGLTF_IMPLEMENTATION
+#include <tiny_gltf.h>
 
 namespace {
 
 [[noreturn]] void fail(std::string const &what) { throw std::runtime_error(what); }
 
-// ---- JSON: just enough of it to read a glTF file's description. ----
+// How big what the file asks for may be (a damaged or hostile file would otherwise ask for gigabytes).
+constexpr std::size_t MAX_ELEMENTS = std::size_t{1} << 28;
+constexpr int MAX_PICTURE_SIDE = 16384;
+constexpr int MAX_NODE_DEPTH = 64;
 
-struct Json {
-  enum class Kind { Null, Bool, Number, String, Array, Object };
-  Kind kind = Kind::Null;
-  bool boolean = false;
-  double number = 0.0;
-  std::string text;
-  std::vector<Json> items;
-  std::vector<std::string> keys; // (an object's members: the keys and, in the same order, the values)
-  std::vector<Json> values;
+std::string utf8(std::filesystem::path const &path) {
+  auto const text = path.u8string();
+  return std::string(reinterpret_cast<char const *>(text.data()), text.size());
+}
 
-  Json const *find(std::string_view key) const {
-    if (kind != Kind::Object) {
-      return nullptr;
-    }
-    for (std::size_t i = 0; i < keys.size(); ++i) {
-      if (keys[i] == key) {
-        return &values[i];
-      }
-    }
-    return nullptr;
-  }
-  bool isNumber() const { return kind == Kind::Number; }
-};
+// ---- The conversion of a tinygltf::Model. ----
 
-class JsonParser {
+class Converter {
 public:
-  explicit JsonParser(std::string_view source) : source(source) {}
+  Converter(tinygltf::Model const &gltf, std::filesystem::path const &file) : gltf(gltf) { model.name = file.stem().string(); }
 
-  Json parse() {
-    Json value = parseValue(0);
-    skipSpace();
-    if (position != source.size()) {
-      error("there is more after the end of the JSON");
-    }
-    return value;
-  }
-
-private:
-  std::string_view source;
-  std::size_t position = 0;
-
-  [[noreturn]] void error(std::string const &what) const { fail("the glTF JSON is wrong at byte " + std::to_string(position) + ": " + what); }
-
-  void skipSpace() {
-    while (position < source.size() && (source[position] == ' ' || source[position] == '\t' || source[position] == '\n' || source[position] == '\r')) {
-      ++position;
-    }
-  }
-
-  bool take(char c) {
-    skipSpace();
-    if (position < source.size() && source[position] == c) {
-      ++position;
-      return true;
-    }
-    return false;
-  }
-
-  void expect(char c) {
-    if (!take(c)) {
-      error(std::string("expected ") + c);
-    }
-  }
-
-  Json parseValue(int depth) {
-    if (depth > 64) {
-      error("nested too deeply");
-    }
-    skipSpace();
-    if (position >= source.size()) {
-      error("the file ends in the middle of a value");
-    }
-    char const c = source[position];
-    Json value;
-    if (c == '{') {
-      ++position;
-      value.kind = Json::Kind::Object;
-      if (!take('}')) {
-        do {
-          skipSpace();
-          std::string key = parseString();
-          expect(':');
-          value.keys.push_back(std::move(key));
-          value.values.push_back(parseValue(depth + 1));
-        } while (take(','));
-        expect('}');
-      }
-    } else if (c == '[') {
-      ++position;
-      value.kind = Json::Kind::Array;
-      if (!take(']')) {
-        do {
-          value.items.push_back(parseValue(depth + 1));
-        } while (take(','));
-        expect(']');
-      }
-    } else if (c == '"') {
-      value.kind = Json::Kind::String;
-      value.text = parseString();
-    } else if (source.substr(position, 4) == "true") {
-      position += 4;
-      value.kind = Json::Kind::Bool;
-      value.boolean = true;
-    } else if (source.substr(position, 5) == "false") {
-      position += 5;
-      value.kind = Json::Kind::Bool;
-    } else if (source.substr(position, 4) == "null") {
-      position += 4;
-    } else {
-      value.kind = Json::Kind::Number;
-      char const *begin = source.data() + position;
-      char const *end = source.data() + source.size();
-      auto const result = std::from_chars(begin, end, value.number);
-      if (result.ec != std::errc() || !std::isfinite(value.number)) {
-        error("a value was expected");
-      }
-      position += static_cast<std::size_t>(result.ptr - begin);
-    }
-    return value;
-  }
-
-  static void appendUtf8(std::string &out, uint32_t code) {
-    if (code < 0x80) {
-      out += static_cast<char>(code);
-    } else if (code < 0x800) {
-      out += static_cast<char>(0xC0 | (code >> 6));
-      out += static_cast<char>(0x80 | (code & 0x3F));
-    } else if (code < 0x10000) {
-      out += static_cast<char>(0xE0 | (code >> 12));
-      out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
-      out += static_cast<char>(0x80 | (code & 0x3F));
-    } else {
-      out += static_cast<char>(0xF0 | (code >> 18));
-      out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
-      out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
-      out += static_cast<char>(0x80 | (code & 0x3F));
-    }
-  }
-
-  uint32_t parseHex4() {
-    if (position + 4 > source.size()) {
-      error("a \\u escape is cut short");
-    }
-    uint32_t code = 0;
-    for (int i = 0; i < 4; ++i) {
-      char const c = source[position++];
-      code <<= 4;
-      if (c >= '0' && c <= '9') {
-        code |= static_cast<uint32_t>(c - '0');
-      } else if (c >= 'a' && c <= 'f') {
-        code |= static_cast<uint32_t>(c - 'a' + 10);
-      } else if (c >= 'A' && c <= 'F') {
-        code |= static_cast<uint32_t>(c - 'A' + 10);
-      } else {
-        error("a \\u escape needs four hex digits");
-      }
-    }
-    return code;
-  }
-
-  std::string parseString() {
-    if (position >= source.size() || source[position] != '"') {
-      error("a string was expected");
-    }
-    ++position;
-    std::string out;
-    while (true) {
-      if (position >= source.size()) {
-        error("a string is not closed");
-      }
-      char const c = source[position++];
-      if (c == '"') {
-        return out;
-      }
-      if (c != '\\') {
-        out += c;
-        continue;
-      }
-      if (position >= source.size()) {
-        error("a string is not closed");
-      }
-      char const escape = source[position++];
-      switch (escape) {
-      case '"': out += '"'; break;
-      case '\\': out += '\\'; break;
-      case '/': out += '/'; break;
-      case 'b': out += '\b'; break;
-      case 'f': out += '\f'; break;
-      case 'n': out += '\n'; break;
-      case 'r': out += '\r'; break;
-      case 't': out += '\t'; break;
-      case 'u': {
-        uint32_t code = parseHex4();
-        if (code >= 0xD800 && code < 0xDC00 && source.substr(position, 2) == "\\u") {
-          position += 2;
-          uint32_t const low = parseHex4();
-          if (low >= 0xDC00 && low < 0xE000) {
-            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-          }
-        }
-        appendUtf8(out, code);
-        break;
-      }
-      default: error("an unknown escape in a string");
-      }
-    }
-  }
-};
-
-// ---- Bytes: the file's buffers and pictures can be in the file, beside it, or in the JSON itself (a data: URI). ----
-
-int base64Value(char c) {
-  if (c >= 'A' && c <= 'Z') {
-    return c - 'A';
-  }
-  if (c >= 'a' && c <= 'z') {
-    return c - 'a' + 26;
-  }
-  if (c >= '0' && c <= '9') {
-    return c - '0' + 52;
-  }
-  if (c == '+' || c == '-') {
-    return 62;
-  }
-  if (c == '/' || c == '_') {
-    return 63;
-  }
-  return -1;
-}
-
-std::vector<uint8_t> decodeBase64(std::string_view text) {
-  std::vector<uint8_t> out;
-  out.reserve(text.size() / 4 * 3);
-  uint32_t bits = 0;
-  int count = 0;
-  for (char c : text) {
-    if (c == '=') {
-      break;
-    }
-    int const value = base64Value(c);
-    if (value < 0) {
-      continue; // (white space and the like)
-    }
-    bits = (bits << 6) | static_cast<uint32_t>(value);
-    if (++count == 4) {
-      out.push_back(static_cast<uint8_t>(bits >> 16));
-      out.push_back(static_cast<uint8_t>(bits >> 8));
-      out.push_back(static_cast<uint8_t>(bits));
-      bits = 0;
-      count = 0;
-    }
-  }
-  if (count == 3) {
-    out.push_back(static_cast<uint8_t>(bits >> 10));
-    out.push_back(static_cast<uint8_t>(bits >> 2));
-  } else if (count == 2) {
-    out.push_back(static_cast<uint8_t>(bits >> 4));
-  }
-  return out;
-}
-
-std::string decodePercent(std::string_view text) {
-  std::string out;
-  for (std::size_t i = 0; i < text.size(); ++i) {
-    if (text[i] == '%' && i + 2 < text.size() && std::isxdigit(static_cast<unsigned char>(text[i + 1])) &&
-        std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
-      out += static_cast<char>(std::stoi(std::string(text.substr(i + 1, 2)), nullptr, 16));
-      i += 2;
-    } else {
-      out += text[i];
-    }
-  }
-  return out;
-}
-
-std::filesystem::path pathOf(std::string const &utf8) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<char8_t const *>(utf8.data()), utf8.size()));
-}
-
-std::vector<uint8_t> readWholeFile(std::filesystem::path const &path) {
-  std::ifstream in(path, std::ios::binary | std::ios::ate);
-  if (!in) {
-    fail("could not open " + path.string());
-  }
-  std::streamsize const size = in.tellg();
-  if (size < 0 || static_cast<std::uint64_t>(size) > (std::uint64_t{1} << 31)) {
-    fail(path.string() + " is too big");
-  }
-  std::vector<uint8_t> bytes(static_cast<std::size_t>(size));
-  in.seekg(0);
-  if (size > 0 && !in.read(reinterpret_cast<char *>(bytes.data()), size)) {
-    fail("could not read " + path.string());
-  }
-  return bytes;
-}
-
-// ---- The reader. ----
-
-class GltfReader {
-public:
-  explicit GltfReader(std::filesystem::path const &file) : file(file) {}
-
-  ModelData read() {
-    std::vector<uint8_t> const bytes = readWholeFile(file);
-    std::string_view jsonText;
-    if (bytes.size() >= 12 && std::memcmp(bytes.data(), "glTF", 4) == 0) {
-      jsonText = parseBinaryContainer(bytes);
-    } else {
-      jsonText = std::string_view(reinterpret_cast<char const *>(bytes.data()), bytes.size());
-    }
-    root = JsonParser(jsonText).parse();
-    if (root.kind != Json::Kind::Object) {
-      fail("the glTF file does not hold an object");
-    }
+  ModelData convert() {
     checkExtensions();
-
-    model.name = file.stem().string();
-    Json const *scenes = root.find("scenes");
-    Json const *nodes = root.find("nodes");
-    if (!nodes || nodes->items.empty()) {
+    if (gltf.nodes.empty()) {
       fail("the glTF file has no nodes");
     }
+    // The scene to draw: the file's own, or the first, or (without scenes) every node that is nobody's child.
     std::vector<int> roots;
-    int sceneIndex = integer(root.find("scene"), 0);
-    if (scenes && sceneIndex >= 0 && static_cast<std::size_t>(sceneIndex) < scenes->items.size()) {
-      if (Json const *sceneNodes = scenes->items[static_cast<std::size_t>(sceneIndex)].find("nodes")) {
-        for (Json const &node : sceneNodes->items) {
-          roots.push_back(integer(&node, -1));
-        }
-      }
+    int const sceneIndex = gltf.defaultScene >= 0 ? gltf.defaultScene : 0;
+    if (!gltf.scenes.empty() && static_cast<std::size_t>(sceneIndex) < gltf.scenes.size()) {
+      roots = gltf.scenes[static_cast<std::size_t>(sceneIndex)].nodes;
     } else {
-      // No scene: every node that is nobody's child.
-      std::vector<bool> isChild(nodes->items.size(), false);
-      for (Json const &node : nodes->items) {
-        if (Json const *children = node.find("children")) {
-          for (Json const &child : children->items) {
-            int const index = integer(&child, -1);
-            if (index >= 0 && static_cast<std::size_t>(index) < isChild.size()) {
-              isChild[static_cast<std::size_t>(index)] = true;
-            }
+      std::vector<bool> isChild(gltf.nodes.size(), false);
+      for (tinygltf::Node const &node : gltf.nodes) {
+        for (int child : node.children) {
+          if (child >= 0 && static_cast<std::size_t>(child) < isChild.size()) {
+            isChild[static_cast<std::size_t>(child)] = true;
           }
         }
       }
@@ -382,12 +76,32 @@ public:
   }
 
 private:
-  struct BufferView {
-    int buffer = 0;
-    std::size_t offset = 0;
-    std::size_t length = 0;
-    std::size_t stride = 0;
-  };
+  tinygltf::Model const &gltf;
+  ModelData model;
+  std::map<int, uint32_t> materialOf;                   // glTF material index (-1: none) -> index in model.materials
+  std::map<int, int> pictureIndex;                      // glTF image index -> index in model.images
+  std::vector<std::vector<uint32_t>> indicesOfMaterial; // by index in model.materials
+  bool boundsStarted = false;
+
+  void checkExtensions() const {
+    // The extensions that change how the data is stored are not read; the ones that only add to a material are.
+    static char const *const KNOWN[] = {"KHR_materials_emissive_strength", "KHR_texture_transform", "KHR_mesh_quantization"};
+    for (std::string const &extension : gltf.extensionsRequired) {
+      if (std::ranges::none_of(KNOWN, [&](char const *name) { return extension == name; })) {
+        fail("the glTF file needs the extension " + extension + ", which is not supported");
+      }
+    }
+  }
+
+  template <typename T> static T const &at(std::vector<T> const &list, int index, char const *what) {
+    if (index < 0 || static_cast<std::size_t>(index) >= list.size()) {
+      fail(std::string("the glTF file refers to ") + what + "[" + std::to_string(index) + "], which is not there");
+    }
+    return list[static_cast<std::size_t>(index)];
+  }
+
+  // ---- Accessors: where the numbers of a mesh are. ----
+
   struct Elements {
     uint8_t const *data = nullptr; // null: all zeros
     std::size_t stride = 0;
@@ -397,218 +111,79 @@ private:
     bool normalized = false;
   };
 
-  std::filesystem::path file;
-  Json root;
-  std::vector<uint8_t> binaryChunk;
-  std::map<int, std::vector<uint8_t>> buffers;
-  ModelData model;
-  std::map<int, uint32_t> materialOf;        // glTF material index (-1: none) -> index in model.materials
-  std::map<int, int> imageOf;                // glTF image index -> index in model.images
-  std::vector<std::vector<uint32_t>> indicesOfMaterial; // by index in model.materials
-  bool boundsStarted = false;
-
-  std::string_view parseBinaryContainer(std::vector<uint8_t> const &bytes) {
-    auto word = [&](std::size_t at) {
-      uint32_t value = 0;
-      std::memcpy(&value, bytes.data() + at, 4);
-      return value;
-    };
-    if (word(4) != 2) {
-      fail("only glTF version 2 is supported");
-    }
-    std::size_t length = std::min<std::size_t>(word(8), bytes.size());
-    std::string_view json;
-    bool haveJson = false;
-    for (std::size_t at = 12; at + 8 <= length;) {
-      std::size_t const chunkLength = word(at);
-      uint32_t const chunkType = word(at + 4);
-      at += 8;
-      if (chunkLength > length - at) {
-        fail("a chunk of the .glb file is longer than the file");
-      }
-      if (chunkType == 0x4E4F534Au && !haveJson) {
-        json = std::string_view(reinterpret_cast<char const *>(bytes.data() + at), chunkLength);
-        haveJson = true;
-      } else if (chunkType == 0x004E4942u && binaryChunk.empty()) {
-        binaryChunk.assign(bytes.begin() + static_cast<std::ptrdiff_t>(at), bytes.begin() + static_cast<std::ptrdiff_t>(at + chunkLength));
-      }
-      at += (chunkLength + 3) & ~std::size_t{3};
-    }
-    if (!haveJson) {
-      fail("the .glb file has no JSON chunk");
-    }
-    return json;
-  }
-
-  void checkExtensions() const {
-    Json const *required = root.find("extensionsRequired");
-    if (!required) {
-      return;
-    }
-    static const char *const KNOWN[] = {"KHR_materials_emissive_strength", "KHR_texture_transform", "KHR_mesh_quantization"};
-    for (Json const &extension : required->items) {
-      bool known = false;
-      for (char const *name : KNOWN) {
-        known = known || extension.text == name;
-      }
-      if (!known) {
-        fail("the glTF file needs the extension " + extension.text + ", which is not supported");
-      }
-    }
-  }
-
-  static int integer(Json const *value, int fallback) {
-    if (!value || !value->isNumber() || value->number < -2147483648.0 || value->number > 2147483647.0) {
-      return fallback;
-    }
-    return static_cast<int>(value->number);
-  }
-  static float real(Json const *value, float fallback) { return value && value->isNumber() ? static_cast<float>(value->number) : fallback; }
-  static bool flag(Json const *value, bool fallback) { return value && value->kind == Json::Kind::Bool ? value->boolean : fallback; }
-
-  Json const &element(char const *list, int index) const {
-    Json const *array = root.find(list);
-    if (!array || index < 0 || static_cast<std::size_t>(index) >= array->items.size()) {
-      fail(std::string("the glTF file refers to ") + list + "[" + std::to_string(index) + "], which is not there");
-    }
-    return array->items[static_cast<std::size_t>(index)];
-  }
-
-  static std::size_t sizeOf(Json const *value, std::size_t fallback) {
-    if (!value || !value->isNumber() || value->number < 0.0 || value->number > 1.0e12) {
-      return fallback;
-    }
-    return static_cast<std::size_t>(value->number);
-  }
-
-  // The bytes of a uri: a data: URI, or a file beside the glTF file.
-  std::vector<uint8_t> readUri(std::string const &uri) const {
-    if (uri.rfind("data:", 0) == 0) {
-      std::size_t const comma = uri.find(',');
-      if (comma == std::string::npos) {
-        fail("a data: URI has no data");
-      }
-      return decodeBase64(std::string_view(uri).substr(comma + 1));
-    }
-    return readWholeFile(file.parent_path() / pathOf(decodePercent(uri)));
-  }
-
-  std::vector<uint8_t> const &bufferBytes(int index) {
-    if (auto found = buffers.find(index); found != buffers.end()) {
-      return found->second;
-    }
-    Json const &buffer = element("buffers", index);
-    std::vector<uint8_t> bytes;
-    if (Json const *uri = buffer.find("uri")) {
-      bytes = readUri(uri->text);
-    } else if (index == 0 && !binaryChunk.empty()) {
-      bytes = binaryChunk;
-    } else {
-      fail("buffer " + std::to_string(index) + " has no data");
-    }
-    if (bytes.size() < sizeOf(buffer.find("byteLength"), 0)) {
-      fail("buffer " + std::to_string(index) + " is shorter than it says");
-    }
-    return buffers.emplace(index, std::move(bytes)).first->second;
-  }
-
-  BufferView bufferView(int index) const {
-    Json const &view = element("bufferViews", index);
-    BufferView out;
-    out.buffer = integer(view.find("buffer"), -1);
-    out.offset = sizeOf(view.find("byteOffset"), 0);
-    out.length = sizeOf(view.find("byteLength"), 0);
-    out.stride = sizeOf(view.find("byteStride"), 0);
-    return out;
-  }
-
-  static int componentSize(int componentType) {
-    switch (componentType) {
-    case 5120:
-    case 5121: return 1;
-    case 5122:
-    case 5123: return 2;
-    case 5125:
-    case 5126: return 4;
-    default: return 0;
-    }
-  }
-
-  Elements elements(int index) {
-    Json const &accessor = element("accessors", index);
-    if (accessor.find("sparse")) {
+  Elements elements(int index) const {
+    tinygltf::Accessor const &accessor = at(gltf.accessors, index, "accessors");
+    if (accessor.sparse.isSparse) {
       fail("accessor " + std::to_string(index) + " is sparse, which is not supported");
     }
     Elements out;
-    out.count = sizeOf(accessor.find("count"), 0);
-    out.componentType = integer(accessor.find("componentType"), 0);
-    out.normalized = flag(accessor.find("normalized"), false);
-    std::string const type = accessor.find("type") ? accessor.find("type")->text : "";
-    out.components = type == "SCALAR" ? 1 : type == "VEC2" ? 2 : type == "VEC3" ? 3 : type == "VEC4" ? 4 : 0;
-    int const size = componentSize(out.componentType);
-    if (out.components == 0 || size == 0) {
+    out.count = accessor.count;
+    out.componentType = accessor.componentType;
+    out.normalized = accessor.normalized;
+    out.components = tinygltf::GetNumComponentsInType(static_cast<uint32_t>(accessor.type));
+    int const size = tinygltf::GetComponentSizeInBytes(static_cast<uint32_t>(accessor.componentType));
+    if (out.components < 1 || out.components > 4 || size < 1 || size > 4) {
       fail("accessor " + std::to_string(index) + " has a type that is not supported");
     }
-    if (out.count > (std::size_t{1} << 28)) {
+    if (out.count > MAX_ELEMENTS) {
       fail("accessor " + std::to_string(index) + " has too many elements");
     }
-    Json const *viewIndex = accessor.find("bufferView");
-    if (!viewIndex) {
+    if (accessor.bufferView < 0) {
       return out; // all zeros
     }
-    BufferView const view = bufferView(integer(viewIndex, -1));
-    std::vector<uint8_t> const &bytes = bufferBytes(view.buffer);
+    tinygltf::BufferView const &view = at(gltf.bufferViews, accessor.bufferView, "bufferViews");
+    tinygltf::Buffer const &buffer = at(gltf.buffers, view.buffer, "buffers");
     std::size_t const elementSize = static_cast<std::size_t>(out.components) * static_cast<std::size_t>(size);
-    out.stride = view.stride != 0 ? view.stride : elementSize;
-    std::size_t const start = view.offset + sizeOf(accessor.find("byteOffset"), 0);
+    out.stride = view.byteStride != 0 ? view.byteStride : elementSize;
+    std::size_t const start = view.byteOffset + accessor.byteOffset;
     std::size_t const needed = out.count == 0 ? 0 : (out.count - 1) * out.stride + elementSize;
-    if (start > bytes.size() || needed > bytes.size() - start || view.offset + view.length > bytes.size() ||
-        sizeOf(accessor.find("byteOffset"), 0) + needed > view.length) {
+    if (start > buffer.data.size() || needed > buffer.data.size() - start || view.byteOffset + view.byteLength > buffer.data.size() ||
+        accessor.byteOffset + needed > view.byteLength) {
       fail("accessor " + std::to_string(index) + " reaches past the end of its data");
     }
-    out.data = bytes.data() + start;
+    out.data = buffer.data.data() + start;
     return out;
   }
 
-  static float component(uint8_t const *at, int componentType, bool normalized) {
+  static float component(uint8_t const *place, int componentType, bool normalized) {
     switch (componentType) {
-    case 5120: {
+    case TINYGLTF_COMPONENT_TYPE_BYTE: {
       int8_t v;
-      std::memcpy(&v, at, 1);
+      std::memcpy(&v, place, 1);
       return normalized ? std::max(static_cast<float>(v) / 127.0f, -1.0f) : static_cast<float>(v);
     }
-    case 5121: return normalized ? static_cast<float>(*at) / 255.0f : static_cast<float>(*at);
-    case 5122: {
+    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE: return normalized ? static_cast<float>(*place) / 255.0f : static_cast<float>(*place);
+    case TINYGLTF_COMPONENT_TYPE_SHORT: {
       int16_t v;
-      std::memcpy(&v, at, 2);
+      std::memcpy(&v, place, 2);
       return normalized ? std::max(static_cast<float>(v) / 32767.0f, -1.0f) : static_cast<float>(v);
     }
-    case 5123: {
+    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT: {
       uint16_t v;
-      std::memcpy(&v, at, 2);
+      std::memcpy(&v, place, 2);
       return normalized ? static_cast<float>(v) / 65535.0f : static_cast<float>(v);
     }
-    case 5125: {
+    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT: {
       uint32_t v;
-      std::memcpy(&v, at, 4);
+      std::memcpy(&v, place, 4);
       return static_cast<float>(v);
     }
     default: {
       float v;
-      std::memcpy(&v, at, 4);
+      std::memcpy(&v, place, 4);
       return v;
     }
     }
   }
 
   // The numbers of an accessor, `components` of each element (missing ones are zero).
-  std::vector<float> readFloats(int index, int components) {
+  std::vector<float> readFloats(int index, int components) const {
     Elements const found = elements(index);
     std::vector<float> out(found.count * static_cast<std::size_t>(components), 0.0f);
     if (!found.data) {
       return out;
     }
-    int const size = componentSize(found.componentType);
+    int const size = tinygltf::GetComponentSizeInBytes(static_cast<uint32_t>(found.componentType));
     for (std::size_t i = 0; i < found.count; ++i) {
       for (int c = 0; c < std::min(components, found.components); ++c) {
         out[i * static_cast<std::size_t>(components) + static_cast<std::size_t>(c)] =
@@ -618,20 +193,20 @@ private:
     return out;
   }
 
-  std::vector<uint32_t> readIndices(int index) {
+  std::vector<uint32_t> readIndices(int index) const {
     Elements const found = elements(index);
-    if (found.components != 1 || (found.componentType != 5121 && found.componentType != 5123 && found.componentType != 5125)) {
+    if (found.components != 1 || (found.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE && found.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT &&
+                                  found.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT)) {
       fail("the indices of a mesh have to be unsigned bytes, shorts or ints");
     }
     std::vector<uint32_t> out(found.count, 0u);
     if (!found.data) {
       return out;
     }
-    int const size = componentSize(found.componentType);
+    int const size = tinygltf::GetComponentSizeInBytes(static_cast<uint32_t>(found.componentType));
     for (std::size_t i = 0; i < found.count; ++i) {
-      uint8_t const *at = found.data + i * found.stride;
       uint32_t value = 0;
-      std::memcpy(&value, at, static_cast<std::size_t>(size)); // (little endian)
+      std::memcpy(&value, found.data + i * found.stride, static_cast<std::size_t>(size)); // (little endian)
       out[i] = value;
     }
     return out;
@@ -639,55 +214,58 @@ private:
 
   // ---- Materials and pictures. ----
 
-  int imageIndex(Json const *textureInfo, bool &present) {
-    present = false;
-    if (!textureInfo) {
+  // The picture of a material's texture slot, or -1: the texture's image, decoded once. A slot that reads the second set of texture coordinates (which a model
+  // here does not have) or a picture format that is not supported has none: the factor alone is used.
+  int pictureOf(int textureIndex, int texCoord) {
+    if (textureIndex < 0 || texCoord != 0) {
       return -1;
     }
-    int const texture = integer(textureInfo->find("index"), -1);
-    if (texture < 0) {
+    tinygltf::Texture const &texture = at(gltf.textures, textureIndex, "textures");
+    if (texture.source < 0) {
       return -1;
     }
-    Json const &entry = element("textures", texture);
-    int const source = integer(entry.find("source"), -1);
-    if (source < 0) {
-      return -1; // (a picture format that is not supported: the factor alone is used)
-    }
-    present = true;
-    if (auto found = imageOf.find(source); found != imageOf.end()) {
+    if (auto found = pictureIndex.find(texture.source); found != pictureIndex.end()) {
       return found->second;
     }
-    Json const &image = element("images", source);
-    std::vector<uint8_t> bytes;
-    if (Json const *uri = image.find("uri")) {
-      bytes = readUri(uri->text);
-    } else if (Json const *viewIndex = image.find("bufferView")) {
-      BufferView const view = bufferView(integer(viewIndex, -1));
-      std::vector<uint8_t> const &all = bufferBytes(view.buffer);
-      if (view.offset > all.size() || view.length > all.size() - view.offset) {
-        fail("a picture reaches past the end of its data");
-      }
-      bytes.assign(all.begin() + static_cast<std::ptrdiff_t>(view.offset), all.begin() + static_cast<std::ptrdiff_t>(view.offset + view.length));
-    } else {
-      fail("picture " + std::to_string(source) + " has no data");
+    tinygltf::Image const &image = at(gltf.images, texture.source, "images");
+    // tinygltf decoded it to 8 or 16 bits of red, green, blue and alpha (4 channels unless it was asked to keep the file's own); 8 bits are what is kept.
+    if (image.width < 1 || image.height < 1 || image.width > MAX_PICTURE_SIDE || image.height > MAX_PICTURE_SIDE || image.component < 1 || image.component > 4 ||
+        (image.bits != 8 && image.bits != 16)) {
+      fail("picture " + std::to_string(texture.source) + " could not be read (PNG and JPEG are supported, up to " + std::to_string(MAX_PICTURE_SIDE) + " pixels)");
     }
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    std::unique_ptr<stbi_uc, void (*)(void *)> pixels(
-        stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 4), stbi_image_free);
-    if (!pixels || width <= 0 || height <= 0 || width > 16384 || height > 16384) {
-      fail("picture " + std::to_string(source) + " could not be read (PNG and JPEG are supported, up to 16384 pixels)");
+    std::size_t const pixels = std::size_t{static_cast<uint32_t>(image.width)} * static_cast<uint32_t>(image.height);
+    std::size_t const bytesPerChannel = static_cast<std::size_t>(image.bits / 8);
+    if (image.image.size() < pixels * static_cast<std::size_t>(image.component) * bytesPerChannel) {
+      fail("picture " + std::to_string(texture.source) + " has fewer pixels than its size says");
     }
     ModelImage decoded;
-    decoded.width = static_cast<uint32_t>(width);
-    decoded.height = static_cast<uint32_t>(height);
-    decoded.rgba.assign(pixels.get(), pixels.get() + std::size_t{decoded.width} * decoded.height * 4);
+    decoded.width = static_cast<uint32_t>(image.width);
+    decoded.height = static_cast<uint32_t>(image.height);
+    decoded.rgba.resize(pixels * 4);
+    for (std::size_t i = 0; i < pixels; ++i) {
+      auto channel = [&](int c) {
+        // (A 16-bit channel is two bytes, the high one last.)
+        return image.image[(i * static_cast<std::size_t>(image.component) + static_cast<std::size_t>(c)) * bytesPerChannel + bytesPerChannel - 1];
+      };
+      uint8_t red, green, blue, alpha;
+      switch (image.component) {
+      case 1: red = green = blue = channel(0), alpha = 255; break;
+      case 2: red = green = blue = channel(0), alpha = channel(1); break;
+      case 3: red = channel(0), green = channel(1), blue = channel(2), alpha = 255; break;
+      default: red = channel(0), green = channel(1), blue = channel(2), alpha = channel(3); break;
+      }
+      decoded.rgba[i * 4 + 0] = red;
+      decoded.rgba[i * 4 + 1] = green;
+      decoded.rgba[i * 4 + 2] = blue;
+      decoded.rgba[i * 4 + 3] = alpha;
+    }
     model.images.push_back(std::move(decoded));
     int const mine = static_cast<int>(model.images.size()) - 1;
-    imageOf[source] = mine;
+    pictureIndex[texture.source] = mine;
     return mine;
   }
+
+  static float number(double value) { return static_cast<float>(value); }
 
   uint32_t materialIndex(int gltfIndex) {
     if (auto found = materialOf.find(gltfIndex); found != materialOf.end()) {
@@ -695,45 +273,37 @@ private:
     }
     ModelMaterial material;
     if (gltfIndex >= 0) {
-      Json const &source = element("materials", gltfIndex);
-      if (Json const *name = source.find("name")) {
-        material.name = name->text;
-      }
-      bool present = false;
-      if (Json const *pbr = source.find("pbrMetallicRoughness")) {
-        if (Json const *color = pbr->find("baseColorFactor"); color && color->items.size() == 4) {
-          for (std::size_t i = 0; i < 4; ++i) {
-            material.baseColor[static_cast<int>(i)] = real(&color->items[i], 1.0f);
-          }
-        }
-        material.metallic = std::clamp(real(pbr->find("metallicFactor"), 1.0f), 0.0f, 1.0f);
-        material.roughness = std::clamp(real(pbr->find("roughnessFactor"), 1.0f), 0.0f, 1.0f);
-        material.baseColorImage = imageIndex(pbr->find("baseColorTexture"), present);
-        material.metallicRoughnessImage = imageIndex(pbr->find("metallicRoughnessTexture"), present);
-      }
-      if (Json const *normal = source.find("normalTexture")) {
-        material.normalImage = imageIndex(normal, present);
-        material.normalScale = real(normal->find("scale"), 1.0f);
-      }
-      if (Json const *occlusion = source.find("occlusionTexture")) {
-        material.occlusionImage = imageIndex(occlusion, present);
-        material.occlusionStrength = std::clamp(real(occlusion->find("strength"), 1.0f), 0.0f, 1.0f);
-      }
-      material.emissiveImage = imageIndex(source.find("emissiveTexture"), present);
-      if (Json const *emissive = source.find("emissiveFactor"); emissive && emissive->items.size() == 3) {
-        for (std::size_t i = 0; i < 3; ++i) {
-          material.emissive[static_cast<int>(i)] = std::max(real(&emissive->items[i], 0.0f), 0.0f);
+      tinygltf::Material const &source = at(gltf.materials, gltfIndex, "materials");
+      material.name = source.name;
+      tinygltf::PbrMetallicRoughness const &pbr = source.pbrMetallicRoughness;
+      if (pbr.baseColorFactor.size() == 4) {
+        for (int i = 0; i < 4; ++i) {
+          material.baseColor[i] = number(pbr.baseColorFactor[static_cast<std::size_t>(i)]);
         }
       }
-      if (Json const *extensions = source.find("extensions")) {
-        if (Json const *strength = extensions->find("KHR_materials_emissive_strength")) {
-          material.emissive *= std::max(real(strength->find("emissiveStrength"), 1.0f), 0.0f);
+      material.metallic = std::clamp(number(pbr.metallicFactor), 0.0f, 1.0f);
+      material.roughness = std::clamp(number(pbr.roughnessFactor), 0.0f, 1.0f);
+      material.baseColorImage = pictureOf(pbr.baseColorTexture.index, pbr.baseColorTexture.texCoord);
+      material.metallicRoughnessImage = pictureOf(pbr.metallicRoughnessTexture.index, pbr.metallicRoughnessTexture.texCoord);
+      material.normalImage = pictureOf(source.normalTexture.index, source.normalTexture.texCoord);
+      material.normalScale = number(source.normalTexture.scale);
+      material.occlusionImage = pictureOf(source.occlusionTexture.index, source.occlusionTexture.texCoord);
+      material.occlusionStrength = std::clamp(number(source.occlusionTexture.strength), 0.0f, 1.0f);
+      material.emissiveImage = pictureOf(source.emissiveTexture.index, source.emissiveTexture.texCoord);
+      if (source.emissiveFactor.size() == 3) {
+        for (int i = 0; i < 3; ++i) {
+          material.emissive[i] = std::max(number(source.emissiveFactor[static_cast<std::size_t>(i)]), 0.0f);
         }
       }
-      std::string const mode = source.find("alphaMode") ? source.find("alphaMode")->text : "OPAQUE";
-      material.alphaMask = mode == "MASK" || mode == "BLEND";
-      material.alphaCutoff = mode == "BLEND" ? 0.5f : real(source.find("alphaCutoff"), 0.5f);
-      material.doubleSided = flag(source.find("doubleSided"), false);
+      if (auto strength = source.extensions.find("KHR_materials_emissive_strength"); strength != source.extensions.end() && strength->second.Has("emissiveStrength")) {
+        tinygltf::Value const &value = strength->second.Get("emissiveStrength");
+        if (value.IsNumber()) {
+          material.emissive *= std::max(number(value.GetNumberAsDouble()), 0.0f);
+        }
+      }
+      material.alphaMask = source.alphaMode == "MASK" || source.alphaMode == "BLEND";
+      material.alphaCutoff = source.alphaMode == "BLEND" ? 0.5f : number(source.alphaCutoff);
+      material.doubleSided = source.doubleSided;
     } else {
       material.name = "default";
     }
@@ -746,25 +316,25 @@ private:
 
   // ---- The scene. ----
 
-  static glm::mat4 nodeMatrix(Json const &node) {
-    if (Json const *matrix = node.find("matrix"); matrix && matrix->items.size() == 16) {
+  static glm::mat4 nodeMatrix(tinygltf::Node const &node) {
+    if (node.matrix.size() == 16) {
       glm::mat4 out(1.0f);
       for (int i = 0; i < 16; ++i) {
-        out[i / 4][i % 4] = real(&matrix->items[static_cast<std::size_t>(i)], i % 5 == 0 ? 1.0f : 0.0f);
+        out[i / 4][i % 4] = number(node.matrix[static_cast<std::size_t>(i)]);
       }
       return out;
     }
     glm::vec3 translation(0.0f);
     glm::vec3 scale(1.0f);
     glm::quat rotation(1.0f, 0.0f, 0.0f, 0.0f);
-    if (Json const *t = node.find("translation"); t && t->items.size() == 3) {
-      translation = {real(&t->items[0], 0.0f), real(&t->items[1], 0.0f), real(&t->items[2], 0.0f)};
+    if (node.translation.size() == 3) {
+      translation = {number(node.translation[0]), number(node.translation[1]), number(node.translation[2])};
     }
-    if (Json const *s = node.find("scale"); s && s->items.size() == 3) {
-      scale = {real(&s->items[0], 1.0f), real(&s->items[1], 1.0f), real(&s->items[2], 1.0f)};
+    if (node.scale.size() == 3) {
+      scale = {number(node.scale[0]), number(node.scale[1]), number(node.scale[2])};
     }
-    if (Json const *r = node.find("rotation"); r && r->items.size() == 4) {
-      rotation = glm::quat(real(&r->items[3], 1.0f), real(&r->items[0], 0.0f), real(&r->items[1], 0.0f), real(&r->items[2], 0.0f));
+    if (node.rotation.size() == 4) {
+      rotation = glm::quat(number(node.rotation[3]), number(node.rotation[0]), number(node.rotation[1]), number(node.rotation[2]));
       if (glm::dot(rotation, rotation) > 1e-12f) {
         rotation = glm::normalize(rotation);
       } else {
@@ -775,18 +345,16 @@ private:
   }
 
   void visit(int nodeIndex, glm::mat4 const &parent, int depth) {
-    if (depth > 64) {
+    if (depth > MAX_NODE_DEPTH) {
       fail("the glTF nodes are nested too deeply (or loop)");
     }
-    Json const &node = element("nodes", nodeIndex);
+    tinygltf::Node const &node = at(gltf.nodes, nodeIndex, "nodes");
     glm::mat4 const world = parent * nodeMatrix(node);
-    if (int const mesh = integer(node.find("mesh"), -1); mesh >= 0) {
-      addMesh(element("meshes", mesh), world);
+    if (node.mesh >= 0) {
+      addMesh(at(gltf.meshes, node.mesh, "meshes"), world);
     }
-    if (Json const *children = node.find("children")) {
-      for (Json const &child : children->items) {
-        visit(integer(&child, -1), world, depth + 1);
-      }
+    for (int child : node.children) {
+      visit(child, world, depth + 1);
     }
   }
 
@@ -803,44 +371,41 @@ private:
     }
   }
 
-  void addMesh(Json const &mesh, glm::mat4 const &world) {
-    Json const *primitives = mesh.find("primitives");
-    if (!primitives) {
-      return;
-    }
+  void addMesh(tinygltf::Mesh const &mesh, glm::mat4 const &world) {
     glm::mat3 const linear(world);
     glm::mat3 const normalMatrix = std::abs(glm::determinant(linear)) > 1e-12f ? glm::inverseTranspose(linear) : glm::mat3(1.0f);
     bool const mirrored = glm::determinant(linear) < 0.0f;
-    for (Json const &primitive : primitives->items) {
-      int const mode = integer(primitive.find("mode"), 4);
-      if (mode < 4 || mode > 6) {
+    for (tinygltf::Primitive const &primitive : mesh.primitives) {
+      int const mode = primitive.mode < 0 ? TINYGLTF_MODE_TRIANGLES : primitive.mode;
+      if (mode != TINYGLTF_MODE_TRIANGLES && mode != TINYGLTF_MODE_TRIANGLE_STRIP && mode != TINYGLTF_MODE_TRIANGLE_FAN) {
         continue; // (points and lines)
       }
-      Json const *attributes = primitive.find("attributes");
-      if (!attributes || !attributes->find("POSITION")) {
+      auto positionAttribute = primitive.attributes.find("POSITION");
+      if (positionAttribute == primitive.attributes.end()) {
         continue;
       }
-      std::vector<float> const positions = readFloats(integer(attributes->find("POSITION"), -1), 3);
+      std::vector<float> const positions = readFloats(positionAttribute->second, 3);
       std::size_t const count = positions.size() / 3;
-      bool const hasNormals = attributes->find("NORMAL") != nullptr;
+      auto normalAttribute = primitive.attributes.find("NORMAL");
+      bool const hasNormals = normalAttribute != primitive.attributes.end();
       std::vector<float> normals;
       if (hasNormals) {
-        normals = readFloats(integer(attributes->find("NORMAL"), -1), 3);
+        normals = readFloats(normalAttribute->second, 3);
         if (normals.size() != positions.size()) {
           fail("a mesh has a different number of normals than positions");
         }
       }
       std::vector<float> uvs;
-      if (attributes->find("TEXCOORD_0")) {
-        uvs = readFloats(integer(attributes->find("TEXCOORD_0"), -1), 2);
+      if (auto uvAttribute = primitive.attributes.find("TEXCOORD_0"); uvAttribute != primitive.attributes.end()) {
+        uvs = readFloats(uvAttribute->second, 2);
         if (uvs.size() / 2 != count) {
           fail("a mesh has a different number of texture coordinates than positions");
         }
       }
 
       std::vector<uint32_t> listed;
-      if (Json const *indexAccessor = primitive.find("indices")) {
-        listed = readIndices(integer(indexAccessor, -1));
+      if (primitive.indices >= 0) {
+        listed = readIndices(primitive.indices);
       } else {
         listed.resize(count);
         for (std::size_t i = 0; i < count; ++i) {
@@ -853,12 +418,12 @@ private:
         }
       }
       std::vector<uint32_t> triangles;
-      if (mode == 4) {
+      if (mode == TINYGLTF_MODE_TRIANGLES) {
         triangles = std::move(listed);
         triangles.resize(triangles.size() / 3 * 3);
       } else {
         for (std::size_t i = 0; i + 2 < listed.size(); ++i) {
-          if (mode == 5) {
+          if (mode == TINYGLTF_MODE_TRIANGLE_STRIP) {
             bool const odd = (i & 1) != 0;
             triangles.insert(triangles.end(), {listed[odd ? i + 1 : i], listed[odd ? i : i + 1], listed[i + 2]});
           } else {
@@ -875,7 +440,7 @@ private:
         }
       }
 
-      uint32_t const material = materialIndex(integer(primitive.find("material"), -1));
+      uint32_t const material = materialIndex(primitive.material);
       std::vector<uint32_t> &out = indicesOfMaterial[material];
       auto convertedPosition = [&](uint32_t i) { return toGame(glm::vec3(world * glm::vec4(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2], 1.0f))); };
       auto texCoord = [&](uint32_t i) { return uvs.empty() ? glm::vec2(0.0f) : glm::vec2(uvs[i * 2], uvs[i * 2 + 1]); };
@@ -907,6 +472,7 @@ private:
     }
   }
 
+  // The triangles of each material are one run of the index list.
   void finish() {
     for (std::size_t material = 0; material < indicesOfMaterial.size(); ++material) {
       std::vector<uint32_t> const &list = indicesOfMaterial[material];
@@ -926,7 +492,29 @@ private:
 
 ModelData loadGltf(std::filesystem::path const &file) {
   try {
-    return GltfReader(file).read();
+    tinygltf::Model gltfModel;
+    tinygltf::TinyGLTF loader;
+    std::string err;
+    std::string warn;
+
+    // A .glb is binary and a .gltf is text (with its buffers and pictures beside it, or in it).
+    std::string extension = file.extension().string();
+    std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    bool ok = false;
+    if (extension == ".glb") {
+      ok = loader.LoadBinaryFromFile(&gltfModel, &err, &warn, utf8(file));
+    } else if (extension == ".gltf") {
+      ok = loader.LoadASCIIFromFile(&gltfModel, &err, &warn, utf8(file));
+    } else {
+      fail("not a .glb or .gltf file");
+    }
+    if (!warn.empty()) {
+      std::cerr << "glTF: " << file.filename().string() << ": " << warn << std::endl;
+    }
+    if (!ok) {
+      fail(err.empty() ? "the glTF file could not be read" : err);
+    }
+    return Converter(gltfModel, file).convert();
   } catch (std::bad_alloc const &) {
     throw std::runtime_error(file.filename().string() + ": too big to load");
   } catch (std::runtime_error const &error) {

@@ -67,3 +67,5 @@ target_compile_definitions(Core PUBLIC
 
 # PUBLIC so Game inherits these libraries transitively just by linking Core.
 target_link_libraries(Core PUBLIC glfw glm imgui stb tinyobjloader zstd Vulkan::Vulkan)
+# tinygltf is only included by GltfLoader.cpp.
+target_link_libraries(Core PRIVATE tinygltf)

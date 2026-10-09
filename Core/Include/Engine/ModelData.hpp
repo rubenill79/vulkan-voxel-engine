@@ -83,10 +83,14 @@ struct ModelData {
 /**
  * @brief Read a glTF file (.gltf with its .bin and pictures beside it, or a single .glb).
  *
+ * The file is read by tinygltf (the way the "Loading glTF" chapter of the engine tutorial does: LoadBinaryFromFile for a .glb, LoadASCIIFromFile for a .gltf, by the
+ * file's extension), which parses the JSON, loads the buffers and decodes the pictures; the loader turns the result into a ModelData.
+ *
  * Supported: triangle meshes (lists, strips, fans) with positions, normals and one set of texture coordinates, node transforms,
  * the metallic-roughness material with its five pictures, MASK and BLEND alpha (both as a cut-out), double-sided materials and
  * KHR_materials_emissive_strength. Not supported (and ignored): animations, skins, cameras, lights, sparse accessors, vertex colors
- * and texture transforms. A file that needs an extension that changes how the data is stored (Draco, meshopt, KTX2) is refused.
+ * and texture transforms, and a picture that a material reads with the second set of texture coordinates (the factor alone is used for it). A file that needs
+ * an extension that changes how the data is stored (Draco, meshopt, KTX2) is refused.
  * @param file The path of the file.
  * @return The model.
  * @throws std::runtime_error With a message that says what is wrong with the file.

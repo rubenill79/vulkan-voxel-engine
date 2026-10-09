@@ -16,3 +16,6 @@
 [submodule "Core/Dependencies/zstd/zstd"]
 	path = Core/Dependencies/zstd/zstd
 	url = https://github.com/facebook/zstd.git
+[submodule "Core/Dependencies/tinygltf/tinygltf"]
+	path = Core/Dependencies/tinygltf/tinygltf
+	url = https://github.com/syoyo/tinygltf.git
