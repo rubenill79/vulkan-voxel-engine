@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Engine/Chunk.hpp"
+#include "Blocks.hpp"
 #include "Engine/ModelData.hpp"
 #include "MachineSpec.hpp"
 
@@ -43,6 +44,8 @@ struct ContentModel {
 struct Content {
   /** @brief The new tiles, TILE_SIZE x TILE_SIZE pixels of 8-bit RGBA each, one after another: the layers from TILE_COUNT on of the tile texture. */
   std::vector<uint8_t> tiles;
+  /** @brief How the surface of each of those tiles is (the same number of them): what blocks.ini says with roughness, metallic and relief, else a rough rock. */
+  std::vector<TileMaterial> tileMaterials;
   /** @brief The blocks, in the order of the file. */
   std::vector<ContentBlock> blocks;
   /** @brief The models, in the order of their files' names. */
@@ -72,6 +75,11 @@ constexpr BlockId FIRST_CONTENT_BLOCK = 41;
  *   translucent, fluid, reflective, glossy, plant, placeable   true or false
  *   height      how tall it is, in sixteenths of a block (16): 2 is a layer of snow
  *   landTint    none, grass, sand, foliage or water: which color of the land it takes
+ *   roughness   0 (a mirror) to 1 (chalk): how rough the surfaces of the tiles it uses are (0.85, a rock)
+ *   metallic    0 to 1: how much of a metal they are (0)
+ *   relief      0 to 3: how much of the tile's picture is made into a relief that the light catches (1: the brighter pixels are higher)
+ *   These three are about the tiles, so they hold for every block that uses the tile: two blocks that set different values for one tile are a mistake (the second is
+ *   left as it is), and so is setting them for one of the game's own tiles, whose materials are the game's.
  *
  * The models are the .glb and .gltf files in the folder `models` (see loadGltf()): each is there to be placed anywhere. `models.ini` is optional: a
  * section named like a file (without its extension) can set `name` (what the Build menu calls it; the file's name if left out), `scale`

@@ -389,13 +389,6 @@ std::vector<uint8_t> makeBlockTiles() {
 
 namespace {
 
-// How a tile's surface is: how rough (1: chalk, 0: a mirror), how metal, and how much its picture's relief is made of a normal map.
-struct TileMaterial {
-  float roughness;
-  float metallic;
-  float bump;
-};
-
 TileMaterial builtInMaterial(uint32_t tile) {
   switch (tile) {
   case TILE_STONE: return {0.85f, 0.0f, 1.0f};
@@ -446,14 +439,14 @@ TileMaterial builtInMaterial(uint32_t tile) {
 
 } // namespace
 
-std::vector<uint8_t> makeBlockMaterials(std::span<uint8_t const> albedoTiles, uint32_t layerCount) {
+std::vector<uint8_t> makeBlockMaterials(std::span<uint8_t const> albedoTiles, uint32_t layerCount, std::span<TileMaterial const> contentMaterials) {
   constexpr int SIZE = static_cast<int>(TILE_SIZE);
   constexpr std::size_t TILE_BYTES = std::size_t{TILE_SIZE} * TILE_SIZE * 4;
   std::vector<uint8_t> materials(std::size_t{layerCount} * TILE_BYTES);
   for (uint32_t layer = 0; layer < layerCount; ++layer) {
     uint8_t const *tile = albedoTiles.data() + std::size_t{layer} * TILE_BYTES;
     uint8_t *out = materials.data() + std::size_t{layer} * TILE_BYTES;
-    TileMaterial const material = builtInMaterial(layer);
+    TileMaterial const material = layer >= TILE_COUNT && layer - TILE_COUNT < contentMaterials.size() ? contentMaterials[layer - TILE_COUNT] : builtInMaterial(layer);
 
     // The height of each pixel: how bright it is. The tile wraps round, as it does when blocks lie side by side.
     std::array<float, TILE_SIZE * TILE_SIZE> height{};

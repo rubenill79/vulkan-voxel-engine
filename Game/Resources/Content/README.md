@@ -17,6 +17,10 @@ tile = copper_block   # the tile for every face; or  top = ..., side = ..., bott
 3. Build and start the game: the block is at the end of the Build menu. Mistakes (a missing tile, a repeated id, a setting that is not
    spelled right) are printed in the console as `Content: ...`, and the rest of the file still loads.
 
+How the light plays on it: `roughness = 0..1` (0 a mirror, 1 chalk; 0.85 if left out), `metallic = 0..1` (0) and `relief = 0..3` (how much of the tile's picture is
+made into bumps that the sun catches: its brighter pixels are higher; 1). They are about the tile, so they hold for every block that uses it (two blocks that say
+different things about one tile are a mistake; the second is left as the first made it), and they cannot be set for one of the game's own tiles.
+
 Other settings: `tint = r g b` (numbers from 0 to 1, multiplied with the tile), `translucent`, `fluid`, `reflective`, `glossy`, `plant`,
 `placeable` (all `true` or `false`; a block that is not placeable is not in the Build menu), `height = 1..16` (sixteenths of a block: 2 is a
 layer of snow), `landTint = none | grass | sand | foliage | water` (take the color of the land).
@@ -25,8 +29,8 @@ A tile can also be one of the game's own: `stone`, `dirt`, `grass_top`, `glass`,
 `Game/Src/Blocks.cpp`).
 
 The world's surfaces are lit as materials (`Graphics > PBR materials`): each tile of the content folder gets a normal map made from its own picture (its brighter pixels
-are higher, so the pixel art has relief that the sun catches) and the defaults of a rough rock (roughness 0.85, not metal). A tile that should shine differently has no setting
-yet; the game's own tiles have theirs in `Game/Src/Blocks.cpp`.
+are higher, so the pixel art has relief that the sun catches) and the defaults of a rough rock (roughness 0.85, not metal) unless its block says otherwise (`roughness`, `metallic` and `relief`, above); the game's own tiles
+have theirs in `Game/Src/Blocks.cpp`.
 
 The ids 1 to 40 are the game's own blocks (the world generator uses them), so a content block never changes the terrain by itself.
 

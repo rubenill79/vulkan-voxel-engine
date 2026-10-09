@@ -1,6 +1,7 @@
 #include "Content.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -261,6 +262,7 @@ Content loadContent(std::filesystem::path const &directory) {
     } else {
       tileLayers[lower(tileFile.stem().string())] = TILE_COUNT + content.tileCount();
       content.tiles.insert(content.tiles.end(), pixels, pixels + std::size_t{TILE_SIZE} * TILE_SIZE * 4);
+      content.tileMaterials.emplace_back();
     }
     stbi_image_free(pixels);
   }
@@ -279,6 +281,12 @@ Content loadContent(std::filesystem::path const &directory) {
   std::vector<Section> const sections = readSections(directory / "blocks.ini", "blocks.ini", content.problems);
 
   std::set<int> usedIds;
+  // Which material settings of a tile some block has already given (roughness, metallic, relief), and which block: a second block may not say otherwise.
+  struct GivenMaterial {
+    std::array<std::optional<float>, 3> values;
+    std::array<std::string, 3> by;
+  };
+  std::map<uint32_t, GivenMaterial> givenMaterials;
   for (Section const &section : sections) {
     if (section.name.empty()) {
       continue;
@@ -294,7 +302,8 @@ Content loadContent(std::filesystem::path const &directory) {
       ok = false;
     };
     static std::set<std::string> const KNOWN = {"id",    "name",  "tile",     "top",       "side",        "bottom", "tint",
-                                                "translucent", "fluid", "reflective", "glossy", "plant", "placeable", "height", "landtint"};
+                                                "translucent", "fluid", "reflective", "glossy", "plant", "placeable", "height", "landtint",
+                                                "roughness", "metallic", "relief"};
     for (auto const &[key, found] : section.values) {
       if (!KNOWN.contains(key)) {
         fail("line " + std::to_string(found.second) + ": there is no setting called \"" + key + "\"");
@@ -387,6 +396,51 @@ Content loadContent(std::filesystem::path const &directory) {
         block.type.landTint = LAND_TINT_WATER;
       } else {
         fail("landTint has to be none, grass, sand, foliage or water");
+      }
+    }
+    // The material of the tiles it uses.
+    std::array<std::optional<float>, 3> material;
+    {
+      static constexpr char const *KEYS[3] = {"roughness", "metallic", "relief"};
+      static constexpr float HIGHEST[3] = {1.0f, 1.0f, 3.0f};
+      for (std::size_t i = 0; i < 3; ++i) {
+        if (auto text = value(KEYS[i])) {
+          std::optional<float> number = parseFloat(*text);
+          if (!number || *number < 0.0f || *number > HIGHEST[i]) {
+            fail(std::string(KEYS[i]) + " has to be a number from 0 to " + (i == 2 ? "3" : "1"));
+          } else {
+            material[i] = *number;
+          }
+        }
+      }
+    }
+    if (ok && top && (material[0] || material[1] || material[2])) {
+      static constexpr char const *KEYS[3] = {"roughness", "metallic", "relief"};
+      std::set<uint32_t> layers = {block.type.topTile, block.type.sideTile, block.type.bottomTile};
+      bool ownTile = false;
+      for (uint32_t layer : layers) {
+        if (layer < TILE_COUNT) {
+          ownTile = true;
+          continue;
+        }
+        GivenMaterial &given = givenMaterials[layer];
+        TileMaterial &target = content.tileMaterials[layer - TILE_COUNT];
+        float *const fields[3] = {&target.roughness, &target.metallic, &target.bump};
+        for (std::size_t i = 0; i < 3; ++i) {
+          if (!material[i]) {
+            continue;
+          }
+          if (given.values[i] && std::abs(*given.values[i] - *material[i]) > 1e-6f) {
+            problem(where, std::string(KEYS[i]) + " is left as " + std::to_string(*given.values[i]) + ", which block " + given.by[i] + " gave the tile it shares");
+            continue;
+          }
+          given.values[i] = *material[i];
+          given.by[i] = section.name;
+          *fields[i] = *material[i];
+        }
+      }
+      if (ownTile) {
+        problem(where, "roughness, metallic and relief are ignored for the faces that use one of the game's own tiles (their materials are the game's): use a tile of your own");
       }
     }
     if (ok) {
