@@ -22,21 +22,26 @@ struct DemoPiece {
   float y;
   /** @brief The turn, in degrees (counter-clockwise seen from above; 0 faces east). */
   float yaw;
-  /** @brief For a chest: an item model's id to start it with some of, and how many. */
+  /** @brief For a chest, or a machine that burns fuel: an item model's id to start it with some of, and how many. */
   char const *stockItem = nullptr;
   uint32_t stockCount = 0;
+  /** @brief For a miner: the block of the patch under it ("coal_ore"; iron ore if left out). */
+  char const *patch = nullptr;
+  /** @brief How many blocks higher than the platform it stands, on a block of stone that is put under it (a belt on the top of a bridge). */
+  float lift = 0.0f;
 };
 
 /**
  * @brief The factory demo: three miners (each on a patch of iron ore that it digs, and uses up) that feed a merger, a splitter that shares what comes out between a smelter on each side and a chest, the smelters' ingots
- * and the rest joined again by another merger into a chest, and, apart, a chest that unloads the ore in it onto a belt to a smelter of its own and a chest, to try by hand, and a line that makes circuits (a press makes gears,
- * a wire drawer wire, an assembler takes both on inputs of its own). A few crates, pipes and lamps stand around. It uses the sample models of the content folder (belt,
- * belt_left, belt_right, merger, splitter, miner, smelter, chest, unloader, press, wire_drawer, assembler, crate, copper_pipe, lamp).
+ * and the rest joined again by another merger and a sorter into two chests (the ingots at its left), a miner on a patch of coal for each smelter, which burns it, and, apart, a chest that unloads the ore in it onto a belt to a smelter of its own
+ * (and one that unloads coal to its hatch) and a chest, to try by hand, a line that makes circuits (a press makes gears, a wire drawer wire, an assembler takes both on inputs of its own), a coal generator with its
+ * chest of coal and two poles that give the machines and the miners their power, and a bridge of two slopes. A few crates, pipes and lamps stand around. It uses the sample models of the content folder (belt,
+ * belt_left, belt_right, belt_up, belt_down, merger, splitter, sorter, miner, smelter, chest, unloader, press, wire_drawer, assembler, generator, pole, crate, copper_pipe, lamp).
  */
 std::vector<DemoPiece> const &factoryDemoPieces();
 
 /** @brief The corners of the flat ground the demo stands on, relative to its origin, both included. */
-constexpr glm::ivec2 FACTORY_DEMO_LOW{-5, -6};
+constexpr glm::ivec2 FACTORY_DEMO_LOW{-5, -7};
 constexpr glm::ivec2 FACTORY_DEMO_HIGH{13, 9};
 
 /**

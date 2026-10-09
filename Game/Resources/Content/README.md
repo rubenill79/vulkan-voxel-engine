@@ -119,6 +119,30 @@ role = item          # what rides on the belts; it is not placed by hand
   one block share what is left of it). With none in reach it says so ("no ore in reach") and looks again every second, so ore that is found or placed later is
   dug. The patches of iron, copper and coal that the world has on the ground are what the sample miner digs: while a miner is being placed, the blocks it would dig
   are outlined and counted in the status line. The items it gives have to be models with `role = item`; the blocks of the content folder can be dug too.
+* **Fuel.** A machine with a `fuel` (`fuel = coal_chunk`, `burn = 12`: seconds of work one lasts) burns one for each `burn` seconds it works, keeps up to four, takes fuel at
+  any of its inputs and from the hand, and stops where it is when it has none (point at it: "needs fuel", or "out of fuel" half way through a round); it burns nothing while idle.
+  The samples' smelters burn coal and have a hatch for it on each side (`in = back left right`, `takes_back = ore_chunk`, `takes_left = coal_chunk`, so that a belt of coal cannot
+  block a belt of ore).
+* **Sorters.** `gives_left = ingot gear` (also `gives_front`, `gives_back`, `gives_right`) says what an output lets out: an item goes out at an output that names it, and if
+  none does, at the outputs that name nothing. The `sorter` (`out = front left`, `gives_left` the made things) sends what was made to the left and everything else straight on. An
+  item whose output is blocked, or leads nowhere, waits for it and holds the belt back; it is never sent the other way.
+* **Slopes.** `out_height` (against `port_height`, both in blocks above the model's origin) puts the outputs higher or lower than the inputs: `belt_up` has `port_height = 0.3` and
+  `out_height = 1.3`, a belt that climbs a block over a block; `belt_down` the other way round (its origin is at its low end, so it stands on the lower ground and its input is a block
+  up). The items go in a straight line between the ports (leaning with them), and the belt that is joined to the output is a block higher or lower. Ports at different heights are
+  not joined, and a model that is placed is not moved onto a port a block above it.
+* **Power.** A machine with `power = 25` (kilowatts) works only while it is joined to a network whose generators give enough, and as fast as the power it gets: when the machines in a
+  network ask for more than the generators can give, each works at that share. A **generator** is a machine with `generates = 120`, a `fuel` and no recipe: it gives its power while it
+  has fuel, burning it as fast as the load needs (half the load, half as fast; idle, none). A model with `role = pole` and `reach = 8` joins what is near it. Things take part
+  in power by wires: one is joined to every other within its `reach` or the other's (a pole's 8 blocks, a generator's 3, a machine's 0, so that a pole or a generator has to reach
+  it; `reach = 5` says another), and what is joined, one to another, is a network. Point at one (or place a pole) to see its wires (yellow lines), and what it says: "no power: not
+  joined to a generator", "low power: 75%", a generator's "gives 75 of 120 power", a pole's "3 things joined, 75 of 120 power used". The samples' miners, press, wire drawer and
+  assembler draw power; the factory demo has a coal generator and two poles.
+* **Moving parts.** `animate = spin gear_part 0 0 1 90 at 0 0 0.7; slide piston 0 0 1 0.1 1 at 0 0 0.6` makes a machine draw other models with it, which move while it works:
+  `spin <model> <axis x y z> <degrees a second>` turns one about its origin, `slide <model> <axis> <blocks each way> <times a second>` moves one back and forth, and `at x y z` is
+  where the part's origin is in the machine's own space (before its size and turn; the part's own file is drawn from there, so it stands on its origin, which is where it
+  turns). The part is a model like any other (its file in `models/`, `placeable = false` in `models.ini` so that the Build menu does not offer it); the clock is the seconds the machine
+  has worked (a generator's, at full load), so a machine that stops stops where it is, and one that works slower for lack of power moves slower. The samples have a spinning rotor on
+  the miner, a piston on the press, a spool on the wire drawer and an arm on the assembler, and a fan on the generator (`Tools/factory_models.py` makes them).
 * **Chests** keep everything that comes to them (point at one to read what it holds). A chest with an output (`out = front`, and `rate`, the items a second) also puts what it
   holds out on what is joined to it, one kind after the other: the sample `unloader`. One in the middle of a line is a buffer, and one at the start feeds a line from what you
   put in it.
@@ -140,4 +164,4 @@ ore onto a belt to a smelter and a chest, to try by hand, and a line of circuits
 
 ## Not here yet
 
-Power, choosing a recipe for a machine, a cost to build, belts that go up and down, and animations.
+Choosing a recipe for a machine, belts that go up and down more than a block, and animations that are more than turning and sliding.
