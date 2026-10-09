@@ -140,6 +140,7 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
       modelRenderer(device, swapchain, shaderDirectory, *pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
       cloudMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
       airMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
+      skyMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
       mirrorMap(device, MAX_FRAMES_IN_FLIGHT), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
       occlusionReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, OCCLUSION_WIDTH, OCCLUSION_HEIGHT, false, true),
       shadowReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, SHADOW_OCCLUSION_SIZE, SHADOW_OCCLUSION_SIZE, true, false),
@@ -188,7 +189,7 @@ void Renderer::createDescriptorPool() {
   constexpr uint32_t GLOBAL_SETS = MAX_FRAMES_IN_FLIGHT * (1 + MAX_MIRRORS);
   std::array<vk::DescriptorPoolSize, 3> poolSize{
       {{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = GLOBAL_SETS},
-       {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + 3 * GLOBAL_SETS},
+       {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + 4 * GLOBAL_SETS},
        {.type = vk::DescriptorType::eSampledImage, .descriptorCount = GLOBAL_SETS}}};
   vk::DescriptorPoolCreateInfo poolInfo{.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
                                         .maxSets = GLOBAL_SETS + MAX_MATERIALS,
@@ -273,7 +274,16 @@ void Renderer::createGlobalUniforms() {
                                     .descriptorCount = 1,
                                     .descriptorType = vk::DescriptorType::eCombinedImageSampler,
                                     .pImageInfo = &airInfo};
-    device.getDevice().updateDescriptorSets({descriptorWrite, shadowWrite, cloudMapWrite, mirrorWrite, airWrite}, {});
+    // The sky's colors are baked at the start of the frame, and stay in the General layout.
+    vk::DescriptorImageInfo skyInfo{.sampler = skyMap.getSampler(), .imageView = skyMap.getImageView(static_cast<uint32_t>(frame)),
+                                    .imageLayout = vk::ImageLayout::eGeneral};
+    vk::WriteDescriptorSet skyWrite{.dstSet = set,
+                                    .dstBinding = 5,
+                                    .dstArrayElement = 0,
+                                    .descriptorCount = 1,
+                                    .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                    .pImageInfo = &skyInfo};
+    device.getDevice().updateDescriptorSets({descriptorWrite, shadowWrite, cloudMapWrite, mirrorWrite, airWrite, skyWrite}, {});
   };
   for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
     write(*globalDescriptorSets[i], globalUniformBuffers[i], i, mirrorMap.getArrayView(static_cast<uint32_t>(i)),
@@ -1346,6 +1356,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   // Nothing reads it unless the clouds are drawn, blocky.
   cloudMap.record(commandBuffer, frameIndex, *globalDescriptorSets[frameIndex],
                   clouds.enabled && clouds.opacity > 0.0f && clouds.blocky);
+
+  // The sky's colors, for the surfaces that mirror it (the world's materials, the models).
+  skyMap.record(commandBuffer, frameIndex, *globalDescriptorSets[frameIndex]);
 
   // How much of the air the sun lights, for the shafts of light: they need the shadow map and the clouds' pattern, and are only
   // worked out while the sun is up.

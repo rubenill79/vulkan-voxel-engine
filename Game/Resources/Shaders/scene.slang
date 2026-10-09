@@ -310,7 +310,9 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         float NdotV = max(dot(N, V), 1e-3);
         float3 f0 = lerp(float3(0.04, 0.04, 0.04), base.rgb, metallic);
         float3 diffuseColor = base.rgb * (1.0 - metallic);
-        float a2 = specularAntialiasing(roughness * roughness * roughness * roughness, N);
+        // A tile seen from far away (its texels smaller than a pixel) has a relief that only sparkles: the smaller the texels are, the rougher it is taken to be
+        // (the picture's detail level says how small they are, which costs less than the normal's change from pixel to pixel).
+        float a2 = saturate(roughness * roughness * roughness * roughness + 0.18 * saturate(0.5 * materialMap.CalculateLevelOfDetail(vertIn.fragTexCoord)));
 
         // The sun: diffuse and shine, where the sun reaches (the face has to look toward it, which the corners worked out: they have it as fragLight.y).
         float3 toSun = globals.sunDirection.xyz;

@@ -59,7 +59,7 @@ function(add_slang_shader NAME)
         OUTPUT ${SHADER_OUTPUT}
         COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_OUTPUT_DIR}/Shaders"
         COMMAND ${SLANGC_EXECUTABLE} ${SHADER_SOURCE}
-                -target spirv -profile spirv_1_4+spvRayQueryKHR -emit-spirv-directly
+                -target spirv -profile spirv_1_4+spvRayQueryKHR+spvImageQuery -emit-spirv-directly
                 -fvk-use-entrypoint-name ${ENTRY_ARGUMENTS}
                 -o ${SHADER_OUTPUT}
         DEPENDS ${SHADER_SOURCE} ${SHADER_COMMON}
@@ -80,6 +80,7 @@ add_slang_shader(model modelVertMain modelFragMain modelShadowVertMain) # glTF m
 add_slang_shader(occlusion depthReduceMain)            # shrinks the depth buffer for occlusion culling (compute)
 add_slang_shader(cloudmap cloudMapBakeMain)            # bakes the blocky clouds' pattern into a picture (compute)
 add_slang_shader(airmap airMapBakeMain)                # works out how much of the air the sun lights, for the shafts of light (compute)
+add_slang_shader(skymap skyMapBakeMain)                # bakes the sky's colors into a small picture, for the surfaces that mirror it (compute)
 
 add_custom_target(GameShaders DEPENDS ${GAME_SHADER_OUTPUTS})
 add_dependencies(Game GameShaders)

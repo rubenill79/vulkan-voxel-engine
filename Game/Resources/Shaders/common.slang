@@ -104,6 +104,9 @@ struct GlobalUniforms
 // Set 0 binding 1: the sun's shadow map, compared against.
 [[vk::binding(1, 0)]] Sampler2DShadow shadowMap;
 
+// Set 0 binding 5: the sky's colors in every direction, baked once a frame by skymap.slang (see skyEnvironment()).
+[[vk::binding(5, 0)]] Sampler2D skyMap;
+
 // model * (position, 1), written out column by column so it doesn't depend on matrix layout rules.
 float4 modelToWorld(float3 position, float4 column0, float4 column1, float4 column2, float4 column3)
 {
@@ -516,6 +519,33 @@ float3 skyGradient(float3 dir)
     return skyGradientScaled(dir, 1.0);
 }
 
+// The baked picture of the sky (see skymap.slang): the sky is the same all round the sun, so it is kept by the angle from the sun's azimuth (across: the sine of
+// half of it, which gives the glow around the sun's side the most texels) and by the height (up: its square root, which gives the horizon the most), above the
+// horizon (what is lower is the horizon's row).
+static const int SKY_MAP_WIDTH = 64;
+static const int SKY_MAP_HEIGHT = 48;
+static const float SKY_MAP_FLOOR = 0.03;
+
+// The direction a place in the picture stands for (a unit vector).
+float3 skyMapDirection(float2 uv)
+{
+    float sineHalf = uv.x;
+    float cosine = 1.0 - 2.0 * sineHalf * sineHalf;
+    float sine = 2.0 * sineHalf * sqrt(max(1.0 - sineHalf * sineHalf, 0.0));
+    float2 sun = flatDirection(globals.sunDirection.xy);
+    float2 flat = float2(sun.x * cosine - sun.y * sine, sun.x * sine + sun.y * cosine);
+    float height = max(uv.y * uv.y, SKY_MAP_FLOOR);
+    return float3(flat * sqrt(max(1.0 - height * height, 0.0)), height);
+}
+
+// The sky's color in a direction (a unit vector), as skyGradient() gives it, from the picture.
+float3 skyEnvironment(float3 dir)
+{
+    float cosine = dot(flatDirection(dir.xy), flatDirection(globals.sunDirection.xy));
+    float2 uv = float2(sqrt(saturate(0.5 - 0.5 * cosine)), sqrt(max(dir.z, SKY_MAP_FLOOR)));
+    return skyMap.SampleLevel(uv, 0.0).rgb;
+}
+
 // The stars: a point in some of the cells of a grid laid over the sky (rows of elevation, each cut into as many cells
 // around as fit at that height, so that they are all about the same size), each star a little different, and twinkling.
 // `pixel` is how many radians a pixel covers: a star is never thinner than that.
@@ -850,7 +880,8 @@ float3 environmentBrdf(float3 f0, float roughness, float NdotV)
 // What is mirrored in a direction: the sky above the horizon and the ground below it, blurred toward the average light as the surface gets rougher.
 float3 environmentAt(float3 dir, float roughness)
 {
-    float3 sky = skyGradient(normalize(float3(dir.xy, max(dir.z, 0.03))));
+    // (The sky is read from the picture that is baked once a frame, not worked out: the glows and the gradient cost a dozen powers and exponentials.)
+    float3 sky = skyEnvironment(dir);
     float3 ground = globals.ambientColor.rgb * 0.7;
     float3 color = lerp(ground, sky, smoothstep(-0.2, 0.05, dir.z));
     return lerp(color, globals.ambientColor.rgb, roughness * roughness * 0.85);

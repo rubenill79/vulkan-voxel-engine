@@ -35,6 +35,7 @@
 #include "Engine/OcclusionReducer.hpp"
 #include "Engine/Pipeline.hpp"
 #include "Engine/ShadowMap.hpp"
+#include "Engine/SkyMap.hpp"
 #include "Engine/Swapchain.hpp"
 #include "Engine/Texture.hpp"
 #include "Engine/Window.hpp"
@@ -591,6 +592,7 @@ private:
   ModelRenderer modelRenderer; // glTF models, with pipelines of their own
   CloudMap cloudMap; // the blocky clouds' pattern, baked once a frame for the scene's shaders to read
   AirMap airMap;     // how much of the air the sun lights, worked out once a frame for the shafts of light
+  SkyMap skyMap;     // the sky's colors in every direction, baked once a frame for the surfaces that mirror it
   MirrorMap mirrorMap; // the pictures of the reflections of the water
   MeshPool meshPool;
   OcclusionReducer occlusionReducer; // shrinks each frame's depth for occlusion culling; see getOcclusion()
