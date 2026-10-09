@@ -193,7 +193,10 @@ timings need an unfrozen pose.
   pixels are higher), a roughness and a metalness (`makeBlockMaterials()` in `Game/Src/Blocks.cpp`: a table for the game's own tiles, the flecks of ore metal or glossy), in a
   second texture bound beside the tiles (`Material`'s `numbers`, binding 1 of set 1). `scene.slang` works the sun's GGX shine and the sky's mirror image out per pixel (the
   BRDF functions in `common.slang`, shared with `model.slang`), from the face's direction (3 bits of the vertex flags) and the normal map's frame (from derivatives, as for a model);
-  wet ground gets smooth, snow hides the shine; it fades out between 90 and 150 blocks from the camera, where the relief is smaller than a pixel (that is why it costs next to
+  wet ground gets smooth, snow hides the shine; diffuse light is what is not mirrored (kD = (1 - F)(1 - metallic), and the sky's share by the split-sum reflectance), highlights get a
+  soft knee (`softClip`) instead of a hard cut, a normal-mapped pixel that changes fast gets rougher (`specularAntialiasing`), and the normal map's frame comes from both
+  derivatives (`normalMapFrame`: a mirrored picture still bends right). There is no tone mapping on purpose: the sky, the clouds, the water and the world's own colors are
+  graded for the display, and the swap chain is sRGB (the hardware makes the gamma curve: nothing in the shaders does). It fades out between 90 and 150 blocks from the camera, where the relief is smaller than a pixel (that is why it costs next to
   nothing in a far view: measured +0.1 ms near, within the noise far away). Not on water, ice, plants, or in the water's reflections.
 - **Building** (`Game/Src/BuildController.cpp`, `Brush.hpp`): a click changes a brush of blocks, not one: a width (1 to 9, `[` and `]`), a depth (`-` and `=`) and a square or
   round footprint (`Tab`), across the face that is aimed at; the menu and the status line show it, and boxes outline what a break (red) and a place (yellow) would change.

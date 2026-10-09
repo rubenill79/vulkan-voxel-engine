@@ -855,3 +855,57 @@ float3 environmentAt(float3 dir, float roughness)
     float3 color = lerp(ground, sky, smoothstep(-0.2, 0.05, dir.z));
     return lerp(color, globals.ambientColor.rgb, roughness * roughness * 0.85);
 }
+
+// The frame of a surface's normal map from how the position and the texture coordinates change between neighbouring pixels (a model without tangents): the
+// directions along u (right in the picture) and up the picture, which is against v, so that a mirrored picture still bends the normal the right way. `normal` is the
+// surface's own normal. Gives false when the coordinates do not change (a degenerate triangle): the normal map is then left out.
+bool normalMapFrame(float3 position, float2 texCoord, float3 normal, out float3 tangent, out float3 bitangent)
+{
+    float3 position1 = ddx(position);
+    float3 position2 = ddy(position);
+    float2 uv1 = ddx(texCoord);
+    float2 uv2 = ddy(texCoord);
+    float determinant = uv1.x * uv2.y - uv2.x * uv1.y;
+    tangent = float3(1.0, 0.0, 0.0);
+    bitangent = float3(0.0, 1.0, 0.0);
+    if (abs(determinant) <= 1e-12)
+    {
+        return false;
+    }
+    float3 alongU = (position1 * uv2.y - position2 * uv1.y) / determinant;
+    float3 alongV = (position2 * uv1.x - position1 * uv2.x) / determinant;
+    alongU = alongU - normal * dot(normal, alongU);
+    alongV = alongV - normal * dot(normal, alongV);
+    if (dot(alongU, alongU) <= 1e-20 || dot(alongV, alongV) <= 1e-20)
+    {
+        return false;
+    }
+    tangent = normalize(alongU);
+    bitangent = -normalize(alongV);
+    return true;
+}
+
+// A rougher surface where its normal changes quickly from pixel to pixel (a bumpy normal map seen from far away): the highlights that would shimmer, because
+// they are smaller than a pixel, are spread out instead (Kaplanyan and Tokuyoshi's specular antialiasing). Takes and gives alpha squared.
+float specularAntialiasing(float a2, float3 normal)
+{
+    float3 dndx = ddx(normal);
+    float3 dndy = ddy(normal);
+    float variance = 0.25 * (dot(dndx, dndx) + dot(dndy, dndy));
+    return saturate(a2 + min(2.0 * variance, 0.18));
+}
+
+// A color that is brighter than the screen can show (the sun's shine in a smooth surface, a glowing part) is brought down toward white instead of cut off, by its
+// brightest channel, so that its hue stays: what is under the knee is left alone.
+float3 softClip(float3 color)
+{
+    const float knee = 0.85;
+    float peak = max(color.r, max(color.g, color.b));
+    if (peak <= knee)
+    {
+        return color;
+    }
+    float t = (peak - knee) / (1.0 - knee);
+    float compressed = knee + (1.0 - knee) * t / (1.0 + t);
+    return color * (compressed / peak);
+}

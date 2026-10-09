@@ -294,23 +294,13 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         // and of texture coordinates between neighbours give (as for a model).
         float3 geometric = faceNormal((flags >> FACE_SHIFT) & 7u);
         float3 N = geometric;
-        float3 position1 = ddx(vertIn.fragWorld);
-        float3 position2 = ddy(vertIn.fragWorld);
-        float2 uv1 = ddx(vertIn.fragTexCoord);
-        float2 uv2 = ddy(vertIn.fragTexCoord);
-        float determinant = uv1.x * uv2.y - uv2.x * uv1.y;
-        if (abs(determinant) > 1e-12)
+        float3 tangent;
+        float3 bitangent;
+        if (normalMapFrame(vertIn.fragWorld, vertIn.fragTexCoord, geometric, tangent, bitangent))
         {
-            float3 tangent = (position1 * uv2.y - position2 * uv1.y) / determinant;
-            tangent = tangent - geometric * dot(geometric, tangent);
-            if (dot(tangent, tangent) > 1e-20)
-            {
-                tangent = normalize(tangent);
-                float3 bitangent = cross(geometric, tangent);
-                float2 slope = numbers.xy * 2.0 - 1.0;
-                float3 bent = float3(slope, sqrt(saturate(1.0 - dot(slope, slope))));
-                N = normalize(tangent * bent.x + bitangent * bent.y + geometric * bent.z);
-            }
+            float2 slope = numbers.xy * 2.0 - 1.0;
+            float3 bent = float3(slope, sqrt(saturate(1.0 - dot(slope, slope))));
+            N = normalize(tangent * bent.x + bitangent * bent.y + geometric * bent.z);
         }
         // Wet ground is smooth: the sun glints in it and the sky is in it (the darkening and the puddles are below).
         roughness = lerp(roughness, 0.12, saturate(wetLocal * (((flags & FLAG_UP) != 0u) ? 0.95 : 0.4)));
@@ -320,12 +310,13 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         float NdotV = max(dot(N, V), 1e-3);
         float3 f0 = lerp(float3(0.04, 0.04, 0.04), base.rgb, metallic);
         float3 diffuseColor = base.rgb * (1.0 - metallic);
-        float a2 = roughness * roughness * roughness * roughness;
+        float a2 = specularAntialiasing(roughness * roughness * roughness * roughness, N);
 
         // The sun: diffuse and shine, where the sun reaches (the face has to look toward it, which the corners worked out: they have it as fragLight.y).
         float3 toSun = globals.sunDirection.xyz;
         float NdotL = vertIn.fragLight.y > 0.0 ? saturate(dot(N, toSun)) : 0.0;
         float3 sun = globals.sunColor.rgb * (NdotL * occlusion * sunAmount);
+        float3 sunDiffuseShare = float3(1.0, 1.0, 1.0);
         if (NdotL * sunAmount > 0.0)
         {
             float3 H = normalize(V + toSun);
@@ -333,11 +324,13 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
             float VdotH = saturate(dot(V, H));
             float3 F = fresnelSchlick(f0, VdotH);
             specular += F * (distributionGGX(NdotH, a2) * visibilitySmith(NdotL, NdotV, a2) * PI) * sun;
+            sunDiffuseShare = 1.0 - F; // (the share that is mirrored is not also scattered)
         }
-        // The sky and the ground, mirrored more the smoother and the more slanted the surface is.
-        specular += environmentAt(reflect(-V, N), roughness) * environmentBrdf(f0, roughness, NdotV) * occlusion;
+        // The sky and the ground, mirrored more the smoother and the more slanted the surface is; the rest of the light that reaches the surface is scattered.
+        float3 reflectance = environmentBrdf(f0, roughness, NdotV);
+        specular += environmentAt(reflect(-V, N), roughness) * reflectance * occlusion;
         // (In the band where it fades out, the flat color it was before is mixed in.)
-        color.rgb = lerp(base.rgb * lightFlat, diffuseColor * (light + sun), materialShare);
+        color.rgb = lerp(base.rgb * lightFlat, diffuseColor * (light * (1.0 - reflectance) + sun * sunDiffuseShare), materialShare);
         specular *= materialShare;
     }
     // Wet ground: darker (the water in it) on the tops and a little on the sides, and on flat ground (grass, dirt, sand, gravel, mud, podzol)
@@ -395,6 +388,10 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         }
     }
     color.rgb += specular * specularShare;
+    if (material)
+    {
+        color.rgb = softClip(color.rgb); // (what is brighter than the screen shows is brought down toward white, not cut off)
+    }
     if ((flags & FLAG_MIRROR) != 0u && globals.waterParams.z > 0.5)
     {
         // The top of the water: what it looks like is more and more the sky's mirror image the lower the angle it is seen

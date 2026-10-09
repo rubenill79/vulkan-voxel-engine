@@ -44,10 +44,17 @@ uint32_t chooseSwapMinImageCount(vk::SurfaceCapabilitiesKHR const &surfaceCapabi
 
 vk::SurfaceFormatKHR chooseSwapSurfaceFormat(std::vector<vk::SurfaceFormatKHR> const &availableFormats) {
   assert(!availableFormats.empty());
-  const auto formatIt = std::ranges::find_if(availableFormats, [](const auto &format) {
-    return format.format == vk::Format::eB8G8R8A8Srgb && format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear;
-  });
-  return formatIt != availableFormats.end() ? *formatIt : availableFormats[0];
+  // The shaders give linear light and the hardware turns it into sRGB when it writes (nothing in them applies a gamma curve), so the format has to be an sRGB one: blue first
+  // if there is one, red first if not; only if the surface has neither does the first it offers do, and the picture is then too dark.
+  for (vk::Format wanted : {vk::Format::eB8G8R8A8Srgb, vk::Format::eR8G8B8A8Srgb}) {
+    const auto formatIt = std::ranges::find_if(availableFormats, [wanted](const auto &format) {
+      return format.format == wanted && format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear;
+    });
+    if (formatIt != availableFormats.end()) {
+      return *formatIt;
+    }
+  }
+  return availableFormats[0];
 }
 
 vk::PresentModeKHR chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const &availablePresentModes,

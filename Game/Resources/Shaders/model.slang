@@ -105,23 +105,13 @@ float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_T
     {
         N = -N;
     }
-    float3 position1 = ddx(vertIn.world);
-    float3 position2 = ddy(vertIn.world);
-    float2 uv1 = ddx(vertIn.texCoord);
-    float2 uv2 = ddy(vertIn.texCoord);
-    float determinant = uv1.x * uv2.y - uv2.x * uv1.y;
-    if (abs(determinant) > 1e-12)
+    float3 tangent;
+    float3 bitangent;
+    if (normalMapFrame(vertIn.world, vertIn.texCoord, N, tangent, bitangent))
     {
-        float3 tangent = (position1 * uv2.y - position2 * uv1.y) / determinant;
-        tangent = tangent - N * dot(N, tangent);
-        if (dot(tangent, tangent) > 1e-20)
-        {
-            tangent = normalize(tangent);
-            float3 bitangent = cross(N, tangent);
-            float3 tangentNormal = normalMap.Sample(uvw).xyz * 2.0 - 1.0;
-            tangentNormal.xy *= material.emissive.a;
-            N = normalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + N * tangentNormal.z);
-        }
+        float3 tangentNormal = normalMap.Sample(uvw).xyz * 2.0 - 1.0;
+        tangentNormal.xy *= material.emissive.a;
+        N = normalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + N * tangentNormal.z);
     }
 
     float3 V = normalize(globals.cameraPosition.xyz - vertIn.world);
@@ -129,13 +119,15 @@ float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_T
     float3 f0 = lerp(float3(0.04, 0.04, 0.04), base.rgb, metallic);
     float3 diffuseColor = base.rgb * (1.0 - metallic);
     float a = roughness * roughness;
-    float a2 = a * a;
+    float a2 = specularAntialiasing(a * a, N);
 
+    // What a surface mirrors of the whole sky together (the split sum): the rest of the light that reaches it is diffuse, so that no more than all of it is given back.
+    float3 reflectance = environmentBrdf(f0, roughness, NdotV);
     // The sky's light, all round: more from above than from below.
-    float3 color = diffuseColor * globals.ambientColor.rgb * (occlusion * (0.65 + 0.35 * N.z));
+    float3 color = diffuseColor * (1.0 - reflectance) * globals.ambientColor.rgb * (occlusion * (0.65 + 0.35 * N.z));
     // And what the sky and the ground look like in the mirror of the surface, more of it the smoother and the more slanted.
     float3 reflected = reflect(-V, N);
-    color += environmentAt(reflected, roughness) * environmentBrdf(f0, roughness, NdotV) * occlusion;
+    color += environmentAt(reflected, roughness) * reflectance * occlusion;
 
     // The sun, where the clouds and the shadows let it through. (Like the world's surfaces, a diffuse surface takes the sun's color
     // as it is; the shine is scaled to match.)
@@ -153,10 +145,12 @@ float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_T
             float VdotH = saturate(dot(V, H));
             float3 F = fresnelSchlick(f0, VdotH);
             float specular = distributionGGX(NdotH, a2) * visibilitySmith(NdotL, NdotV, a2);
-            color += (diffuseColor + F * (specular * PI)) * sunLight;
+            // (The share that is mirrored is not also scattered: kD = (1 - F) (1 - metallic), the metallic part being in diffuseColor.)
+            color += (diffuseColor * (1.0 - F) + F * (specular * PI)) * sunLight;
         }
     }
     color += emissive;
+    color = softClip(color);
 
     // The air between the camera and the surface, and the fading of what is far away into the sky, as for the world's surfaces.
     if (globals.airParams.x > 0.5)
