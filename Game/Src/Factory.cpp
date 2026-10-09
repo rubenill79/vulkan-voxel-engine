@@ -82,9 +82,9 @@ Factory::Geometry Factory::geometryOf(Prop const &prop) const {
     port.position = glm::vec3(transform * glm::vec4(at, height, 1.0f));
     port.direction = turned(output ? outward : -outward, prop.yaw);
     port.reach = std::max(glm::distance(port.position, geometry.center), 0.01f);
-    // An input of a machine or a chest may take only the items its model names.
-    std::vector<std::string> const &takes = kind.machine.takes[static_cast<std::size_t>(side)];
-    if (!output && !takes.empty()) {
+    // An input of a machine or a chest may take only the items its model names, and an output let out only the ones it names (a sorter's).
+    std::vector<std::string> const &takes = output ? kind.machine.gives[static_cast<std::size_t>(side)] : kind.machine.takes[static_cast<std::size_t>(side)];
+    if (!takes.empty()) {
       port.restricted = true;
       for (std::string const &name : takes) {
         if (std::optional<uint32_t> item = props.findKind(name)) {
@@ -250,7 +250,8 @@ bool Factory::accept(Machine &machine, std::size_t port, uint32_t kind, bool com
       }
     }
     if (commit) {
-      uint8_t const exit = machine.out.size() == 1 ? 0 : UNDECIDED;
+      // (The only way out is the one it takes, if it lets this item out: a belt whose output names some items holds the others at its middle.)
+      uint8_t const exit = machine.out.size() == 1 && eligible(machine, 0, kind) ? 0 : UNDECIDED;
       machine.items.insert(machine.items.begin() + static_cast<std::ptrdiff_t>(at), BeltItem{position, kind, static_cast<uint8_t>(port), exit});
     }
     return true;
@@ -294,6 +295,18 @@ bool Factory::accept(Machine &machine, std::size_t port, uint32_t kind, bool com
   }
 }
 
+// Whether an output lets an item out: one that names no items does, and so does one that names this item.
+bool Factory::lets(Port const &output, uint32_t kind) {
+  return !output.restricted || std::ranges::contains(output.only, kind);
+}
+
+// Whether an item may go out at an output. Where some output names the item (a sorter's), only those do; where none does, the ones that name nothing take it.
+bool Factory::eligible(Machine const &machine, std::size_t output, uint32_t kind) {
+  bool const claimed = std::ranges::any_of(machine.out, [kind](Port const &port) { return port.restricted && lets(port, kind); });
+  Port const &port = machine.out[output];
+  return claimed ? (port.restricted && lets(port, kind)) : !port.restricted;
+}
+
 // Where an item stops on its belt for now: the end of the output it goes to, or the middle if it has not chosen one.
 float Factory::endOf(Machine const &machine, BeltItem const &item) const {
   return item.exit < machine.out.size() ? machine.out[item.exit].reach : 0.0f;
@@ -313,9 +326,14 @@ void Factory::stepBelt(Machine &machine, float seconds) {
       // At the middle with several outputs: the next one (in turn) that is joined and has room takes it; if none is joined, it goes to one and waits there.
       std::size_t const count = machine.out.size();
       bool joined = false;
+      bool any = false; // (some output may let it out at all)
       for (std::size_t k = 0; k < count && item.exit == UNDECIDED; ++k) {
         std::size_t const j = (machine.turn + k) % count;
         Port const &output = machine.out[j];
+        if (!eligible(machine, j, item.kind)) {
+          continue;
+        }
+        any = true;
         if (output.link == 0) {
           continue;
         }
@@ -325,8 +343,15 @@ void Factory::stepBelt(Machine &machine, float seconds) {
           machine.turn = static_cast<uint32_t>((j + 1) % count);
         }
       }
-      if (item.exit == UNDECIDED && !joined) {
-        item.exit = static_cast<uint8_t>(machine.turn % count);
+      if (item.exit == UNDECIDED && !joined && any) {
+        // None that may take it is joined: it goes to the first of them in turn and waits there.
+        for (std::size_t k = 0; k < count; ++k) {
+          std::size_t const j = (machine.turn + k) % count;
+          if (eligible(machine, j, item.kind)) {
+            item.exit = static_cast<uint8_t>(j);
+            break;
+          }
+        }
       }
     }
   }
@@ -349,7 +374,7 @@ bool Factory::putOut(Machine &machine, uint32_t kind) {
   for (std::size_t k = 0; k < count; ++k) {
     std::size_t const j = (machine.turn + k) % count;
     Port const &output = machine.out[j];
-    if (output.link != 0 && accept(machines.at(output.link), output.linkPort, kind, true)) {
+    if (eligible(machine, j, kind) && output.link != 0 && accept(machines.at(output.link), output.linkPort, kind, true)) {
       machine.turn = static_cast<uint32_t>((j + 1) % count);
       return true;
     }

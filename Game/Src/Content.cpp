@@ -595,7 +595,9 @@ Content loadContent(std::filesystem::path const &directory) {
             model.machine.recipe.inputs = std::move(*inputs);
             model.machine.recipe.outputs = std::move(*outputs);
           }
-        } else if (key == "takes_back" || key == "takes_front" || key == "takes_left" || key == "takes_right") {
+        } else if (key == "takes_back" || key == "takes_front" || key == "takes_left" || key == "takes_right" || key == "gives_back" || key == "gives_front" ||
+                   key == "gives_left" || key == "gives_right") {
+          bool const gives = key.starts_with("gives_");
           std::istringstream words(found.first);
           std::vector<std::string> items;
           std::string word;
@@ -603,11 +605,12 @@ Content loadContent(std::filesystem::path const &directory) {
             items.push_back(lower(word));
           }
           if (items.empty()) {
-            problem(where, key + " has to name the items that input takes (like takes_back = gear)");
+            problem(where, key + (gives ? " has to name the items that output lets out (like gives_left = copper_ingot)" : " has to name the items that input takes (like takes_back = gear)"));
             ok = false;
           } else {
-            std::size_t const side = key == "takes_back" ? 0 : key == "takes_front" ? 1 : key == "takes_left" ? 2 : 3;
-            model.machine.takes[side] = std::move(items);
+            std::string const side_name = key.substr(6);
+            std::size_t const side = side_name == "back" ? 0 : side_name == "front" ? 1 : side_name == "left" ? 2 : 3;
+            (gives ? model.machine.gives : model.machine.takes)[side] = std::move(items);
           }
         } else if (key == "in" || key == "out") {
           std::optional<std::vector<Side>> sides = parseSides(found.first);
@@ -663,6 +666,17 @@ Content loadContent(std::filesystem::path const &directory) {
       if (std::ranges::find(inputs, static_cast<Side>(side)) == inputs.end()) {
         char const *names[] = {"back", "front", "left", "right"};
         problem("models.ini:[" + model.id + "]", std::string("takes_") + names[side] + ": there is no input on that side");
+        ok = false;
+      }
+    }
+    for (std::size_t side = 0; side < model.machine.gives.size(); ++side) {
+      if (model.machine.gives[side].empty()) {
+        continue;
+      }
+      std::vector<Side> const outputs = model.machine.outputSides();
+      if (std::ranges::find(outputs, static_cast<Side>(side)) == outputs.end()) {
+        char const *names[] = {"back", "front", "left", "right"};
+        problem("models.ini:[" + model.id + "]", std::string("gives_") + names[side] + ": there is no output on that side");
         ok = false;
       }
     }

@@ -158,6 +158,24 @@ def make_junction(out, name, color):
     g.save(os.path.join(out, name + '.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap)], name)
 
 
+def make_sorter(out):
+    """A belt that goes straight on and has a branch at the left, where the items its models.ini names go out (a sorter); the middle is violet."""
+    g = Glb()
+    s, r = g.surface(steel()), g.surface(rubber_plain())
+    cap = g.surface(surface('cap_sorter', lambda: sf.plastic((150, 84, 214), name='sorter cap', roughness=0.35, seed=14)))
+    plate, arms, posts, middle, arrow = Mesh(), Mesh(), Mesh(), Mesh(), Mesh()
+    plate.bevel_box((-0.5, 0.0, -0.5), (0.5, 0.2, 0.5), 0.025, uv_scale=1.0)
+    arms.bevel_box((-0.5, 0.2, -0.33), (0.5, 0.28, 0.33), 0.01, uv_scale=1.0)    # straight on
+    arms.bevel_box((-0.33, 0.2, -0.5), (0.33, 0.28, -0.1), 0.01, uv_scale=1.0)   # the way out at the left (toward -Z)
+    for x in (-0.5, 0.33):
+        for zz in (-0.5, 0.33):
+            posts.bevel_box((x, 0.2, zz), (x + 0.17, 0.34, zz + 0.17), 0.02, uv_scale=1.0)
+    middle.cylinder_y(0.28, 0.35, 0.15, segments=24, uv_scale=0.3, top_radius=0.13)
+    # A little arrow plate on the branch that says where the named items go.
+    arrow.bevel_box((-0.07, 0.28, -0.46), (0.07, 0.31, -0.22), 0.008, uv_scale=0.5)
+    g.save(os.path.join(out, 'sorter.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap), g.mesh(arrow, cap)], 'sorter')
+
+
 # ---- Machines ----
 
 def make_miner(out):
@@ -324,6 +342,7 @@ def make_all(out):
     make_turn(out, False, 'belt_right')
     make_junction(out, 'splitter', (50, 115, 220))
     make_junction(out, 'merger', (232, 160, 30))
+    make_sorter(out)
     make_miner(out)
     make_smelter(out)
     make_smelter(out, 'copper_smelter', (76, 52, 38))

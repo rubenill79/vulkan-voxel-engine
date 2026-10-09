@@ -99,6 +99,11 @@ struct MachineSpec {
   std::array<std::vector<std::string>, 4> takes;
   /** @brief What it costs to place (any model that is placed, not only the ones with a role): taken from the player's inventory unless building is free. */
   std::vector<RecipeTerm> cost;
+  /**
+   * @brief For a belt, a machine or a chest: the items an output port lets out, by its side (indexed by Side). An item goes out at an output that names it if there is one
+   * (a sorter: `gives_left = copper_ingot`), and otherwise at one that names nothing, which takes every item no other output claims.
+   */
+  std::array<std::vector<std::string>, 4> gives;
 
   /** @brief The sides that have an input port, with the role's default when `inputs` is empty. */
   std::vector<Side> inputSides() const {

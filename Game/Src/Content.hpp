@@ -91,7 +91,8 @@ constexpr BlockId FIRST_CONTENT_BLOCK = 41;
  * `machine`, `chest` or `item`: see MachineSpec), and what the role needs: `speed` (a belt's, in blocks a second), `recipe` and `time` (a machine's: `2 ore_chunk
  * -> 1 ingot`, and the seconds it takes) or, for a machine that digs, `mines` (`iron_ore -> ore_chunk`: the block it digs out of the ground under it and the item it gives),
  * `yield` (how many items one block gives), `dig_depth` and `dig_radius` (how far down and to the sides it reaches), `in` and `out` (the sides of the model that have ports: some of `back`, `front`, `left` and `right`),
- * `takes_back`, `takes_front`, `takes_left` and `takes_right` (the items that input takes; it takes whatever the machine can use if it has none),
+ * `takes_back`, `takes_front`, `takes_left` and `takes_right` (the items that input takes; it takes whatever the machine can use if it has none), `gives_back`, `gives_front`,
+ * `gives_left` and `gives_right` (the items that output lets out: a sorter; an item goes out at an output that names it if there is one, else at one that names nothing),
  * `rate` (a chest with an output: items a second) and `port_height` (how high the ports are above the model's origin; 0.3). Any model can have a `cost` (`2 ingot + copper_ingot`:
  * what placing it takes from the player's inventory when building is not free). A model can be a lamp: `light = 1 0.8 0.5` (the color of the light it gives, three numbers from
  * 0 to 1) with `light_intensity` (how bright, 5), `light_radius` (how far it reaches, in blocks, 12) and `light_offset` (where the light is, in the model's own space: `0 0 1.25`).

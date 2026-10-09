@@ -178,7 +178,7 @@ private:
     glm::vec3 position{0.0f};
     glm::vec2 direction{1.0f, 0.0f}; // the way items go through it
     float reach = 0.5f;              // how far it is from the middle of the machine
-    bool restricted = false;         // an input that takes only some items (the ones in `only`)
+    bool restricted = false;         // an input that takes only some items, or an output that lets out only some (the ones in `only`)
     std::vector<uint32_t> only;
     uint32_t link = 0;               // an output: the machine it is joined to; an input: the machine that is joined to it (0: none)
     uint32_t linkPort = 0;           // an output: which input of that machine
@@ -254,6 +254,8 @@ private:
   void stepMachine(Machine &machine, float seconds);
   void stepChest(Machine &machine, float seconds);
   bool putOut(Machine &machine, uint32_t kind);
+  static bool lets(Port const &output, uint32_t kind);
+  static bool eligible(Machine const &machine, std::size_t output, uint32_t kind);
   std::vector<MineSource> sourcesOf(MachineSpec const &spec) const;
   std::vector<glm::ivec3> oreAround(glm::vec3 const &where, std::vector<MineSource> const &sources, int depth, int radius) const;
   bool beginDig(Machine &machine);
