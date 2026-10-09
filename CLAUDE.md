@@ -197,7 +197,41 @@ timings need an unfrozen pose.
   soft knee (`softClip`) instead of a hard cut, a normal-mapped pixel that changes fast gets rougher (`specularAntialiasing`), and the normal map's frame comes from both
   derivatives (`normalMapFrame`: a mirrored picture still bends right). There is no tone mapping on purpose: the sky, the clouds, the water and the world's own colors are
   graded for the display, and the swap chain is sRGB (the hardware makes the gamma curve: nothing in the shaders does). It fades out between 90 and 150 blocks from the camera, where the relief is smaller than a pixel (that is why it costs next to
-  nothing in a far view: measured +0.1 ms near, within the noise far away). Not on water, ice, plants, or in the water's reflections.
+  nothing in a far view: within the noise far away). Not on water, ice, plants, or in the water's reflections. The sky a surface mirrors (`environmentAt()`) is read from a
+  small picture that is baked once a frame (`Core/Src/SkyMap.cpp`, `skymap.slang`, binding 5 of the global set: the angle from the sun's azimuth across, the height up) and not
+  worked out in the world's shader: the gradient and the glows are a dozen powers and exponentials, and since a branch that is not taken still costs the shader its registers,
+  nothing short of taking the code out of it helped (the near view's chunk pass: 0.59 ms with PBR on, 0.29 with it off, 0.46 with the baked sky). The sparkle of a far tile is
+  met by making it rougher by the picture's detail level (`CalculateLevelOfDetail`), which is cheaper than the normal's derivatives (`specularAntialiasing` is still the models').
+- **Ray tracing** (`VK_KHR_acceleration_structure` and `VK_KHR_ray_query`, used when the GPU has them and `GAME_NO_RT` is not set: `Device::supportsRayTracing()`; nothing needs
+  them): there is no ray tracing pipeline (no shader binding table): the shaders that already draw the scene trace ray queries, as the tutorial's ray tracing course does.
+  `Core/Src/RayTracing.cpp` keeps a bottom level structure for every mesh in range that casts a shadow (the chunks' merged shadow meshes, built straight from the mesh pool's
+  pages, whose buffers have device addresses: their 16-bit positions are read as snorm and the instance's transform scales them back, so no geometry is copied;
+  `MeshRange::serial` says which mesh a structure is for, since a pool range is given out again) and for every model (once). It builds the missing ones nearest first within
+  a budget per frame, drops those that are not asked for for a while, and rebuilds the top level structure every frame (one for each frame slot, made once for 32768 instances,
+  so that the descriptor sets name it for good; binding 6, and the table of what the instances are made of at binding 7). `RayTracingOptions` (`Renderer::setRayTracing()`,
+  `rt.*` in `settings.ini`, the settings window's tab) switches on ray traced sun shadows: the shadow pass is not drawn then (its map is only put in the layout the
+  descriptors say, and `shadowParams.w` is 0), and `tracedSunVisibility()` in `common.slang` shoots rays from the surface (moved out along its normal) to the sun's disc: one ray
+  to a place of it that differs from pixel to pixel (a dithered soft edge), or two, or a middle ray and two probes and, only for a pixel at the edge of a shadow, up to N
+  (smoothest, and dearest: a pixel at an edge holds up the ones it is shaded with); one ray beyond 160 blocks. The same function serves the models (`model.slang`) and the
+  shafts of light (`sunReaching()`, in the compute pass of `airmap.slang`). The casters are the ones the shadow map's culling already chooses (the sun's frustum and the outline of
+  what is seen: `DRAW_SHADOW`), limited to `RayTracingOptions::distance`; the culling that uses last frames' shadow map is switched off meanwhile (`OcclusionBuffer::invalidate()`).
+  The ray queries cost registers even where they are not used, so the scene's, the models' and the air's shaders are built twice (`-DRAY_TRACING`: `scene_rt.spv`,
+  `model_rt.spv`, `airmap_rt.spv`) and the pipelines are made again (`Renderer::rebuildPipelines()`) when traced shadows or reflections are switched on or off. Measured (2560x1331,
+  8x MSAA, RTX 3060 Ti): one hard ray costs what the shadow pass did (near view 0.47 ms of shadow pass against 0.09 for the structures and 0.35 for the ray; far view, 300 blocks:
+  +1 ms), and each ray after the first about as much again (0.75 ms near), which is why the default is two. The water's reflections are still the planar mirror pass (rays would
+  need the textured opaque meshes in the structure too, and they only reach as far as the structure does).
+- **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Graphics, Ray tracing and Advanced. Display: the window mode
+  (`WindowMode`: windowed, borderless over the monitor, fullscreen; `Window::enterBorderless()`), the resolution, VSync (the present modes), a frame rate limit
+  (`Core/Src/FrameLimiter.cpp`: a high resolution waitable timer on Windows, then the clock) and the field of view; a change of window or resolution is staged, applied by a
+  button, and then kept or reverted (15 s) in a box. Graphics: a quality preset (Low, Medium, High, Ultra, or Custom when what is set matches none:
+  `SettingsWindow::currentPreset()`), anti-aliasing, texture filtering, the render scale, materials, shadows, view distance, plants, water, haze and clouds. All of it takes effect
+  while the game runs: what depends on it is made again at the start of the next frame, with the device idle (`Renderer::applyPendingChanges()`): the sample count
+  (`Device::setMsaaLimit()`; the scene's and the reflections' images and every pipeline), the shadow map's size (the maps and their descriptors), the anisotropy
+  (`Texture::setAnisotropy()`, then the descriptors of every material and model part are written again) and the render scale (`Swapchain::setRenderScale()`: the scene is drawn into
+  images of the scaled extent, resolved into `getSceneImage()` and blitted, bilinearly, into the swap chain image, over which the menus are drawn at the window's size; the
+  uniforms, the occlusion pass and the reflections follow `getRenderExtent()`). The window reads what it shows from the engine every frame, so a menu or a key that changes a setting
+  shows in it. `GAME_SHOW_SETTINGS=Graphics` opens it on a tab at the start (for pictures: with `GAME_SCREENSHOT_UI`); `GAME_TEST_CHANGES=1` changes the live settings one after
+  the other, a second apart, which is how the remaking is checked with the validation layers (`build-debug`).
 - **Building** (`Game/Src/BuildController.cpp`, `Brush.hpp`): a click changes a brush of blocks, not one: a width (1 to 9, `[` and `]`), a depth (`-` and `=`) and a square or
   round footprint (`Tab`), across the face that is aimed at; the menu and the status line show it, and boxes outline what a break (red) and a place (yellow) would change.
 
@@ -213,6 +247,8 @@ timings need an unfrozen pose.
 - `Core/CMakeLists.txt` does `include(Dependencies.cmake)` before defining the `Core` target, so
   the `glfw`/`glm`/`imgui`/`stb`/`tinyobjloader`/`tinygltf`/`zstd` targets exist by the time `Core` links against
   them. Build order is root → `Core` (→ its own dependencies) → `Game`.
+- The shaders are compiled with the SPIR-V capabilities `spvRayQueryKHR` and `spvImageQuery` added to the profile; `scene`, `model` and `airmap` are compiled a second time with
+  `-DRAY_TRACING` (`add_slang_shader_rt()` in `Game/CMakeLists.txt`) into `<name>_rt.spv`, which only a device with ray queries can load.
 - Single-config generator (Ninja) is assumed throughout; there's no `$<CONFIG>`-subdirectory
   handling for multi-config generators (Visual Studio / Ninja Multi-Config) since they aren't used.
 - `#define TINYGLTF_IMPLEMENTATION` lives in `Core/Src/GltfLoader.cpp` (which leaves tinygltf's own stb_image out: `TINYGLTF_NO_INCLUDE_STB_IMAGE`, so the pictures are
