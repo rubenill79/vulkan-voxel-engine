@@ -13,6 +13,8 @@ namespace {
 constexpr float LINK_ALIGNMENT = 0.9f;
 // And to be moved onto one another when placing (more forgiving: the player turns in steps).
 constexpr float SNAP_ALIGNMENT = 0.766f;
+// How far apart in height two ports may be and still be moved onto one another when placing.
+constexpr float SNAP_LEVEL = 0.35f;
 
 // How much more than one round's worth of an item a machine takes in, so that it has the next round's ready when it finishes.
 constexpr uint32_t INPUT_ROUNDS = 2;
@@ -53,10 +55,12 @@ Factory::Geometry Factory::geometryOf(Prop const &prop) const {
   float const middleX = 0.5f * (low.x + high.x);
   float const middleY = 0.5f * (low.y + high.y);
   float const height = kind.machine.portHeight;
+  float const outputHeight = kind.machine.outputHeight.value_or(height);
   glm::mat4 const transform = props.transformOf(prop);
 
   Geometry geometry;
-  geometry.center = glm::vec3(transform * glm::vec4(middleX, middleY, height, 1.0f));
+  // (The middle of a belt that climbs or goes down is half way between its ports, so that its items go in a straight line.)
+  geometry.center = glm::vec3(transform * glm::vec4(middleX, middleY, 0.5f * (height + outputHeight), 1.0f));
   auto make = [&](Side side, bool output) {
     glm::vec2 at;
     glm::vec2 outward;
@@ -79,7 +83,7 @@ Factory::Geometry Factory::geometryOf(Prop const &prop) const {
       break;
     }
     Port port;
-    port.position = glm::vec3(transform * glm::vec4(at, height, 1.0f));
+    port.position = glm::vec3(transform * glm::vec4(at, output ? outputHeight : height, 1.0f));
     port.direction = turned(output ? outward : -outward, prop.yaw);
     port.reach = std::max(glm::distance(port.position, geometry.center), 0.01f);
     // An input of a machine or a chest may take only the items its model names, and an output let out only the ones it names (a sorter's).
@@ -676,7 +680,19 @@ void Factory::draw(Renderer &renderer) {
       shown.kind = item.kind;
       shown.position = position;
       shown.yaw = angleOf(direction);
-      renderer.drawModel(*kinds[item.kind].model, props.transformOf(shown));
+      // On a belt that climbs or goes down, the item leans with it (the half it is on: in to the middle, or the middle to out).
+      glm::vec3 const along = item.position < 0.0f && in ? machine.center - in->position : out.position - machine.center;
+      float const run = glm::length(glm::vec2(along));
+      if (std::abs(along.z) < 1e-3f || run < 1e-3f) {
+        renderer.drawModel(*kinds[item.kind].model, props.transformOf(shown));
+      } else {
+        // (props.transformOf(), with the lean between the turn and the scale.)
+        glm::mat4 transform = glm::translate(glm::mat4(1.0f), shown.position);
+        transform = glm::rotate(transform, shown.yaw, glm::vec3(0.0f, 0.0f, 1.0f));
+        transform = glm::rotate(transform, -std::atan2(along.z, run), glm::vec3(0.0f, 1.0f, 0.0f));
+        transform = glm::scale(transform, glm::vec3(shown.scale * kinds[item.kind].scale));
+        renderer.drawModel(*kinds[item.kind].model, transform);
+      }
     }
   }
 }
@@ -761,13 +777,16 @@ std::optional<Prop> Factory::snap(Prop const &prop) {
   auto consider = [&](std::size_t index, bool myOutput, Port const &theirs) {
     Port const &port = (myOutput ? mine.out : mine.in)[index];
     float const distance = glm::distance(port.position, theirs.position);
-    if (distance >= bestDistance || glm::dot(port.direction, theirs.direction) < SNAP_ALIGNMENT) {
+    // (Only at the same level: a model is not lifted onto a port a block above it.)
+    if (distance >= bestDistance || std::abs(port.position.z - theirs.position.z) > SNAP_LEVEL || glm::dot(port.direction, theirs.direction) < SNAP_ALIGNMENT) {
       return;
     }
     Prop moved = prop;
     moved.yaw = angleOf(theirs.direction) - angleOf((myOutput ? unturnedMine.out : unturnedMine.in)[index].direction);
     Geometry const after = geometryOf(moved);
-    moved.position += theirs.position - (myOutput ? after.out : after.in)[index].position;
+    glm::vec3 shift = theirs.position - (myOutput ? after.out : after.in)[index].position;
+    shift.z = 0.0f; // (it stays on the level it was put at)
+    moved.position += shift;
     best = moved;
     bestDistance = distance;
   };

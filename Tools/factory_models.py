@@ -194,6 +194,24 @@ def make_sorter(out):
     g.save(os.path.join(out, 'sorter.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap), g.mesh(arrow, cap)], 'sorter')
 
 
+def make_sorter(out):
+    """A belt that goes straight on and has a branch at the left, where the items its models.ini names go out (a sorter); the middle is violet."""
+    g = Glb()
+    s, r = g.surface(steel()), g.surface(rubber_plain())
+    cap = g.surface(surface('cap_sorter', lambda: sf.plastic((150, 84, 214), name='sorter cap', roughness=0.35, seed=14)))
+    plate, arms, posts, middle, arrow = Mesh(), Mesh(), Mesh(), Mesh(), Mesh()
+    plate.bevel_box((-0.5, 0.0, -0.5), (0.5, 0.2, 0.5), 0.025, uv_scale=1.0)
+    arms.bevel_box((-0.5, 0.2, -0.33), (0.5, 0.28, 0.33), 0.01, uv_scale=1.0)    # straight on
+    arms.bevel_box((-0.33, 0.2, -0.5), (0.33, 0.28, -0.1), 0.01, uv_scale=1.0)   # the way out at the left (toward -Z)
+    for x in (-0.5, 0.33):
+        for zz in (-0.5, 0.33):
+            posts.bevel_box((x, 0.2, zz), (x + 0.17, 0.34, zz + 0.17), 0.02, uv_scale=1.0)
+    middle.cylinder_y(0.28, 0.35, 0.15, segments=24, uv_scale=0.3, top_radius=0.13)
+    # A little arrow plate on the branch that says where the named items go.
+    arrow.bevel_box((-0.07, 0.28, -0.46), (0.07, 0.31, -0.22), 0.008, uv_scale=0.5)
+    g.save(os.path.join(out, 'sorter.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap), g.mesh(arrow, cap)], 'sorter')
+
+
 # ---- Machines ----
 
 def make_miner(out):
@@ -287,6 +305,29 @@ def make_machine(out, name, paint_surface, accent_surface, top):
     g.save(os.path.join(out, name + '.glb'), g.primitives([(base, plate), (shell, paint), (trim, accent), (rods, steel_m), (openings, dark)]), name)
 
 
+def make_ramp(out, name, up):
+    """A belt that climbs a block over a block (its output is a block higher than its input: port_height 0.3, out_height 1.3), or goes down one (the other way round);
+    its origin is where its low end stands on the ground."""
+    g = Glb()
+    s, r, dark = g.surface(steel()), g.surface(rubber()), g.surface(dark_steel())
+
+    def height(x):
+        return 0.3 + (x + 0.5 if up else 0.5 - x)
+
+    x0, x1 = -0.5, 0.5
+    body, rails, belt, cleats = Mesh(), Mesh(), Mesh(), Mesh()
+    # What the belt runs on: a wedge under it, and a rail along each side that stands above it.
+    body.profile_z([(x0, 0.0), (x1, 0.0), (x1, height(x1) - 0.1), (x0, height(x0) - 0.1)], -0.32, 0.32, uv_scale=1.0)
+    for z0, z1 in ((-0.4, -0.32), (0.32, 0.4)):
+        rails.profile_z([(x0, 0.0), (x1, 0.0), (x1, height(x1) + 0.05), (x0, height(x0) + 0.05)], z0, z1, uv_scale=1.0)
+    belt.profile_z([(x0, height(x0) - 0.1), (x1, height(x1) - 0.1), (x1, height(x1)), (x0, height(x0))], -0.32, 0.32, uv_scale=1.0)
+    # Cleats across it, a third of a block apart, that say which way it goes.
+    for k in range(3):
+        x = -0.34 + 0.34 * k
+        cleats.profile_z([(x, height(x)), (x + 0.04, height(x + 0.04)), (x + 0.04, height(x + 0.04) + 0.035), (x, height(x) + 0.035)], -0.3, 0.3, uv_scale=0.5)
+    g.save(os.path.join(out, name + '.glb'), [g.mesh(body, dark), g.mesh(rails, s), g.mesh(belt, r), g.mesh(cleats, s)], name)
+
+
 # ---- Items ----
 
 def make_ore(out, name, surface_function, seed):
@@ -366,7 +407,10 @@ def make_all(out):
     make_junction(out, 'merger', (232, 160, 30))
     make_sorter(out)
     make_sorter(out)
+    make_sorter(out)
     make_miner(out)
+    make_ramp(out, 'belt_up', True)
+    make_ramp(out, 'belt_down', False)
     make_smelter(out)
     make_smelter(out, 'copper_smelter', (76, 52, 38))
     make_chest(out)

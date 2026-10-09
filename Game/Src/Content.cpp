@@ -544,6 +544,14 @@ Content loadContent(std::filesystem::path const &directory) {
             problem(where, "role has to be none, belt, machine, chest or item");
             ok = false;
           }
+        } else if (key == "out_height") {
+          std::optional<float> number = parseFloat(found.first);
+          if (!number || *number <= 0.0f || *number > 100.0f) {
+            problem(where, "out_height has to be a number above 0 (how high the output ports are above the model's origin)");
+            ok = false;
+          } else {
+            model.machine.outputHeight = *number;
+          }
         } else if (key == "speed" || key == "time" || key == "port_height" || key == "rate" || key == "burn") {
           std::optional<float> number = parseFloat(found.first);
           if (!number || *number <= 0.0f || *number > 1000.0f) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -111,6 +112,12 @@ struct MachineSpec {
   std::string fuel;
   /** @brief How many seconds of work one item of fuel lasts. */
   float burn = 10.0f;
+  /**
+   * @brief How high the output ports are, in the model's own units, when that is not `portHeight` (which the inputs are at): a belt that climbs a block has its output a
+   * block higher (`port_height = 0.3`, `out_height = 1.3`), and one that goes down has it lower (`1.3` and `0.3`). The items on it go in a straight line from one to the
+   * other, and the belt it leads to is that much higher or lower.
+   */
+  std::optional<float> outputHeight;
 
   /** @brief The sides that have an input port, with the role's default when `inputs` is empty. */
   std::vector<Side> inputSides() const {

@@ -38,6 +38,41 @@ class Mesh:
     def __init__(self):
         self.positions, self.normals, self.uvs, self.indices = [], [], [], []
 
+    # ---- Moving a mesh about ----
+
+    def append(self, other):
+        """Puts the triangles of another mesh in this one."""
+        base = len(self.positions)
+        self.positions += other.positions
+        self.normals += other.normals
+        self.uvs += other.uvs
+        self.indices += [i + base for i in other.indices]
+
+    def transformed(self, rotation=None, translation=(0.0, 0.0, 0.0)):
+        """A copy turned by a 3 x 3 matrix (rows of three numbers; it has to be a rotation, so that the normals turn the same way) and then moved."""
+        copy = Mesh()
+        r = rotation or ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+        def turn(v):
+            return tuple(r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2] for i in range(3))
+
+        copy.positions = [tuple(a + b for a, b in zip(turn(p), translation)) for p in self.positions]
+        copy.normals = [turn(n) for n in self.normals]
+        copy.uvs = list(self.uvs)
+        copy.indices = list(self.indices)
+        return copy
+
+    def shift(self, dx, dy, dz):
+        """Moves the mesh in place."""
+        self.positions = [(p[0] + dx, p[1] + dy, p[2] + dz) for p in self.positions]
+
+    def profile_z(self, points, z0, z1, uv_scale=None):
+        """A polygon in the x, y plane (x right, y up, round the shape in order) pulled along z from z0 to z1: a wedge, a ramp."""
+        pulled = Mesh()
+        pulled.prism([(x, -y) for x, y in points], z0, z1, uv_scale=uv_scale)
+        # (prism pulls a polygon of the x, z plane up y: turn a quarter about X, which takes (x, y, z) to (x, -z, y), to have the polygon in x, y and the pull along z.)
+        self.append(pulled.transformed(((1, 0, 0), (0, 0, -1), (0, 1, 0))))
+
     # ---- The basic pieces ----
 
     def quad(self, corners, normal, uvs=((0, 1), (1, 1), (1, 0), (0, 0))):
