@@ -34,6 +34,7 @@
 #include "Engine/OcclusionBuffer.hpp"
 #include "Engine/OcclusionReducer.hpp"
 #include "Engine/Pipeline.hpp"
+#include "Engine/RayTracing.hpp"
 #include "Engine/ShadowMap.hpp"
 #include "Engine/SkyMap.hpp"
 #include "Engine/Swapchain.hpp"
@@ -145,8 +146,12 @@ struct RenderStats {
   float gpuMs = -1.0f;
   /** @brief The part of gpuMs spent copying new meshes into the mesh pool. */
   float gpuUploadsMs = 0.0f;
-  /** @brief The part of gpuMs spent drawing the sun's shadow map. */
+  /** @brief The part of gpuMs spent drawing the sun's shadow map (or building the acceleration structures that traced shadows use instead). */
   float gpuShadowMs = 0.0f;
+  /** @brief What the ray tracing side did in the frame (see RayTracing); all zero while shadows are not traced. */
+  RayTracingStats rayTracing;
+  /** @brief Whether the sun's shadows were traced in the frame. */
+  bool tracedShadows = false;
   /**
    * @brief The part of gpuMs spent drawing the reflections of the water, and working out the clouds' pattern and the shafts of light
    * that they and the scene use.
@@ -201,6 +206,31 @@ struct RenderStats {
   /** @brief Copies of models given to the frame (see Renderer::drawModel()), and how many of them the camera sees. */
   uint32_t modelInstances = 0;
   uint32_t modelsDrawn = 0;
+};
+
+/**
+ * @brief What the GPU's rays are used for (Renderer::setRayTracing()), when it has them (Renderer::isRayTracingAvailable()).
+ */
+struct RayTracingOptions {
+  /**
+   * @brief Whether the sun's shadows are found by tracing a ray from each surface to the sun, against the chunks and the models in range, instead of reading a shadow
+   * map. They are exact (no resolution to run out of, no bias to fight), soft at the edge by the sun's size, and the shadow pass is not drawn.
+   */
+  bool shadows = false;
+  /** @brief How big the sun looks for the soft edge of the shadows, in degrees across (the real one is half a degree; a bigger one is a softer shadow): 0 is hard. */
+  float sunSize = 1.2f;
+  /**
+   * @brief How the soft edge of a shadow is found (1 to 32): 1 is one ray in a direction that differs from pixel to pixel (a dither of lit and shadowed pixels: almost as
+   * cheap as a hard shadow), 2 two rays (three grades of light), and 3 or more are a middle ray and two probes for every pixel and, for a pixel at an edge, that many rays in all
+   * (smoothest; the dearest, since the pixels at an edge hold up the ones shaded with them).
+   */
+  int shadowRays = 2;
+  /** @brief How far from the camera, in blocks, what casts shadows is put in the structure: farther than that nothing is shadowed. */
+  float distance = 384.0f;
+  /** @brief Whether the water and the ice mirror what is around them by rays instead of a picture drawn from the other side of the plane. */
+  bool reflections = false;
+  /** @brief How far a reflection ray goes, in blocks (what it does not reach shows the sky). */
+  float reflectionDistance = 256.0f;
 };
 
 /**
@@ -268,6 +298,25 @@ public:
 
   /** @brief Whether the world's surfaces are lit as materials. */
   bool isTerrainPbr() const { return terrainPbr; }
+
+  /**
+   * @brief Check whether the GPU can trace rays (see Device::supportsRayTracing()), so that setRayTracing() has an effect.
+   * @return True if it can.
+   */
+  bool isRayTracingAvailable() const { return rayTracing != nullptr; }
+
+  /**
+   * @brief Choose what rays are used for. The shaders that trace them are loaded (the pipelines are made again, at the start of the next frame) while any of
+   * it is on, and the plain ones otherwise. Without ray tracing in the GPU nothing is on, whatever is asked for.
+   * @param options What to do.
+   */
+  void setRayTracing(RayTracingOptions const &options);
+
+  /**
+   * @brief Get what rays are used for.
+   * @return The options, as they are kept (what the GPU can't do is off).
+   */
+  RayTracingOptions const &getRayTracing() const { return rayOptions; }
 
   /**
    * @brief Create a mesh in this renderer's mesh pool, uploading its geometry to the GPU.
@@ -595,6 +644,7 @@ private:
   SkyMap skyMap;     // the sky's colors in every direction, baked once a frame for the surfaces that mirror it
   MirrorMap mirrorMap; // the pictures of the reflections of the water
   MeshPool meshPool;
+  std::unique_ptr<RayTracing> rayTracing; // the acceleration structures that rays are traced against; none if the GPU can't
   OcclusionReducer occlusionReducer; // shrinks each frame's depth for occlusion culling; see getOcclusion()
   OcclusionReducer shadowReducer;    // and each frame's shadow map, see getShadowOcclusion()
   OcclusionBuffer occlusion;
@@ -681,6 +731,12 @@ private:
   bool debugLineDepthTest = true;
   RenderStats stats;
   bool terrainPbr = true;
+  RayTracingOptions rayOptions;
+  bool usingRayTracingShaders = false; // which variant of the shaders the pipelines were made from
+  bool pipelinesStale = false;         // they are made again at the start of the next frame
+  bool tracedShadows = false;          // whether the frame being drawn traces the sun's shadows
+  uint64_t frameCounter = 0;
+  std::filesystem::path shaderDirectory;
   std::function<void(vk::CommandBuffer)> overlay;
   struct ScreenshotRequest {
     std::filesystem::path path;
@@ -703,6 +759,8 @@ private:
   void buildDraws(FrameData &frame, std::vector<DrawItem> const &drawList);
   void uploadDebugLines(FrameData &frame);
   void recordShadowPass(FrameData const &frame);
+  void recordUnusedShadowMap(FrameData const &frame);
+  void rebuildPipelines();
   void recordBatch(FrameData const &frame, Batch const &batch, Material const *&boundMaterial);
   void recordBatches(FrameData const &frame, std::vector<Batch> const &list);
   void recordMainBatches(FrameData const &frame);

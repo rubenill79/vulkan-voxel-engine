@@ -32,6 +32,12 @@ public:
   glm::vec3 const &getBoundsMax() const { return boundsMax; }
   /** @brief The triangles in the model. */
   uint32_t getTriangleCount() const { return triangleCount; }
+  /** @brief How many vertices the model has, and how many bytes one takes (what an acceleration structure is built from: see RayTracing). */
+  uint32_t getVertexCount() const { return vertexCount; }
+  uint32_t getVertexStride() const { return static_cast<uint32_t>(sizeof(ModelVertex)); }
+  /** @brief The addresses of the model's vertices and indices on the GPU (zero if the device has no ray tracing). */
+  vk::DeviceAddress getVertexAddress() const { return vertexBuffer.getAddress(); }
+  vk::DeviceAddress getIndexAddress() const { return indexBuffer.getAddress(); }
 
   /**
    * @brief Used by ModelRenderer::createModel(); make models through that.
@@ -54,6 +60,7 @@ private:
   glm::vec3 boundsMin;
   glm::vec3 boundsMax;
   uint32_t triangleCount;
+  uint32_t vertexCount = 0;
   Buffer vertexBuffer;
   Buffer indexBuffer;
   std::vector<Part> parts;
@@ -79,6 +86,17 @@ public:
    */
   ModelRenderer(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory,
                 vk::DescriptorSetLayout globalSetLayout, uint32_t framesInFlight);
+
+  /**
+   * @brief Make the pipelines again (the sample count or the swap chain's formats changed, or the variant of the shader that traces rays is wanted or not
+   * any more). The device must be idle.
+   * @param swapchain Supplies the attachment formats.
+   * @param shaderDirectory Where model.spv and model_rt.spv are.
+   * @param rayTracingShaders Whether to load model_rt.spv, which looks for the sun's shadows with rays (the device must have ray queries).
+   */
+  void recreatePipelines(Swapchain const &swapchain, std::filesystem::path const &shaderDirectory, bool rayTracingShaders) {
+    createPipelines(swapchain, shaderDirectory, rayTracingShaders);
+  }
 
   /**
    * @brief Upload a model's geometry and pictures to the GPU.
@@ -124,6 +142,15 @@ public:
    */
   void recordScene(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, bool onlyVisible) const;
 
+  /** @brief A copy of a model that was given to the frame. */
+  struct Instance {
+    Model const *model;
+    glm::mat4 transform;
+  };
+
+  /** @brief The copies the last prepare() was given, sorted by model (what a ray can hit: the ones the camera does not see cast shadows too). */
+  std::vector<Instance> const &getInstances() const { return prepared; }
+
   /** @brief True if anything is to be drawn this frame. */
   bool hasInstances() const { return !allRuns.empty(); }
   /** @brief How many copies the last prepare() was given. */
@@ -132,10 +159,6 @@ public:
   uint32_t getVisibleCount() const { return visibleCount; }
 
 private:
-  struct Instance {
-    Model const *model;
-    glm::mat4 transform;
-  };
   /** @brief A stretch of the instance buffer: copies of one model. */
   struct Run {
     Model const *model;
@@ -162,6 +185,7 @@ private:
   std::shared_ptr<Texture const> flatNormal;
   std::vector<std::shared_ptr<Model const>> models;
   std::vector<Instance> pending;
+  std::vector<Instance> prepared; // what the last prepare() took from pending
   std::vector<uint32_t> visibleScratch;
   std::vector<FrameBuffer> frameBuffers;
   std::vector<Run> allRuns;     // the copies of every model, in the buffer from the start
@@ -169,5 +193,6 @@ private:
   uint32_t instanceCount = 0;
   uint32_t visibleCount = 0;
 
+  void createPipelines(Swapchain const &swapchain, std::filesystem::path const &shaderDirectory, bool rayTracingShaders);
   void drawRuns(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, std::vector<Run> const &runs, bool withMaterials) const;
 };

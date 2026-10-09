@@ -90,6 +90,8 @@ int main(int argc, char **argv) {
     Engine::applyStartupSettings(settingsFile.get(), engineConfig);
     // (GAME_HIDDEN: no window is shown, for taking pictures with GAME_SCREENSHOT while somebody else uses the screen.)
     engineConfig.windowVisible = std::getenv("GAME_HIDDEN") == nullptr;
+    // (GAME_NO_RT: leave the GPU's ray tracing alone even if it has it, to see the game as it is on one without.)
+    engineConfig.rayTracing = std::getenv("GAME_NO_RT") == nullptr;
     WorldConfig savedConfig;
     savedConfig.viewRadius = std::clamp(settingsFile.get().getInt("graphics.viewDistance", savedConfig.viewRadius), 4,
                                         ChunkStreamer::MAX_VIEW_RADIUS);

@@ -31,13 +31,7 @@ AirMap::AirMap(Device const &device, std::filesystem::path const &shaderDirector
                                                   .pSetLayouts = setLayouts.data()};
   pipelineLayout = vk::raii::PipelineLayout(device.getDevice(), pipelineLayoutInfo);
 
-  std::vector<char> code = readFile(shaderDirectory / "airmap.spv");
-  vk::ShaderModuleCreateInfo moduleInfo{.codeSize = code.size(), .pCode = reinterpret_cast<uint32_t const *>(code.data())};
-  vk::raii::ShaderModule shaderModule(device.getDevice(), moduleInfo);
-  vk::ComputePipelineCreateInfo pipelineInfo{
-      .stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = *shaderModule, .pName = "airMapBakeMain"},
-      .layout = *pipelineLayout};
-  pipeline = vk::raii::Pipeline(device.getDevice(), nullptr, pipelineInfo);
+  createPipeline(shaderDirectory, false);
 
   vk::DescriptorPoolSize poolSize{.type = vk::DescriptorType::eStorageImage, .descriptorCount = framesInFlight};
   vk::DescriptorPoolCreateInfo poolInfo{.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
@@ -71,6 +65,16 @@ AirMap::AirMap(Device const &device, std::filesystem::path const &shaderDirector
         {});
     slots.push_back(std::move(slot));
   }
+}
+
+void AirMap::createPipeline(std::filesystem::path const &shaderDirectory, bool rayTracingShaders) {
+  std::vector<char> code = readFile(shaderDirectory / (rayTracingShaders ? "airmap_rt.spv" : "airmap.spv"));
+  vk::ShaderModuleCreateInfo moduleInfo{.codeSize = code.size(), .pCode = reinterpret_cast<uint32_t const *>(code.data())};
+  vk::raii::ShaderModule shaderModule(device.getDevice(), moduleInfo);
+  vk::ComputePipelineCreateInfo pipelineInfo{
+      .stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = *shaderModule, .pName = "airMapBakeMain"},
+      .layout = *pipelineLayout};
+  pipeline = vk::raii::Pipeline(device.getDevice(), nullptr, pipelineInfo);
 }
 
 void AirMap::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, vk::DescriptorSet globalSet, bool bake) {

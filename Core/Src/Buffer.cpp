@@ -9,10 +9,18 @@ Buffer::Buffer(Device const &device, vk::DeviceSize size, vk::BufferUsageFlags u
   vk::BufferCreateInfo bufferInfo{.size = size, .usage = usage, .sharingMode = vk::SharingMode::eExclusive};
   buffer = vk::raii::Buffer(device.getDevice(), bufferInfo);
   vk::MemoryRequirements memRequirements = buffer.getMemoryRequirements();
-  vk::MemoryAllocateInfo allocInfo{.allocationSize = memRequirements.size,
-                                   .memoryTypeIndex = device.findMemoryType(memRequirements.memoryTypeBits, properties)};
-  memory = vk::raii::DeviceMemory(device.getDevice(), allocInfo);
+  // A buffer whose address is taken (by an acceleration structure build, or a shader) needs its memory allocated for it.
+  vk::StructureChain<vk::MemoryAllocateInfo, vk::MemoryAllocateFlagsInfo> allocChain{
+      {.allocationSize = memRequirements.size, .memoryTypeIndex = device.findMemoryType(memRequirements.memoryTypeBits, properties)},
+      {.flags = vk::MemoryAllocateFlagBits::eDeviceAddress}};
+  if (!(usage & vk::BufferUsageFlagBits::eShaderDeviceAddress)) {
+    allocChain.unlink<vk::MemoryAllocateFlagsInfo>();
+  }
+  memory = vk::raii::DeviceMemory(device.getDevice(), allocChain.get<vk::MemoryAllocateInfo>());
   buffer.bindMemory(*memory, 0);
+  if (usage & vk::BufferUsageFlagBits::eShaderDeviceAddress) {
+    address = device.getDevice().getBufferAddress(vk::BufferDeviceAddressInfo{.buffer = *buffer});
+  }
 }
 
 Buffer Buffer::createDeviceLocal(Device const &device, void const *data, vk::DeviceSize size,

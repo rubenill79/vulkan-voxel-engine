@@ -252,6 +252,10 @@ struct MeshRange {
    * leave out the groups that look away from the viewer. All zero: the mesh is not grouped, and is always drawn whole.
    */
   FaceGroups faceGroups{};
+  /** @brief How many vertices the mesh has (an acceleration structure is built from them). */
+  uint32_t vertexCount = 0;
+  /** @brief A number no other mesh that has existed in the pool has had: where the mesh's memory is is reused by another mesh later, this is not. */
+  uint32_t serial = 0;
 };
 
 /**
@@ -319,7 +323,7 @@ public:
    * @return The range.
    */
   MeshRange getRange() const {
-    return {page, static_cast<int32_t>(firstVertex), firstIndex, indexCount, 1.0f / positionUnit};
+    return {page, static_cast<int32_t>(firstVertex), firstIndex, indexCount, 1.0f / positionUnit, {}, vertexCount, serial};
   }
 
 private:
@@ -329,5 +333,6 @@ private:
   uint32_t firstIndex = 0;
   uint32_t indexCount = 0;
   uint32_t vertexCount = 0;
+  uint32_t serial = 0;
   float positionUnit = 1.0f;
 };

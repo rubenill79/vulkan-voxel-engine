@@ -76,6 +76,8 @@ struct EngineConfig {
    * samples are cheaper for the GPU and use less memory, but edges are less smooth.
    */
   uint32_t msaaSamples = 0;
+  /** @brief Whether to use the GPU's ray tracing (acceleration structures and ray queries) if it has it. */
+  bool rayTracing = true;
   /** @brief How many chunks around the camera's focus the debug chunk borders (F6) are drawn for. */
   int chunkBorderRadius = 3;
   /** @brief Where saves are kept (created when the first one is written), relative to the working directory. */

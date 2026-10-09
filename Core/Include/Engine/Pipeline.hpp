@@ -98,11 +98,22 @@ public:
    * @brief Create the descriptor set layouts, pipeline layout and graphics pipeline.
    * @param device The device to create them on.
    * @param swapchain Supplies the color/depth attachment formats the pipeline renders to.
+   * @param rayTracingShaders Whether to load scene_rt.spv, the scene's shader with ray queries, instead of scene.spv (the device must have ray tracing).
    * @param shaderDirectory Where the compiled SPIR-V shaders are: scene.spv (vertMain / fragMain / fragMainTranslucent / fragMainFade), shadow.spv
    * (shadowVertMain), lines.spv (lineVertMain / lineFragMain), cloud.spv (cloudVertMain / cloudFragMain), sky.spv (skyVertMain / skyFragMain) and, if the
    * device supports wireframes, wireframe.spv (wireVertMain / wireFragMain).
    */
-  Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory);
+  Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory, bool rayTracingShaders = false);
+
+  /**
+   * @brief Make the pipelines again (after the sample count or the swap chain's formats changed, or to use the other variant of the scene's shader). The
+   * descriptor set layouts stay as they are, so what was made from them is still good; the device must be idle.
+   * @param device The device.
+   * @param swapchain Supplies the attachment formats.
+   * @param shaderDirectory Where the compiled SPIR-V shaders are.
+   * @param rayTracingShaders Whether to load the variants of the scene's shader that trace rays (scene_rt.spv; the device must have ray tracing).
+   */
+  void recreate(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory, bool rayTracingShaders);
 
   /**
    * @brief Get the graphics pipeline.
@@ -231,5 +242,5 @@ private:
 
   void createDescriptorSetLayouts(Device const &device);
   void createGraphicsPipeline(Device const &device, Swapchain const &swapchain,
-                              std::filesystem::path const &shaderDirectory);
+                              std::filesystem::path const &shaderDirectory, bool rayTracingShaders);
 };

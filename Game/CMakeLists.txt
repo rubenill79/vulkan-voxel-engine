@@ -69,7 +69,30 @@ function(add_slang_shader NAME)
     set(GAME_SHADER_OUTPUTS ${GAME_SHADER_OUTPUTS} ${SHADER_OUTPUT} PARENT_SCOPE)
 endfunction()
 
+# The same, with -DRAY_TRACING: <name>_rt.spv has the ray queries compiled in (used while the GPU's rays are: they cost registers even where unused).
+function(add_slang_shader_rt NAME)
+    set(SHADER_SOURCE "${SHADER_DIR}/${NAME}.slang")
+    set(SHADER_OUTPUT "${GAME_OUTPUT_DIR}/Shaders/${NAME}_rt.spv")
+    set(ENTRY_ARGUMENTS "")
+    foreach(ENTRY IN LISTS ARGN)
+        list(APPEND ENTRY_ARGUMENTS -entry ${ENTRY})
+    endforeach()
+    add_custom_command(
+        OUTPUT ${SHADER_OUTPUT}
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_OUTPUT_DIR}/Shaders"
+        COMMAND ${SLANGC_EXECUTABLE} ${SHADER_SOURCE}
+                -target spirv -profile spirv_1_4+spvRayQueryKHR+spvImageQuery -emit-spirv-directly
+                -fvk-use-entrypoint-name -DRAY_TRACING ${ENTRY_ARGUMENTS}
+                -o ${SHADER_OUTPUT}
+        DEPENDS ${SHADER_SOURCE} ${SHADER_COMMON}
+        COMMENT "Compiling Slang shader ${NAME} with ray queries"
+        VERBATIM
+    )
+    set(GAME_SHADER_OUTPUTS ${GAME_SHADER_OUTPUTS} ${SHADER_OUTPUT} PARENT_SCOPE)
+endfunction()
+
 add_slang_shader(scene vertMain fragMain fragMainTranslucent fragMainFade) # the lit, textured, shadowed scene (opaque, translucent and dissolving)
+add_slang_shader_rt(scene vertMain fragMain fragMainTranslucent fragMainFade)
 add_slang_shader(shadow shadowVertMain)            # the sun's shadow map
 add_slang_shader(lines lineVertMain lineFragMain)  # debug lines
 add_slang_shader(cloud cloudVertMain cloudFragMain) # the clouds
@@ -77,9 +100,11 @@ add_slang_shader(sky skyVertMain skyFragMain)      # the sky: gradient, sun, moo
 add_slang_shader(precip precipVertMain precipFragMain) # the rain and the snow
 add_slang_shader(wireframe wireVertMain wireFragMain) # the wireframe debug view
 add_slang_shader(model modelVertMain modelFragMain modelShadowVertMain) # glTF models: metallic-roughness materials, lit like the world
+add_slang_shader_rt(model modelVertMain modelFragMain modelShadowVertMain)
 add_slang_shader(occlusion depthReduceMain)            # shrinks the depth buffer for occlusion culling (compute)
 add_slang_shader(cloudmap cloudMapBakeMain)            # bakes the blocky clouds' pattern into a picture (compute)
 add_slang_shader(airmap airMapBakeMain)                # works out how much of the air the sun lights, for the shafts of light (compute)
+add_slang_shader_rt(airmap airMapBakeMain)
 add_slang_shader(skymap skyMapBakeMain)                # bakes the sky's colors into a small picture, for the surfaces that mirror it (compute)
 
 add_custom_target(GameShaders DEPENDS ${GAME_SHADER_OUTPUTS})

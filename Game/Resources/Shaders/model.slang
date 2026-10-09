@@ -105,6 +105,7 @@ float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_T
     {
         N = -N;
     }
+    float3 surfaceNormal = N; // (the shadow ray leaves the surface along this one: the normal map's is only for the shading)
     float3 tangent;
     float3 bitangent;
     if (normalMapFrame(vertIn.world, vertIn.texCoord, N, tangent, bitangent))
@@ -139,7 +140,12 @@ float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_T
         float clouds = cloudSunTransmittance(vertIn.world, toSun);
         if (clouds > 0.0)
         {
+#ifdef RAY_TRACING
+            sunLight *= clouds * (globals.rayTracingParams.x > 0.5 ? tracedSunVisibility(vertIn.world, surfaceNormal, vertIn.pos.xy)
+                                                                   : sunVisibility(vertIn.shadowCoord));
+#else
             sunLight *= clouds * sunVisibility(vertIn.shadowCoord);
+#endif
             float3 H = normalize(V + toSun);
             float NdotH = saturate(dot(N, H));
             float VdotH = saturate(dot(V, H));

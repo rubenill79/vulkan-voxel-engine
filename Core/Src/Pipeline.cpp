@@ -22,9 +22,14 @@ vk::raii::ShaderModule createShaderModule(Device const &device, const std::vecto
 
 } // namespace
 
-Pipeline::Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory) {
+Pipeline::Pipeline(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory, bool rayTracingShaders) {
   createDescriptorSetLayouts(device);
-  createGraphicsPipeline(device, swapchain, shaderDirectory);
+  createGraphicsPipeline(device, swapchain, shaderDirectory, rayTracingShaders);
+}
+
+void Pipeline::recreate(Device const &device, Swapchain const &swapchain, std::filesystem::path const &shaderDirectory, bool rayTracingShaders) {
+  wireframeAvailable = false;
+  createGraphicsPipeline(device, swapchain, shaderDirectory, rayTracingShaders);
 }
 
 void Pipeline::createDescriptorSetLayouts(Device const &device) {
@@ -32,8 +37,8 @@ void Pipeline::createDescriptorSetLayouts(Device const &device) {
   // by the scene's shaders (binding 2), and the shadow map and that pattern are read by the compute shader that works out the shafts
   // of light (see AirMap), whose result the scene's and the sky's shaders read (binding 4). Binding 3 holds the reflections of the
   // water (see MirrorMap), which the water reads. Binding 5 holds the sky's colors (see SkyMap), which the surfaces that mirror the sky read.
-  std::array<vk::DescriptorSetLayoutBinding, 6> globalBindings{
-      {{.binding = 0,
+  std::vector<vk::DescriptorSetLayoutBinding> globalBindings{
+      {.binding = 0,
         .descriptorType = vk::DescriptorType::eUniformBuffer,
         .descriptorCount = 1,
         .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment |
@@ -59,7 +64,18 @@ void Pipeline::createDescriptorSetLayouts(Device const &device) {
        {.binding = 5,
         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
         .descriptorCount = 1,
-        .stageFlags = vk::ShaderStageFlagBits::eFragment}}};
+        .stageFlags = vk::ShaderStageFlagBits::eFragment}};
+  if (device.supportsRayTracing()) {
+    // The acceleration structure that the shaders trace rays against (see RayTracing), and the table of what its instances are made from.
+    globalBindings.push_back({.binding = 6,
+                              .descriptorType = vk::DescriptorType::eAccelerationStructureKHR,
+                              .descriptorCount = 1,
+                              .stageFlags = vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute});
+    globalBindings.push_back({.binding = 7,
+                              .descriptorType = vk::DescriptorType::eStorageBuffer,
+                              .descriptorCount = 1,
+                              .stageFlags = vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute});
+  }
   vk::DescriptorSetLayoutCreateInfo globalLayoutInfo{.bindingCount = static_cast<uint32_t>(globalBindings.size()),
                                                      .pBindings = globalBindings.data()};
   globalSetLayout = vk::raii::DescriptorSetLayout(device.getDevice(), globalLayoutInfo);
@@ -79,9 +95,10 @@ void Pipeline::createDescriptorSetLayouts(Device const &device) {
 }
 
 void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swapchain,
-                                      std::filesystem::path const &shaderDirectory) {
-  // One SPIR-V module per shader file: the scene, the shadow pass and the debug lines.
-  vk::raii::ShaderModule sceneModule = createShaderModule(device, readFile(shaderDirectory / "scene.spv"));
+                                      std::filesystem::path const &shaderDirectory, bool rayTracingShaders) {
+  // One SPIR-V module per shader file: the scene, the shadow pass and the debug lines. (The scene's has a variant that traces rays: the same code with
+  // the ray queries compiled in, which costs the shader registers even where they are not used, so it is only loaded while they are.)
+  vk::raii::ShaderModule sceneModule = createShaderModule(device, readFile(shaderDirectory / (rayTracingShaders ? "scene_rt.spv" : "scene.spv")));
   vk::raii::ShaderModule shadowModule = createShaderModule(device, readFile(shaderDirectory / "shadow.spv"));
   vk::raii::ShaderModule lineModule = createShaderModule(device, readFile(shaderDirectory / "lines.spv"));
   vk::raii::ShaderModule cloudModule = createShaderModule(device, readFile(shaderDirectory / "cloud.spv"));

@@ -69,12 +69,23 @@ MeshPool::MeshPool(Device const &device, uint32_t stagingRegions)
   stagingMapped = static_cast<std::byte *>(staging.map());
 }
 
+namespace {
+
+// What the buffers of a page can also be used for when the GPU does ray tracing: addresses, and the input of acceleration structure builds (the
+// vertices and indices are read as they are, by the builds and by the shaders that look at the triangles a ray hits).
+vk::BufferUsageFlags rayTracingUsage(Device const &device) {
+  return device.supportsRayTracing() ? vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
+                                     : vk::BufferUsageFlags{};
+}
+
+} // namespace
+
 MeshPool::Page::Page(Device const &device, uint32_t vertexCapacity, uint32_t indexCapacity)
     : vertexBuffer(device, vk::DeviceSize{vertexCapacity} * sizeof(Vertex),
-                   vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                   vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst | rayTracingUsage(device),
                    vk::MemoryPropertyFlagBits::eDeviceLocal),
       indexBuffer(device, vk::DeviceSize{indexCapacity} * sizeof(uint32_t),
-                  vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                  vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst | rayTracingUsage(device),
                   vk::MemoryPropertyFlagBits::eDeviceLocal),
       vertices(vertexCapacity), indices(indexCapacity) {}
 

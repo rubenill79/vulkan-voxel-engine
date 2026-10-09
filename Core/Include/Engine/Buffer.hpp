@@ -53,6 +53,12 @@ public:
   vk::Buffer getBuffer() const { return *buffer; }
 
   /**
+   * @brief Get the buffer's address on the GPU (for what reads it through a pointer, or builds an acceleration structure from it).
+   * @return The address; zero unless the buffer was created with the shader device address usage.
+   */
+  vk::DeviceAddress getAddress() const { return address; }
+
+  /**
    * @brief Get the buffer size.
    * @return The size, in bytes.
    */
@@ -75,5 +81,6 @@ private:
   vk::raii::Buffer buffer = nullptr;
   vk::raii::DeviceMemory memory = nullptr;
   vk::DeviceSize size = 0;
+  vk::DeviceAddress address = 0;
   void *mapped = nullptr;
 };

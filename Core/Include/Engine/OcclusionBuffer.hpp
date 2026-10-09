@@ -67,6 +67,9 @@ public:
    */
   bool isValid() const { return valid; }
 
+  /** @brief Forget the picture: nothing is culled by it until the next set() (when what feeds it is not drawn, what it shows is out of date). */
+  void invalidate() { valid = false; }
+
   /**
    * @brief For a camera's picture: work out how much to widen the tests because the camera has moved since the picture
    * was taken. Some points in front of the camera are looked at now and in the picture's view, and the biggest shift on

@@ -84,8 +84,12 @@ ModelRenderer::ModelRenderer(Device const &device, Swapchain const &swapchain, s
   flatNormal = onePixel(device, {128, 128, 255, 255}, vk::Format::eR8G8B8A8Unorm);
   frameBuffers.resize(framesInFlight);
 
+  createPipelines(swapchain, shaderDirectory, false);
+}
+
+void ModelRenderer::createPipelines(Swapchain const &swapchain, std::filesystem::path const &shaderDirectory, bool rayTracingShaders) {
   // The pipelines. The scene's: the world's depth test, one opaque color (a material can be double sided: the cull mode is set for each).
-  vk::raii::ShaderModule module = createShaderModule(device, readFile(shaderDirectory / "model.spv"));
+  vk::raii::ShaderModule module = createShaderModule(device, readFile(shaderDirectory / (rayTracingShaders ? "model_rt.spv" : "model.spv")));
   vk::PipelineShaderStageCreateInfo sceneStages[] = {
       {.stage = vk::ShaderStageFlagBits::eVertex, .module = module, .pName = "modelVertMain"},
       {.stage = vk::ShaderStageFlagBits::eFragment, .module = module, .pName = "modelFragMain"}};
@@ -190,8 +194,13 @@ std::shared_ptr<Model const> ModelRenderer::createModel(ModelData const &data) {
     throw std::runtime_error("model " + data.name + ": there are too many materials in the models (" + std::to_string(MAX_PARTS) + " at most)");
   }
   auto model = std::make_shared<Model>(data.name, data.boundsMin, data.boundsMax, static_cast<uint32_t>(data.indices.size() / 3));
-  model->vertexBuffer = Buffer::createDeviceLocal(device, std::span<ModelVertex const>(data.vertices), vk::BufferUsageFlagBits::eVertexBuffer);
-  model->indexBuffer = Buffer::createDeviceLocal(device, std::span<uint32_t const>(data.indices), vk::BufferUsageFlagBits::eIndexBuffer);
+  model->vertexCount = static_cast<uint32_t>(data.vertices.size());
+  // With ray tracing the buffers can also be the input of an acceleration structure build, and are read through their addresses by the shaders.
+  vk::BufferUsageFlags const rayTracingUsage = device.supportsRayTracing()
+                                                   ? vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
+                                                   : vk::BufferUsageFlags{};
+  model->vertexBuffer = Buffer::createDeviceLocal(device, std::span<ModelVertex const>(data.vertices), vk::BufferUsageFlagBits::eVertexBuffer | rayTracingUsage);
+  model->indexBuffer = Buffer::createDeviceLocal(device, std::span<uint32_t const>(data.indices), vk::BufferUsageFlagBits::eIndexBuffer | rayTracingUsage);
 
   // A picture becomes a texture once, in the way its use reads it: colors are sRGB, numbers are not.
   std::map<std::pair<int, bool>, std::shared_ptr<Texture const>> made;
@@ -261,6 +270,7 @@ std::shared_ptr<Model const> ModelRenderer::createModel(ModelData const &data) {
 void ModelRenderer::prepare(uint32_t frame, glm::mat4 const &viewProjection) {
   allRuns.clear();
   visibleRuns.clear();
+  prepared.clear();
   instanceCount = static_cast<uint32_t>(pending.size());
   visibleCount = 0;
   if (pending.empty()) {
@@ -312,6 +322,7 @@ void ModelRenderer::prepare(uint32_t frame, glm::mat4 const &viewProjection) {
     out[instanceCount + i].model = instance.transform;
     addRun(visibleRuns, instance.model, instanceCount + i);
   }
+  prepared.swap(pending);
   pending.clear();
 }
 

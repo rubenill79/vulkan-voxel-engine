@@ -54,6 +54,14 @@ public:
    */
   void record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, vk::DescriptorSet globalSet, bool bake);
 
+  /**
+   * @brief Make the compute pipeline again, from the variant of the shader that traces rays (airmap_rt.spv: the sun reaches a point of the air if no ray to it is
+   * blocked, instead of what the shadow map says) or the plain one. The device must be idle.
+   * @param shaderDirectory Where the compiled SPIR-V shaders are.
+   * @param rayTracingShaders Whether to use the variant with ray queries (the device must have them).
+   */
+  void recreatePipeline(std::filesystem::path const &shaderDirectory, bool rayTracingShaders) { createPipeline(shaderDirectory, rayTracingShaders); }
+
 private:
   struct Slot {
     Image image; // written by the pass as a storage image, read by the scene as a sampled one
@@ -64,6 +72,8 @@ private:
   vk::raii::DescriptorSetLayout setLayout = nullptr;
   vk::raii::PipelineLayout pipelineLayout = nullptr;
   vk::raii::Pipeline pipeline = nullptr;
+
+  void createPipeline(std::filesystem::path const &shaderDirectory, bool rayTracingShaders);
   vk::raii::DescriptorPool descriptorPool = nullptr; // declared before the sets, which are freed back to it
   std::vector<Slot> slots;
 };

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include <vulkan/vulkan_raii.hpp>
@@ -21,8 +22,9 @@ public:
    * @param maxMsaaSamples The most samples per pixel to use for anti-aliasing (2, 4, 8, ...): the highest count
    * the GPU supports that is not more than this. 0 means as many as the GPU supports. Fewer samples cost the GPU
    * less time and memory (a multisampled color and depth image are each the window's size times the count).
+   * @param allowRayTracing False to leave the GPU's ray tracing alone even if it has it (see supportsRayTracing()).
    */
-  explicit Device(Context const &context, uint32_t maxMsaaSamples = 0);
+  explicit Device(Context const &context, uint32_t maxMsaaSamples = 0, bool allowRayTracing = true);
 
   /**
    * @brief Get the selected physical device.
@@ -56,10 +58,37 @@ public:
 
   /**
    * @brief Get the sample count used for the scene's color and depth attachments: the highest the GPU supports for
-   * both, up to the limit given to the constructor.
+   * both, up to the limit given to the constructor or the last setMsaaLimit().
    * @return The MSAA sample count.
    */
   vk::SampleCountFlagBits getMsaaSamples() const { return msaaSamples; }
+
+  /**
+   * @brief Choose the most anti-aliasing samples to use from now on (see the constructor). Whatever was made for the old count (the pipelines, the
+   * images the scene is drawn into) has to be made again by the caller.
+   * @param maxMsaaSamples The most samples per pixel; 0 means as many as the GPU supports.
+   */
+  void setMsaaLimit(uint32_t maxMsaaSamples) { msaaSamples = getMaxUsableSampleCount(maxMsaaSamples); }
+
+  /**
+   * @brief Get the name of the GPU in use.
+   * @return The name the driver gives it.
+   */
+  std::string getDeviceName() const { return std::string(physicalDevice.getProperties().deviceName.data()); }
+
+  /**
+   * @brief Check whether the GPU can do ray queries against acceleration structures (VK_KHR_acceleration_structure and VK_KHR_ray_query, with the buffer
+   * device addresses and the 64-bit integers they need), and the device was made with them. Nothing needs it: the shadow map and the planar reflections do
+   * what the rays do, and the game runs without.
+   * @return True if the features are enabled on the device.
+   */
+  bool supportsRayTracing() const { return rayTracingSupported; }
+
+  /**
+   * @brief Get the alignment the scratch memory of an acceleration structure build must have (0 without ray tracing).
+   * @return The alignment, in bytes.
+   */
+  vk::DeviceSize getAccelerationStructureScratchAlignment() const { return scratchAlignment; }
 
   /**
    * @brief List the sample counts the scene's attachments can have on this GPU (2 and more: the scene is resolved from
@@ -104,6 +133,8 @@ private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
   vk::SampleCountFlagBits msaaSamples = vk::SampleCountFlagBits::e1;
   bool wireframeSupported = false;
+  bool rayTracingSupported = false;
+  vk::DeviceSize scratchAlignment = 0;
   vk::raii::Device device = nullptr;
   uint32_t queueIndex = ~0;
   vk::raii::Queue queue = nullptr;
@@ -112,7 +143,8 @@ private:
   void pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface,
                           uint32_t maxMsaaSamples);
   vk::SampleCountFlagBits getMaxUsableSampleCount(uint32_t limit) const;
-  void createLogicalDevice(vk::raii::SurfaceKHR const &surface);
+  void createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allowRayTracing);
+  bool deviceHasRayTracing() const;
   void createCommandPool();
 
   static bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice, vk::raii::SurfaceKHR const &surface);

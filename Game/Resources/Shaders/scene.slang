@@ -69,9 +69,9 @@ VSOutput vertMain(VSInput input)
         // Bit 15 marks a surface with a sheen (ice); only its top has it.
         flags |= ((input.inPosition.w >> 15) & 1) != 0 && worldNormal.z > 0.5 ? FLAG_GLOSS : 0u;
         flags |= worldNormal.z > 0.5 ? FLAG_UP : 0u;
-        // The face looks along an axis: which one and which way (the pixel's normal and its normal map's directions come from it). Only the
-        // surfaces that are lit as materials need it.
-        if (globals.materialParams.x > 0.5)
+        // The face looks along an axis: which one and which way (the pixel's normal and its normal map's directions come from it, and the ray to
+        // the sun starts out of it). Only the surfaces that are lit as materials, and the traced shadows, need it.
+        if (globals.materialParams.x > 0.5 || globals.rayTracingParams.x > 0.5)
         {
             float3 axes = abs(worldNormal);
             uint axis = (axes.x >= axes.y && axes.x >= axes.z) ? 0u : (axes.y >= axes.z ? 1u : 2u);
@@ -275,7 +275,12 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         float clouds = cloudSunTransmittance(vertIn.fragWorld, globals.sunDirection.xyz);
         if (clouds > 0.0)
         {
+#ifdef RAY_TRACING
+            sunAmount = clouds * (globals.rayTracingParams.x > 0.5 ? tracedSunVisibility(vertIn.fragWorld, faceNormal((flags >> FACE_SHIFT) & 7u), vertIn.pos.xy)
+                                                                   : sunVisibility(vertIn.fragShadowCoord));
+#else
             sunAmount = clouds * sunVisibility(vertIn.fragShadowCoord);
+#endif
             lightFlat += sunLight * sunAmount;
         }
     }

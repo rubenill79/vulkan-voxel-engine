@@ -88,6 +88,10 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 weatherSurface;
   // x: 1 if the world's surfaces are lit as materials (see Renderer::setTerrainPbr()).
   alignas(16) glm::vec4 materialParams;
+  // x: 1 if the sun's shadows are traced, y: the tangent of the sun's half angle, z: how many rays at the edge of a shadow, w: how far they go (see common.slang).
+  alignas(16) glm::vec4 rayTracingParams;
+  // x: 1 if reflections are traced, y: how far they go.
+  alignas(16) glm::vec4 rayTracingMore;
   // The climate map (see Weather::climate).
   alignas(16) std::array<glm::vec4, WEATHER_GRID * WEATHER_GRID> weatherClimate;
 };
@@ -124,6 +128,8 @@ constexpr uint32_t STAMP_OPAQUE_DONE = 9;
 constexpr uint32_t STAMP_TRANSLUCENT_DONE = 10;
 constexpr uint32_t STAMP_CLOUDS_DONE = 11;
 
+// Meshes whose corner is this far past the range of the rays are still in what they are traced against (a chunk's origin is its corner, its box reaches 32 to 56 blocks).
+constexpr float RAY_RANGE_MARGIN = 64.0f;
 // How far above a mirror's plane the reflection is cut off: the top of the water is exactly at the plane, and must not be in it.
 constexpr float MIRROR_CLIP_MARGIN = 0.02f;
 // How far along a ray the shafts of light are worked out, in blocks (the air beyond it is taken to be lit).
@@ -147,6 +153,10 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
       occlusion(OcclusionBuffer::Kind::Camera, OCCLUSION_WIDTH, OCCLUSION_HEIGHT),
       shadowOcclusion(OcclusionBuffer::Kind::Sun, SHADOW_OCCLUSION_SIZE, SHADOW_OCCLUSION_SIZE) {
   maxDrawIndirectCount = device.getPhysicalDevice().getProperties().limits.maxDrawIndirectCount;
+  this->shaderDirectory = shaderDirectory;
+  if (device.supportsRayTracing()) {
+    rayTracing = std::make_unique<RayTracing>(device, meshPool, MAX_FRAMES_IN_FLIGHT);
+  }
   createDescriptorPool();
   mirrorScale = std::clamp(water.resolution, 0.25f, 1.0f);
   mirrorMap.create(swapchain.getExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
@@ -187,10 +197,13 @@ void Renderer::createDescriptorPool() {
   // A global descriptor set for the camera and one for each mirror, in each frame slot; each has the uniforms, the shadow
   // map, the reflections and the shafts of light (combined image samplers) and the clouds' pattern.
   constexpr uint32_t GLOBAL_SETS = MAX_FRAMES_IN_FLIGHT * (1 + MAX_MIRRORS);
-  std::array<vk::DescriptorPoolSize, 3> poolSize{
-      {{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = GLOBAL_SETS},
-       {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + 4 * GLOBAL_SETS},
-       {.type = vk::DescriptorType::eSampledImage, .descriptorCount = GLOBAL_SETS}}};
+  std::vector<vk::DescriptorPoolSize> poolSize{{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = GLOBAL_SETS},
+                                               {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + 4 * GLOBAL_SETS},
+                                               {.type = vk::DescriptorType::eSampledImage, .descriptorCount = GLOBAL_SETS}};
+  if (rayTracing) {
+    poolSize.push_back({.type = vk::DescriptorType::eAccelerationStructureKHR, .descriptorCount = GLOBAL_SETS});
+    poolSize.push_back({.type = vk::DescriptorType::eStorageBuffer, .descriptorCount = GLOBAL_SETS});
+  }
   vk::DescriptorPoolCreateInfo poolInfo{.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
                                         .maxSets = GLOBAL_SETS + MAX_MATERIALS,
                                         .poolSizeCount = static_cast<uint32_t>(poolSize.size()),
@@ -283,7 +296,29 @@ void Renderer::createGlobalUniforms() {
                                     .descriptorCount = 1,
                                     .descriptorType = vk::DescriptorType::eCombinedImageSampler,
                                     .pImageInfo = &skyInfo};
-    device.getDevice().updateDescriptorSets({descriptorWrite, shadowWrite, cloudMapWrite, mirrorWrite, airWrite, skyWrite}, {});
+    std::vector<vk::WriteDescriptorSet> writes{descriptorWrite, shadowWrite, cloudMapWrite, mirrorWrite, airWrite, skyWrite};
+    // What the shaders that trace rays look at: the frame slot's top level structure, and the table of what its instances are made of.
+    vk::AccelerationStructureKHR topLevel;
+    vk::WriteDescriptorSetAccelerationStructureKHR topLevelInfo;
+    vk::DescriptorBufferInfo tableInfo;
+    if (rayTracing) {
+      topLevel = rayTracing->getTopLevel(static_cast<uint32_t>(frame));
+      topLevelInfo = {.accelerationStructureCount = 1, .pAccelerationStructures = &topLevel};
+      writes.push_back({.pNext = &topLevelInfo,
+                        .dstSet = set,
+                        .dstBinding = 6,
+                        .dstArrayElement = 0,
+                        .descriptorCount = 1,
+                        .descriptorType = vk::DescriptorType::eAccelerationStructureKHR});
+      tableInfo = {.buffer = rayTracing->getInstanceTable(static_cast<uint32_t>(frame)), .offset = 0, .range = rayTracing->getInstanceTableSize()};
+      writes.push_back({.dstSet = set,
+                        .dstBinding = 7,
+                        .dstArrayElement = 0,
+                        .descriptorCount = 1,
+                        .descriptorType = vk::DescriptorType::eStorageBuffer,
+                        .pBufferInfo = &tableInfo});
+    }
+    device.getDevice().updateDescriptorSets(writes, {});
   };
   for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
     write(*globalDescriptorSets[i], globalUniformBuffers[i], i, mirrorMap.getArrayView(static_cast<uint32_t>(i)),
@@ -442,6 +477,10 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   vk::raii::Device const &vulkanDevice = device.getDevice();
   FrameData &frame = frames[frameIndex];
 
+  if (pipelinesStale) {
+    rebuildPipelines();
+  }
+
   // Note: the fence, present-complete semaphore and command buffer are per frame in flight (indexed by
   // frameIndex), while renderFinishedSemaphores is indexed by imageIndex
   auto fenceWaitStart = Clock::now();
@@ -488,6 +527,13 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   frameProjection = proj;
   mirrorViews = mirrors;
   eyePosition = glm::vec3(glm::inverse(view)[3]);
+  ++frameCounter;
+  // The shadows are traced while the sun casts them and the shaders that trace are the ones loaded (a change of options takes a frame to be made).
+  tracedShadows = rayOptions.shadows && rayTracing && usingRayTracingShaders && shadow.enabled;
+  if (tracedShadows) {
+    // (Nothing is drawn into the shadow map in such a frame: the picture of it that culling would use gets no newer.)
+    shadowOcclusion.invalidate();
+  }
 
   // The uniforms of a camera: the real one (mirror -1), or the mirrored one of a reflection.
   auto makeUniforms = [&](glm::mat4 const &cameraView, glm::mat4 const &cameraProj, int mirror) {
@@ -510,7 +556,8 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .shadowParams = glm::vec4(shadow.texelSize * SHADOW_NORMAL_OFFSET_TEXELS,
                                   1.0f / static_cast<float>(shadowMapSize),
                                   shadow.texelSize * SHADOW_DEPTH_BIAS_TEXELS / shadow.depthRange,
-                                  shadow.enabled ? 1.0f : 0.0f),
+                                  // (Traced shadows leave the map undrawn: nothing reads it.)
+                                  shadow.enabled && !tracedShadows ? 1.0f : 0.0f),
         .cameraPosition = glm::vec4(eye, 1.0f),
         .skyColor = glm::vec4(lighting.skyColor, 0.0f),
         .fogParams = glm::vec4(fog.center, fog.fadeStart, fog.fadeEnd),
@@ -556,6 +603,9 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .weatherHand = glm::vec4(weather.handCenter, weather.handInner, std::max(weather.handOuter, weather.handInner + 1.0f)),
         .weatherSurface = glm::vec4(std::clamp(weather.wetCover, 0.0f, 1.0f), std::clamp(weather.rainNow, 0.0f, 1.0f), 0.0f, 0.0f),
         .materialParams = glm::vec4(terrainPbr ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f),
+        .rayTracingParams = glm::vec4(tracedShadows ? 1.0f : 0.0f, std::tan(glm::radians(0.5f * rayOptions.sunSize)),
+                                      static_cast<float>(rayOptions.shadowRays), rayOptions.distance * 2.0f + 64.0f),
+        .rayTracingMore = glm::vec4(0.0f, rayOptions.reflectionDistance, 0.0f, 0.0f),
         .weatherClimate = weather.climate};
   };
   GlobalUniforms uniforms = makeUniforms(view, proj, -1);
@@ -728,7 +778,13 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
         ++commandTotal;
         ++translucentCount;
       }
-      if ((item.passes & DRAW_SHADOW) && sunShadow.enabled && (runs = runsFor(item, item.shadowDirections, indices)) > 0) {
+      if ((item.passes & DRAW_SHADOW) && tracedShadows) {
+        // A mesh that casts a shadow is a copy in what the rays are traced against, not a draw into the shadow map (the nearer than a chunk's width past the
+        // range ones are in: its box reaches into it).
+        if (glm::distance(eyePosition, glm::vec3(item.model[3])) <= rayOptions.distance + RAY_RANGE_MARGIN) {
+          rayTracing->addMesh(item.mesh, item.model);
+        }
+      } else if ((item.passes & DRAW_SHADOW) && sunShadow.enabled && (runs = runsFor(item, item.shadowDirections, indices)) > 0) {
         placement.shadowBatch = findBatch(shadowBatches, lastShadowBatch, nullptr, page);
         shadowBatches[placement.shadowBatch].commandCount += runs;
         commandTotal += runs;
@@ -1061,6 +1117,39 @@ void Renderer::recordShadowPass(FrameData const &frame) {
                         vk::ImageAspectFlagBits::eDepth);
 }
 
+// While the shadows are traced the map is not drawn, but the descriptors still name it, in the layout they say: it is put there (what it holds is never read).
+void Renderer::recordUnusedShadowMap(FrameData const &frame) {
+  transitionImageLayout(frame.commandBuffer, shadowMaps[frameIndex].getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eDepthStencilReadOnlyOptimal, {},
+                        vk::AccessFlagBits2::eShaderRead, vk::PipelineStageFlagBits2::eTopOfPipe,
+                        vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader, vk::ImageAspectFlagBits::eDepth);
+}
+
+void Renderer::setRayTracing(RayTracingOptions const &options) {
+  rayOptions = options;
+  rayOptions.sunSize = std::clamp(rayOptions.sunSize, 0.0f, 10.0f);
+  rayOptions.shadowRays = std::clamp(rayOptions.shadowRays, 1, 32);
+  rayOptions.distance = std::clamp(rayOptions.distance, 32.0f, 4096.0f);
+  rayOptions.reflectionDistance = std::clamp(rayOptions.reflectionDistance, 16.0f, 4096.0f);
+  if (!rayTracing) {
+    rayOptions.shadows = false;
+    rayOptions.reflections = false;
+  }
+  // The shaders with the ray queries cost registers even where they are not used: they are only loaded while something needs them.
+  if ((rayOptions.shadows || rayOptions.reflections) != usingRayTracingShaders) {
+    pipelinesStale = true;
+  }
+}
+
+// Makes the pipelines again, for the shaders that are wanted (or the sample count, which only the pipelines and the pictures depend on).
+void Renderer::rebuildPipelines() {
+  device.waitIdle();
+  usingRayTracingShaders = rayTracing && (rayOptions.shadows || rayOptions.reflections);
+  pipeline.recreate(device, swapchain, shaderDirectory, usingRayTracingShaders);
+  modelRenderer.recreatePipelines(swapchain, shaderDirectory, usingRayTracingShaders);
+  airMap.recreatePipeline(shaderDirectory, usingRayTracingShaders);
+  pipelinesStale = false;
+}
+
 void Renderer::recordBatch(FrameData const &frame, Batch const &batch, Material const *&boundMaterial) {
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
   if (batch.material != boundMaterial) {
@@ -1316,6 +1405,9 @@ void Renderer::saveScreenshot() {
 void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::vector<DrawItem> const &drawList) {
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
 
+  if (tracedShadows) {
+    rayTracing->beginFrame(frameCounter, eyePosition);
+  }
   auto buildStart = std::chrono::steady_clock::now();
   buildDraws(frame, drawList);
   stats.buildDrawsMs =
@@ -1325,6 +1417,14 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   modelRenderer.prepare(frameIndex, frameViewProjection);
   stats.modelInstances = modelRenderer.getInstanceCount();
   stats.modelsDrawn = modelRenderer.getVisibleCount();
+  if (tracedShadows) {
+    // The copies of models cast shadows wherever they are (in range), seen or not.
+    for (ModelRenderer::Instance const &instance : modelRenderer.getInstances()) {
+      if (glm::distance(eyePosition, glm::vec3(instance.transform[3])) <= rayOptions.distance + RAY_RANGE_MARGIN) {
+        rayTracing->addModel(*instance.model, instance.transform);
+      }
+    }
+  }
 
   commandBuffer.begin({});
 
@@ -1344,12 +1444,21 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   meshPool.recordUploads(commandBuffer);
   stamp(STAMP_UPLOADS_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
-  recordShadowPass(frame);
-  if (sunShadow.enabled && shadowReducer.isSupported()) {
-    // The shadow map is left readable: shrink it to a picture of what the sun sees, for skipping chunks it can't.
-    shadowReducer.record(commandBuffer, frameIndex, shadowMaps[frameIndex].getImageView(),
-                         vk::Extent2D{shadowMapSize, shadowMapSize}, sunShadow.viewProjection, glm::mat4(1.0f));
+  if (tracedShadows) {
+    // The acceleration structures the shaders trace rays against, in the place of the shadow pass (which is what this stretch of the frame is timed as).
+    rayTracing->record(commandBuffer, frameIndex);
+    recordUnusedShadowMap(frame);
+    stats.rayTracing = rayTracing->getStats();
+  } else {
+    stats.rayTracing = RayTracingStats{};
+    recordShadowPass(frame);
+    if (sunShadow.enabled && shadowReducer.isSupported()) {
+      // The shadow map is left readable: shrink it to a picture of what the sun sees, for skipping chunks it can't.
+      shadowReducer.record(commandBuffer, frameIndex, shadowMaps[frameIndex].getImageView(),
+                           vk::Extent2D{shadowMapSize, shadowMapSize}, sunShadow.viewProjection, glm::mat4(1.0f));
+    }
   }
+  stats.tracedShadows = tracedShadows;
   stamp(STAMP_SHADOW_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
   // The clouds' pattern, for the clouds themselves, the shade they cast on the ground and their mirror image in the water.

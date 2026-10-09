@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <format>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -26,12 +27,14 @@
 
 Engine::Engine(EngineConfig const &config)
     : window(config.appName, config.width, config.height, config.windowVisible), context(window, config.appName, config.enableValidation),
-      device(context, config.msaaSamples), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
+      device(context, config.msaaSamples, config.rayTracing), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
       workers(std::make_unique<ThreadPool>(config.workerThreads > 0 ? config.workerThreads
                                                                     : ThreadPool::recommendedThreadCount())),
       world(renderer.getMeshPool(), *workers), streamer(world, *workers), farTerrain(renderer.getMeshPool(), *workers),
       gui(window, context, device, renderer) {
   setCurrentThreadName("Main");
+  std::cout << "GPU: " << device.getDeviceName() << ", " << static_cast<uint32_t>(device.getMsaaSamples()) << "x MSAA, "
+            << (device.supportsRayTracing() ? "ray queries available" : "no ray queries") << std::endl;
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
   setStreamingBudget(config.streamingBudgetMs);
   window.setIcon(config.windowIcons);
@@ -506,6 +509,13 @@ void Engine::saveSettings(Settings &out) const {
   out.setInt("graphics.msaa", static_cast<int>(requestedMsaaSamples));
   out.setBool("graphics.shadows", shadowsEnabled);
   out.setBool("graphics.pbr", renderer.isTerrainPbr());
+  RayTracingOptions const &rays = renderer.getRayTracing();
+  out.setBool("rt.shadows", rays.shadows);
+  out.setFloat("rt.sunSize", rays.sunSize);
+  out.setInt("rt.shadowRays", rays.shadowRays);
+  out.setFloat("rt.distance", rays.distance);
+  out.setBool("rt.reflections", rays.reflections);
+  out.setFloat("rt.reflectionDistance", rays.reflectionDistance);
   out.setFloat("graphics.shadowDistance", shadowDistance);
   vk::CullModeFlagBits const shadowCull = renderer.getShadowCullMode();
   out.setString("graphics.shadowPassCulling", shadowCull == vk::CullModeFlagBits::eFront  ? "front"
@@ -532,6 +542,16 @@ void Engine::saveSettings(Settings &out) const {
 void Engine::loadSettings(Settings const &in) {
   shadowsEnabled = in.getBool("graphics.shadows", shadowsEnabled);
   renderer.setTerrainPbr(in.getBool("graphics.pbr", renderer.isTerrainPbr()));
+  {
+    RayTracingOptions rays = renderer.getRayTracing();
+    rays.shadows = in.getBool("rt.shadows", rays.shadows);
+    rays.sunSize = in.getFloat("rt.sunSize", rays.sunSize);
+    rays.shadowRays = in.getInt("rt.shadowRays", rays.shadowRays);
+    rays.distance = in.getFloat("rt.distance", rays.distance);
+    rays.reflections = in.getBool("rt.reflections", rays.reflections);
+    rays.reflectionDistance = in.getFloat("rt.reflectionDistance", rays.reflectionDistance);
+    renderer.setRayTracing(rays);
+  }
   setShadowDistance(std::min(in.getFloat("graphics.shadowDistance", shadowDistance), 8192.0f));
   std::string const shadowCull = in.getString("graphics.shadowPassCulling", "");
   if (shadowCull == "front") {
@@ -766,10 +786,16 @@ void Engine::render() {
     // sharper, and far fewer chunks have to be drawn into it.
     glm::vec3 low = bounds->first;
     glm::vec3 high = bounds->second;
-    if (shadowDistance > 0.0f) {
+    // (Traced shadows reach as far as the rays' range: what casts them is the same chunks, but they are put in the acceleration structure, not drawn.)
+    float limit = shadowDistance;
+    RayTracingOptions const &rays = renderer.getRayTracing();
+    if (rays.shadows && renderer.isRayTracingAvailable()) {
+      limit = limit > 0.0f ? std::min(limit, rays.distance) : rays.distance;
+    }
+    if (limit > 0.0f) {
       glm::vec3 target = activeCamera->getTarget();
-      glm::vec3 limitedLow = glm::max(low, glm::vec3(target.x - shadowDistance, target.y - shadowDistance, low.z));
-      glm::vec3 limitedHigh = glm::min(high, glm::vec3(target.x + shadowDistance, target.y + shadowDistance, high.z));
+      glm::vec3 limitedLow = glm::max(low, glm::vec3(target.x - limit, target.y - limit, low.z));
+      glm::vec3 limitedHigh = glm::min(high, glm::vec3(target.x + limit, target.y + limit, high.z));
       if (limitedLow.x < limitedHigh.x && limitedLow.y < limitedHigh.y) {
         low = limitedLow;
         high = limitedHigh;

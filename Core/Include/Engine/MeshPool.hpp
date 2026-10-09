@@ -142,6 +142,20 @@ public:
   vk::Buffer getIndexBuffer(uint32_t page) const { return pages[page]->indexBuffer.getBuffer(); }
 
   /**
+   * @brief Get the address of a page's vertex buffer on the GPU (zero if the device has no ray tracing: the buffers are made without addresses then).
+   * @param page The page index.
+   * @return The address of the first vertex.
+   */
+  vk::DeviceAddress getVertexAddress(uint32_t page) const { return pages[page]->vertexBuffer.getAddress(); }
+
+  /**
+   * @brief Get the address of a page's index buffer on the GPU (zero without ray tracing).
+   * @param page The page index.
+   * @return The address of the first index.
+   */
+  vk::DeviceAddress getIndexAddress(uint32_t page) const { return pages[page]->indexBuffer.getAddress(); }
+
+  /**
    * @brief Record the copies that upload every mesh created since the last call, and a barrier that makes
    * the new data readable by the draws that follow. Call it once a frame, at the start of the frame's command
    * buffer, before anything draws.
@@ -163,6 +177,8 @@ public:
 
 private:
   friend class Mesh;
+
+  uint32_t nextSerial = 1; // the serial of the next mesh made (see MeshRange::serial); zero is no mesh
 
   // Where a mesh lives: which page, and where in that page's vertex and index buffers.
   struct Allocation {

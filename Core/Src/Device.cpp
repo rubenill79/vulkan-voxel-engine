@@ -11,10 +11,29 @@ const std::vector<char const *> requiredDeviceExtension = {vk::KHRSwapchainExten
 
 } // namespace
 
-Device::Device(Context const &context, uint32_t maxMsaaSamples) {
+Device::Device(Context const &context, uint32_t maxMsaaSamples, bool allowRayTracing) {
   pickPhysicalDevice(context.getInstance(), context.getSurface(), maxMsaaSamples);
-  createLogicalDevice(context.getSurface());
+  createLogicalDevice(context.getSurface(), allowRayTracing);
   createCommandPool();
+}
+
+// Whether the GPU has what ray queries need: the two extensions (and the one the acceleration structure one depends on), and their features, with buffer
+// device addresses (the acceleration structures are built from the meshes' buffers, and the shaders read the triangles they hit through addresses) and 64-bit
+// integers (which an address is).
+bool Device::deviceHasRayTracing() const {
+  auto const available = physicalDevice.enumerateDeviceExtensionProperties();
+  for (char const *name : {vk::KHRAccelerationStructureExtensionName, vk::KHRRayQueryExtensionName, vk::KHRDeferredHostOperationsExtensionName}) {
+    bool found = std::ranges::any_of(available, [name](auto const &extension) { return strcmp(extension.extensionName, name) == 0; });
+    if (!found) {
+      return false;
+    }
+  }
+  auto const features = physicalDevice.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features,
+                                                             vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR>();
+  return features.template get<vk::PhysicalDeviceFeatures2>().features.shaderInt64 == vk::True &&
+         features.template get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress == vk::True &&
+         features.template get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>().accelerationStructure == vk::True &&
+         features.template get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery == vk::True;
 }
 
 void Device::pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface,
@@ -59,7 +78,7 @@ vk::SampleCountFlagBits Device::getMaxUsableSampleCount(uint32_t limit) const {
   return vk::SampleCountFlagBits::e1;
 }
 
-void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
+void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allowRayTracing) {
   // find the index of the first queue family that supports graphics
   std::vector<vk::QueueFamilyProperties> queueFamilyProperties = physicalDevice.getQueueFamilyProperties();
 
@@ -79,24 +98,47 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
   // Drawing triangles as lines is only for the wireframe debug view, so it is used if the GPU has it and not required.
   wireframeSupported = physicalDevice.getFeatures().fillModeNonSolid == vk::True;
 
+  // Ray queries are used if the GPU has them (the features are asked for only then: a device made with a feature it lacks fails).
+  rayTracingSupported = allowRayTracing && deviceHasRayTracing();
+
   // query for Vulkan 1.3 features
-  vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features, vk::PhysicalDeviceVulkan13Features,
-                     vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>
+  vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features, vk::PhysicalDeviceVulkan12Features,
+                     vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT,
+                     vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR>
       featureChain = {
           // vk::PhysicalDeviceFeatures2; the indirect draw features let one call draw many meshes
           // (shaderClipDistance lets the scene's vertex shader cut geometry off at a plane: the reflections in the water
-          // are drawn without what is under the surface.)
+          // are drawn without what is under the surface; shaderInt64 is for the addresses of the triangles a ray hits.)
           {.features = {.multiDrawIndirect = true,
                         .drawIndirectFirstInstance = true,
                         .fillModeNonSolid = wireframeSupported ? vk::True : vk::False,
                         .samplerAnisotropy = true,
-                        .shaderClipDistance = true}},
+                        .shaderClipDistance = true,
+                        .shaderInt64 = rayTracingSupported ? vk::True : vk::False}},
           // (shaderDrawParameters: the sky's and the rain's vertex shaders take the vertex and instance numbers as the HLSL does, without
           // the draw's base, which the compiler works out with the draw's parameters.)
           {.shaderDrawParameters = true},                                    // vk::PhysicalDeviceVulkan11Features
+          {.bufferDeviceAddress = rayTracingSupported ? vk::True : vk::False}, // vk::PhysicalDeviceVulkan12Features
           {.synchronization2 = true, .dynamicRendering = true},              // vk::PhysicalDeviceVulkan13Features
-          {.extendedDynamicState = true}                                     // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
+          {.extendedDynamicState = true},                                    // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
+          {.accelerationStructure = vk::True},                               // vk::PhysicalDeviceAccelerationStructureFeaturesKHR
+          {.rayQuery = vk::True}                                             // vk::PhysicalDeviceRayQueryFeaturesKHR
       };
+  if (!rayTracingSupported) {
+    featureChain.unlink<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
+    featureChain.unlink<vk::PhysicalDeviceRayQueryFeaturesKHR>();
+  }
+  std::vector<char const *> extensions = requiredDeviceExtension;
+  if (rayTracingSupported) {
+    extensions.push_back(vk::KHRAccelerationStructureExtensionName);
+    extensions.push_back(vk::KHRRayQueryExtensionName);
+    extensions.push_back(vk::KHRDeferredHostOperationsExtensionName);
+    scratchAlignment = std::max<vk::DeviceSize>(
+        physicalDevice.template getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
+            .template get<vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
+            .minAccelerationStructureScratchOffsetAlignment,
+        vk::DeviceSize{1});
+  }
 
   // create a Device
   float queuePriority = 0.5f;
@@ -105,8 +147,8 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface) {
   vk::DeviceCreateInfo deviceCreateInfo{.pNext = &featureChain.get<vk::PhysicalDeviceFeatures2>(),
                                         .queueCreateInfoCount = 1,
                                         .pQueueCreateInfos = &deviceQueueCreateInfo,
-                                        .enabledExtensionCount = static_cast<uint32_t>(requiredDeviceExtension.size()),
-                                        .ppEnabledExtensionNames = requiredDeviceExtension.data()};
+                                        .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
+                                        .ppEnabledExtensionNames = extensions.data()};
 
   device = vk::raii::Device(physicalDevice, deviceCreateInfo);
   queue = vk::raii::Queue(device, queueIndex, 0);

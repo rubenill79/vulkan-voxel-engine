@@ -9,6 +9,7 @@ Mesh::Mesh(MeshPool &pool, std::span<Vertex const> vertices, std::span<uint32_t 
   page = allocation.page;
   firstVertex = allocation.firstVertex;
   firstIndex = allocation.firstIndex;
+  serial = pool.nextSerial++;
 }
 
 Mesh::~Mesh() {

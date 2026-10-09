@@ -95,6 +95,11 @@ struct GlobalUniforms
     float4 weatherSurface;
     // x: 1 if the world's surfaces are lit as materials (see Renderer::setTerrainPbr())
     float4 materialParams;
+    // x: 1 if the sun's shadows are traced with rays (and the shadow map is not drawn), y: the tangent of the half angle the sun's disc spans (how soft the edge of a
+    // shadow is), z: how many rays a pixel at the edge of a shadow takes at most, w: how far a ray from a surface to the sun goes, in blocks
+    float4 rayTracingParams;
+    // x: 1 if reflections are traced, y: how far a reflection ray goes, in blocks (what it does not hit is the sky), zw: not used
+    float4 rayTracingMore;
     // The climate map, WEATHER_GRID by WEATHER_GRID cells (x fastest), each for the middle of its cell: x how wet a front has to be for
     // rain there, y how much of what falls is snow, z the height of the ground
     float4 weatherClimate[256];
@@ -106,6 +111,98 @@ struct GlobalUniforms
 
 // Set 0 binding 5: the sky's colors in every direction, baked once a frame by skymap.slang (see skyEnvironment()).
 [[vk::binding(5, 0)]] Sampler2D skyMap;
+
+#ifdef RAY_TRACING
+// Set 0 binding 6: what rays are traced against (see RayTracing in the C++ code): a copy of the shadow-casting meshes and models in range, as they are placed in the
+// world. Binding 7: for each instance (its InstanceID()) where the vertices and indices of the mesh it is a copy of are, which a shader reads the triangle a ray hit
+// through.
+[[vk::binding(6, 0)]] RaytracingAccelerationStructure sceneTlas;
+
+struct RtInstance
+{
+    uint64_t vertices;
+    uint64_t indices;
+    uint kind; // 1: the pool's 16-byte vertices, 2: a model's
+    uint3 reserved;
+};
+[[vk::binding(7, 0)]] StructuredBuffer<RtInstance> rtInstances;
+
+// Whether anything is in the way along a ray: one query that ends at the first hit it finds (every triangle counts: nothing in the structure is see-through).
+bool rayBlocked(float3 origin, float3 direction, float reach)
+{
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = direction;
+    ray.TMin = 0.0;
+    ray.TMax = reach;
+    query.TraceRayInline(sceneTlas, RAY_FLAG_NONE, 0xFF, ray);
+    query.Proceed();
+    return query.CommittedStatus() != COMMITTED_NOTHING;
+}
+
+// How much of the sun reaches a surface point, from 0 (in shadow) to 1, found with rays toward the sun instead of the shadow map: exact wherever the structure reaches,
+// and soft where the sun's disc is only partly hidden (the edge of a shadow is as wide as the occluder is far away, times the disc's size). `normal` is the surface's: the
+// ray starts a little out of it, which keeps the surface from shadowing itself. How many rays it takes is set by rayTracingParams.z:
+//   1: one ray to a place of the disc that is different in each pixel (the soft edge is a dither of lit and shadowed pixels: nearly as cheap as a hard shadow);
+//   2: two, from opposite sides of the disc (three grades of light across the edge);
+//   3 or more: a ray from the middle and two to opposite sides settle the pixels that are all lit or all shadowed (nearly all of them), and only a pixel at an edge takes the
+//      rest, spread over the disc (the best looking, and the dearest: the pixels at an edge make the whole group of pixels they are shaded with wait for them).
+// The places on the disc are turned a different way in each pixel (interleaved gradient noise), so that what is left of the steps is noise and not bands.
+// Far from the camera the edge is under a pixel wide and takes one ray.
+float tracedSunVisibility(float3 position, float3 normal, float2 pixel)
+{
+    float3 toSun = globals.sunDirection.xyz;
+    float3 origin = position + normal * (0.02 + 1.0e-6 * length(position));
+    float reach = globals.rayTracingParams.w;
+    float soft = globals.rayTracingParams.y;
+    int rays = int(globals.rayTracingParams.z + 0.5);
+    if (soft <= 0.0)
+    {
+        return rayBlocked(origin, toSun, reach) ? 0.0 : 1.0;
+    }
+    if (distance(position, globals.cameraPosition.xyz) > 160.0)
+    {
+        rays = 1;
+    }
+    float3 up = abs(toSun.z) < 0.95 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+    float3 side = normalize(cross(up, toSun));
+    float3 front = cross(toSun, side);
+    float turn = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+    float spread = frac(52.9829189 * frac(dot(pixel + float2(37.0, 11.0), float2(0.06711056, 0.00583715))));
+    float angle = 6.2831853 * turn;
+    if (rays <= 2)
+    {
+        float radius = sqrt(spread) * soft;
+        float3 offset = (side * cos(angle) + front * sin(angle)) * radius;
+        float sum = rayBlocked(origin, normalize(toSun + offset), reach) ? 0.0 : 1.0;
+        if (rays == 1)
+        {
+            return sum;
+        }
+        float3 opposite = (side * cos(angle) + front * sin(angle)) * (sqrt(frac(spread + 0.5)) * soft);
+        sum += rayBlocked(origin, normalize(toSun - opposite), reach) ? 0.0 : 1.0;
+        return 0.5 * sum;
+    }
+    float lit = rayBlocked(origin, toSun, reach) ? 0.0 : 1.0;
+    float3 edge = (side * cos(angle) + front * sin(angle)) * soft;
+    float a = rayBlocked(origin, normalize(toSun + edge), reach) ? 0.0 : 1.0;
+    float b = rayBlocked(origin, normalize(toSun - edge), reach) ? 0.0 : 1.0;
+    if (a == lit && b == lit)
+    {
+        return lit;
+    }
+    float sum = lit + a + b;
+    for (int i = 3; i < rays; ++i)
+    {
+        float radius = sqrt((float(i) + 0.5) / float(rays));
+        float around = angle + float(i) * 2.39996323;
+        float3 offset = (side * cos(around) + front * sin(around)) * (radius * soft);
+        sum += rayBlocked(origin, normalize(toSun + offset), reach) ? 0.0 : 1.0;
+    }
+    return sum / float(rays);
+}
+#endif
 
 // model * (position, 1), written out column by column so it doesn't depend on matrix layout rules.
 float4 modelToWorld(float3 position, float4 column0, float4 column1, float4 column2, float4 column3)
@@ -745,6 +842,13 @@ float3 airPoint(float3 p)
 float sunReaching(float3 p)
 {
     float light = cloudSunTransmittance(p, globals.sunDirection.xyz);
+#ifdef RAY_TRACING
+    if (globals.rayTracingParams.x > 0.5)
+    {
+        // (A ray from the point of the air to the sun, where the structure reaches: beyond it the light is taken to get through, as beyond the shadow map.)
+        return light * (rayBlocked(p, globals.sunDirection.xyz, globals.rayTracingParams.w) ? 0.0 : 1.0);
+    }
+#endif
     if (globals.shadowParams.w > 0.5)
     {
         float4 clip = mul(globals.sunViewProj, float4(p, 1.0));
