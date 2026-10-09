@@ -37,8 +37,9 @@ public:
    * @param title The window title.
    * @param width The initial window width, in pixels.
    * @param height The initial window height, in pixels.
+   * @param visible False to make it without showing it (it is still rendered to: for taking pictures of the game without a window on the screen).
    */
-  Window(std::string const &title, uint32_t width, uint32_t height);
+  Window(std::string const &title, uint32_t width, uint32_t height, bool visible = true);
 
   /**
    * @brief Destroy the window and terminate GLFW.

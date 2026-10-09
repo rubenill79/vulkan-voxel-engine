@@ -125,6 +125,13 @@ launched. (`GAME_BENCHMARK` runs the game itself on a scripted flight; with `GAM
 picture, for comparing pictures pixel by pixel; see `Game/Src/Benchmark.hpp`.) `cpu_check` also prints how many triangles the chunks' shadow meshes
 have next to their opaque faces.
 
+Pictures of the game without a window on the screen (so that they can be taken while somebody else uses the machine, or by a tool): `GAME_HIDDEN=1 GAME_SCREENSHOT=file.png`
+saves the picture of a frame (the swap chain image copied into a buffer, `Renderer::requestScreenshot()`; no menus unless `GAME_SCREENSHOT_UI` is set) after
+`GAME_SCREENSHOT_AT` seconds of game time (20) and quits. `GAME_FACTORY_DEMO=1` builds the factory demo where the camera looks six seconds before that, and
+`GAME_SCREENSHOT_POSE="x,y,z,distance,pitch,yaw"` puts the camera there three seconds before it. Give the camera a place to start from with `GAME_BENCHMARK=5` and
+`GAME_BENCHMARK_POSE` (the pose run lasts 14 s times the number, so the picture has to be taken before). Run such tests from a build folder of their own (`build-shot`) when the
+game may be in use, and stop only the process that was started: the user plays in `build/Game`, and a running `Game.exe` also blocks linking there.
+
 Measuring the GPU needs the game: run `GAME_BENCHMARK=1 Game.exe` from `build/Game` (the log is in `Logs/`), and split the frames by whether the sun's shadow
 pass was drawn (`shadow_meshes` > 1000 in `-frames.csv`): with `env.dayLength` at 10 the route mixes day and night frames, and the two cost very
 different amounts. Two things about pictures: `display.fullscreen = true` in `settings.ini` is captured as a white screen (use windowed), and the
@@ -197,9 +204,10 @@ timings need an unfrozen pose.
   them. Build order is root → `Core` (→ its own dependencies) → `Game`.
 - Single-config generator (Ninja) is assumed throughout; there's no `$<CONFIG>`-subdirectory
   handling for multi-config generators (Visual Studio / Ninja Multi-Config) since they aren't used.
-- `#define STB_IMAGE_IMPLEMENTATION` lives in `Core/Src/Texture.cpp` and
+- `#define STB_IMAGE_IMPLEMENTATION` lives in `Core/Src/Texture.cpp`,
+  `#define STB_IMAGE_WRITE_IMPLEMENTATION` in `Core/Src/ImageFile.cpp` and
   `#define TINYOBJLOADER_IMPLEMENTATION` in `Core/Src/ModelLoader.cpp` (which pull in
-  `stb_image.h`'s/`tiny_obj_loader.h`'s actual function bodies, not just declarations) — each is the
+  `stb_image.h`'s/`stb_image_write.h`'s/`tiny_obj_loader.h`'s actual function bodies, not just declarations) — each is the
   one `.cpp` that calls into its library. Only one TU in the whole program may define each of these,
   so don't add them anywhere else.
 - `Core` uses a precompiled header (`target_precompile_headers`): `vulkan_raii.hpp` alone costs ~3 s

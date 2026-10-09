@@ -5,11 +5,12 @@
 
 #include <stb_image.h>
 
-Window::Window(std::string const &title, uint32_t width, uint32_t height) {
+Window::Window(std::string const &title, uint32_t width, uint32_t height, bool visible) {
   glfwInit();
 
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
   glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+  glfwWindowHint(GLFW_VISIBLE, visible ? GLFW_TRUE : GLFW_FALSE);
 
   window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height), title.c_str(), nullptr, nullptr);
   if (!window) {

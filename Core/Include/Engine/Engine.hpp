@@ -40,6 +40,8 @@ struct EngineConfig {
   std::vector<std::filesystem::path> windowIcons;
   uint32_t width = 1280;
   uint32_t height = 720;
+  /** @brief Whether the window is shown (hidden, the game still renders: see Renderer::requestScreenshot()). */
+  bool windowVisible = true;
   /** @brief Where the compiled shaders (scene.spv, shadow.spv, lines.spv) are, relative to the working directory. */
   std::filesystem::path shaderDirectory = "Shaders";
   /**

@@ -25,7 +25,7 @@
 #include "Engine/TransformComponent.hpp"
 
 Engine::Engine(EngineConfig const &config)
-    : window(config.appName, config.width, config.height), context(window, config.appName, config.enableValidation),
+    : window(config.appName, config.width, config.height, config.windowVisible), context(window, config.appName, config.enableValidation),
       device(context, config.msaaSamples), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
       workers(std::make_unique<ThreadPool>(config.workerThreads > 0 ? config.workerThreads
                                                                     : ThreadPool::recommendedThreadCount())),

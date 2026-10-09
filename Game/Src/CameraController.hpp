@@ -113,6 +113,12 @@ public:
   glm::vec3 getFocus() const { return targetFocus; }
 
   /**
+   * @brief Turn the view to a direction (eased to like a zoom).
+   * @param newYaw The angle round the focus, in radians (0: looking toward +Y).
+   */
+  void setYaw(float newYaw) { targetYaw = newYaw; }
+
+  /**
    * @brief Get how far the camera is from what it looks at (where it is easing to).
    * @return The distance, in blocks.
    */

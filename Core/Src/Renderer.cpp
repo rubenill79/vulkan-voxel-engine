@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -17,6 +18,7 @@
 
 #include "Engine/FaceDirections.hpp"
 #include "Engine/Image.hpp"
+#include "Engine/ImageFile.hpp"
 
 namespace {
 
@@ -582,6 +584,9 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
                                           .pImageIndices = &imageIndex};
   result = device.getQueue().presentKHR(presentInfoKHR);
   stats.presentMs = elapsedMs(presentStart, Clock::now());
+  if (screenshotRecorded) {
+    saveScreenshot();
+  }
 
   // Due to VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS being defined, eErrorOutOfDateKHR can be
   // checked as a result here and does not need to be caught by an exception.
@@ -1253,6 +1258,49 @@ void Renderer::recordBackdrop(FrameData const &frame, std::vector<Batch> const &
   }
 }
 
+// Copies the swap chain image, as it is now, into a buffer that the CPU can read (saveScreenshot() does, once the frame is done).
+void Renderer::recordScreenshot(vk::raii::CommandBuffer const &commandBuffer, uint32_t imageIndex) {
+  vk::Extent2D const extent = swapchain.getExtent();
+  vk::DeviceSize const bytes = vk::DeviceSize{extent.width} * extent.height * 4;
+  if (screenshotBuffer.getSize() < bytes) {
+    screenshotBuffer = Buffer(device, bytes, vk::BufferUsageFlagBits::eTransferDst,
+                              vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+  }
+  vk::Image const image = swapchain.getImages()[imageIndex];
+  transitionImageLayout(commandBuffer, image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eTransferSrcOptimal,
+                        vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eTransferRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                        vk::PipelineStageFlagBits2::eCopy, vk::ImageAspectFlagBits::eColor);
+  vk::BufferImageCopy const region{.imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor, .mipLevel = 0, .baseArrayLayer = 0, .layerCount = 1},
+                                   .imageExtent = {extent.width, extent.height, 1}};
+  commandBuffer.copyImageToBuffer(image, vk::ImageLayout::eTransferSrcOptimal, screenshotBuffer.getBuffer(), region);
+  // Back to what it was, for what comes after (the overlay, or presenting).
+  transitionImageLayout(commandBuffer, image, vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eTransferRead,
+                        vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eCopy,
+                        vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
+  screenshotRecorded = true;
+}
+
+void Renderer::saveScreenshot() {
+  device.getDevice().waitIdle();
+  vk::Extent2D const extent = swapchain.getExtent();
+  auto const *pixels = static_cast<uint8_t const *>(screenshotBuffer.map());
+  // The swap chain's bytes are blue first, or red first; the file wants red first and no alpha.
+  bool const blueFirst = swapchain.getSurfaceFormat().format != vk::Format::eR8G8B8A8Srgb && swapchain.getSurfaceFormat().format != vk::Format::eR8G8B8A8Unorm;
+  std::vector<uint8_t> rgb(std::size_t{extent.width} * extent.height * 3);
+  for (std::size_t i = 0; i < std::size_t{extent.width} * extent.height; ++i) {
+    rgb[i * 3 + 0] = pixels[i * 4 + (blueFirst ? 2 : 0)];
+    rgb[i * 3 + 1] = pixels[i * 4 + 1];
+    rgb[i * 3 + 2] = pixels[i * 4 + (blueFirst ? 0 : 2)];
+  }
+  if (writePng(screenshotRequest->path, extent.width, extent.height, rgb)) {
+    std::cout << "Screenshot: " << screenshotRequest->path.string() << " (" << extent.width << "x" << extent.height << ")" << std::endl;
+  } else {
+    std::cerr << "Screenshot: could not write " << screenshotRequest->path.string() << std::endl;
+  }
+  screenshotRequest.reset();
+  screenshotRecorded = false;
+}
+
 void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::vector<DrawItem> const &drawList) {
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
 
@@ -1471,6 +1519,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   }
   stamp(STAMP_SCENE_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
+  if (screenshotRequest && !screenshotRequest->withOverlay) {
+    recordScreenshot(commandBuffer, imageIndex);
+  }
   if (overlay) {
     auto overlayStart = std::chrono::steady_clock::now();
 
@@ -1495,6 +1546,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     commandBuffer.endRendering();
 
     stats.overlayMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - overlayStart).count();
+  }
+  if (screenshotRequest && screenshotRequest->withOverlay) {
+    recordScreenshot(commandBuffer, imageIndex);
   }
 
   // After rendering, transition the swapchain image to vk::ImageLayout::ePresentSrcKHR

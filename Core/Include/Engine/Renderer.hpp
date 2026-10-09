@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -496,6 +497,17 @@ public:
   void setOverlay(std::function<void(vk::CommandBuffer)> overlayFunction) { overlay = std::move(overlayFunction); }
 
   /**
+   * @brief Save the picture of the next frame in a PNG file: a way to look at the game when nobody can watch it (it works with the window hidden, see
+   * EngineConfig::windowVisible). It waits for the GPU, so it is for pictures, not for frames that count.
+   * @param path The file.
+   * @param withOverlay Whether the menus and windows are in the picture (not by default).
+   */
+  void requestScreenshot(std::filesystem::path path, bool withOverlay = false) { screenshotRequest = ScreenshotRequest{std::move(path), withOverlay}; }
+
+  /** @brief Whether a picture was asked for and is not saved yet. */
+  bool isScreenshotPending() const { return screenshotRequest.has_value(); }
+
+  /**
    * @brief Tell the renderer the framebuffer was resized, so the swap chain is recreated.
    */
   void notifyResized() { framebufferResized = true; }
@@ -657,9 +669,18 @@ private:
   bool debugLineDepthTest = true;
   RenderStats stats;
   std::function<void(vk::CommandBuffer)> overlay;
+  struct ScreenshotRequest {
+    std::filesystem::path path;
+    bool withOverlay;
+  };
+  std::optional<ScreenshotRequest> screenshotRequest;
+  Buffer screenshotBuffer;
+  bool screenshotRecorded = false; // the copy into screenshotBuffer is in this frame's commands: it is saved once the frame is done
   uint32_t frameIndex = 0;
   bool framebufferResized = false;
 
+  void recordScreenshot(vk::raii::CommandBuffer const &commandBuffer, uint32_t imageIndex);
+  void saveScreenshot();
   void createDescriptorPool();
   void createGlobalUniforms();
   void createSyncObjects();

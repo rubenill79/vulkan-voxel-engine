@@ -124,7 +124,9 @@ void Swapchain::createSwapChain(Device const &device, Context const &context, Wi
                                                  .imageColorSpace = swapChainSurfaceFormat.colorSpace,
                                                  .imageExtent = swapChainExtent,
                                                  .imageArrayLayers = 1,
-                                                 .imageUsage = vk::ImageUsageFlagBits::eColorAttachment,
+                                                 // (Also copied from, when the surface allows it: for pictures of the game, see Renderer::requestScreenshot().)
+                                                 .imageUsage = vk::ImageUsageFlagBits::eColorAttachment |
+                                                               (surfaceCapabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eTransferSrc),
                                                  .imageSharingMode = vk::SharingMode::eExclusive,
                                                  .preTransform = surfaceCapabilities.currentTransform,
                                                  .compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque,

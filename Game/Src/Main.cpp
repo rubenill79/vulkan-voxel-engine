@@ -88,6 +88,8 @@ int main(int argc, char **argv) {
     SettingsFile settingsFile("settings.ini");
     EngineConfig engineConfig;
     Engine::applyStartupSettings(settingsFile.get(), engineConfig);
+    // (GAME_HIDDEN: no window is shown, for taking pictures with GAME_SCREENSHOT while somebody else uses the screen.)
+    engineConfig.windowVisible = std::getenv("GAME_HIDDEN") == nullptr;
     WorldConfig savedConfig;
     savedConfig.viewRadius = std::clamp(settingsFile.get().getInt("graphics.viewDistance", savedConfig.viewRadius), 4,
                                         ChunkStreamer::MAX_VIEW_RADIUS);
@@ -418,7 +420,7 @@ int main(int argc, char **argv) {
     };
 
     // The factory demo (see FactoryDemo.cpp): flat ground and a small plant working on it, centered where the camera looks.
-    auto placeFactoryDemoHere = [&] {
+    auto buildFactoryDemo = [&](bool moveCamera) {
       World &world = engine.getWorld();
       glm::vec3 const focus = cameraController->getFocus();
       glm::ivec2 const middle(static_cast<int>(std::floor(focus.x)), static_cast<int>(std::floor(focus.y)));
@@ -439,9 +441,13 @@ int main(int argc, char **argv) {
       DemoGround ground{[&world](glm::ivec3 const &at) { return world.getBlock(at); }, [&world](glm::ivec3 const &at, BlockId id) { world.setBlock(at, id); }, solid};
       prepareFactoryDemoGround(ground, origin, top);
       int const placed = placeFactoryDemo(props, factory, inventory, origin, top);
-      cameraController->setView(26.0f, glm::radians(50.0f));
+      if (moveCamera) {
+        cameraController->setView(26.0f, glm::radians(50.0f));
+      }
       std::cout << "Factory demo: " << placed << " models on a platform at " << origin.x << ", " << origin.y << ", height " << top << std::endl;
     };
+
+    auto placeFactoryDemoHere = [&buildFactoryDemo] { buildFactoryDemo(true); };
 
     // Every option lives in the menu bar along the top; the list of saves is the one window, opened from its File menu.
     SaveWindow saveWindow(engine);
@@ -466,6 +472,55 @@ int main(int argc, char **argv) {
       inventoryWindow.drawGui();
       settingsFile.update();
     });
+
+    // Pictures of the game without anyone at the controls: with GAME_SCREENSHOT=file.png the game saves a picture (no menus in it, unless GAME_SCREENSHOT_UI is set) after
+    // GAME_SCREENSHOT_AT seconds of game time (20) and quits. GAME_FACTORY_DEMO builds the factory demo where the camera looks six seconds before that, and with
+    // GAME_BENCHMARK_POSE (and GAME_BENCHMARK=3, which gives it the time) the camera is put where the picture is to be taken from; GAME_HIDDEN shows no window.
+    if (char const *screenshotFile = std::getenv("GAME_SCREENSHOT")) {
+      struct Shot {
+        std::string file;
+        float at = 20.0f;
+        float elapsed = 0.0f;
+        bool demo = false;
+        bool ui = false;
+        bool demoPlaced = false;
+        bool requested = false;
+        // GAME_SCREENSHOT_POSE="x,y,z,distance,pitch,yaw" (as GAME_BENCHMARK_POSE) puts the camera there three seconds before the picture, after the demo is built.
+        bool posed = false;
+        bool poseApplied = false;
+        float pose[6] = {0, 0, 0, 20, 45, 0};
+      };
+      auto shot = std::make_shared<Shot>();
+      shot->file = screenshotFile;
+      if (char const *at = std::getenv("GAME_SCREENSHOT_AT")) {
+        shot->at = std::max(static_cast<float>(std::atof(at)), 1.0f);
+      }
+      if (char const *pose = std::getenv("GAME_SCREENSHOT_POSE")) {
+        shot->posed = std::sscanf(pose, "%f,%f,%f,%f,%f,%f", &shot->pose[0], &shot->pose[1], &shot->pose[2], &shot->pose[3], &shot->pose[4], &shot->pose[5]) == 6;
+      }
+      shot->demo = std::getenv("GAME_FACTORY_DEMO") != nullptr;
+      shot->ui = std::getenv("GAME_SCREENSHOT_UI") != nullptr;
+      engine.addTickSystem([shot, &engine, &buildFactoryDemo, cameraController](uint64_t, float seconds) {
+        shot->elapsed += seconds;
+        if (shot->posed && !shot->poseApplied && shot->elapsed >= shot->at - 3.0f) {
+          shot->poseApplied = true;
+          cameraController->setFollowTerrain(false);
+          cameraController->jumpTo(glm::vec3(shot->pose[0], shot->pose[1], shot->pose[2]));
+          cameraController->setView(shot->pose[3], glm::radians(shot->pose[4]));
+          cameraController->setYaw(glm::radians(shot->pose[5]));
+        }
+        if (shot->demo && !shot->demoPlaced && shot->elapsed >= shot->at - 6.0f) {
+          shot->demoPlaced = true;
+          buildFactoryDemo(false); // (the camera stays where GAME_BENCHMARK_POSE put it)
+        }
+        if (!shot->requested && shot->elapsed >= shot->at) {
+          shot->requested = true;
+          engine.getRenderer().requestScreenshot(shot->file, shot->ui);
+        } else if (shot->requested && !engine.getRenderer().isScreenshotPending()) {
+          engine.requestQuit();
+        }
+      });
+    }
 
     // With GAME_BENCHMARK set the camera flies a fixed route by itself, recording the performance log, and the game quits at the end.
     if (char const *benchmarkScale = std::getenv("GAME_BENCHMARK")) {
