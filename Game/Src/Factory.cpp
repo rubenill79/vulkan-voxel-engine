@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace {
@@ -162,6 +163,11 @@ void Factory::rebuild() {
     machine.power = spec.role == Role::Machine ? spec.power : 0.0f;
     machine.generates = spec.isGenerator() ? spec.generates : 0.0f;
     machine.reach = spec.takesPartInPower() ? spec.wireReach() : 0.0f;
+    machine.partKinds.clear();
+    for (PartAnimation const &part : spec.animations) {
+      std::optional<uint32_t> partKind = props.findKind(part.model);
+      machine.partKinds.push_back(partKind ? *partKind : UINT32_MAX);
+    }
     // (A chest that has an output puts one item out each `time`: a round of a machine, here.)
     machine.time = spec.role == Role::Chest ? 1.0f / std::max(spec.rate, 0.01f) : std::max(spec.recipe.time, 0.01f);
     // The recipe's items have to be found, and be items.
@@ -579,14 +585,16 @@ void Factory::stepMachine(Machine &machine, float seconds) {
     // A generator burns its fuel as fast as the load on its network needs.
     machine.working = machine.valid && machine.load > 0.0f && hasFuel(machine);
     if (machine.working) {
-      burnFuel(machine, seconds * machine.load);
+      machine.phase += burnFuel(machine, seconds * machine.load);
     }
     return;
   }
   // A machine that draws power works as fast as the power it gets (none: it waits where it is).
   float const pace = machine.power > 0.0f ? machine.satisfaction : 1.0f;
   if (machine.working) {
-    machine.timer += burnFuel(machine, seconds * pace); // (with no fuel left it waits where it is)
+    float const worked = burnFuel(machine, seconds * pace); // (with no fuel left it waits where it is)
+    machine.timer += worked;
+    machine.phase += worked;
     if (machine.timer >= machine.time) {
       if (machine.mining) {
         machine.waiting.push_back(machine.workItem);
@@ -771,6 +779,7 @@ void Factory::step(float seconds) {
 
 void Factory::draw(Renderer &renderer) {
   sync();
+  drawParts(renderer);
   auto const &kinds = props.getKinds();
   for (uint32_t id : order) {
     Machine const &machine = machines.at(id);
@@ -812,6 +821,34 @@ void Factory::draw(Renderer &renderer) {
         transform = glm::scale(transform, glm::vec3(shown.scale * kinds[item.kind].scale));
         renderer.drawModel(*kinds[item.kind].model, transform);
       }
+    }
+  }
+}
+
+// The parts of the machines that move, where they are by how long the machine has worked.
+void Factory::drawParts(Renderer &renderer) {
+  auto const &kinds = props.getKinds();
+  auto const &all = props.all();
+  for (uint32_t id : order) {
+    Machine const &machine = machines.at(id);
+    if (machine.partKinds.empty() || machine.propIndex >= all.size()) {
+      continue;
+    }
+    Prop const &prop = all[machine.propIndex];
+    std::vector<PartAnimation> const &animations = kinds[prop.kind].machine.animations;
+    glm::mat4 const base = props.transformOf(prop);
+    for (std::size_t i = 0; i < machine.partKinds.size() && i < animations.size(); ++i) {
+      if (machine.partKinds[i] >= kinds.size()) {
+        continue;
+      }
+      PartAnimation const &part = animations[i];
+      glm::mat4 transform = glm::translate(base, part.offset);
+      if (part.kind == PartAnimation::Kind::Spin) {
+        transform = glm::rotate(transform, glm::radians(std::fmod(part.rate * machine.phase, 360.0f)), part.axis);
+      } else {
+        transform = glm::translate(transform, part.axis * (part.amount * std::sin(2.0f * glm::pi<float>() * part.frequency * machine.phase)));
+      }
+      renderer.drawModel(*kinds[machine.partKinds[i]].model, transform);
     }
   }
 }
@@ -1421,6 +1458,12 @@ std::vector<uint32_t> Factory::getWires(uint32_t propId) {
   sync();
   auto found = machines.find(propId);
   return found == machines.end() ? std::vector<uint32_t>() : found->second.wires;
+}
+
+float Factory::getPhase(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() ? 0.0f : found->second.phase;
 }
 
 float Factory::getFuelLeft(uint32_t propId) {

@@ -130,6 +130,57 @@ std::optional<std::vector<MineTerm>> parseMines(std::string const &text) {
   }
 }
 
+// The parts of a machine that move: terms separated by ';', each `spin <model> <axis x y z> <degrees a second>` or `slide <model> <axis x y z> <blocks each way> <times a second>`,
+// with `at <x y z>` after it for where the part's origin is in the machine's own space.
+std::optional<std::vector<PartAnimation>> parseAnimations(std::string const &text) {
+  std::vector<PartAnimation> parts;
+  std::size_t start = 0;
+  while (true) {
+    std::size_t const semicolon = text.find(';', start);
+    std::istringstream words(text.substr(start, semicolon == std::string::npos ? std::string::npos : semicolon - start));
+    std::string kind;
+    PartAnimation part;
+    if (!(words >> kind >> part.model)) {
+      return std::nullopt;
+    }
+    kind = lower(kind);
+    part.model = lower(part.model);
+    if (kind == "spin") {
+      part.kind = PartAnimation::Kind::Spin;
+      if (!(words >> part.axis.x >> part.axis.y >> part.axis.z >> part.rate)) {
+        return std::nullopt;
+      }
+    } else if (kind == "slide") {
+      part.kind = PartAnimation::Kind::Slide;
+      if (!(words >> part.axis.x >> part.axis.y >> part.axis.z >> part.amount >> part.frequency)) {
+        return std::nullopt;
+      }
+    } else {
+      return std::nullopt;
+    }
+    std::string at;
+    if (words >> at) {
+      if (lower(at) != "at" || !(words >> part.offset.x >> part.offset.y >> part.offset.z)) {
+        return std::nullopt;
+      }
+      std::string rest;
+      if (words >> rest) {
+        return std::nullopt;
+      }
+    }
+    float const length = glm::length(part.axis);
+    if (!(length > 1e-4f) || !std::isfinite(length) || !std::isfinite(part.rate) || !std::isfinite(part.amount) || !std::isfinite(part.frequency)) {
+      return std::nullopt;
+    }
+    part.axis /= length;
+    parts.push_back(std::move(part));
+    if (semicolon == std::string::npos) {
+      return parts;
+    }
+    start = semicolon + 1;
+  }
+}
+
 // The sides of a model that have ports: "back left" (each at most once).
 std::optional<std::vector<Side>> parseSides(std::string const &text) {
   std::vector<Side> sides;
@@ -554,6 +605,14 @@ Content loadContent(std::filesystem::path const &directory) {
           } else {
             (key == "power" ? model.machine.power : key == "generates" ? model.machine.generates : model.machine.reach) = *number;
           }
+        } else if (key == "animate") {
+          std::optional<std::vector<PartAnimation>> parts = parseAnimations(found.first);
+          if (!parts) {
+            problem(where, "animate has to be like \"spin gear_part 0 0 1 90 at 0 0 0.7; slide piston 0 0 1 0.1 1\" (spin or slide, the part's model, the axis, the speed: degrees a second, or blocks each way and times a second; at x y z for where it is)");
+            ok = false;
+          } else {
+            model.machine.animations = std::move(*parts);
+          }
         } else if (key == "out_height") {
           std::optional<float> number = parseFloat(found.first);
           if (!number || *number <= 0.0f || *number > 100.0f) {
@@ -724,6 +783,10 @@ Content loadContent(std::filesystem::path const &directory) {
       problem("models.ini:[" + model.id + "]", "reach is for a pole, a generator or a machine that draws power");
       ok = false;
     }
+    if (!model.machine.animations.empty() && model.machine.role != Role::Machine) {
+      problem("models.ini:[" + model.id + "]", "only a model with role = machine has parts that move while it works");
+      ok = false;
+    }
     if (!model.machine.fuel.empty() && model.machine.role != Role::Machine) {
       problem("models.ini:[" + model.id + "]", "only a model with role = machine burns fuel");
       ok = false;
@@ -742,6 +805,16 @@ Content loadContent(std::filesystem::path const &directory) {
       continue;
     }
     content.models.push_back(std::move(model));
+  }
+  // The parts that move have to be models that are there (the others are left out, with a line).
+  for (ContentModel &model : content.models) {
+    std::erase_if(model.machine.animations, [&](PartAnimation const &part) {
+      bool const missing = part.model == model.id || !modelIds.contains(part.model);
+      if (missing) {
+        problem("models.ini:[" + model.id + "]", "animate: there is no other model file called " + part.model);
+      }
+      return missing;
+    });
   }
   for (Section const &section : modelSections) {
     if (!section.name.empty() && !modelIds.contains(lower(section.name))) {

@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include <glm/glm.hpp>
+
 /**
  * @brief What a placed model does in the factory.
  */
@@ -65,6 +67,27 @@ struct MineTerm {
   std::string block;
   /** @brief The id of the item model that comes out of it (the file's name in lower case). */
   std::string item;
+};
+
+/**
+ * @brief A part of a machine that moves while the machine works: another model (a file of its own, whose origin is where it turns or slides from), drawn with the machine.
+ */
+struct PartAnimation {
+  enum class Kind : unsigned char {
+    /** @brief It turns about `axis` (through its origin), `rate` degrees for each second the machine has worked. */
+    Spin,
+    /** @brief It goes back and forth along `axis`, `amount` blocks each way, `frequency` times a second of work. */
+    Slide,
+  };
+  Kind kind = Kind::Spin;
+  /** @brief The id of the part's model (the file's name in lower case). */
+  std::string model;
+  glm::vec3 axis{0.0f, 0.0f, 1.0f};
+  float rate = 90.0f;
+  float amount = 0.1f;
+  float frequency = 1.0f;
+  /** @brief Where its origin is, in the machine's own space (before the machine's size and turn). */
+  glm::vec3 offset{0.0f};
 };
 
 /**
@@ -133,6 +156,8 @@ struct MachineSpec {
    * it is joined by a pole or a generator that reaches it).
    */
   float reach = 0.0f;
+  /** @brief For a machine: the parts that move while it works (models.ini `animate`). */
+  std::vector<PartAnimation> animations;
 
   /** @brief The sides that have an input port, with the role's default when `inputs` is empty. */
   std::vector<Side> inputSides() const {

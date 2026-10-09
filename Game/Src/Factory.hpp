@@ -177,6 +177,8 @@ public:
   float getNetworkDemand(uint32_t propId);
   /** @brief The ids of the machines a machine's wire goes to (the ones within its reach, or that reach it, that take part in power). */
   std::vector<uint32_t> getWires(uint32_t propId);
+  /** @brief How many seconds a machine has worked (the moving parts drawn with it are where this puts them); for a generator, the seconds of full load. */
+  float getPhase(uint32_t propId);
   /** @brief How many seconds of work are left in the item of fuel a machine is burning (0 if it is not burning one). */
   float getFuelLeft(uint32_t propId);
   /** @brief Where the items on a belt are along it, the furthest along first (0 is the middle; for checks). */
@@ -251,6 +253,9 @@ private:
     std::vector<uint32_t> wires;
     float satisfaction = 1.0f;
     float load = 0.0f;
+    // The parts that move: the kind of each model of the spec's animations (none if it was not found), and how many seconds the machine has worked (what they are drawn by).
+    std::vector<uint32_t> partKinds;
+    float phase = 0.0f;
     bool mining = false;
     std::vector<MineSource> sources;
     uint32_t yield = 6;
@@ -282,6 +287,7 @@ private:
   Geometry geometryOf(Prop const &prop) const;
   static void drawPort(Renderer &renderer, Port const &port, bool output, float brightness);
   static void drawWire(Renderer &renderer, glm::vec3 const &from, glm::vec3 const &to);
+  void drawParts(Renderer &renderer);
   void sync();
   void rebuild();
   bool accept(Machine &machine, std::size_t port, uint32_t kind, bool commit);

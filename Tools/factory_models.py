@@ -176,61 +176,26 @@ def make_sorter(out):
     g.save(os.path.join(out, 'sorter.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap), g.mesh(arrow, cap)], 'sorter')
 
 
-def make_sorter(out):
-    """A belt that goes straight on and has a branch at the left, where the items its models.ini names go out (a sorter); the middle is violet."""
-    g = Glb()
-    s, r = g.surface(steel()), g.surface(rubber_plain())
-    cap = g.surface(surface('cap_sorter', lambda: sf.plastic((150, 84, 214), name='sorter cap', roughness=0.35, seed=14)))
-    plate, arms, posts, middle, arrow = Mesh(), Mesh(), Mesh(), Mesh(), Mesh()
-    plate.bevel_box((-0.5, 0.0, -0.5), (0.5, 0.2, 0.5), 0.025, uv_scale=1.0)
-    arms.bevel_box((-0.5, 0.2, -0.33), (0.5, 0.28, 0.33), 0.01, uv_scale=1.0)    # straight on
-    arms.bevel_box((-0.33, 0.2, -0.5), (0.33, 0.28, -0.1), 0.01, uv_scale=1.0)   # the way out at the left (toward -Z)
-    for x in (-0.5, 0.33):
-        for zz in (-0.5, 0.33):
-            posts.bevel_box((x, 0.2, zz), (x + 0.17, 0.34, zz + 0.17), 0.02, uv_scale=1.0)
-    middle.cylinder_y(0.28, 0.35, 0.15, segments=24, uv_scale=0.3, top_radius=0.13)
-    # A little arrow plate on the branch that says where the named items go.
-    arrow.bevel_box((-0.07, 0.28, -0.46), (0.07, 0.31, -0.22), 0.008, uv_scale=0.5)
-    g.save(os.path.join(out, 'sorter.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap), g.mesh(arrow, cap)], 'sorter')
-
-
-def make_sorter(out):
-    """A belt that goes straight on and has a branch at the left, where the items its models.ini names go out (a sorter); the middle is violet."""
-    g = Glb()
-    s, r = g.surface(steel()), g.surface(rubber_plain())
-    cap = g.surface(surface('cap_sorter', lambda: sf.plastic((150, 84, 214), name='sorter cap', roughness=0.35, seed=14)))
-    plate, arms, posts, middle, arrow = Mesh(), Mesh(), Mesh(), Mesh(), Mesh()
-    plate.bevel_box((-0.5, 0.0, -0.5), (0.5, 0.2, 0.5), 0.025, uv_scale=1.0)
-    arms.bevel_box((-0.5, 0.2, -0.33), (0.5, 0.28, 0.33), 0.01, uv_scale=1.0)    # straight on
-    arms.bevel_box((-0.33, 0.2, -0.5), (0.33, 0.28, -0.1), 0.01, uv_scale=1.0)   # the way out at the left (toward -Z)
-    for x in (-0.5, 0.33):
-        for zz in (-0.5, 0.33):
-            posts.bevel_box((x, 0.2, zz), (x + 0.17, 0.34, zz + 0.17), 0.02, uv_scale=1.0)
-    middle.cylinder_y(0.28, 0.35, 0.15, segments=24, uv_scale=0.3, top_radius=0.13)
-    # A little arrow plate on the branch that says where the named items go.
-    arrow.bevel_box((-0.07, 0.28, -0.46), (0.07, 0.31, -0.22), 0.008, uv_scale=0.5)
-    g.save(os.path.join(out, 'sorter.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap), g.mesh(arrow, cap)], 'sorter')
-
-
-def make_sorter(out):
-    """A belt that goes straight on and has a branch at the left, where the items its models.ini names go out (a sorter); the middle is violet."""
-    g = Glb()
-    s, r = g.surface(steel()), g.surface(rubber_plain())
-    cap = g.surface(surface('cap_sorter', lambda: sf.plastic((150, 84, 214), name='sorter cap', roughness=0.35, seed=14)))
-    plate, arms, posts, middle, arrow = Mesh(), Mesh(), Mesh(), Mesh(), Mesh()
-    plate.bevel_box((-0.5, 0.0, -0.5), (0.5, 0.2, 0.5), 0.025, uv_scale=1.0)
-    arms.bevel_box((-0.5, 0.2, -0.33), (0.5, 0.28, 0.33), 0.01, uv_scale=1.0)    # straight on
-    arms.bevel_box((-0.33, 0.2, -0.5), (0.33, 0.28, -0.1), 0.01, uv_scale=1.0)   # the way out at the left (toward -Z)
-    for x in (-0.5, 0.33):
-        for zz in (-0.5, 0.33):
-            posts.bevel_box((x, 0.2, zz), (x + 0.17, 0.34, zz + 0.17), 0.02, uv_scale=1.0)
-    middle.cylinder_y(0.28, 0.35, 0.15, segments=24, uv_scale=0.3, top_radius=0.13)
-    # A little arrow plate on the branch that says where the named items go.
-    arrow.bevel_box((-0.07, 0.28, -0.46), (0.07, 0.31, -0.22), 0.008, uv_scale=0.5)
-    g.save(os.path.join(out, 'sorter.glb'), [g.mesh(plate, s), g.mesh(posts, s), g.mesh(arms, r), g.mesh(middle, cap), g.mesh(arrow, cap)], 'sorter')
-
-
 # ---- Machines ----
+
+def rotation_y(degrees):
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return ((c, 0, s), (0, 1, 0), (-s, 0, c))
+
+
+def make_miner_rotor(out):
+    """The part of the miner that turns while it digs: a column with three blades, standing on its origin (0, 0, 0.8 above the miner's)."""
+    g = Glb()
+    steel_m, brass_m = g.surface(steel()), g.surface(brass())
+    column, blades = Mesh(), Mesh()
+    column.cylinder_y(0.0, 0.52, 0.075, segments=20, uv_scale=0.3)
+    column.cylinder_y(0.42, 0.5, 0.12, segments=20, uv_scale=0.3)
+    blade = Mesh()
+    blade.bevel_box((0.1, 0.44, -0.035), (0.4, 0.5, 0.035), 0.012, uv_scale=0.5)
+    for k in range(3):
+        blades.append(blade.transformed(rotation_y(120 * k)))
+    g.save(os.path.join(out, 'miner_rotor.glb'), [g.mesh(column, steel_m), g.mesh(blades, brass_m)], 'miner_rotor')
+
 
 def make_miner(out):
     g = Glb()
@@ -241,8 +206,7 @@ def make_miner(out):
     body.bevel_box((-0.4, 0.16, -0.4), (0.4, 0.64, 0.4), 0.06, uv_scale=1.0)
     body.bevel_box((-0.3, 0.64, -0.3), (0.3, 0.8, 0.3), 0.04, uv_scale=1.0)
     body.bevel_box((-0.16, 0.8, -0.16), (0.16, 1.0, 0.16), 0.03, uv_scale=1.0)
-    column.cylinder_y(0.8, 1.32, 0.075, segments=20, uv_scale=0.3)
-    column.cylinder_y(1.22, 1.3, 0.12, segments=20, uv_scale=0.3)
+    column.cylinder_y(0.8, 0.88, 0.1, segments=20, uv_scale=0.3)  # (the rotor on top of it is a model of its own: miner_rotor)
     column.bevel_box((0.3, 0.2, -0.2), (0.5, 0.38, 0.2), 0.02, uv_scale=0.5)  # the spout the items come out of, on the +X side
     band.bevel_box((-0.41, 0.36, -0.41), (0.41, 0.42, 0.41), 0.012, uv_scale=0.5)
     slot.box((0.49, 0.24, -0.14), (0.5, 0.34, 0.14))
@@ -306,44 +270,40 @@ def make_machine(out, name, paint_surface, accent_surface, top):
     openings.box((0.485, 0.2, -0.18), (0.5, 0.4, 0.18))    # where they go out, on the +X side
     trim.bevel_box((-0.47, 0.14, -0.22), (-0.44, 0.44, 0.22), 0.008, uv_scale=0.5)
     trim.bevel_box((0.44, 0.14, -0.22), (0.47, 0.44, 0.22), 0.008, uv_scale=0.5)
+    # What it does is a part that moves, a model of its own (see make_machine_part): here only what it stands in.
     if top == 'piston':
-        rods.cylinder_y(0.7, 1.0, 0.075, segments=20, uv_scale=0.3)
-        trim.cylinder_y(1.0, 1.13, 0.22, segments=28, top_radius=0.2, uv_scale=0.5)
+        trim.cylinder_y(0.7, 0.8, 0.25, segments=28, top_radius=0.22, uv_scale=0.5)
         for x in (-0.3, 0.3):
-            rods.cylinder_y(0.7, 1.08, 0.03, segments=12, center=(x, 0.0), uv_scale=0.3)
+            rods.cylinder_y(0.7, 0.9, 0.04, segments=12, center=(x, 0.0), uv_scale=0.3)
     elif top == 'spool':
-        trim.cylinder_y(0.7, 0.76, 0.32, segments=28, uv_scale=0.5)
-        trim.cylinder_y(0.76, 0.98, 0.2, segments=28, uv_scale=0.4)
-        trim.cylinder_y(0.98, 1.04, 0.32, segments=28, uv_scale=0.5)
-    else:  # an arm: a column and a beam over the middle, with a head
-        trim.bevel_box((-0.38, 0.7, -0.1), (-0.22, 1.1, 0.1), 0.02, uv_scale=0.5)
-        trim.bevel_box((-0.38, 0.96, -0.1), (0.2, 1.1, 0.1), 0.02, uv_scale=0.5)
-        rods.bevel_box((0.12, 0.8, -0.06), (0.2, 0.96, 0.06), 0.015, uv_scale=0.5)
-        rods.cylinder_y(0.72, 0.8, 0.07, segments=16, center=(0.16, 0.0), uv_scale=0.3)
+        trim.cylinder_y(0.7, 0.76, 0.34, segments=28, uv_scale=0.5)
+        rods.cylinder_y(0.76, 0.84, 0.05, segments=12, uv_scale=0.3)
+    else:  # an arm: a column the beam turns on
+        trim.cylinder_y(0.7, 0.78, 0.14, segments=20, uv_scale=0.4)
     g.save(os.path.join(out, name + '.glb'), g.primitives([(base, plate), (shell, paint), (trim, accent), (rods, steel_m), (openings, dark)]), name)
 
 
-def make_ramp(out, name, up):
-    """A belt that climbs a block over a block (its output is a block higher than its input: port_height 0.3, out_height 1.3), or goes down one (the other way round);
-    its origin is where its low end stands on the ground."""
+def make_machine_part(out, name, accent_surface, kind):
+    """The part of a machine that moves while it works, standing on its own origin (0, 0, 0.7 above the machine's): a piston, a spool or an arm."""
     g = Glb()
-    s, r, dark = g.surface(steel()), g.surface(rubber()), g.surface(dark_steel())
-
-    def height(x):
-        return 0.3 + (x + 0.5 if up else 0.5 - x)
-
-    x0, x1 = -0.5, 0.5
-    body, rails, belt, cleats = Mesh(), Mesh(), Mesh(), Mesh()
-    # What the belt runs on: a wedge under it, and a rail along each side that stands above it.
-    body.profile_z([(x0, 0.0), (x1, 0.0), (x1, height(x1) - 0.1), (x0, height(x0) - 0.1)], -0.32, 0.32, uv_scale=1.0)
-    for z0, z1 in ((-0.4, -0.32), (0.32, 0.4)):
-        rails.profile_z([(x0, 0.0), (x1, 0.0), (x1, height(x1) + 0.05), (x0, height(x0) + 0.05)], z0, z1, uv_scale=1.0)
-    belt.profile_z([(x0, height(x0) - 0.1), (x1, height(x1) - 0.1), (x1, height(x1)), (x0, height(x0))], -0.32, 0.32, uv_scale=1.0)
-    # Cleats across it, a third of a block apart, that say which way it goes.
-    for k in range(3):
-        x = -0.34 + 0.34 * k
-        cleats.profile_z([(x, height(x)), (x + 0.04, height(x + 0.04)), (x + 0.04, height(x + 0.04) + 0.035), (x, height(x) + 0.035)], -0.3, 0.3, uv_scale=0.5)
-    g.save(os.path.join(out, name + '.glb'), [g.mesh(body, dark), g.mesh(rails, s), g.mesh(belt, r), g.mesh(cleats, s)], name)
+    steel_m, accent, brass_m = g.surface(steel()), g.surface(accent_surface()), g.surface(brass())
+    main, rods, tab = Mesh(), Mesh(), Mesh()
+    if kind == 'piston':
+        rods.cylinder_y(0.0, 0.3, 0.075, segments=20, uv_scale=0.3)
+        main.cylinder_y(0.3, 0.43, 0.22, segments=28, top_radius=0.2, uv_scale=0.5)
+        for x in (-0.3, 0.3):
+            rods.cylinder_y(0.0, 0.38, 0.03, segments=12, center=(x, 0.0), uv_scale=0.3)
+    elif kind == 'spool':
+        main.cylinder_y(0.0, 0.06, 0.32, segments=28, uv_scale=0.5)
+        main.cylinder_y(0.06, 0.28, 0.2, segments=28, uv_scale=0.4)
+        main.cylinder_y(0.28, 0.34, 0.32, segments=28, uv_scale=0.5)
+        tab.bevel_box((0.14, 0.34, -0.035), (0.3, 0.38, 0.035), 0.01, uv_scale=0.4)  # a mark on the flange, so that the turning shows
+    else:  # an arm: a beam over the column it turns on, with a head at the end and a weight at the other
+        main.bevel_box((-0.3, 0.26, -0.1), (0.36, 0.4, 0.1), 0.02, uv_scale=0.5)
+        rods.bevel_box((0.28, 0.1, -0.06), (0.36, 0.26, 0.06), 0.015, uv_scale=0.5)
+        rods.cylinder_y(0.02, 0.1, 0.07, segments=16, center=(0.32, 0.0), uv_scale=0.3)
+        tab.bevel_box((-0.34, 0.24, -0.12), (-0.2, 0.42, 0.12), 0.02, uv_scale=0.5)
+    g.save(os.path.join(out, name + '.glb'), g.primitives([(main, accent), (rods, steel_m), (tab, brass_m)]), name)
 
 
 def make_ramp(out, name, up):
@@ -370,7 +330,7 @@ def make_ramp(out, name, up):
 
 
 def make_generator(out):
-    """A machine that burns fuel (it comes in at the slot on the back) and gives power."""
+    """A machine that burns fuel (it comes in at the slot on the back) and gives power; a fan on top turns while it runs (generator_fan)."""
     g = Glb()
     plate, paint, steel_m, brass_m, dark = g.surface(dark_steel()), g.surface(teal()), g.surface(steel()), g.surface(brass()), g.surface(dark_plastic())
     base, shell, trim, stack, openings, lamps = Mesh(), Mesh(), Mesh(), Mesh(), Mesh(), Mesh()
@@ -386,6 +346,16 @@ def make_generator(out):
     stack.cylinder_y(1.1, 1.17, 0.085, segments=14, center=(0.3, -0.3), uv_scale=0.3)
     lamps.cylinder_y(0.5, 0.54, 0.035, segments=10, center=(0.4, 0.36), uv_scale=0.2)
     g.save(os.path.join(out, 'generator.glb'), g.primitives([(base, plate), (shell, paint), (trim, steel_m), (stack, steel_m), (openings, dark), (lamps, brass_m)]), 'generator')
+    # The fan: a hub with four blades, standing on its origin (0, 0, 0.7 above the generator's).
+    f = Glb()
+    fan_steel, fan_brass = f.surface(steel()), f.surface(brass())
+    hub, blades = Mesh(), Mesh()
+    hub.cylinder_y(0.0, 0.07, 0.07, segments=16, uv_scale=0.3)
+    blade = Mesh()
+    blade.bevel_box((0.05, 0.02, -0.07), (0.28, 0.05, 0.07), 0.01, uv_scale=0.4)
+    for k in range(4):
+        blades.append(blade.transformed(rotation_y(90 * k)))
+    f.save(os.path.join(out, 'generator_fan.glb'), [f.mesh(hub, fan_brass), f.mesh(blades, fan_steel)], 'generator_fan')
 
 
 def make_pole(out):
@@ -480,14 +450,8 @@ def make_all(out):
     make_junction(out, 'splitter', (50, 115, 220))
     make_junction(out, 'merger', (232, 160, 30))
     make_sorter(out)
-    make_sorter(out)
-    make_sorter(out)
-    make_sorter(out)
     make_miner(out)
-    make_ramp(out, 'belt_up', True)
-    make_ramp(out, 'belt_down', False)
-    make_generator(out)
-    make_pole(out)
+    make_miner_rotor(out)
     make_ramp(out, 'belt_up', True)
     make_ramp(out, 'belt_down', False)
     make_generator(out)
@@ -499,6 +463,9 @@ def make_all(out):
     make_machine(out, 'press', gray, steel, 'piston')
     make_machine(out, 'wire_drawer', brown, copper, 'spool')
     make_machine(out, 'assembler', blue, gold, 'arm')
+    make_machine_part(out, 'press_piston', steel, 'piston')
+    make_machine_part(out, 'wire_drawer_spool', copper, 'spool')
+    make_machine_part(out, 'assembler_arm', gold, 'arm')
     make_ore(out, 'ore_chunk', lambda: surface('rock_iron', lambda: sf.rock(size=64, tone=(96, 66, 54), fleck=(214, 176, 150), fleck_metal=0.55, seed=6)), 21)
     make_ore(out, 'copper_chunk', lambda: surface('rock_copper', lambda: sf.rock(size=64, tone=(74, 80, 66), fleck=(226, 128, 78), fleck_metal=0.85, seed=7)), 22)
     make_ore(out, 'coal_chunk', lambda: surface('rock_coal', lambda: sf.rock(size=64, tone=(26, 26, 30), fleck=(96, 98, 110), fleck_metal=0.0, seed=8)), 23)
