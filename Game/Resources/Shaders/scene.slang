@@ -33,6 +33,11 @@ static const uint FLAG_GLOSS = 512u;   // the top of ice, which has a sheen of t
 static const uint FLAG_CUTOUT = 1024u; // a plant, whose tile is left out where it is see-through
 static const uint FLAG_UNLIT = 2048u;  // a surface without a normal: it is drawn at its own color
 static const uint FLAG_UP = 4096u;     // a surface that faces up (snow lies on it)
+// Whether the pipeline takes the light of the lamps into account (a specialization constant: the pipeline is made twice, and the renderer binds the one with the lamps
+// in the frames that have some). The code of the lamps costs the shader registers, and so how many pixels it works on at a time, even where there are no lamps and the
+// branch is never taken: left out of the pipeline, it costs nothing.
+[[vk::constant_id(0)]] const bool LAMPS_ENABLED = false;
+
 static const float MATERIAL_FADE_START = 90.0; // (blocks from the camera)
 static const float MATERIAL_FADE_END = 150.0;
 static const uint FACE_SHIFT = 13u;    // and 3 bits from here say which way the face looks: 2 * the axis (x, y, z) + 1 if it looks toward the larger numbers
@@ -71,7 +76,7 @@ VSOutput vertMain(VSInput input)
         flags |= worldNormal.z > 0.5 ? FLAG_UP : 0u;
         // The face looks along an axis: which one and which way (the pixel's normal and its normal map's directions come from it, and the ray to
         // the sun starts out of it). Only the surfaces that are lit as materials, and the traced shadows, need it.
-        if (globals.materialParams.x > 0.5 || globals.rayTracingParams.x > 0.5)
+        if (globals.materialParams.x > 0.5 || globals.rayTracingParams.x > 0.5 || globals.lightParams.x > 0.5)
         {
             float3 axes = abs(worldNormal);
             uint axis = (axes.x >= axes.y && axes.x >= axes.z) ? 0u : (axes.y >= axes.z ? 1u : 2u);
@@ -429,6 +434,15 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
             lightFlat += sunLight * sunAmount;
         }
     }
+    // The lamps' light on a surface that is lit as a flat color (the ones lit as materials take it below, with their shine).
+    if (LAMPS_ENABLED && opaque && shaded && !material && globals.lightParams.x > 0.5)
+    {
+        float3 faceN = faceNormal((flags >> FACE_SHIFT) & 7u);
+        float3 lampDiffuse;
+        float3 lampSpecular;
+        lampLight(vertIn.fragWorld, faceN, faceN, float3(0.0, 0.0, 1.0), float3(0.04, 0.04, 0.04), 0.0, false, lampDiffuse, lampSpecular);
+        lightFlat += lampDiffuse * vertIn.fragLight.x;
+    }
     float4 base = tintedTexel(texel, vertIn.fragTint, opaque);
     float4 color = base * float4(material ? light : lightFlat, 1.0);
     // What the surface mirrors of the sun and the sky (added after the wet and the snow, which take it into account).
@@ -483,8 +497,17 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         specular += environmentAt(reflect(-V, N), roughness) * reflectance * occlusion;
         // The ambient light is the sky's from above, the horizon's from the side and the ground's from below (skyAmbient()), where the flat color has the same everywhere.
         float3 ambient = skyAmbient(N) * occlusion;
+        // The lamps: their light scattered, and thrown back to the eye.
+        float3 lampDiffuse = float3(0.0, 0.0, 0.0);
+        if (LAMPS_ENABLED && globals.lightParams.x > 0.5)
+        {
+            float3 lampSpecular;
+            lampLight(vertIn.fragWorld, N, geometric, V, f0, a2, true, lampDiffuse, lampSpecular);
+            lampDiffuse *= occlusion;
+            specular += lampSpecular * occlusion;
+        }
         // (In the band where it fades out, the flat color it was before is mixed in.)
-        color.rgb = lerp(base.rgb * lightFlat, diffuseColor * (ambient * (1.0 - reflectance) + sun * sunDiffuseShare), materialShare);
+        color.rgb = lerp(base.rgb * (lightFlat + lampDiffuse), diffuseColor * (ambient * (1.0 - reflectance) + sun * sunDiffuseShare + lampDiffuse), materialShare);
         specular *= materialShare;
     }
     // Wet ground: darker (the water in it) on the tops and a little on the sides, and on flat ground (grass, dirt, sand, gravel, mud, podzol)

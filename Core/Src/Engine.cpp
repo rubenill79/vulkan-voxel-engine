@@ -535,6 +535,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setFloat("rt.sunSize", rays.sunSize);
   out.setInt("rt.shadowRays", rays.shadowRays);
   out.setFloat("rt.distance", rays.distance);
+  out.setBool("rt.lightShadows", rays.lightShadows);
   out.setBool("rt.reflections", rays.reflections);
   out.setFloat("rt.reflectionDistance", rays.reflectionDistance);
   out.setFloat("graphics.shadowDistance", shadowDistance);
@@ -569,6 +570,7 @@ void Engine::loadSettings(Settings const &in) {
     rays.sunSize = in.getFloat("rt.sunSize", rays.sunSize);
     rays.shadowRays = in.getInt("rt.shadowRays", rays.shadowRays);
     rays.distance = in.getFloat("rt.distance", rays.distance);
+    rays.lightShadows = in.getBool("rt.lightShadows", rays.lightShadows);
     rays.reflections = in.getBool("rt.reflections", rays.reflections);
     rays.reflectionDistance = in.getFloat("rt.reflectionDistance", rays.reflectionDistance);
     renderer.setRayTracing(rays);
@@ -880,7 +882,7 @@ void Engine::render() {
                                                       shadowMargin >= 0 ? &shadowPicture : nullptr, shadowMargin,
                                                       mirrors.count > 0 ? &mirrors : nullptr, &seenWater, shadowDirections,
                                                       sunFrustum ? &shadow : nullptr,
-                                                      renderer.isTracingReflections() ? renderer.getRayTracing().reflectionDistance : 0.0f);
+                                                      renderer.getTracedSurfaceDistance());
   if (world.getEpoch() != farCoverEpoch) {
     farCoverEpoch = world.getEpoch(); // (a world was loaded: what the chunks covered before is not there)
     farTerrain.forgetCover();

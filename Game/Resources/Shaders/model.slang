@@ -130,6 +130,15 @@ float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_T
     float3 reflected = reflect(-V, N);
     color += environmentAt(reflected, roughness) * reflectance * occlusion;
 
+    // The lamps' light: scattered by the surface, and thrown back to the eye.
+    if (globals.lightParams.x > 0.5)
+    {
+        float3 lampDiffuse;
+        float3 lampSpecular;
+        lampLight(vertIn.world, N, surfaceNormal, V, f0, a2, true, lampDiffuse, lampSpecular);
+        color += (diffuseColor * (1.0 - reflectance) * lampDiffuse + lampSpecular) * occlusion;
+    }
+
     // The sun, where the clouds and the shadows let it through. (Like the world's surfaces, a diffuse surface takes the sun's color
     // as it is; the shine is scaled to match.)
     float3 toSun = globals.sunDirection.xyz;

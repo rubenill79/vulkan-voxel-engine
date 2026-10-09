@@ -153,7 +153,15 @@ std::optional<Props::Hit> Props::pick(Ray const &ray, float maxDistance) const {
 void Props::draw(Renderer &renderer) const {
   for (Prop const &prop : props) {
     if (prop.kind < kinds.size()) {
-      renderer.drawModel(*kinds[prop.kind].model, transformOf(prop));
+      glm::mat4 const transform = transformOf(prop);
+      renderer.drawModel(*kinds[prop.kind].model, transform);
+      if (std::optional<ModelLight> const &light = kinds[prop.kind].light) {
+        // The light is where its bulb is, and as big as the model is made.
+        float const scale = prop.scale * kinds[prop.kind].scale;
+        renderer.addPointLight(PointLight{.position = glm::vec3(transform * glm::vec4(light->offset, 1.0f)),
+                                          .radius = light->radius * scale,
+                                          .color = light->color * light->intensity});
+      }
     }
   }
 }

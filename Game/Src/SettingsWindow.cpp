@@ -550,11 +550,16 @@ void SettingsWindow::drawRayTracingTab() {
   row("Reflection range", "How far a reflection ray goes, and from how far the world is kept in the structure for it (it costs GPU memory): the far end fades into the sky.");
   changed |= ImGui::SliderFloat("##rtReflectionRange", &options.reflectionDistance, 64.0f, 1024.0f, "%.0f blocks");
   ImGui::EndDisabled();
+
+  ImGui::SeparatorText("Lamps");
+  row("Ray traced lamp shadows", "The nearest lamps (models with a light, like the Lamp) cast shadows, found by a ray from every lit pixel to each of them, against what is within 96 blocks of the\n"
+                                 "camera. Without it the light of a lamp goes through walls and under machines.");
+  changed |= ImGui::Checkbox("On##rtLamps", &options.lightShadows);
   if (changed) {
     renderer.setRayTracing(options);
   }
 
-  if (renderer.getRayTracing().shadows || renderer.getRayTracing().reflections) {
+  if (renderer.getRayTracing().shadows || renderer.getRayTracing().reflections || renderer.isTracingLightShadows()) {
     RenderStats const &stats = renderer.getStats();
     ImGui::Spacing();
     ImGui::TextDisabled("%u instances in %u structures (%.1f MB); %u built in the last frame, %u waiting", stats.rayTracing.instances, stats.rayTracing.geometries,

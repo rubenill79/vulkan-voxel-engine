@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include "Blocks.hpp"
 #include "Engine/ModelData.hpp"
 #include "MachineSpec.hpp"
+#include "ModelLight.hpp"
 
 /**
  * @brief A block that a content folder adds to the game's own (see loadContent()).
@@ -36,6 +38,8 @@ struct ContentModel {
   bool placeable = true;
   /** @brief What it does in the factory: nothing, unless models.ini gives it a role. */
   MachineSpec machine;
+  /** @brief The light it gives, if models.ini gives it one (`light`). */
+  std::optional<ModelLight> light;
 };
 
 /**
@@ -89,7 +93,8 @@ constexpr BlockId FIRST_CONTENT_BLOCK = 41;
  * `yield` (how many items one block gives), `dig_depth` and `dig_radius` (how far down and to the sides it reaches), `in` and `out` (the sides of the model that have ports: some of `back`, `front`, `left` and `right`),
  * `takes_back`, `takes_front`, `takes_left` and `takes_right` (the items that input takes; it takes whatever the machine can use if it has none),
  * `rate` (a chest with an output: items a second) and `port_height` (how high the ports are above the model's origin; 0.3). Any model can have a `cost` (`2 ingot + copper_ingot`:
- * what placing it takes from the player's inventory when building is not free).
+ * what placing it takes from the player's inventory when building is not free). A model can be a lamp: `light = 1 0.8 0.5` (the color of the light it gives, three numbers from
+ * 0 to 1) with `light_intensity` (how bright, 5), `light_radius` (how far it reaches, in blocks, 12) and `light_offset` (where the light is, in the model's own space: `0 0 1.25`).
  *
  * A tile is named by a PNG of TILE_SIZE x TILE_SIZE pixels in the folder `tiles` (its name without ".png"), or is one of the game's own
  * (see builtInTile()). A section that has a mistake is left out, with a line in Content::problems, and the others are still loaded.

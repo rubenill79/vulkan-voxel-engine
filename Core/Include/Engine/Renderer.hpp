@@ -214,6 +214,27 @@ struct RenderStats {
 };
 
 /**
+ * @brief A lamp: a light that shines in every direction from a point, and fades out to nothing at its radius (see Renderer::addPointLight()).
+ */
+struct PointLight {
+  /** @brief Where it is, in the world. */
+  glm::vec3 position{0.0f};
+  /** @brief How far it reaches, in blocks: nothing farther away is lit by it. */
+  float radius = 8.0f;
+  /** @brief The color of its light, in linear light, with how bright it is multiplied in (1 at a block's distance lights a white surface fully). */
+  glm::vec3 color{1.0f};
+};
+
+/** @brief How many lamps shine on the world in a frame: the ones nearest to the camera, when more are given. It must match MAX_POINT_LIGHTS in common.slang. */
+constexpr uint32_t MAX_POINT_LIGHTS = 32;
+
+/** @brief How many of the nearest lamps cast shadows, when they are traced (RayTracingOptions::lightShadows): a ray from every pixel to each of them. */
+constexpr uint32_t MAX_LAMP_SHADOWS = 4;
+
+/** @brief How far from the camera, in blocks, what casts the shadows of the lamps is put in the acceleration structure. */
+constexpr float LAMP_SHADOW_REACH = 96.0f;
+
+/**
  * @brief What the GPU's rays are used for (Renderer::setRayTracing()), when it has them (Renderer::isRayTracingAvailable()).
  */
 struct RayTracingOptions {
@@ -241,6 +262,11 @@ struct RayTracingOptions {
   bool reflections = false;
   /** @brief How far a reflection ray goes, in blocks, and so how far from the camera the world is put in the structure for it (the far end fades into the sky). */
   float reflectionDistance = 256.0f;
+  /**
+   * @brief Whether the nearest lamps (MAX_LAMP_SHADOWS) cast shadows, found with a ray from each surface to the lamp, against the chunks and the models within
+   * LAMP_SHADOW_REACH of the camera. Without it the light of a lamp goes through walls and under machines.
+   */
+  bool lightShadows = false;
 };
 
 /**
@@ -375,6 +401,21 @@ public:
   bool isTracingReflections() const { return rayOptions.reflections && rayTracing && usingRayTracingShaders; }
 
   /**
+   * @brief Whether the frame being drawn (or the next one) traces the shadows of the lamps: the option is on, the GPU can, the shaders that do are loaded, and there
+   * are lamps.
+   */
+  bool isTracingLightShadows() const { return rayOptions.lightShadows && rayTracing && usingRayTracingShaders && !pointLights.empty(); }
+
+  /**
+   * @brief Get how far from the camera the faces of the world are put in the acceleration structure for what rays other than the sun's find there (0: none): as far as the
+   * reflections reach, and as far as the lamps' shadows.
+   * @return The distance, in blocks.
+   */
+  float getTracedSurfaceDistance() const {
+    return std::max(isTracingReflections() ? rayOptions.reflectionDistance : 0.0f, isTracingLightShadows() ? LAMP_SHADOW_REACH : 0.0f);
+  }
+
+  /**
    * @brief Get what rays are used for.
    * @return The options, as they are kept (what the GPU can't do is off).
    */
@@ -402,6 +443,13 @@ public:
    * @param transform Where it is: its own space (Z up, in blocks) to the world's. A move, a turn and an even scale.
    */
   void drawModel(Model const &model, glm::mat4 const &transform) { modelRenderer.add(model, transform); }
+
+  /**
+   * @brief Light the world from a point in the next frame (like drawModel(), once a frame for as long as the lamp is there). When more than MAX_POINT_LIGHTS are given
+   * the ones nearest to the camera shine.
+   * @param light The lamp.
+   */
+  void addPointLight(PointLight const &light) { pointLights.push_back(light); }
 
   /**
    * @brief Get the pool all meshes drawn by this renderer live in.
@@ -803,6 +851,10 @@ private:
   float anisotropy = 16.0f;
   bool tracedShadows = false;          // whether the frame being drawn traces the sun's shadows
   bool tracedReflections = false;      // and the reflections of the water
+  bool tracedLightShadows = false;     // and the shadows of the lamps
+  bool lampsActive = false;            // whether the frame has lamps: the pipelines with the lamps' code in are the ones drawn with (see Pipeline::getPipeline())
+  std::vector<PointLight> pointLights; // the lamps given for the next frame (see addPointLight())
+  std::vector<PointLight> frameLights; // the ones that shine in the frame being drawn: the nearest MAX_POINT_LIGHTS of them
   uint64_t frameCounter = 0;
   std::filesystem::path shaderDirectory;
   std::function<void(vk::CommandBuffer)> overlay;

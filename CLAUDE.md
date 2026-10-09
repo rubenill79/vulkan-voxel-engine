@@ -209,6 +209,19 @@ timings need an unfrozen pose.
   the surface gets more from the sky above, the horizon's warmth from the side at sunset and less from below (the flat terrain without PBR, and the water, keep the same ambient light
   everywhere). The sparkle of a far tile is met by making it rougher by the picture's detail level (`CalculateLevelOfDetail`), which is cheaper than the normal's derivatives
   (`specularAntialiasing` is still the models').
+- **Lamps** (point lights): a model with `light = r g b` in `models.ini` (and `light_intensity`, `light_radius`, `light_offset`: the sample `lamp`) gives a light that `Props::draw()` hands
+  to the renderer every frame (`Renderer::addPointLight()`, like `drawModel()`). The renderer keeps the 32 that reach farthest toward the camera (`MAX_POINT_LIGHTS`), nearest first, in the
+  global uniforms (`lightParams`, `lightPositions`, `lightColors`), and `lampLight()` in `common.slang` adds each one's light to the world's opaque surfaces and to the models: scattered
+  (times the surface's color and the baked occlusion) and, for the surfaces lit as materials and the models, the GGX shine; the falloff is the inverse square of the distance plus a
+  block, brought to nothing at the radius by a window, so there is no edge. The terrain without PBR takes the diffuse part only. With `RayTracingOptions::lightShadows` (`rt.lightShadows`,
+  the Ray tracing tab; off by default like the other ray options) the nearest `MAX_LAMP_SHADOWS` (4) cast shadows: a ray from the surface to the lamp (stopping 0.35 short of it, so that
+  the lamp's own bulb does not shadow what it lights), against the chunks and models within `LAMP_SHADOW_REACH` (96 blocks) of the camera, which the world marks `DrawItem::traced` like
+  the reflections' (`Renderer::getTracedSurfaceDistance()`), under the mask `RT_MASK_SHADOW`. Without it the light goes through walls. The code of the lamps costs the scene's
+  fragment shader registers (so how many pixels it works on at once) even where it is never run: with it in, the near view's chunk pass went from 0.55 to 0.70 ms with no lamp
+  anywhere. So `scene.slang` has a specialization constant, `LAMPS_ENABLED` (constant 0), and `Pipeline` makes the opaque and the dissolving pipelines twice, with the lamps' code and
+  without (`getPipeline(lamps)`); `Renderer` binds the ones with the lamps only in the frames that have a lamp (`lampsActive`), so a world without lamps costs what it did (the
+  models' shader has the lamps' code always: it is a few pixels). With four lamps near, the factory demo view costs the same as without them (2.92 ms of GPU time at 2560x1331, 8x
+  MSAA); ray traced shadows for them add 0.2 to 0.4 ms (the structure, and four more rays in the chunks' pass).
 - **Ray tracing** (`VK_KHR_acceleration_structure` and `VK_KHR_ray_query`, used when the GPU has them and `GAME_NO_RT` is not set: `Device::supportsRayTracing()`; nothing needs
   them): there is no ray tracing pipeline (no shader binding table): the shaders that already draw the scene trace ray queries, as the tutorial's ray tracing course does.
   `Core/Src/RayTracing.cpp` keeps a bottom level structure for every mesh in range that casts a shadow (the chunks' merged shadow meshes, built straight from the mesh pool's

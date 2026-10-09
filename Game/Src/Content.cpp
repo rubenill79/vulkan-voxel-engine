@@ -474,13 +474,44 @@ Content loadContent(std::filesystem::path const &directory) {
       model.name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(model.name[0])));
     }
     bool ok = true;
+    ModelLight light;
+    bool lit = false;        // `light` was given
+    std::string lightDetail; // the first of light_intensity, light_radius and light_offset that was given
     for (Section const &section : modelSections) {
       if (lower(section.name) != model.id) {
         continue;
       }
       std::string const where = "models.ini:[" + section.name + "]";
       for (auto const &[key, found] : section.values) {
-        if (key == "name") {
+        if (key == "light") {
+          std::optional<glm::vec3> color = parseColor(found.first);
+          if (!color || glm::any(glm::lessThan(*color, glm::vec3(0.0f))) || glm::any(glm::greaterThan(*color, glm::vec3(1.0f)))) {
+            problem(where, "light has to be three numbers from 0 to 1, like 1 0.8 0.5 (the color of the light)");
+            ok = false;
+          } else {
+            light.color = *color;
+            lit = true;
+          }
+        } else if (key == "light_intensity" || key == "light_radius") {
+          std::optional<float> number = parseFloat(found.first);
+          float const high = key == "light_radius" ? 200.0f : 100.0f;
+          if (!number || *number <= 0.0f || *number > high) {
+            problem(where, key + " has to be a number from 0 to " + std::to_string(static_cast<int>(high)));
+            ok = false;
+          } else {
+            (key == "light_radius" ? light.radius : light.intensity) = *number;
+            lightDetail = lightDetail.empty() ? key : lightDetail;
+          }
+        } else if (key == "light_offset") {
+          std::optional<glm::vec3> offset = parseColor(found.first); // (three numbers)
+          if (!offset || glm::any(glm::greaterThan(glm::abs(*offset), glm::vec3(100.0f)))) {
+            problem(where, "light_offset has to be three numbers, like 0 0 1.25 (where the light is, in the model's own space)");
+            ok = false;
+          } else {
+            light.offset = *offset;
+            lightDetail = lightDetail.empty() ? key : lightDetail;
+          }
+        } else if (key == "name") {
           model.name = found.first;
         } else if (key == "scale") {
           std::optional<float> scale = parseFloat(found.first);
@@ -594,6 +625,13 @@ Content loadContent(std::filesystem::path const &directory) {
     }
     if (model.machine.role == Role::Item) {
       model.placeable = false; // (an item is only ever on a belt)
+    }
+    if (ok && !lightDetail.empty() && !lit) {
+      problem("models.ini:[" + model.id + "]", lightDetail + " needs light (light = 1 0.8 0.5, the color of the light)");
+      ok = false;
+    }
+    if (lit) {
+      model.light = light;
     }
     // What the role needs, and what it cannot use (when a line was wrong that was already said: no more about what is missing because of it).
     bool const recipe = !model.machine.recipe.inputs.empty() || !model.machine.recipe.outputs.empty();

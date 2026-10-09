@@ -191,6 +191,17 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   graphicsPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                         pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 
+  // The same with the lamps' code in: scene.slang's LAMPS_ENABLED (specialization constant 0) is true. The frames that have lamps use these.
+  uint32_t const lampsOn = VK_TRUE;
+  vk::SpecializationMapEntry const lampsEntry{.constantID = 0, .offset = 0, .size = sizeof(uint32_t)};
+  vk::SpecializationInfo const lampsSpecialization{.mapEntryCount = 1, .pMapEntries = &lampsEntry, .dataSize = sizeof(lampsOn), .pData = &lampsOn};
+  vk::PipelineShaderStageCreateInfo lampsFragStageInfo = fragShaderStageInfo;
+  lampsFragStageInfo.pSpecializationInfo = &lampsSpecialization;
+  vk::PipelineShaderStageCreateInfo lampsShaderStages[] = {vertShaderStageInfo, lampsFragStageInfo};
+  vk::GraphicsPipelineCreateInfo &mainInfo = pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>();
+  mainInfo.pStages = lampsShaderStages;
+  graphicsPipelineLamps = vk::raii::Pipeline(device.getDevice(), nullptr, mainInfo);
+
   // The pipeline for the chunks that dissolve into the far terrain: the same, with the fragment's alpha (worked out by fragMainFade
   // from how far the fragment is from the edge) used as which samples of the pixel it covers.
   vk::PipelineShaderStageCreateInfo fadeFragShaderStageInfo{
@@ -202,6 +213,11 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   fadeInfo.pStages = fadeShaderStages;
   fadeInfo.pMultisampleState = &fadeMultisampling;
   fadePipeline = vk::raii::Pipeline(device.getDevice(), nullptr, fadeInfo);
+  vk::PipelineShaderStageCreateInfo lampsFadeFragStageInfo = fadeFragShaderStageInfo;
+  lampsFadeFragStageInfo.pSpecializationInfo = &lampsSpecialization;
+  vk::PipelineShaderStageCreateInfo lampsFadeShaderStages[] = {vertShaderStageInfo, lampsFadeFragStageInfo};
+  fadeInfo.pStages = lampsFadeShaderStages;
+  fadePipelineLamps = vk::raii::Pipeline(device.getDevice(), nullptr, fadeInfo);
 
   // The translucent pipeline: the same, except that the fragment color is blended over what is already there
   // and depth is tested but not written. Its fragment shader fades the alpha out where the chunks dissolve into the far terrain.

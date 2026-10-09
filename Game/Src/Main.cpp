@@ -184,7 +184,7 @@ int main(int argc, char **argv) {
     Props props;
     for (ContentModel const &model : content.models) {
       try {
-        props.addKind({model.id, model.name, engine.getRenderer().createModel(model.data), model.scale, model.placeable, model.machine});
+        props.addKind({model.id, model.name, engine.getRenderer().createModel(model.data), model.scale, model.placeable, model.machine, model.light});
       } catch (std::exception const &failure) {
         std::cerr << "Content: models/" << model.id << ": " << failure.what() << '\n';
       }

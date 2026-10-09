@@ -100,6 +100,11 @@ struct GlobalUniforms
     float4 rayTracingParams;
     // x: 1 if reflections are traced, y: how far a reflection ray goes, in blocks (what it does not hit is the sky), zw: not used
     float4 rayTracingMore;
+    // x: how many lamps shine (at most MAX_POINT_LIGHTS), y: how many of them (the nearest) cast shadows found with rays, zw: not used
+    float4 lightParams;
+    // The lamps, the nearest first: xyz where each is and w how far it reaches (nothing farther is lit by it), and the color of its light with its brightness
+    float4 lightPositions[32];
+    float4 lightColors[32];
     // The climate map, WEATHER_GRID by WEATHER_GRID cells (x fastest), each for the middle of its cell: x how wet a front has to be for
     // rain there, y how much of what falls is snow, z the height of the ground
     float4 weatherClimate[256];
@@ -1052,4 +1057,71 @@ float3 softClip(float3 color)
     float t = (peak - knee) / (1.0 - knee);
     float compressed = knee + (1.0 - knee) * t / (1.0 + t);
     return color * (compressed / peak);
+}
+
+// ---- The lamps (see PointLight in the C++ code): lights that shine from a point and fade out to nothing at their radius. ----
+
+static const int MAX_POINT_LIGHTS = 32;
+// A ray to a lamp stops this far short of it, so that the lamp's own bulb and fitting do not shadow what the lamp lights.
+static const float LAMP_BODY = 0.35;
+
+// How much of a lamp's light is left at a distance: it falls with the square of the distance (the distance plus a block, so that the light does not blow up next to the
+// lamp), and is brought down to nothing at the radius by a smooth window, so that where a lamp stops reaching there is no edge.
+float lampFalloff(float distanceSquared, float radius)
+{
+    float x = distanceSquared / (radius * radius);
+    float window = saturate(1.0 - x * x);
+    return window * window / (distanceSquared + 1.0);
+}
+
+// The light of the lamps at a surface point. `normal` is the one the surface is shaded with, `geometric` the surface's own (a ray to a lamp starts out of it, and a
+// lamp behind it does not light it), `toEye` the unit vector from the point to the eye. `diffuse` is the light a surface that scatters it takes in, to be multiplied with
+// the surface's color; `specular` is what a shiny one throws back to the eye (with the Fresnel and the shape of the GGX lobe worked out, for the f0 and the alpha
+// squared given; left out, as zero, when `shiny` is false). The nearest lamps (lightParams.y of them) are blocked by whatever is in the way, when rays are traced.
+void lampLight(float3 position, float3 normal, float3 geometric, float3 toEye, float3 f0, float a2, bool shiny, out float3 diffuse, out float3 specular)
+{
+    diffuse = float3(0.0, 0.0, 0.0);
+    specular = float3(0.0, 0.0, 0.0);
+    int count = int(globals.lightParams.x + 0.5);
+    int shadowed = int(globals.lightParams.y + 0.5);
+    float NdotV = max(dot(normal, toEye), 1e-3);
+    for (int i = 0; i < MAX_POINT_LIGHTS; ++i)
+    {
+        if (i >= count)
+        {
+            break;
+        }
+        float4 lamp = globals.lightPositions[i];
+        float3 toLamp = lamp.xyz - position;
+        float distanceSquared = dot(toLamp, toLamp);
+        if (distanceSquared >= lamp.w * lamp.w)
+        {
+            continue;
+        }
+        float distanceToLamp = sqrt(distanceSquared);
+        float3 toward = toLamp / max(distanceToLamp, 1e-4);
+        float NdotL = dot(normal, toward);
+        if (NdotL <= 0.0 || dot(geometric, toward) <= 0.0)
+        {
+            continue;
+        }
+#ifdef RAY_TRACING
+        if (i < shadowed && distanceToLamp > LAMP_BODY + 0.05)
+        {
+            if (rayBlocked(position + geometric * 0.03, toward, distanceToLamp - LAMP_BODY))
+            {
+                continue;
+            }
+        }
+#endif
+        float3 radiance = globals.lightColors[i].rgb * (lampFalloff(distanceSquared, lamp.w) * NdotL);
+        diffuse += radiance;
+        if (shiny)
+        {
+            float3 H = normalize(toEye + toward);
+            float NdotH = saturate(dot(normal, H));
+            float VdotH = saturate(dot(toEye, H));
+            specular += fresnelSchlick(f0, VdotH) * (distributionGGX(NdotH, a2) * visibilitySmith(NdotL, NdotV, a2) * PI) * radiance;
+        }
+    }
 }

@@ -334,8 +334,9 @@ public:
    * out of what a chunk adds to it, when direction culling is on (see setDirectionCulling()).
    * @param sunShadow How the shadow map is fitted this frame. With its outline of what is seen (SunShadow::hullEdges), a chunk
    * that lies outside it is left out of the shadow map: it can shadow nothing that is seen. Null draws every chunk in the map.
-   * @param traceDistance With more than 0 and an eye, the opaque faces of every chunk within this many blocks of the eye are marked as what reflection rays can hit
-   * (DrawItem::traced), also those of chunks that are out of the camera's view or hidden: such an item has no pass, it is only for the acceleration structure.
+   * @param traceDistance With more than 0 and an eye, the opaque faces of every chunk within this many blocks of the eye are marked as what reflection rays can hit and
+   * the shadows of lamps are cast by (DrawItem::traced), also those of chunks that are out of the camera's view or hidden: such an item has no pass, it is only for the
+   * acceleration structure.
    * @return How many chunks are in each pass.
    *
    * With many chunks the work is shared with the world's worker threads (each takes ranges of the chunks one after another, and the

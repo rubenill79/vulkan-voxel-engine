@@ -92,6 +92,11 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 rayTracingParams;
   // x: 1 if reflections are traced, y: how far they go.
   alignas(16) glm::vec4 rayTracingMore;
+  // x: how many lamps shine, y: how many of them (the nearest) cast shadows found with rays, zw: not used.
+  alignas(16) glm::vec4 lightParams;
+  // The lamps, the nearest first: xyz where each is and w how far it reaches, and its color (with its brightness).
+  alignas(16) std::array<glm::vec4, MAX_POINT_LIGHTS> lightPositions;
+  alignas(16) std::array<glm::vec4, MAX_POINT_LIGHTS> lightColors;
   // The climate map (see Weather::climate).
   alignas(16) std::array<glm::vec4, WEATHER_GRID * WEATHER_GRID> weatherClimate;
 };
@@ -516,6 +521,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   if (result == vk::Result::eErrorOutOfDateKHR) {
     debugVertices.clear();
     modelRenderer.clear();
+    pointLights.clear();
     recreateSwapchain();
     return;
   }
@@ -537,6 +543,23 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   // The shadows are traced while the sun casts them and the shaders that trace are the ones loaded (a change of options takes a frame to be made).
   tracedShadows = rayOptions.shadows && rayTracing && usingRayTracingShaders && shadow.enabled;
   tracedReflections = isTracingReflections();
+  tracedLightShadows = isTracingLightShadows();
+  // The lamps that shine in the frame: the ones that reach the farthest toward the camera, when there are more than the shaders take. The nearest come first, since
+  // they are the ones that cast shadows.
+  frameLights = std::move(pointLights);
+  pointLights.clear();
+  auto lampKey = [&](PointLight const &light) { return glm::distance(eyePosition, light.position) - light.radius; };
+  std::ranges::sort(frameLights, [&](PointLight const &a, PointLight const &b) { return lampKey(a) < lampKey(b); });
+  if (frameLights.size() > MAX_POINT_LIGHTS) {
+    frameLights.resize(MAX_POINT_LIGHTS);
+  }
+  lampsActive = !frameLights.empty();
+  std::array<glm::vec4, MAX_POINT_LIGHTS> lampPositions{};
+  std::array<glm::vec4, MAX_POINT_LIGHTS> lampColors{};
+  for (std::size_t i = 0; i < frameLights.size(); ++i) {
+    lampPositions[i] = glm::vec4(frameLights[i].position, std::max(frameLights[i].radius, 0.1f));
+    lampColors[i] = glm::vec4(frameLights[i].color, 0.0f);
+  }
   if (tracedShadows) {
     // (Nothing is drawn into the shadow map in such a frame: the picture of it that culling would use gets no newer.)
     shadowOcclusion.invalidate();
@@ -613,6 +636,10 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .rayTracingParams = glm::vec4(tracedShadows ? 1.0f : 0.0f, std::tan(glm::radians(0.5f * rayOptions.sunSize)),
                                       static_cast<float>(rayOptions.shadowRays), rayOptions.distance * 2.0f + 64.0f),
         .rayTracingMore = glm::vec4(tracedReflections ? 1.0f : 0.0f, rayOptions.reflectionDistance, 0.0f, 0.0f),
+        .lightParams = glm::vec4(static_cast<float>(frameLights.size()),
+                                 tracedLightShadows ? static_cast<float>(std::min<std::size_t>(frameLights.size(), MAX_LAMP_SHADOWS)) : 0.0f, 0.0f, 0.0f),
+        .lightPositions = lampPositions,
+        .lightColors = lampColors,
         .weatherClimate = weather.climate};
   };
   GlobalUniforms uniforms = makeUniforms(view, proj, -1);
@@ -785,10 +812,15 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
         ++commandTotal;
         ++translucentCount;
       }
-      // What the reflection rays can hit: the opaque faces of the chunks within their reach (the world marked them, whatever the camera sees).
-      if (item.traced && tracedReflections) {
-        // (When the shadows are not traced, nothing else is in the structure to shadow what a reflection shows: these faces cast the shadows there.)
-        rayTracing->addMesh(item.mesh, item.model, tracedShadows ? RT_MASK_REFLECTION : static_cast<uint8_t>(RT_MASK_REFLECTION | RT_MASK_SHADOW));
+      // What the reflection rays can hit, and the lamps' shadows are cast by: the opaque faces of the chunks within their reach (the world marked them, whatever the
+      // camera sees).
+      if (item.traced && (tracedReflections || tracedLightShadows)) {
+        // (When the sun's shadows are not traced, nothing else is in the structure to shadow what a reflection shows: these faces cast the shadows there.)
+        uint8_t mask = tracedReflections ? RT_MASK_REFLECTION : 0;
+        if (!tracedShadows || tracedLightShadows) {
+          mask |= RT_MASK_SHADOW;
+        }
+        rayTracing->addMesh(item.mesh, item.model, mask);
       }
       if ((item.passes & DRAW_SHADOW) && tracedShadows) {
         // A mesh that casts a shadow is a copy in what the rays are traced against, not a draw into the shadow map (the nearer than a chunk's width past the
@@ -1145,9 +1177,10 @@ void Renderer::setRayTracing(RayTracingOptions const &options) {
   if (!rayTracing) {
     rayOptions.shadows = false;
     rayOptions.reflections = false;
+    rayOptions.lightShadows = false;
   }
   // The shaders with the ray queries cost registers even where they are not used: they are only loaded while something needs them.
-  if ((rayOptions.shadows || rayOptions.reflections) != usingRayTracingShaders) {
+  if ((rayOptions.shadows || rayOptions.reflections || rayOptions.lightShadows) != usingRayTracingShaders) {
     pipelinesStale = true;
   }
 }
@@ -1228,7 +1261,7 @@ void Renderer::updateShadowDescriptors() {
 // Makes the pipelines again, for the shaders that are wanted (or the sample count, which only the pipelines and the pictures depend on).
 void Renderer::rebuildPipelines() {
   device.waitIdle();
-  usingRayTracingShaders = rayTracing && (rayOptions.shadows || rayOptions.reflections);
+  usingRayTracingShaders = rayTracing && (rayOptions.shadows || rayOptions.reflections || rayOptions.lightShadows);
   pipeline.recreate(device, swapchain, shaderDirectory, usingRayTracingShaders);
   modelRenderer.recreatePipelines(swapchain, shaderDirectory, usingRayTracingShaders);
   airMap.recreatePipeline(shaderDirectory, usingRayTracingShaders);
@@ -1266,7 +1299,7 @@ void Renderer::recordMainBatches(FrameData const &frame) {
     recordBatch(frame, batches[index], boundMaterial);
   }
   if (index < batches.size()) {
-    frame.commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getFadePipeline());
+    frame.commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getFadePipeline(lampsActive));
     for (; index < batches.size(); ++index) {
       recordBatch(frame, batches[index], boundMaterial);
     }
@@ -1323,7 +1356,7 @@ void Renderer::recordSky(FrameData const &frame) {
   commandBuffer.draw(3, 1, 0, 0);
   stats.drawCalls++;
   // What is drawn next (the backdrop, the chunks) expects the scene pipeline to be bound.
-  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPipeline());
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPipeline(lampsActive));
 }
 
 void Renderer::recordMirrors(FrameData const &frame) {
@@ -1381,7 +1414,7 @@ void Renderer::recordMirrors(FrameData const &frame) {
                                        .pColorAttachments = &colorAttachmentInfo,
                                        .pDepthAttachment = &depthAttachmentInfo};
     commandBuffer.beginRendering(renderingInfo);
-    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPipeline());
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPipeline(lampsActive));
     commandBuffer.setViewport(0, vk::Viewport(0.0f, static_cast<float>(extent.height), static_cast<float>(extent.width),
                                               -static_cast<float>(extent.height), 0.0f, 1.0f));
     commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), extent));
@@ -1490,7 +1523,7 @@ void Renderer::saveScreenshot() {
 void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::vector<DrawItem> const &drawList) {
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
 
-  bool const tracing = tracedShadows || tracedReflections;
+  bool const tracing = tracedShadows || tracedReflections || tracedLightShadows;
   if (tracing) {
     rayTracing->beginFrame(frameCounter, eyePosition);
   }
@@ -1505,8 +1538,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   stats.modelsDrawn = modelRenderer.getVisibleCount();
   if (tracing) {
     // The copies of models cast shadows wherever they are (in range), seen or not, and are in the reflections.
-    float const reach = std::max(tracedShadows ? rayOptions.distance : 0.0f, tracedReflections ? rayOptions.reflectionDistance : 0.0f) + RAY_RANGE_MARGIN;
-    uint8_t const mask = static_cast<uint8_t>((tracedShadows ? RT_MASK_SHADOW : 0) | (tracedReflections ? RT_MASK_REFLECTION : 0));
+    float const reach = std::max({tracedShadows ? rayOptions.distance : 0.0f, tracedReflections ? rayOptions.reflectionDistance : 0.0f,
+                                  tracedLightShadows ? LAMP_SHADOW_REACH : 0.0f}) + RAY_RANGE_MARGIN;
+    uint8_t const mask = static_cast<uint8_t>((tracedShadows || tracedLightShadows ? RT_MASK_SHADOW : 0) | (tracedReflections ? RT_MASK_REFLECTION : 0));
     for (ModelRenderer::Instance const &instance : modelRenderer.getInstances()) {
       if (glm::distance(eyePosition, glm::vec3(instance.transform[3])) <= reach) {
         rayTracing->addModel(*instance.model, instance.transform, mask);
@@ -1660,7 +1694,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
 
   commandBuffer.beginRendering(renderingInfo);
   commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics,
-                             wireOnly ? *pipeline.getWireframeOnlyPipeline() : *pipeline.getPipeline());
+                             wireOnly ? *pipeline.getWireframeOnlyPipeline() : *pipeline.getPipeline(lampsActive));
   // Negative height flips Y for Vulkan.
   commandBuffer.setViewport(0, vk::Viewport(0.0f, static_cast<float>(renderExtent.height), static_cast<float>(renderExtent.width),
                                             -static_cast<float>(renderExtent.height), 0.0f, 1.0f));

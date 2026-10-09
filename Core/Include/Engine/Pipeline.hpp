@@ -117,9 +117,11 @@ public:
 
   /**
    * @brief Get the graphics pipeline.
+   * @param lamps Whether the pipeline is the one that takes the light of the lamps into account (LAMPS_ENABLED in scene.slang): the other is cheaper, since the code
+   * of the lamps costs the shader registers even where there are none; use it in the frames that have lamps.
    * @return The pipeline.
    */
-  vk::raii::Pipeline const &getPipeline() const { return graphicsPipeline; }
+  vk::raii::Pipeline const &getPipeline(bool lamps = false) const { return lamps ? graphicsPipelineLamps : graphicsPipeline; }
 
   /**
    * @brief Get the pipeline for see-through surfaces (water, glass): like the forward pipeline, but the
@@ -133,9 +135,10 @@ public:
    * @brief Get the pipeline for the chunks that dissolve into the far terrain at the edge of the loaded world: like the forward
    * pipeline, but the fragment shader (fragMainFade) makes its alpha the share of a pixel's samples that the fragment covers, and
    * the pipeline uses that as its coverage (alpha to coverage), so that what it doesn't cover shows what was drawn before.
+   * @param lamps Whether it takes the light of the lamps into account (see getPipeline()).
    * @return The pipeline.
    */
-  vk::raii::Pipeline const &getFadePipeline() const { return fadePipeline; }
+  vk::raii::Pipeline const &getFadePipeline(bool lamps = false) const { return lamps ? fadePipelineLamps : fadePipeline; }
 
   /**
    * @brief Get the pipeline that draws debug lines (a list of DebugLineVertex pairs, one pixel wide, unlit).
@@ -228,7 +231,9 @@ private:
   vk::raii::DescriptorSetLayout materialSetLayout = nullptr;
   vk::raii::PipelineLayout pipelineLayout = nullptr;
   vk::raii::Pipeline graphicsPipeline = nullptr;
+  vk::raii::Pipeline graphicsPipelineLamps = nullptr; // the same, with the lamps' code in
   vk::raii::Pipeline fadePipeline = nullptr;
+  vk::raii::Pipeline fadePipelineLamps = nullptr;
   vk::raii::Pipeline translucentPipeline = nullptr;
   vk::raii::Pipeline linePipeline = nullptr;
   vk::raii::Pipeline cloudPipeline = nullptr;

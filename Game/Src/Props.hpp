@@ -13,6 +13,7 @@
 
 #include "Engine/BinaryIO.hpp"
 #include "MachineSpec.hpp"
+#include "ModelLight.hpp"
 #include "Engine/ModelRenderer.hpp"
 #include "Engine/Ray.hpp"
 #include "Engine/Renderer.hpp"
@@ -35,6 +36,8 @@ struct PropKind {
   bool placeable = true;
   /** @brief What it does in the factory (see Factory); nothing, for a thing that is only there to look at. */
   MachineSpec machine;
+  /** @brief The light it gives (a lamp): every one placed shines on the world. */
+  std::optional<ModelLight> light;
 };
 
 /**

@@ -50,6 +50,11 @@ under "Models" the next time the game starts, and `models/crate.glb`, `copper_pi
   transforms. A file that needs Draco, meshopt or KTX2 is refused, with the reason printed as `Content: ...`.
 * **`models.ini`** is optional. A section named like a file (`[crate]`) can say `name = Wooden crate` (what the menu calls it), `scale = 2` (how much
   bigger than the file it is made) and `placeable = false` (not in the menu, but a saved world can still have it).
+* **A lamp.** `light = 1 0.82 0.55` (the color of the light, three numbers from 0 to 1) makes a model give light to the world and the models round it: `light_intensity = 6` (how
+  bright; 5), `light_radius = 14` (how far it reaches, in blocks, as big as the model is made; 12) and `light_offset = 0 0 1.22` (where the light is in the model's own space, Z up:
+  the middle of the bulb, outside the parts that should not shadow it; `0 0 1`). `models/lamp.glb` is one. The light fades smoothly to nothing at the radius, the 32 lamps that reach
+  farthest toward the camera shine (nearest first), and the glow of the model itself is its emissive material (`KHR_materials_emissive_strength`). With ray tracing on, `Graphics >
+  Settings > Ray tracing > Ray traced lamp shadows` makes the nearest four cast shadows; without it the light goes through walls and under things.
 * **In the game:** choose it in the Build menu, point at a surface, and a right click puts it where you point (the Position slider rounds that to a
   fraction of a block, or leaves it free); `,` and `.` turn it by 15 degrees (shift: a quarter turn), the Size slider scales it; a left click on a
   placed model takes it away. A saved world holds the models by their file's name (not their order), so adding files never changes a world.
