@@ -197,11 +197,18 @@ timings need an unfrozen pose.
   soft knee (`softClip`) instead of a hard cut, a normal-mapped pixel that changes fast gets rougher (`specularAntialiasing`), and the normal map's frame comes from both
   derivatives (`normalMapFrame`: a mirrored picture still bends right). There is no tone mapping on purpose: the sky, the clouds, the water and the world's own colors are
   graded for the display, and the swap chain is sRGB (the hardware makes the gamma curve: nothing in the shaders does). It fades out between 90 and 150 blocks from the camera, where the relief is smaller than a pixel (that is why it costs next to
-  nothing in a far view: within the noise far away). Not on water, ice, plants, or in the water's reflections. The sky a surface mirrors (`environmentAt()`) is read from a
-  small picture that is baked once a frame (`Core/Src/SkyMap.cpp`, `skymap.slang`, binding 5 of the global set: the angle from the sun's azimuth across, the height up) and not
+  nothing in a far view: within the noise far away). Not on water, ice, plants, or in the water's reflections. The sky a surface mirrors (`environmentAt()`) and the ambient light it is
+  lit by (`skyAmbient()`) are read from two small cube maps that are baked once a frame (`Core/Src/SkyMap.cpp`, `skymap.slang`, bindings 5 and 8 of the global set) and not
   worked out in the world's shader: the gradient and the glows are a dozen powers and exponentials, and since a branch that is not taken still costs the shader its registers,
-  nothing short of taking the code out of it helped (the near view's chunk pass: 0.59 ms with PBR on, 0.29 with it off, 0.46 with the baked sky). The sparkle of a far tile is
-  met by making it rougher by the picture's detail level (`CalculateLevelOfDetail`), which is cheaper than the normal's derivatives (`specularAntialiasing` is still the models').
+  nothing short of taking the code out of it helped (the near view's chunk pass: 0.59 ms with PBR on, 0.29 with it off, 0.46 with the baked sky). The sky cube (32 texels a face)
+  holds the sky and the ground as they are in its first level and, in the levels after it (5 in all: roughness 0, 0.25 ... 1), the same blurred by the GGX lobe of a rougher and
+  rougher surface (64 samples each, from the sky's formulas; no sun disc, moon, stars or clouds: the sun's shine is its own analytic term), so one fetch gives what a surface of any
+  roughness mirrors. The bake is two compute passes: `skyBakeMain` for the first level (a thread a texel) and `skyFilterMain` for the others and the irradiance (a group of 64 threads
+  a texel, one sample each, added up in the group: with one thread doing its 64 to 384 samples one after another the pass cost 0.18 ms, a long wait on one thread; in groups it costs nothing you can see). The irradiance cube (8 a face) holds how much light the sky and the ground give a surface facing each way as a share of the average over all directions, with half
+  of how far its color is from gray kept: `skyAmbient(N)` is `globals.ambientColor` times it, so the lighting controller still sets how bright the ambient light is and its tint, and
+  the surface gets more from the sky above, the horizon's warmth from the side at sunset and less from below (the flat terrain without PBR, and the water, keep the same ambient light
+  everywhere). The sparkle of a far tile is met by making it rougher by the picture's detail level (`CalculateLevelOfDetail`), which is cheaper than the normal's derivatives
+  (`specularAntialiasing` is still the models').
 - **Ray tracing** (`VK_KHR_acceleration_structure` and `VK_KHR_ray_query`, used when the GPU has them and `GAME_NO_RT` is not set: `Device::supportsRayTracing()`; nothing needs
   them): there is no ray tracing pipeline (no shader binding table): the shaders that already draw the scene trace ray queries, as the tutorial's ray tracing course does.
   `Core/Src/RayTracing.cpp` keeps a bottom level structure for every mesh in range that casts a shadow (the chunks' merged shadow meshes, built straight from the mesh pool's

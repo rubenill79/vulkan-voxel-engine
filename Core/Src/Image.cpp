@@ -3,8 +3,9 @@
 Image::Image(Device const &device, uint32_t width, uint32_t height, uint32_t mipLevels,
              vk::SampleCountFlagBits numSamples, vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage,
              vk::MemoryPropertyFlags properties, vk::ImageAspectFlags aspectFlags, uint32_t arrayLayers,
-             vk::ImageViewType viewType) {
-  vk::ImageCreateInfo imageInfo{.imageType = vk::ImageType::e2D,
+             vk::ImageViewType viewType, vk::ImageCreateFlags flags) {
+  vk::ImageCreateInfo imageInfo{.flags = flags,
+                                .imageType = vk::ImageType::e2D,
                                 .format = format,
                                 .extent = {width, height, 1},
                                 .mipLevels = mipLevels,

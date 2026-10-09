@@ -29,12 +29,13 @@ public:
    * @param aspectFlags Which aspects (color/depth) the view covers.
    * @param arrayLayers The number of array layers.
    * @param viewType The view's type; e2DArray for an image a shader samples as a texture array, even if it has
-   * a single layer.
+   * a single layer, eCube for one with six layers (the faces) that is sampled by a direction.
+   * @param flags How the image may be used besides its usage: eCubeCompatible for a cube map.
    */
   Image(Device const &device, uint32_t width, uint32_t height, uint32_t mipLevels, vk::SampleCountFlagBits numSamples,
         vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::MemoryPropertyFlags properties,
         vk::ImageAspectFlags aspectFlags, uint32_t arrayLayers = 1,
-        vk::ImageViewType viewType = vk::ImageViewType::e2D);
+        vk::ImageViewType viewType = vk::ImageViewType::e2D, vk::ImageCreateFlags flags = {});
 
   /**
    * @brief Get the underlying image handle.

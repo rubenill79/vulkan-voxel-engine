@@ -36,7 +36,8 @@ void Pipeline::createDescriptorSetLayouts(Device const &device) {
   // The uniforms are also read by the compute shader that bakes the clouds' pattern (see CloudMap), and that pattern is read
   // by the scene's shaders (binding 2), and the shadow map and that pattern are read by the compute shader that works out the shafts
   // of light (see AirMap), whose result the scene's and the sky's shaders read (binding 4). Binding 3 holds the reflections of the
-  // water (see MirrorMap), which the water reads. Binding 5 holds the sky's colors (see SkyMap), which the surfaces that mirror the sky read.
+  // water (see MirrorMap), which the water reads. Binding 5 holds the sky's colors (see SkyMap), which the surfaces that mirror the sky read, and binding 8 the light it
+  // gives to the surfaces facing each way.
   std::vector<vk::DescriptorSetLayoutBinding> globalBindings{
       {.binding = 0,
         .descriptorType = vk::DescriptorType::eUniformBuffer,
@@ -62,6 +63,11 @@ void Pipeline::createDescriptorSetLayouts(Device const &device) {
         .stageFlags = vk::ShaderStageFlagBits::eFragment},
        // The sky's colors (see SkyMap), which the surfaces that mirror the sky read.
        {.binding = 5,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eFragment},
+       // The light the sky gives (the irradiance cube of the SkyMap), which the surfaces lit as materials read.
+       {.binding = 8,
         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
         .descriptorCount = 1,
         .stageFlags = vk::ShaderStageFlagBits::eFragment}};

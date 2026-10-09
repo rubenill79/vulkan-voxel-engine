@@ -198,7 +198,7 @@ void Renderer::createDescriptorPool() {
   // map, the reflections and the shafts of light (combined image samplers) and the clouds' pattern.
   constexpr uint32_t GLOBAL_SETS = MAX_FRAMES_IN_FLIGHT * (1 + MAX_MIRRORS);
   std::vector<vk::DescriptorPoolSize> poolSize{{.type = vk::DescriptorType::eUniformBuffer, .descriptorCount = GLOBAL_SETS},
-                                               {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = MAX_MATERIALS + 4 * GLOBAL_SETS},
+                                               {.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 2 * MAX_MATERIALS + 5 * GLOBAL_SETS},
                                                {.type = vk::DescriptorType::eSampledImage, .descriptorCount = GLOBAL_SETS}};
   if (rayTracing) {
     poolSize.push_back({.type = vk::DescriptorType::eAccelerationStructureKHR, .descriptorCount = GLOBAL_SETS});
@@ -287,16 +287,24 @@ void Renderer::createGlobalUniforms() {
                                     .descriptorCount = 1,
                                     .descriptorType = vk::DescriptorType::eCombinedImageSampler,
                                     .pImageInfo = &airInfo};
-    // The sky's colors are baked at the start of the frame, and stay in the General layout.
+    // The sky's colors and the light it gives are baked at the start of the frame, and stay in the General layout.
     vk::DescriptorImageInfo skyInfo{.sampler = skyMap.getSampler(), .imageView = skyMap.getImageView(static_cast<uint32_t>(frame)),
                                     .imageLayout = vk::ImageLayout::eGeneral};
+    vk::DescriptorImageInfo irradianceInfo{.sampler = skyMap.getSampler(), .imageView = skyMap.getIrradianceView(static_cast<uint32_t>(frame)),
+                                           .imageLayout = vk::ImageLayout::eGeneral};
+    vk::WriteDescriptorSet irradianceWrite{.dstSet = set,
+                                           .dstBinding = 8,
+                                           .dstArrayElement = 0,
+                                           .descriptorCount = 1,
+                                           .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                           .pImageInfo = &irradianceInfo};
     vk::WriteDescriptorSet skyWrite{.dstSet = set,
                                     .dstBinding = 5,
                                     .dstArrayElement = 0,
                                     .descriptorCount = 1,
                                     .descriptorType = vk::DescriptorType::eCombinedImageSampler,
                                     .pImageInfo = &skyInfo};
-    std::vector<vk::WriteDescriptorSet> writes{descriptorWrite, shadowWrite, cloudMapWrite, mirrorWrite, airWrite, skyWrite};
+    std::vector<vk::WriteDescriptorSet> writes{descriptorWrite, shadowWrite, cloudMapWrite, mirrorWrite, airWrite, skyWrite, irradianceWrite};
     // What the shaders that trace rays look at: the frame slot's top level structure, and the table of what its instances are made of.
     vk::AccelerationStructureKHR topLevel;
     vk::WriteDescriptorSetAccelerationStructureKHR topLevelInfo;

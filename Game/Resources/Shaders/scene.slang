@@ -481,8 +481,10 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         // The sky and the ground, mirrored more the smoother and the more slanted the surface is; the rest of the light that reaches the surface is scattered.
         float3 reflectance = environmentBrdf(f0, roughness, NdotV);
         specular += environmentAt(reflect(-V, N), roughness) * reflectance * occlusion;
+        // The ambient light is the sky's from above, the horizon's from the side and the ground's from below (skyAmbient()), where the flat color has the same everywhere.
+        float3 ambient = skyAmbient(N) * occlusion;
         // (In the band where it fades out, the flat color it was before is mixed in.)
-        color.rgb = lerp(base.rgb * lightFlat, diffuseColor * (light * (1.0 - reflectance) + sun * sunDiffuseShare), materialShare);
+        color.rgb = lerp(base.rgb * lightFlat, diffuseColor * (ambient * (1.0 - reflectance) + sun * sunDiffuseShare), materialShare);
         specular *= materialShare;
     }
     // Wet ground: darker (the water in it) on the tops and a little on the sides, and on flat ground (grass, dirt, sand, gravel, mud, podzol)

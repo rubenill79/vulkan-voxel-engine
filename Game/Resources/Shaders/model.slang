@@ -124,8 +124,8 @@ float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_T
 
     // What a surface mirrors of the whole sky together (the split sum): the rest of the light that reaches it is diffuse, so that no more than all of it is given back.
     float3 reflectance = environmentBrdf(f0, roughness, NdotV);
-    // The sky's light, all round: more from above than from below.
-    float3 color = diffuseColor * (1.0 - reflectance) * globals.ambientColor.rgb * (occlusion * (0.65 + 0.35 * N.z));
+    // The sky's light, all round: the sky's from above, the horizon's from the side, the ground's from below (see skyAmbient()).
+    float3 color = diffuseColor * (1.0 - reflectance) * skyAmbient(N) * occlusion;
     // And what the sky and the ground look like in the mirror of the surface, more of it the smoother and the more slanted.
     float3 reflected = reflect(-V, N);
     color += environmentAt(reflected, roughness) * reflectance * occlusion;

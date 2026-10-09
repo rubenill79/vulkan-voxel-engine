@@ -109,8 +109,10 @@ struct GlobalUniforms
 // Set 0 binding 1: the sun's shadow map, compared against.
 [[vk::binding(1, 0)]] Sampler2DShadow shadowMap;
 
-// Set 0 binding 5: the sky's colors in every direction, baked once a frame by skymap.slang (see skyEnvironment()).
-[[vk::binding(5, 0)]] Sampler2D skyMap;
+// Set 0 binding 5: the sky's colors in every direction, baked once a frame by skymap.slang into a cube map whose levels are the sky blurred for rougher and
+// rougher surfaces (see skyEnvironment()); binding 8: how much light the sky gives a surface that faces each direction, for the ambient light (see skyAmbient()).
+[[vk::binding(5, 0)]] SamplerCube skyCube;
+[[vk::binding(8, 0)]] SamplerCube skyIrradiance;
 
 #ifdef RAY_TRACING
 // Set 0 binding 6: what rays are traced against (see RayTracing in the C++ code): a copy of the shadow-casting meshes and models in range, as they are placed in the
@@ -619,31 +621,37 @@ float3 skyGradient(float3 dir)
     return skyGradientScaled(dir, 1.0);
 }
 
-// The baked picture of the sky (see skymap.slang): the sky is the same all round the sun, so it is kept by the angle from the sun's azimuth (across: the sine of
-// half of it, which gives the glow around the sun's side the most texels) and by the height (up: its square root, which gives the horizon the most), above the
-// horizon (what is lower is the horizon's row).
-static const int SKY_MAP_WIDTH = 64;
-static const int SKY_MAP_HEIGHT = 48;
-static const float SKY_MAP_FLOOR = 0.03;
+// The baked sky (see skymap.slang): a cube map of what a surface mirrors, in the world's axes. Its first level is the sky as it is, the ones after it are the same
+// sky as a rougher and rougher surface mirrors it (blurred by the lobe of the GGX shine), the last being all of it together. SKY_CUBE_SIZE is the first level's
+// size, SKY_CUBE_LEVELS how many there are, and SKY_IRRADIANCE_SIZE the size of the irradiance map; they must match SkyMap.hpp.
+static const int SKY_CUBE_SIZE = 32;
+static const int SKY_CUBE_LEVELS = 5;
+static const int SKY_IRRADIANCE_SIZE = 8;
+// A direction at or below the horizon is looked up as if it were this far above it, for the sky itself (the ground is blended in below).
+static const float SKY_FLOOR = 0.03;
 
-// The direction a place in the picture stands for (a unit vector).
-float3 skyMapDirection(float2 uv)
+// The sky as the sky and the ground together look from the camera in a direction (a unit vector): the gradient and the glows above the horizon, the dull ground
+// below it. Neither has the sun's disc, the moon, the stars or the clouds, which are drawn where they are seen (what is mirrored of the sun is its own GGX shine).
+float3 skyRadianceWith(float3 dir, bool glow)
 {
-    float sineHalf = uv.x;
-    float cosine = 1.0 - 2.0 * sineHalf * sineHalf;
-    float sine = 2.0 * sineHalf * sqrt(max(1.0 - sineHalf * sineHalf, 0.0));
-    float2 sun = flatDirection(globals.sunDirection.xy);
-    float2 flat = float2(sun.x * cosine - sun.y * sine, sun.x * sine + sun.y * cosine);
-    float height = max(uv.y * uv.y, SKY_MAP_FLOOR);
-    return float3(flat * sqrt(max(1.0 - height * height, 0.0)), height);
+    float3 above = dir.z >= SKY_FLOOR ? dir : normalize(float3(flatDirection(dir.xy), SKY_FLOOR));
+    float3 sky = glow ? skyGradient(above) : skyBase(above);
+    float3 ground = globals.ambientColor.rgb * 0.7;
+    return lerp(ground, sky, smoothstep(-0.2, 0.05, dir.z));
 }
 
-// The sky's color in a direction (a unit vector), as skyGradient() gives it, from the picture.
-float3 skyEnvironment(float3 dir)
+// What a surface mirrors of the sky in a direction (a unit vector) when its roughness is `roughness` (0 to 1), from the cube map.
+float3 skyEnvironment(float3 dir, float roughness)
 {
-    float cosine = dot(flatDirection(dir.xy), flatDirection(globals.sunDirection.xy));
-    float2 uv = float2(sqrt(saturate(0.5 - 0.5 * cosine)), sqrt(max(dir.z, SKY_MAP_FLOOR)));
-    return skyMap.SampleLevel(uv, 0.0).rgb;
+    return skyCube.SampleLevel(dir, roughness * float(SKY_CUBE_LEVELS - 1)).rgb;
+}
+
+// The ambient light that reaches a surface which faces `normal` (a unit vector): the color of the light the world has (globals.ambientColor, which sets its
+// brightness) in the proportions of the sky and the ground that the surface faces, so that a top is lit by the sky, a side by the horizon, and a bottom by the ground;
+// at the average of all the directions it is exactly the ambient color.
+float3 skyAmbient(float3 normal)
+{
+    return globals.ambientColor.rgb * skyIrradiance.SampleLevel(normal, 0.0).rgb;
 }
 
 // The stars: a point in some of the cells of a grid laid over the sky (rows of elevation, each cut into as many cells
@@ -984,14 +992,12 @@ float3 environmentBrdf(float3 f0, float roughness, float NdotV)
     return f0 * ab.x + ab.y;
 }
 
-// What is mirrored in a direction: the sky above the horizon and the ground below it, blurred toward the average light as the surface gets rougher.
+// What is mirrored in a direction: the sky above the horizon and the ground below it, blurred as the surface gets rougher.
 float3 environmentAt(float3 dir, float roughness)
 {
-    // (The sky is read from the picture that is baked once a frame, not worked out: the glows and the gradient cost a dozen powers and exponentials.)
-    float3 sky = skyEnvironment(dir);
-    float3 ground = globals.ambientColor.rgb * 0.7;
-    float3 color = lerp(ground, sky, smoothstep(-0.2, 0.05, dir.z));
-    return lerp(color, globals.ambientColor.rgb, roughness * roughness * 0.85);
+    // (Read from the cube map that is baked once a frame, not worked out: the glows and the gradient cost a dozen powers and exponentials, and the blur of a rough
+    // surface is a lot of them.)
+    return skyEnvironment(dir, roughness);
 }
 
 // The frame of a surface's normal map from how the position and the texture coordinates change between neighbouring pixels (a model without tangents): the
