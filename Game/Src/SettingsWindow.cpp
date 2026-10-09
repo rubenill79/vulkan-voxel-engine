@@ -396,6 +396,17 @@ void SettingsWindow::drawGraphicsTab() {
       ImGui::EndCombo();
     }
   }
+  if (engine.getRenderer().isRenderScaleSupported()) {
+    float scale = engine.getRenderScale() * 100.0f;
+    row("Render scale", "The size of the picture the scene is drawn in, compared with the window's. Less is a lot cheaper for the GPU (its work goes with the picture's area) and\n"
+                        "blurrier, since the picture is stretched to the window's size; the menus stay sharp.");
+    if (ImGui::SliderFloat("##renderScale", &scale, 40.0f, 100.0f, "%.0f %%")) {
+      engine.setRenderScale(scale / 100.0f);
+    }
+    vk::Extent2D const drawn = engine.getRenderer().getRenderExtent();
+    row("");
+    ImGui::TextDisabled("Drawn at %u x %u", drawn.width, drawn.height);
+  }
   int filtering = nearestIndex(engine.getAnisotropy(), ANISOTROPY_LEVELS.data(), static_cast<int>(ANISOTROPY_LEVELS.size()));
   row("Texture filtering", "Keeps surfaces seen at a low angle (the ground ahead) sharp.");
   if (combo("##aniso", filtering, ANISOTROPY_LABELS.data(), static_cast<int>(ANISOTROPY_LABELS.size()))) {

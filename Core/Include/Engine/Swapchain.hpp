@@ -92,6 +92,35 @@ public:
   vk::Extent2D const &getExtent() const { return swapChainExtent; }
 
   /**
+   * @brief Choose how big the picture the scene is drawn in is, compared with the window's (the render scale): a smaller one is cheaper for the GPU and blurrier, since
+   * it is stretched to the window's size by a blit afterwards. The images the scene is drawn into are made again (the GPU must be idle); the swap chain is not.
+   * @param device The device.
+   * @param scale From 0.25 to 1. Without a surface that can be blitted to the scale is always 1.
+   */
+  void setRenderScale(Device const &device, float scale);
+
+  /** @brief Get the render scale that is used (1 when the scene is drawn at the window's size, or the surface can't be blitted to). */
+  float getRenderScale() const { return scalingSupported ? renderScale : 1.0f; }
+
+  /** @brief Whether the picture can be drawn smaller than the window's: the swap chain images can be the target of a blit. */
+  bool supportsScaling() const { return scalingSupported; }
+
+  /**
+   * @brief Get the extent the scene is drawn in: the swap chain's, times the render scale.
+   * @return The extent, in pixels.
+   */
+  vk::Extent2D const &getRenderExtent() const { return renderExtent; }
+
+  /** @brief Whether the scene is drawn smaller than the window (see getSceneImage()). */
+  bool isScaled() const { return renderExtent != swapChainExtent; }
+
+  /**
+   * @brief Get the single-sample picture the scene is resolved into when it is drawn smaller than the window, which is then stretched into the swap chain image.
+   * @return The image (nothing when the scene is drawn at the window's size: it is resolved into the swap chain image itself).
+   */
+  Image const &getSceneImage() const { return sceneImage; }
+
+  /**
    * @brief Get the depth attachment's format.
    * @return The depth format.
    */
@@ -128,10 +157,15 @@ private:
   Image colorImage;
   Image depthImage;
   Image resolvedDepthImage;
+  Image sceneImage;
+  vk::Extent2D renderExtent;
+  float renderScale = 1.0f;
+  bool scalingSupported = false;
   vk::Format depthFormat = vk::Format::eUndefined;
 
   void createSwapChain(Device const &device, Context const &context, Window const &window);
   void createImageViews(Device const &device);
+  void updateRenderExtent();
   void createColorResources(Device const &device);
   void createDepthResources(Device const &device);
 };

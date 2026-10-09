@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -80,6 +81,21 @@ vk::Extent2D chooseSwapExtent(vk::SurfaceCapabilitiesKHR const &capabilities, Wi
 
 } // namespace
 
+void Swapchain::setRenderScale(Device const &device, float scale) {
+  renderScale = std::clamp(scale, 0.25f, 1.0f);
+  updateRenderExtent();
+  createColorResources(device);
+  createDepthResources(device);
+}
+
+// The extent the scene is drawn in, from the swap chain's and the scale (the window's own size when the scale is 1, or the images can't be blitted to).
+void Swapchain::updateRenderExtent() {
+  float const scale = scalingSupported ? renderScale : 1.0f;
+  renderExtent = scale >= 0.999f ? swapChainExtent
+                                 : vk::Extent2D{std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(swapChainExtent.width) * scale))),
+                                                std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(swapChainExtent.height) * scale)))};
+}
+
 Swapchain::Swapchain(Device const &device, Context const &context, Window const &window) {
   createSwapChain(device, context, window);
   createImageViews(device);
@@ -117,6 +133,13 @@ void Swapchain::createSwapChain(Device const &device, Context const &context, Wi
 
   vk::SurfaceCapabilitiesKHR surfaceCapabilities = physicalDevice.getSurfaceCapabilitiesKHR(*surface);
   swapChainExtent = chooseSwapExtent(surfaceCapabilities, window);
+  // The scene can be drawn smaller than the window if the swap chain images can be blitted to, and the picture's format blitted from and to.
+  vk::FormatProperties const formatProperties = physicalDevice.getFormatProperties(chooseSwapSurfaceFormat(physicalDevice.getSurfaceFormatsKHR(*surface)).format);
+  scalingSupported = (surfaceCapabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eTransferDst) &&
+                     (formatProperties.optimalTilingFeatures & vk::FormatFeatureFlagBits::eBlitDst) &&
+                     (formatProperties.optimalTilingFeatures & vk::FormatFeatureFlagBits::eBlitSrc) &&
+                     (formatProperties.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
+  updateRenderExtent();
   uint32_t minImageCount = chooseSwapMinImageCount(surfaceCapabilities);
 
   std::vector<vk::SurfaceFormatKHR> availableFormats = physicalDevice.getSurfaceFormatsKHR(*surface);
@@ -131,9 +154,11 @@ void Swapchain::createSwapChain(Device const &device, Context const &context, Wi
                                                  .imageColorSpace = swapChainSurfaceFormat.colorSpace,
                                                  .imageExtent = swapChainExtent,
                                                  .imageArrayLayers = 1,
-                                                 // (Also copied from, when the surface allows it: for pictures of the game, see Renderer::requestScreenshot().)
+                                                 // (Also copied from, when the surface allows it: for pictures of the game, see Renderer::requestScreenshot(); and
+                                                 // blitted to, when the scene is drawn smaller than the window.)
                                                  .imageUsage = vk::ImageUsageFlagBits::eColorAttachment |
-                                                               (surfaceCapabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eTransferSrc),
+                                                               (surfaceCapabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eTransferSrc) |
+                                                               (scalingSupported ? vk::ImageUsageFlags(vk::ImageUsageFlagBits::eTransferDst) : vk::ImageUsageFlags{}),
                                                  .imageSharingMode = vk::SharingMode::eExclusive,
                                                  .preTransform = surfaceCapabilities.currentTransform,
                                                  .compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque,
@@ -167,22 +192,30 @@ void Swapchain::createImageViews(Device const &device) {
 }
 
 void Swapchain::createColorResources(Device const &device) {
-  colorImage = Image(device, swapChainExtent.width, swapChainExtent.height, 1, device.getMsaaSamples(),
+  colorImage = Image(device, renderExtent.width, renderExtent.height, 1, device.getMsaaSamples(),
                      swapChainSurfaceFormat.format, vk::ImageTiling::eOptimal,
                      vk::ImageUsageFlagBits::eTransientAttachment | vk::ImageUsageFlagBits::eColorAttachment,
                      vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eColor);
+  // Drawn smaller than the window, the scene is resolved into a picture of its own, which is then stretched into the swap chain image.
+  if (isScaled()) {
+    sceneImage = Image(device, renderExtent.width, renderExtent.height, 1, vk::SampleCountFlagBits::e1, swapChainSurfaceFormat.format,
+                       vk::ImageTiling::eOptimal, vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
+                       vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eColor);
+  } else {
+    sceneImage = Image();
+  }
 }
 
 void Swapchain::createDepthResources(Device const &device) {
   depthFormat = findDepthFormat(device);
 
-  depthImage = Image(device, swapChainExtent.width, swapChainExtent.height, 1, device.getMsaaSamples(), depthFormat,
+  depthImage = Image(device, renderExtent.width, renderExtent.height, 1, device.getMsaaSamples(), depthFormat,
                      vk::ImageTiling::eOptimal, vk::ImageUsageFlagBits::eDepthStencilAttachment,
                      vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eDepth);
 
   // The depth the scene pass resolves the multisampled one into, so that a compute shader can read it (occlusion
   // culling looks at what was drawn).
-  resolvedDepthImage = Image(device, swapChainExtent.width, swapChainExtent.height, 1, vk::SampleCountFlagBits::e1,
+  resolvedDepthImage = Image(device, renderExtent.width, renderExtent.height, 1, vk::SampleCountFlagBits::e1,
                              depthFormat, vk::ImageTiling::eOptimal,
                              vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled,
                              vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eDepth);

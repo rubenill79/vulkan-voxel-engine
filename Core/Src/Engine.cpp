@@ -524,6 +524,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setInt("display.frameLimit", frameLimiter.getLimit());
   out.setInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize));
   out.setFloat("graphics.anisotropy", renderer.getAnisotropy());
+  out.setFloat("graphics.renderScale", renderer.getRenderScale());
   out.setString("display.presentMode", vk::to_string(renderer.getPresentMode()));
 
   out.setInt("graphics.msaa", static_cast<int>(requestedMsaaSamples));
@@ -613,6 +614,7 @@ void Engine::loadSettings(Settings const &in) {
   frameLimiter.setLimit(std::clamp(in.getInt("display.frameLimit", frameLimiter.getLimit()), 0, 1000));
   setShadowMapSize(static_cast<uint32_t>(std::clamp(in.getInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize)), 512, 8192)));
   setAnisotropy(std::clamp(in.getFloat("graphics.anisotropy", renderer.getAnisotropy()), 1.0f, 16.0f));
+  setRenderScale(std::clamp(in.getFloat("graphics.renderScale", renderer.getRenderScale()), 0.25f, 1.0f));
 
   // How the window sits (an older file has only whether it is fullscreen).
   std::string const savedMode = in.getString("display.windowMode", in.getBool("display.fullscreen", false) ? "fullscreen" : "windowed");

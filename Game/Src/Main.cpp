@@ -500,6 +500,10 @@ int main(int argc, char **argv) {
         case 8: engine.setAnisotropy(16.0f); break;
         case 9: engine.requestWindowMode(WindowMode::Borderless, DisplayMode{}); break;
         case 10: engine.requestWindowMode(WindowMode::Windowed, DisplayMode{1600, 900, 0}); break;
+        case 11: engine.setRenderScale(0.6f); break;
+        case 12: engine.setRequestedMsaaSamples(4); break;
+        case 13: engine.requestWindowMode(WindowMode::Windowed, DisplayMode{1280, 720, 0}); break;
+        case 14: engine.setRenderScale(1.0f); break;
         default: break;
         }
         std::cout << "Test change " << *step - 1 << std::endl;

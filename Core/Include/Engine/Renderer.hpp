@@ -307,6 +307,25 @@ public:
   void setMsaaSamples(uint32_t maxSamples) { pendingMsaa = maxSamples; }
 
   /**
+   * @brief Choose how big the picture the scene is drawn in is, compared with the window's: a smaller one costs the GPU less (in proportion to its area) and is blurrier,
+   * stretched to the window's size afterwards (the menus and the picture's edges stay sharp: they are drawn at the window's size). It takes effect at the start of the next frame.
+   * @param scale From 0.25 to 1.
+   */
+  void setRenderScale(float scale) { pendingRenderScale = std::clamp(scale, 0.25f, 1.0f); }
+
+  /** @brief Get the render scale that is, or is about to be, used (1 when the surface can't be blitted to: see isRenderScaleSupported()). */
+  float getRenderScale() const { return swapchain.supportsScaling() ? (pendingRenderScale ? *pendingRenderScale : swapchain.getRenderScale()) : 1.0f; }
+
+  /** @brief Whether the scene can be drawn at another size than the window's. */
+  bool isRenderScaleSupported() const { return swapchain.supportsScaling(); }
+
+  /**
+   * @brief Get the extent the scene is drawn in (the swap chain's times the render scale).
+   * @return The extent, in pixels.
+   */
+  vk::Extent2D const &getRenderExtent() const { return swapchain.getRenderExtent(); }
+
+  /**
    * @brief Choose the size of the sun's shadow maps (one for each frame in flight); it takes effect at the start of the next frame. A bigger map is sharper, and takes
    * the size squared times 4 bytes of GPU memory (64 MB at 4096) for each frame in flight. Not used while the shadows are traced.
    * @param size The width and height, in texels; 512 to 8192.
@@ -764,6 +783,7 @@ private:
   std::optional<uint32_t> pendingMsaa;          // changes asked for, made at the start of the next frame
   std::optional<uint32_t> pendingShadowMapSize;
   std::optional<float> pendingAnisotropy;
+  std::optional<float> pendingRenderScale;
   float anisotropy = 16.0f;
   bool tracedShadows = false;          // whether the frame being drawn traces the sun's shadows
   uint64_t frameCounter = 0;

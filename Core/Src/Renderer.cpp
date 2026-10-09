@@ -159,7 +159,7 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
   }
   createDescriptorPool();
   mirrorScale = std::clamp(water.resolution, 0.25f, 1.0f);
-  mirrorMap.create(swapchain.getExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
+  mirrorMap.create(swapchain.getRenderExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
   createGlobalUniforms();
   createSyncObjects();
   createTimestampQueries();
@@ -335,7 +335,7 @@ void Renderer::createGlobalUniforms() {
 void Renderer::createMirrorTargets() {
   device.waitIdle(); // the pictures may be in use, if the swap chain was not recreated in a state that waited for that
   mirrorScale = std::clamp(water.resolution, 0.25f, 1.0f);
-  mirrorMap.create(swapchain.getExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
+  mirrorMap.create(swapchain.getRenderExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
   // The pictures are new: the camera's descriptor sets name them again. (The device is idle, so nothing is using them.)
   for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
     vk::DescriptorImageInfo mirrorInfo{.sampler = mirrorMap.getSampler(),
@@ -578,8 +578,8 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .cloudShape = glm::vec4(clouds.thickness, glm::clamp(clouds.variation, 0.0f, 0.9f), 0.0f, 0.0f),
         .mirrorHeights = heights,
         .mirrorParams = glm::vec4(reflection ? 0.0f : static_cast<float>(mirrors.count),
-                                  1.0f / static_cast<float>(swapchain.getExtent().width),
-                                  1.0f / static_cast<float>(swapchain.getExtent().height), MIRROR_RIPPLE_MOVE),
+                                  1.0f / static_cast<float>(swapchain.getRenderExtent().width),
+                                  1.0f / static_cast<float>(swapchain.getRenderExtent().height), MIRROR_RIPPLE_MOVE),
         .mirrorClip = glm::vec4(reflection ? 1.0f : 0.0f,
                                 reflection ? mirrors.views[static_cast<std::size_t>(mirror)].height + MIRROR_CLIP_MARGIN
                                            : 0.0f,
@@ -1150,6 +1150,15 @@ void Renderer::applyPendingChanges() {
       pipelinesStale = true;
     }
   }
+  if (pendingRenderScale) {
+    float const scale = *pendingRenderScale;
+    pendingRenderScale.reset();
+    if (swapchain.supportsScaling() && std::abs(scale - swapchain.getRenderScale()) > 1e-3f) {
+      device.waitIdle();
+      swapchain.setRenderScale(device, scale);
+      createMirrorTargets(); // (the reflections' pictures are a share of the scene's)
+    }
+  }
   if (pendingShadowMapSize) {
     uint32_t const size = *pendingShadowMapSize;
     pendingShadowMapSize.reset();
@@ -1590,11 +1599,20 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
                                                              lighting.skyColor.b, 1.0f);
   vk::ClearValue clearDepth = vk::ClearDepthStencilValue(1.0f, 0);
 
+  // The scene is drawn this big: the window's size, or smaller (then resolved into a picture of its own and stretched into the swap chain image below).
+  vk::Extent2D const renderExtent = swapchain.getRenderExtent();
+  bool const scaled = swapchain.isScaled();
+  if (scaled) {
+    transitionImageLayout(commandBuffer, swapchain.getSceneImage().getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal, {},
+                          vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
+  }
+
   // Color attachment (multisampled) with resolve attachment
   vk::RenderingAttachmentInfo colorAttachmentInfo = {.imageView = swapchain.getColorImage().getImageView(),
                                                      .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
                                                      .resolveMode = vk::ResolveModeFlagBits::eAverage,
-                                                     .resolveImageView = swapchain.getImageViews()[imageIndex],
+                                                     .resolveImageView = scaled ? swapchain.getSceneImage().getImageView() : *swapchain.getImageViews()[imageIndex],
                                                      .resolveImageLayout = vk::ImageLayout::eColorAttachmentOptimal,
                                                      .loadOp = vk::AttachmentLoadOp::eClear,
                                                      // Only the resolved image is used afterwards (the overlay draws
@@ -1614,7 +1632,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     depthAttachmentInfo.resolveImageLayout = vk::ImageLayout::eDepthAttachmentOptimal;
   }
 
-  vk::RenderingInfo renderingInfo = {.renderArea = {.offset = {0, 0}, .extent = swapchain.getExtent()},
+  vk::RenderingInfo renderingInfo = {.renderArea = {.offset = {0, 0}, .extent = renderExtent},
                                      .layerCount = 1,
                                      .colorAttachmentCount = 1,
                                      .pColorAttachments = &colorAttachmentInfo,
@@ -1624,10 +1642,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics,
                              wireOnly ? *pipeline.getWireframeOnlyPipeline() : *pipeline.getPipeline());
   // Negative height flips Y for Vulkan.
-  commandBuffer.setViewport(0, vk::Viewport(0.0f, static_cast<float>(swapchain.getExtent().height),
-                                            static_cast<float>(swapchain.getExtent().width),
-                                            -static_cast<float>(swapchain.getExtent().height), 0.0f, 1.0f));
-  commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), swapchain.getExtent()));
+  commandBuffer.setViewport(0, vk::Viewport(0.0f, static_cast<float>(renderExtent.height), static_cast<float>(renderExtent.width),
+                                            -static_cast<float>(renderExtent.height), 0.0f, 1.0f));
+  commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), renderExtent));
   commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 0,
                                    *globalDescriptorSets[frameIndex], nullptr);
 
@@ -1636,7 +1653,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     recordSky(frame);
   }
   stamp(STAMP_SKY_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
-  recordBackdrop(frame, backdropBatches, swapchain.getExtent());
+  recordBackdrop(frame, backdropBatches, renderExtent);
   stamp(STAMP_BACKDROP_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (wireOnly) {
     // The outlines write no depth, and occlusion culling works from the depth of what was drawn: draw the chunks' depth
@@ -1701,7 +1718,26 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
                           vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eAllGraphics,
                           vk::PipelineStageFlagBits2::eComputeShader, vk::ImageAspectFlagBits::eDepth);
     occlusionReducer.record(commandBuffer, frameIndex, swapchain.getResolvedDepthImage().getImageView(),
-                            swapchain.getExtent(), frameViewProjection, frameProjection);
+                            renderExtent, frameViewProjection, frameProjection);
+  }
+  if (scaled) {
+    // The scene was drawn smaller than the window: stretch it into the swap chain image (the menus are drawn over it, at the window's size).
+    vk::Image const target = swapchain.getImages()[imageIndex];
+    transitionImageLayout(commandBuffer, swapchain.getSceneImage().getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eTransferSrcOptimal,
+                          vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eTransferRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::PipelineStageFlagBits2::eBlit, vk::ImageAspectFlagBits::eColor);
+    transitionImageLayout(commandBuffer, target, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eTransferDstOptimal, {},
+                          vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::PipelineStageFlagBits2::eBlit,
+                          vk::ImageAspectFlagBits::eColor);
+    vk::ImageBlit region{.srcSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor, .mipLevel = 0, .baseArrayLayer = 0, .layerCount = 1},
+                         .dstSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor, .mipLevel = 0, .baseArrayLayer = 0, .layerCount = 1}};
+    region.srcOffsets[1] = vk::Offset3D{static_cast<int32_t>(renderExtent.width), static_cast<int32_t>(renderExtent.height), 1};
+    region.dstOffsets[1] = vk::Offset3D{static_cast<int32_t>(swapchain.getExtent().width), static_cast<int32_t>(swapchain.getExtent().height), 1};
+    commandBuffer.blitImage(swapchain.getSceneImage().getImage(), vk::ImageLayout::eTransferSrcOptimal, target, vk::ImageLayout::eTransferDstOptimal, region,
+                            vk::Filter::eLinear);
+    transitionImageLayout(commandBuffer, target, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eTransferWrite,
+                          vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eBlit, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::ImageAspectFlagBits::eColor);
   }
   stamp(STAMP_SCENE_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 

@@ -311,6 +311,15 @@ public:
   uint32_t getShadowMapSize() const { return shadowMapSize; }
 
   /**
+   * @brief Choose how big the picture the scene is drawn in is, compared with the window's (see Renderer::setRenderScale()).
+   * @param scale From 0.25 to 1.
+   */
+  void setRenderScale(float scale) { renderer.setRenderScale(scale); }
+
+  /** @brief Get the render scale. */
+  float getRenderScale() const { return renderer.getRenderScale(); }
+
+  /**
    * @brief Choose the anisotropic filtering of the textures (see Renderer::setAnisotropy()).
    * @param level 1 for none, up to 16.
    */
