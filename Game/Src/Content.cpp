@@ -540,9 +540,19 @@ Content loadContent(std::filesystem::path const &directory) {
             model.machine.role = Role::Chest;
           } else if (role == "item") {
             model.machine.role = Role::Item;
+          } else if (role == "pole") {
+            model.machine.role = Role::Pole;
           } else {
-            problem(where, "role has to be none, belt, machine, chest or item");
+            problem(where, "role has to be none, belt, machine, chest, item or pole");
             ok = false;
+          }
+        } else if (key == "power" || key == "generates" || key == "reach") {
+          std::optional<float> number = parseFloat(found.first);
+          if (!number || *number <= 0.0f || *number > 100000.0f) {
+            problem(where, key + " has to be a number above 0");
+            ok = false;
+          } else {
+            (key == "power" ? model.machine.power : key == "generates" ? model.machine.generates : model.machine.reach) = *number;
           }
         } else if (key == "out_height") {
           std::optional<float> number = parseFloat(found.first);
@@ -662,8 +672,8 @@ Content loadContent(std::filesystem::path const &directory) {
     bool const recipe = !model.machine.recipe.inputs.empty() || !model.machine.recipe.outputs.empty();
     if (!ok) {
       // (nothing more)
-    } else if (model.machine.role == Role::Machine && model.machine.recipe.outputs.empty() && model.machine.mines.empty()) {
-      problem("models.ini:[" + model.id + "]", "a machine needs a recipe (recipe = 2 ore_chunk -> 1 ingot) or something to dig (mines = iron_ore -> ore_chunk)");
+    } else if (model.machine.role == Role::Machine && model.machine.recipe.outputs.empty() && model.machine.mines.empty() && model.machine.generates <= 0.0f) {
+      problem("models.ini:[" + model.id + "]", "a machine needs a recipe (recipe = 2 ore_chunk -> 1 ingot), something to dig (mines = iron_ore -> ore_chunk), or power to give (generates = 60)");
       ok = false;
     } else if (model.machine.role != Role::Machine && (recipe || !model.machine.mines.empty())) {
       problem("models.ini:[" + model.id + "]", "only a model with role = machine has a recipe or digs");
@@ -701,6 +711,18 @@ Content loadContent(std::filesystem::path const &directory) {
         problem("models.ini:[" + model.id + "]", std::string("gives_") + names[side] + ": there is no output on that side");
         ok = false;
       }
+    }
+    if (model.machine.role != Role::Machine && (model.machine.power > 0.0f || model.machine.generates > 0.0f)) {
+      problem("models.ini:[" + model.id + "]", "only a model with role = machine draws or gives power");
+      ok = false;
+    }
+    if (model.machine.generates > 0.0f && (model.machine.power > 0.0f || model.machine.fuel.empty())) {
+      problem("models.ini:[" + model.id + "]", "a generator burns fuel (fuel = coal_chunk) and does not draw power");
+      ok = false;
+    }
+    if (model.machine.reach > 0.0f && !model.machine.takesPartInPower()) {
+      problem("models.ini:[" + model.id + "]", "reach is for a pole, a generator or a machine that draws power");
+      ok = false;
     }
     if (!model.machine.fuel.empty() && model.machine.role != Role::Machine) {
       problem("models.ini:[" + model.id + "]", "only a model with role = machine burns fuel");

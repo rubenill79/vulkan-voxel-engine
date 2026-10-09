@@ -19,6 +19,8 @@ enum class Role : unsigned char {
   Chest,
   /** @brief Not a thing that is placed: the model an item on a belt is drawn with. */
   Item,
+  /** @brief Joins the generators and the machines that draw power that are within its reach into one network. */
+  Pole,
 };
 
 /**
@@ -118,15 +120,39 @@ struct MachineSpec {
    * other, and the belt it leads to is that much higher or lower.
    */
   std::optional<float> outputHeight;
+  /**
+   * @brief For a machine: how much power it draws while it works (kilowatts). One that draws power works only while it is joined to a network (see `reach`) whose generators
+   * give enough; with less than it wants, it works that much slower.
+   */
+  float power = 0.0f;
+  /** @brief For a machine that burns fuel (`fuel`) and has no recipe: a generator, which gives this much power (kilowatts) while it has fuel, burning it as fast as the load needs. */
+  float generates = 0.0f;
+  /**
+   * @brief For a pole, a generator or a machine that draws power: how far its wire reaches, in blocks. It is joined to every other of them within that distance (of its own
+   * reach or theirs, whichever is longer), and what is joined, one to another, is a network. 0: the role's own (a pole 8 blocks, a generator 3, a machine that draws power 0:
+   * it is joined by a pole or a generator that reaches it).
+   */
+  float reach = 0.0f;
 
   /** @brief The sides that have an input port, with the role's default when `inputs` is empty. */
   std::vector<Side> inputSides() const {
     if (!inputs.empty()) {
       return role == Role::Belt || role == Role::Machine || role == Role::Chest ? inputs : std::vector<Side>();
     }
-    bool const takes = role == Role::Belt || role == Role::Chest || (role == Role::Machine && !recipe.inputs.empty());
+    bool const takes = role == Role::Belt || role == Role::Chest || (role == Role::Machine && (!recipe.inputs.empty() || !fuel.empty()));
     return takes ? std::vector<Side>{Side::Back} : std::vector<Side>();
   }
+  /** @brief Whether the machine gives power (it burns fuel and makes nothing else). */
+  bool isGenerator() const { return role == Role::Machine && generates > 0.0f; }
+  /** @brief How far its wire reaches: `reach`, or the role's own. */
+  float wireReach() const {
+    if (reach > 0.0f) {
+      return reach;
+    }
+    return role == Role::Pole ? 8.0f : (isGenerator() ? 3.0f : 0.0f);
+  }
+  /** @brief Whether it is joined to the power networks: a pole, a generator, or a machine that draws power. */
+  bool takesPartInPower() const { return role == Role::Pole || isGenerator() || (role == Role::Machine && power > 0.0f); }
   /** @brief The sides that have an output port, with the role's default when `outputs` is empty. */
   std::vector<Side> outputSides() const {
     if (!outputs.empty()) {

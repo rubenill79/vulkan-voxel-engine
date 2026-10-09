@@ -169,6 +169,14 @@ public:
   std::size_t getItemsOn(uint32_t propId);
   /** @brief How many items a machine has made that are waiting to leave. */
   std::size_t getWaiting(uint32_t propId);
+  /** @brief The share of the power a machine wants that it gets (1: all of it, or it draws none), and for a generator how much of its output is used. */
+  float getSatisfaction(uint32_t propId);
+  float getLoad(uint32_t propId);
+  /** @brief The power a machine's network can give now (its generators that have fuel), and what the machines that want to work in it draw; 0 for a machine without one. */
+  float getNetworkSupply(uint32_t propId);
+  float getNetworkDemand(uint32_t propId);
+  /** @brief The ids of the machines a machine's wire goes to (the ones within its reach, or that reach it, that take part in power). */
+  std::vector<uint32_t> getWires(uint32_t propId);
   /** @brief How many seconds of work are left in the item of fuel a machine is burning (0 if it is not burning one). */
   float getFuelLeft(uint32_t propId);
   /** @brief Where the items on a belt are along it, the furthest along first (0 is the middle; for checks). */
@@ -234,6 +242,15 @@ private:
     uint32_t fuelKind = 0;
     float burn = 10.0f;
     float fuelLeft = 0.0f;
+    // Power: what it draws or gives, how far its wire reaches (0: it has none), the network it is in (-1: none), the machines its wire goes to, the share of the power
+    // it wants that it gets, and for a generator the share of its output that is used.
+    float power = 0.0f;
+    float generates = 0.0f;
+    float reach = 0.0f;
+    int network = -1;
+    std::vector<uint32_t> wires;
+    float satisfaction = 1.0f;
+    float load = 0.0f;
     bool mining = false;
     std::vector<MineSource> sources;
     uint32_t yield = 6;
@@ -250,12 +267,21 @@ private:
   // The blocks that have been dug into but are not used up yet, and how many items are left in each (the machines that dig share them).
   std::map<std::array<int, 3>, uint32_t> partial;
   std::unordered_map<uint32_t, Machine> machines;
+  // A power network: the machines joined by wires. `supply` is what its generators that have fuel could give, `demand` what the machines in it that want to work draw
+  // (both worked out again every step), and `nodes` how many things are in it.
+  struct PowerNetwork {
+    float supply = 0.0f;
+    float demand = 0.0f;
+    std::size_t nodes = 0;
+  };
+  std::vector<PowerNetwork> networks;
   std::vector<uint32_t> order; // the ids, in order: the machines are stepped in it, so that a run does not depend on the hash table
   uint64_t seenRevision = ~uint64_t{0};
   uint64_t seenGeneration = ~uint64_t{0};
 
   Geometry geometryOf(Prop const &prop) const;
   static void drawPort(Renderer &renderer, Port const &port, bool output, float brightness);
+  static void drawWire(Renderer &renderer, glm::vec3 const &from, glm::vec3 const &to);
   void sync();
   void rebuild();
   bool accept(Machine &machine, std::size_t port, uint32_t kind, bool commit);
@@ -269,6 +295,9 @@ private:
   std::vector<glm::ivec3> oreAround(glm::vec3 const &where, std::vector<MineSource> const &sources, int depth, int radius) const;
   bool beginDig(Machine &machine);
   bool canWork(Machine const &machine) const;
+  bool wantsToWork(Machine const &machine) const;
+  void linkPower();
+  void shareOutPower();
   static bool hasFuel(Machine const &machine);
   static float burnFuel(Machine &machine, float seconds);
   float endOf(Machine const &machine, BeltItem const &item) const;

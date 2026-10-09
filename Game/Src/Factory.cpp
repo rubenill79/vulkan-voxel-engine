@@ -159,6 +159,9 @@ void Factory::rebuild() {
     machine.in = std::move(geometry.in);
     machine.out = std::move(geometry.out);
     machine.speed = spec.speed;
+    machine.power = spec.role == Role::Machine ? spec.power : 0.0f;
+    machine.generates = spec.isGenerator() ? spec.generates : 0.0f;
+    machine.reach = spec.takesPartInPower() ? spec.wireReach() : 0.0f;
     // (A chest that has an output puts one item out each `time`: a round of a machine, here.)
     machine.time = spec.role == Role::Chest ? 1.0f / std::max(spec.rate, 0.01f) : std::max(spec.recipe.time, 0.01f);
     // The recipe's items have to be found, and be items.
@@ -189,6 +192,10 @@ void Factory::rebuild() {
         machine.valid = false;
       }
     }
+    // A generator has no recipe: it works if its fuel is an item.
+    if (machine.generates > 0.0f && spec.recipe.outputs.empty() && spec.mines.empty()) {
+      machine.valid = machine.burns;
+    }
     // A machine that digs works from what is under it, not from a recipe.
     machine.mining = spec.role == Role::Machine && !spec.mines.empty();
     machine.sources = machine.mining ? sourcesOf(spec) : std::vector<MineSource>();
@@ -201,6 +208,8 @@ void Factory::rebuild() {
     order.push_back(id);
   }
   std::ranges::sort(order);
+
+  linkPower();
 
   // Join every output to the input that is at the same place and faces the same way: the inputs are put in a grid of blocks, so that only the ones near an
   // output are looked at.
@@ -244,6 +253,105 @@ void Factory::rebuild() {
         output.linkPort = best->port;
         machines.at(best->id).in[best->port].link = id;
       }
+    }
+  }
+}
+
+// Joins the poles, generators and machines that draw power by their wires: one is joined to every other within its reach (or the other's, if that is longer), and the
+// ones that are joined, one to another, are a network.
+void Factory::linkPower() {
+  networks.clear();
+  std::vector<uint32_t> nodes;
+  for (uint32_t id : order) {
+    Machine &machine = machines.at(id);
+    machine.wires.clear();
+    machine.network = -1;
+    if (machine.reach > 0.0f || machine.power > 0.0f || machine.generates > 0.0f) {
+      nodes.push_back(id);
+    }
+  }
+  std::vector<std::size_t> parent(nodes.size());
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    parent[i] = i;
+  }
+  auto root = [&](std::size_t i) {
+    while (parent[i] != i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  for (std::size_t a = 0; a < nodes.size(); ++a) {
+    Machine &first = machines.at(nodes[a]);
+    for (std::size_t b = a + 1; b < nodes.size(); ++b) {
+      Machine &second = machines.at(nodes[b]);
+      float const reach = std::max(first.reach, second.reach);
+      if (reach > 0.0f && glm::distance(first.center, second.center) <= reach) {
+        first.wires.push_back(nodes[b]);
+        second.wires.push_back(nodes[a]);
+        parent[root(a)] = root(b);
+      }
+    }
+  }
+  // Every thing that is joined to another, or is a generator or draws power, is in a network (a machine that draws power with nothing near is alone in one that gives none).
+  std::map<std::size_t, int> numbers;
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    std::size_t const group = root(i);
+    auto found = numbers.find(group);
+    if (found == numbers.end()) {
+      found = numbers.emplace(group, static_cast<int>(networks.size())).first;
+      networks.emplace_back();
+    }
+    machines.at(nodes[i]).network = found->second;
+    ++networks[static_cast<std::size_t>(found->second)].nodes;
+  }
+}
+
+// Whether a machine would work if it had the power: it is working, or it has what it needs to start.
+bool Factory::wantsToWork(Machine const &machine) const {
+  if (machine.working) {
+    return true;
+  }
+  if (machine.mining) {
+    return machine.valid && machine.waiting.size() <= 1 && hasFuel(machine) && !machine.noOre;
+  }
+  return canWork(machine);
+}
+
+// The power of every network is shared out among the machines in it that want to work: what they draw against what the generators that have fuel could give. They all
+// get the same share, and a generator burns its fuel as fast as that share needs.
+void Factory::shareOutPower() {
+  if (networks.empty()) {
+    return;
+  }
+  for (PowerNetwork &network : networks) {
+    network.supply = 0.0f;
+    network.demand = 0.0f;
+  }
+  for (uint32_t id : order) {
+    Machine const &machine = machines.at(id);
+    if (machine.network < 0) {
+      continue;
+    }
+    PowerNetwork &network = networks[static_cast<std::size_t>(machine.network)];
+    if (machine.generates > 0.0f && machine.valid && hasFuel(machine)) {
+      network.supply += machine.generates;
+    }
+    if (machine.power > 0.0f && wantsToWork(machine)) {
+      network.demand += machine.power;
+    }
+  }
+  for (uint32_t id : order) {
+    Machine &machine = machines.at(id);
+    if (machine.network < 0) {
+      continue;
+    }
+    PowerNetwork const &network = networks[static_cast<std::size_t>(machine.network)];
+    if (machine.power > 0.0f) {
+      machine.satisfaction = network.demand <= 0.0f ? (network.supply > 0.0f ? 1.0f : 0.0f) : std::min(network.supply / network.demand, 1.0f);
+    }
+    if (machine.generates > 0.0f) {
+      machine.load = network.supply > 0.0f ? std::min(network.demand / network.supply, 1.0f) : 0.0f;
     }
   }
 }
@@ -446,7 +554,7 @@ float Factory::burnFuel(Machine &machine, float seconds) {
 }
 
 bool Factory::canWork(Machine const &machine) const {
-  if (!machine.valid || !hasFuel(machine)) {
+  if (!machine.valid || !hasFuel(machine) || machine.generates > 0.0f) {
     return false;
   }
   // (What it has made and could not put anywhere yet is kept up to one more round; past that it stops.)
@@ -467,8 +575,18 @@ bool Factory::canWork(Machine const &machine) const {
 }
 
 void Factory::stepMachine(Machine &machine, float seconds) {
+  if (machine.generates > 0.0f) {
+    // A generator burns its fuel as fast as the load on its network needs.
+    machine.working = machine.valid && machine.load > 0.0f && hasFuel(machine);
+    if (machine.working) {
+      burnFuel(machine, seconds * machine.load);
+    }
+    return;
+  }
+  // A machine that draws power works as fast as the power it gets (none: it waits where it is).
+  float const pace = machine.power > 0.0f ? machine.satisfaction : 1.0f;
   if (machine.working) {
-    machine.timer += burnFuel(machine, seconds); // (with no fuel left it waits where it is)
+    machine.timer += burnFuel(machine, seconds * pace); // (with no fuel left it waits where it is)
     if (machine.timer >= machine.time) {
       if (machine.mining) {
         machine.waiting.push_back(machine.workItem);
@@ -488,7 +606,7 @@ void Factory::stepMachine(Machine &machine, float seconds) {
   if (machine.mining) {
     // A machine that digs takes one item out of the ground for each round; when there is none in reach it looks again after a while.
     machine.retry = std::max(machine.retry - seconds, 0.0f);
-    if (!machine.working && machine.valid && machine.waiting.size() <= 1 && machine.retry <= 0.0f && hasFuel(machine) && beginDig(machine)) {
+    if (!machine.working && machine.valid && machine.waiting.size() <= 1 && machine.retry <= 0.0f && hasFuel(machine) && pace > 0.0f && beginDig(machine)) {
       machine.working = true;
     }
     if (!machine.working) {
@@ -496,7 +614,7 @@ void Factory::stepMachine(Machine &machine, float seconds) {
     }
     return;
   }
-  if (!machine.working && canWork(machine)) {
+  if (!machine.working && canWork(machine) && pace > 0.0f) {
     for (Term const &need : machine.needs) {
       auto held = machine.stored.find(need.kind);
       held->second -= need.count;
@@ -638,6 +756,7 @@ void Factory::stepChest(Machine &machine, float seconds) {
 
 void Factory::step(float seconds) {
   sync();
+  shareOutPower();
   for (uint32_t id : order) {
     Machine &machine = machines.at(id);
     if (machine.role == Role::Belt) {
@@ -708,12 +827,29 @@ void Factory::drawPort(Renderer &renderer, Port const &port, bool output, float 
   renderer.addDebugLine(tip, tip - flow * 0.12f - side * 0.1f, color);
 }
 
+// A wire between two things that take part in power: a yellow line, a little above where each is.
+void Factory::drawWire(Renderer &renderer, glm::vec3 const &from, glm::vec3 const &to) {
+  glm::vec3 const lift(0.0f, 0.0f, 0.6f);
+  renderer.addDebugLine(from + lift, to + lift, glm::vec3(1.0f, 0.85f, 0.2f));
+}
+
 void Factory::drawPorts(Renderer &renderer, Prop const &prop) {
   sync();
   if (prop.kind >= props.getKinds().size()) {
     return;
   }
   Geometry const mine = geometryOf(prop);
+  // What a model that takes part in power would be joined to where it is put.
+  MachineSpec const &spec = props.getKinds()[prop.kind].machine;
+  if (spec.takesPartInPower()) {
+    for (uint32_t id : order) {
+      Machine const &other = machines.at(id);
+      if ((other.reach > 0.0f || other.power > 0.0f || other.generates > 0.0f) &&
+          glm::distance(other.center, mine.center) <= std::max(spec.wireReach(), other.reach)) {
+        drawWire(renderer, mine.center, other.center);
+      }
+    }
+  }
   for (Port const &port : mine.in) {
     drawPort(renderer, port, false, 1.0f);
   }
@@ -753,6 +889,9 @@ void Factory::drawPorts(Renderer &renderer, uint32_t propId) {
   }
   for (Port const &port : found->second.out) {
     drawPort(renderer, port, true, port.link == 0 ? 1.0f : 0.4f);
+  }
+  for (uint32_t wire : found->second.wires) {
+    drawWire(renderer, found->second.center, machines.at(wire).center);
   }
 }
 
@@ -835,9 +974,31 @@ std::string Factory::describe(uint32_t propId) {
     }
     return text;
   }
+  case Role::Pole: {
+    if (machine.network < 0) {
+      return name + ": joins nothing";
+    }
+    PowerNetwork const &network = networks[static_cast<std::size_t>(machine.network)];
+    return name + ": " + std::to_string(network.nodes) + (network.nodes == 1 ? " thing" : " things") + " joined, " + std::to_string(static_cast<int>(std::lround(network.demand))) +
+           " of " + std::to_string(static_cast<int>(std::lround(network.supply))) + " power used";
+  }
   case Role::Machine: {
     if (!machine.valid) {
       return name + ": makes nothing";
+    }
+    if (machine.generates > 0.0f) {
+      PowerNetwork const &network = networks[static_cast<std::size_t>(std::max(machine.network, 0))];
+      std::string text = name + ": ";
+      if (!hasFuel(machine)) {
+        text += "no fuel (needs " + itemName(machine.fuelKind) + ")";
+      } else {
+        text += "gives " + std::to_string(static_cast<int>(std::lround(machine.generates * machine.load))) + " of " + std::to_string(static_cast<int>(std::lround(machine.generates))) + " power";
+        text += " (" + std::to_string(static_cast<int>(std::lround(network.demand))) + " asked for in its network)";
+      }
+      if (!machine.stored.empty()) {
+        text += " (has " + list(machine.stored) + ")";
+      }
+      return text;
     }
     std::string text = name + ": ";
     std::size_t made = machine.mining ? 1 : 0;
@@ -864,6 +1025,11 @@ std::string Factory::describe(uint32_t propId) {
     }
     if ((machine.mining || !machine.makes.empty()) && !machine.waiting.empty()) {
       text += " (" + std::to_string(machine.waiting.size()) + " to put out)";
+    }
+    if (machine.power > 0.0f && machine.satisfaction <= 0.0f) {
+      text += machine.wires.empty() ? " (no power: not joined to a generator)" : " (no power)";
+    } else if (machine.power > 0.0f && machine.working && machine.satisfaction < 0.999f) {
+      text += " (low power: " + std::to_string(static_cast<int>(std::lround(100.0f * machine.satisfaction))) + "%)";
     }
     if (!machine.out.empty() && std::ranges::none_of(machine.out, [](Port const &port) { return port.link != 0; })) {
       text += " (nothing joined to its output)";
@@ -1225,6 +1391,36 @@ uint32_t Factory::getStored(uint32_t propId, uint32_t itemKind) {
   }
   auto stored = found->second.stored.find(itemKind);
   return stored == found->second.stored.end() ? 0 : stored->second;
+}
+
+float Factory::getSatisfaction(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() ? 1.0f : (found->second.power > 0.0f ? found->second.satisfaction : 1.0f);
+}
+
+float Factory::getLoad(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() ? 0.0f : found->second.load;
+}
+
+float Factory::getNetworkSupply(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() || found->second.network < 0 ? 0.0f : networks[static_cast<std::size_t>(found->second.network)].supply;
+}
+
+float Factory::getNetworkDemand(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() || found->second.network < 0 ? 0.0f : networks[static_cast<std::size_t>(found->second.network)].demand;
+}
+
+std::vector<uint32_t> Factory::getWires(uint32_t propId) {
+  sync();
+  auto found = machines.find(propId);
+  return found == machines.end() ? std::vector<uint32_t>() : found->second.wires;
 }
 
 float Factory::getFuelLeft(uint32_t propId) {
