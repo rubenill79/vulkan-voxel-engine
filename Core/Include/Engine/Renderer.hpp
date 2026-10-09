@@ -124,6 +124,11 @@ struct DrawItem {
    * see-through surfaces in the same way, so it draws them from the farthest to the nearest as seen from where it is).
    */
   std::array<float, MAX_MIRRORS> mirrorEyeDistance = {0.0f, 0.0f, 0.0f};
+  /**
+   * @brief For a chunk's opaque faces: whether the rays that trace reflections can hit it (it is within their reach of the camera, seen or not: a reflection shows
+   * what is behind the camera too). It goes into the acceleration structure whatever passes it is in (see RayTracingOptions::reflections).
+   */
+  bool traced = false;
 };
 
 /**
@@ -227,9 +232,14 @@ struct RayTracingOptions {
   int shadowRays = 2;
   /** @brief How far from the camera, in blocks, what casts shadows is put in the structure: farther than that nothing is shadowed. */
   float distance = 384.0f;
-  /** @brief Whether the water and the ice mirror what is around them by rays instead of a picture drawn from the other side of the plane. */
+  /**
+   * @brief Whether the water and the ice mirror what is around them by rays instead of a picture drawn from the other side of the plane. A ray finds the chunk's
+   * surface (the textured faces, in the acceleration structure beside the shadow casters) and the models, and shades what it hits like the world, with a shadow ray of its
+   * own; what it does not reach shows the sky and the clouds. It saves the passes that draw the world again for each height of water, and shows what is behind the camera
+   * and the ripples exactly; it only reaches as far as reflectionDistance, so far mountains are not in the water (they are in a mirror picture).
+   */
   bool reflections = false;
-  /** @brief How far a reflection ray goes, in blocks (what it does not reach shows the sky). */
+  /** @brief How far a reflection ray goes, in blocks, and so how far from the camera the world is put in the structure for it (the far end fades into the sky). */
   float reflectionDistance = 256.0f;
 };
 
@@ -357,6 +367,12 @@ public:
    * @param options What to do.
    */
   void setRayTracing(RayTracingOptions const &options);
+
+  /**
+   * @brief Whether the frame being drawn (or the next one) traces the reflections of the water: the option is on, the GPU can, and the shaders that do are loaded. When it does,
+   * the water's reflections are not drawn as pictures.
+   */
+  bool isTracingReflections() const { return rayOptions.reflections && rayTracing && usingRayTracingShaders; }
 
   /**
    * @brief Get what rays are used for.
@@ -786,6 +802,7 @@ private:
   std::optional<float> pendingRenderScale;
   float anisotropy = 16.0f;
   bool tracedShadows = false;          // whether the frame being drawn traces the sun's shadows
+  bool tracedReflections = false;      // and the reflections of the water
   uint64_t frameCounter = 0;
   std::filesystem::path shaderDirectory;
   std::function<void(vk::CommandBuffer)> overlay;

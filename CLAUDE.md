@@ -218,8 +218,17 @@ timings need an unfrozen pose.
   The ray queries cost registers even where they are not used, so the scene's, the models' and the air's shaders are built twice (`-DRAY_TRACING`: `scene_rt.spv`,
   `model_rt.spv`, `airmap_rt.spv`) and the pipelines are made again (`Renderer::rebuildPipelines()`) when traced shadows or reflections are switched on or off. Measured (2560x1331,
   8x MSAA, RTX 3060 Ti): one hard ray costs what the shadow pass did (near view 0.47 ms of shadow pass against 0.09 for the structures and 0.35 for the ray; far view, 300 blocks:
-  +1 ms), and each ray after the first about as much again (0.75 ms near), which is why the default is two. The water's reflections are still the planar mirror pass (rays would
-  need the textured opaque meshes in the structure too, and they only reach as far as the structure does).
+  +1 ms), and each ray after the first about as much again (0.75 ms near), which is why the default is two.
+  `RayTracingOptions::reflections` (off by default; with it off, or without ray queries, the water is what it always was: the planar mirror pass) makes the water and the ice mirror
+  the world by rays instead: the world marks the opaque faces of every chunk within `reflectionDistance` of the eye as `DrawItem::traced` (whether the camera sees them or not: a
+  reflection shows what is behind it too), they go into the same structure under the instance mask bit `RT_MASK_REFLECTION` (the shadow rays use `RT_MASK_SHADOW`; when the shadows
+  are not traced the same faces carry both bits, so that what a reflection shows is shadowed), and `traceSurface()` in `scene.slang` finds the nearest one and shades it as the
+  world is shaded: the triangle's three 16-byte vertices are read through the addresses of the instance table (binding 7: texture coordinates, tint, tile, normal, occlusion), the
+  tile is sampled at a detail level from the distance, the sun gets a shadow ray of its own up to 160 blocks. A model is its average color (`Model::getAverageColor()`); what
+  the ray does not reach shows the sky and the clouds, and the last 40% of its reach fades into them. No pass draws the world again for the water then
+  (`Renderer::isTracingReflections()` empties the mirrors of the frame): at the lake view (one height of water in view, 2560x1331, 8x MSAA) 4.1 ms of GPU time against 4.7-4.8 with the
+  mirror pass, and with three heights the saving is bigger. The price is range: nothing beyond `reflectionDistance` (256 blocks by default) is mirrored, where the planar picture
+  has the far terrain too. Ice is the same with the ray turned a little by a noise that differs from pixel to pixel (its frosted blur).
 - **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Graphics, Ray tracing and Advanced. Display: the window mode
   (`WindowMode`: windowed, borderless over the monitor, fullscreen; `Window::enterBorderless()`), the resolution, VSync (the present modes), a frame rate limit
   (`Core/Src/FrameLimiter.cpp`: a high resolution waitable timer on Windows, then the clock) and the field of view; a change of window or resolution is staged, applied by a

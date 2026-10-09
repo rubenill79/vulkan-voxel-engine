@@ -240,6 +240,151 @@ float4 tintedTexel(float4 texel, float3 tint, bool opaque)
     return float4(texel.rgb * lerp(float3(1.0, 1.0, 1.0), tint, share), opaque ? 1.0 : texel.a);
 }
 
+#ifdef RAY_TRACING
+// ---- Reflections by rays. A ray from the water goes to what it mirrors; what it hits is shaded here as the world is, from the triangle's own data (the vertices are
+// read through their addresses: see RtInstance), and what it does not hit shows the sky. ----
+
+struct TracedSurface
+{
+    bool found;
+    float3 color;    // lit, as the world is (before the air)
+    float3 position;
+    float distance;
+};
+
+// The byte `index` (0 to 3) of a number, as a signed one.
+int signedByte(uint packed, uint index)
+{
+    return int(packed << (24u - 8u * index)) >> 24;
+}
+
+float3 unpackColor(uint packed)
+{
+    return float3(float(packed & 255u), float((packed >> 8u) & 255u), float((packed >> 16u) & 255u)) * (1.0 / 255.0);
+}
+
+// What the nearest surface along a ray is, as the world's own shader would show it: a chunk's face by its tile, tint and baked occlusion; a model by its average color.
+TracedSurface traceSurface(float3 origin, float3 direction, float reach)
+{
+    TracedSurface result;
+    result.found = false;
+    result.color = float3(0.0, 0.0, 0.0);
+    result.position = origin;
+    result.distance = reach;
+
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = direction;
+    ray.TMin = 0.0;
+    ray.TMax = reach;
+    query.TraceRayInline(sceneTlas, RAY_FLAG_NONE, 0x02, ray);
+    while (query.Proceed())
+    {
+    }
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    {
+        return result;
+    }
+
+    float t = query.CommittedRayT();
+    float2 barycentrics = query.CommittedTriangleBarycentrics();
+    float3 weights = float3(1.0 - barycentrics.x - barycentrics.y, barycentrics.x, barycentrics.y);
+    RtInstance instance = rtInstances[query.CommittedInstanceID()];
+    uint triangle = query.CommittedPrimitiveIndex();
+    Ptr<uint> indices = (Ptr<uint>)(instance.indices);
+    uint3 corner = uint3(indices[triangle * 3u], indices[triangle * 3u + 1u], indices[triangle * 3u + 2u]);
+
+    float3 position = origin + direction * t;
+    float3 albedoColor = float3(0.5, 0.5, 0.5);
+    float3 normal = float3(0.0, 0.0, 0.0);
+    float occlusion = 1.0;
+    if (instance.kind == 1u)
+    {
+        // A chunk's face: the pool's 16-byte vertex (positions, then the packed texture coordinates; the normal and the occlusion; the tint and the tile).
+        Ptr<uint4> vertices = (Ptr<uint4>)(instance.vertices);
+        uint4 a = vertices[corner.x];
+        uint4 b = vertices[corner.y];
+        uint4 c = vertices[corner.z];
+        float2 uvA = float2(float((a.y >> 16u) & 127u), float((a.y >> 23u) & 127u)) * 0.125;
+        float2 uvB = float2(float((b.y >> 16u) & 127u), float((b.y >> 23u) & 127u)) * 0.125;
+        float2 uvC = float2(float((c.y >> 16u) & 127u), float((c.y >> 23u) & 127u)) * 0.125;
+        float2 uv = uvA * weights.x + uvB * weights.y + uvC * weights.z;
+        float3 tintA = unpackColor(a.w);
+        float3 tintB = unpackColor(b.w);
+        float3 tintC = unpackColor(c.w);
+        float3 tint = (tintA * tintA) * weights.x + (tintB * tintB) * weights.y + (tintC * tintC) * weights.z;
+        // (The farther the surface, the coarser the tile is looked at: the reflection is small and rippled.)
+        float lod = clamp(log2(max(0.02 * (t + distance(origin, globals.cameraPosition.xyz)), 1.0)), 0.0, 4.0);
+        float4 texel = albedo.SampleLevel(float3(uv, float((a.w >> 24u) & 127u)), lod);
+        albedoColor = tintedTexel(texel, tint, true).rgb;
+        normal = float3(float(signedByte(a.z, 0u)), float(signedByte(a.z, 1u)), float(signedByte(a.z, 2u))) * (1.0 / 127.0);
+        occlusion = (float(signedByte(a.z, 3u)) * weights.x + float(signedByte(b.z, 3u)) * weights.y + float(signedByte(c.z, 3u)) * weights.z) * (1.0 / 127.0);
+    }
+    else
+    {
+        // A model: its average color, lit by its own normals (eight floats a vertex: position, normal, texture coordinates).
+        Ptr<float> vertices = (Ptr<float>)(instance.vertices);
+        float3 nA = float3(vertices[corner.x * 8u + 3u], vertices[corner.x * 8u + 4u], vertices[corner.x * 8u + 5u]);
+        float3 nB = float3(vertices[corner.y * 8u + 3u], vertices[corner.y * 8u + 4u], vertices[corner.y * 8u + 5u]);
+        float3 nC = float3(vertices[corner.z * 8u + 3u], vertices[corner.z * 8u + 4u], vertices[corner.z * 8u + 5u]);
+        float3 local = nA * weights.x + nB * weights.y + nC * weights.z;
+        float3x4 toWorld = query.CommittedObjectToWorld3x4();
+        normal = float3(dot(toWorld[0].xyz, local), dot(toWorld[1].xyz, local), dot(toWorld[2].xyz, local));
+        albedoColor = float3(instance.tintR, instance.tintG, instance.tintB);
+    }
+    // (A face without a normal faces the ray; one that faces away from it is seen from behind.)
+    normal = dot(normal, normal) > 0.01 ? normalize(normal) : -direction;
+    if (dot(normal, direction) > 0.0)
+    {
+        normal = -normal;
+    }
+
+    // The light: the ambient light, and the sun where the clouds and a ray to it let it through (close by; far away it is taken to get through).
+    float3 toSun = globals.sunDirection.xyz;
+    float diffuse = saturate(dot(normal, toSun));
+    float sunAmount = 0.0;
+    if (diffuse > 0.0)
+    {
+        sunAmount = cloudSunTransmittance(position, toSun);
+        if (sunAmount > 0.0 && t < 160.0)
+        {
+            // (With the shadows read from a map, the faces here are shadow casters too: see RT_MASK_SHADOW.)
+            sunAmount *= rayBlocked(position + normal * 0.03, toSun, globals.rayTracingParams.w) ? 0.0 : 1.0;
+        }
+    }
+    float3 light = globals.ambientColor.rgb * occlusion + globals.sunColor.rgb * (diffuse * occlusion * sunAmount);
+    result.found = true;
+    result.color = albedoColor * light;
+    result.position = position;
+    result.distance = t;
+    return result;
+}
+
+// What the top of the water, or of ice, mirrors when it looks along `reflected`: the surface the ray finds, in the air between (haze), fading into the sky toward the end
+// of the ray's reach (where the structure ends); the sky and the clouds where it finds nothing.
+float3 tracedMirror(float3 world, float3 viewDirection, float3 normal, float3 reflected, float2 pixel)
+{
+    float reach = globals.rayTracingMore.y;
+    TracedSurface surface = traceSurface(world + float3(0.0, 0.0, 0.02), reflected, reach);
+    if (!surface.found)
+    {
+        return waterReflection(world, viewDirection, normal);
+    }
+    float3 color = surface.color;
+    if (globals.airParams.x > 0.5)
+    {
+        color = throughAir(color, globals.cameraPosition.xyz, surface.position, pixel, false);
+    }
+    float fade = smoothstep(0.6 * reach, reach, surface.distance);
+    if (fade > 0.0)
+    {
+        color = lerp(color, waterReflection(world, viewDirection, normal), fade);
+    }
+    return color;
+}
+#endif
+
 // The direction a face looks in, from the three bits of the flags.
 float3 faceNormal(uint face)
 {
@@ -409,9 +554,18 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         float3 normal = waterNormal(vertIn.fragWorld, cameraDistance);
         float facing = saturate(dot(-viewDirection, normal));
         float fresnel = globals.waterParams.x + (1.0 - globals.waterParams.x) * pow(1.0 - facing, 5.0);
-        int plane = mirrorPlaneAt(vertIn.fragWorld.z);
-        float3 reflection = plane >= 0 ? terrainReflection(vertIn.pos.xy, plane, viewDirection, normal)
-                                       : waterReflection(vertIn.fragWorld, viewDirection, normal);
+        float3 reflection;
+#ifdef RAY_TRACING
+        if (globals.rayTracingMore.x > 0.5)
+        {
+            reflection = tracedMirror(vertIn.fragWorld, viewDirection, normal, reflectedDirection(viewDirection, normal), vertIn.pos.xy);
+        }
+        else
+#endif
+        {
+            int plane = mirrorPlaneAt(vertIn.fragWorld.z);
+            reflection = plane >= 0 ? terrainReflection(vertIn.pos.xy, plane, viewDirection, normal) : waterReflection(vertIn.fragWorld, viewDirection, normal);
+        }
         color.rgb = lerp(color.rgb, reflection, fresnel);
         color.a = lerp(color.a, 1.0, fresnel);
     }
@@ -424,9 +578,25 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         float facing = saturate(-viewDirection.z);
         float base = globals.waterParams.x * 0.5;
         float sheen = base + (0.75 - base) * pow(1.0 - facing, 4.0);
-        int plane = mirrorPlaneAt(vertIn.fragWorld.z);
         float3 reflected = normalize(float3(viewDirection.xy, max(abs(viewDirection.z), 0.02)));
-        float3 reflection = plane >= 0 ? frostedReflection(vertIn.pos.xy, plane) : skyGradient(reflected);
+        float3 reflection;
+#ifdef RAY_TRACING
+        if (globals.rayTracingMore.x > 0.5)
+        {
+            // Ice is frosted: the ray is turned a little, in a direction that differs from pixel to pixel (a noise that blurs away), instead of the blur's eight taps.
+            float turn = 6.2831853 * frac(52.9829189 * frac(dot(vertIn.pos.xy, float2(0.06711056, 0.00583715))));
+            float spread = frac(52.9829189 * frac(dot(vertIn.pos.xy + float2(37.0, 11.0), float2(0.06711056, 0.00583715))));
+            float3 side = normalize(cross(reflected, float3(0.0, 0.0, 1.0)));
+            float3 front = cross(reflected, side);
+            float3 frosted = normalize(reflected + (side * cos(turn) + front * sin(turn)) * (0.15 * sqrt(spread)));
+            reflection = tracedMirror(vertIn.fragWorld, viewDirection, float3(0.0, 0.0, 1.0), frosted, vertIn.pos.xy);
+        }
+        else
+#endif
+        {
+            int plane = mirrorPlaneAt(vertIn.fragWorld.z);
+            reflection = plane >= 0 ? frostedReflection(vertIn.pos.xy, plane) : skyGradient(reflected);
+        }
         color.rgb = lerp(color.rgb, reflection, sheen);
         color.a = lerp(color.a, 1.0, sheen);
     }

@@ -16,6 +16,10 @@
 
 class Model;
 
+/** @brief The bits of an instance's mask (what a ray's mask is tested against): the shadow rays see the shadow casters, the reflection rays the surfaces they show. */
+constexpr uint8_t RT_MASK_SHADOW = 0x01;
+constexpr uint8_t RT_MASK_REFLECTION = 0x02;
+
 /**
  * @brief What the ray tracing side of the renderer holds and did in the last frame, for the debug overlay and the settings window.
  */
@@ -74,15 +78,17 @@ public:
    * @brief Say that a mesh of the pool is to be hit by rays in this frame.
    * @param mesh Where it is (MeshRange::vertexCount and serial must be set: they are, for a range from Mesh::getRange()).
    * @param model Where it is: the matrix of its draw item (the range's scale is applied here).
+   * @param mask Which rays can hit it (RT_MASK_SHADOW, RT_MASK_REFLECTION, or both). A mesh that is added twice has the masks of both.
    */
-  void addMesh(MeshRange const &mesh, glm::mat4 const &model);
+  void addMesh(MeshRange const &mesh, glm::mat4 const &model, uint8_t mask);
 
   /**
    * @brief Say that a copy of a model is to be hit by rays in this frame.
    * @param model The model.
    * @param transform Where it is: its own space to the world's.
+   * @param mask Which rays can hit it.
    */
-  void addModel(Model const &model, glm::mat4 const &transform);
+  void addModel(Model const &model, glm::mat4 const &transform, uint8_t mask);
 
   /**
    * @brief Build the structures that are missing and the frame's top level structure. Call it after the pool's uploads, before anything traces.
@@ -170,6 +176,7 @@ private:
     Model const *model = nullptr;
     glm::mat4 transform;
     float distance;
+    uint8_t mask = 0;
   };
 
   struct Slot {
@@ -194,6 +201,7 @@ private:
   std::unordered_map<Model const *, Blas> modelStructures;
   std::deque<Retired> retired;
   std::vector<Candidate> candidates;
+  std::unordered_map<uint32_t, uint32_t> candidateOfMesh; // a mesh's place in candidates, by MeshRange::serial
   std::vector<Build> builds;
   uint64_t frameNumber = 0;
   glm::vec3 eye{0.0f};

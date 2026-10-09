@@ -264,6 +264,28 @@ std::shared_ptr<Model const> ModelRenderer::createModel(ModelData const &data) {
     ++partsUsed;
     model->parts.push_back(std::move(part));
   }
+  // The model's average color, for the rays that hit it from afar: the parts' base colors times the mean of their pictures, by their share of the triangles.
+  glm::vec3 sum(0.0f);
+  float weight = 0.0f;
+  for (ModelPrimitive const &primitive : data.primitives) {
+    ModelMaterial const &material = data.materials[primitive.material];
+    glm::vec3 color(material.baseColor);
+    if (material.baseColorImage >= 0 && static_cast<std::size_t>(material.baseColorImage) < data.images.size()) {
+      ModelImage const &image = data.images[static_cast<std::size_t>(material.baseColorImage)];
+      glm::vec3 mean(0.0f);
+      std::size_t const pixels = image.rgba.size() / 4;
+      std::size_t const step = std::max<std::size_t>(1, pixels / 4096);
+      std::size_t taken = 0;
+      for (std::size_t i = 0; i < pixels; i += step, ++taken) {
+        glm::vec3 const texel(image.rgba[i * 4] / 255.0f, image.rgba[i * 4 + 1] / 255.0f, image.rgba[i * 4 + 2] / 255.0f);
+        mean += texel * texel; // (squared: sRGB to linear, near enough for an average)
+      }
+      color *= mean / static_cast<float>(std::max<std::size_t>(taken, 1));
+    }
+    sum += color * static_cast<float>(primitive.indexCount);
+    weight += static_cast<float>(primitive.indexCount);
+  }
+  model->averageColor = sum / std::max(weight, 1.0f);
   models.push_back(model);
   return model;
 }

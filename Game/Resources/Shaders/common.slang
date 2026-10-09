@@ -120,10 +120,12 @@ struct GlobalUniforms
 
 struct RtInstance
 {
-    uint64_t vertices;
+    uint64_t vertices; // the address of the mesh's first vertex, and of its first index
     uint64_t indices;
-    uint kind; // 1: the pool's 16-byte vertices, 2: a model's
-    uint3 reserved;
+    uint kind;         // 1: the pool's 16-byte vertices, 2: a model's (eight floats each: position, normal, texture coordinates)
+    float tintR;       // a model's average color
+    float tintG;
+    float tintB;
 };
 [[vk::binding(7, 0)]] StructuredBuffer<RtInstance> rtInstances;
 
@@ -136,7 +138,8 @@ bool rayBlocked(float3 origin, float3 direction, float reach)
     ray.Direction = direction;
     ray.TMin = 0.0;
     ray.TMax = reach;
-    query.TraceRayInline(sceneTlas, RAY_FLAG_NONE, 0xFF, ray);
+    // (Only what casts shadows: instance mask bit 1. The faces that reflections look at are in the structure too, under bit 2.)
+    query.TraceRayInline(sceneTlas, RAY_FLAG_NONE, 0x01, ray);
     query.Proceed();
     return query.CommittedStatus() != COMMITTED_NOTHING;
 }

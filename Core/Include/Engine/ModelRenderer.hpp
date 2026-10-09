@@ -36,6 +36,8 @@ public:
   /** @brief How many vertices the model has, and how many bytes one takes (what an acceleration structure is built from: see RayTracing). */
   uint32_t getVertexCount() const { return vertexCount; }
   uint32_t getVertexStride() const { return static_cast<uint32_t>(sizeof(ModelVertex)); }
+  /** @brief The model's average color, in linear light (the base colors of its parts and their pictures, by their share of the triangles): what a reflection ray that hits it shows. */
+  glm::vec3 const &getAverageColor() const { return averageColor; }
   /** @brief The addresses of the model's vertices and indices on the GPU (zero if the device has no ray tracing). */
   vk::DeviceAddress getVertexAddress() const { return vertexBuffer.getAddress(); }
   vk::DeviceAddress getIndexAddress() const { return indexBuffer.getAddress(); }
@@ -63,6 +65,7 @@ private:
   glm::vec3 boundsMax;
   uint32_t triangleCount;
   uint32_t vertexCount = 0;
+  glm::vec3 averageColor{0.5f};
   Buffer vertexBuffer;
   Buffer indexBuffer;
   std::vector<Part> parts;

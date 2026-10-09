@@ -16,7 +16,7 @@ struct InstanceEntry {
   uint64_t vertices;
   uint64_t indices;
   uint32_t kind;
-  uint32_t reserved[3];
+  float tint[3]; // a model's average color (what a ray that hits it shows); unused for a mesh of the pool
 };
 static_assert(sizeof(InstanceEntry) == 32);
 
@@ -82,10 +82,17 @@ void RayTracing::beginFrame(uint64_t number, glm::vec3 const &cameraPosition) {
   frameNumber = number;
   eye = cameraPosition;
   candidates.clear();
+  candidateOfMesh.clear();
 }
 
-void RayTracing::addMesh(MeshRange const &mesh, glm::mat4 const &model) {
+void RayTracing::addMesh(MeshRange const &mesh, glm::mat4 const &model, uint8_t mask) {
   if (mesh.indexCount < 3 || mesh.vertexCount == 0 || mesh.serial == 0) {
+    return;
+  }
+  // (A chunk without a shadow mesh casts its shadows with its opaque faces, which reflections also look at: one instance for both.)
+  auto const [known, isNew] = candidateOfMesh.try_emplace(mesh.serial, static_cast<uint32_t>(candidates.size()));
+  if (!isNew) {
+    candidates[known->second].mask |= mask;
     return;
   }
   // The positions are read as snorm numbers (the 16-bit whole numbers, over 32767), so what the instance does to them is the draw's matrix
@@ -94,14 +101,14 @@ void RayTracing::addMesh(MeshRange const &mesh, glm::mat4 const &model) {
   for (int column = 0; column < 3; ++column) {
     transform[column] *= mesh.scale * 32767.0f;
   }
-  candidates.push_back({mesh, nullptr, transform, glm::distance(eye, glm::vec3(model[3]))});
+  candidates.push_back({mesh, nullptr, transform, glm::distance(eye, glm::vec3(model[3])), mask});
 }
 
-void RayTracing::addModel(Model const &model, glm::mat4 const &transform) {
+void RayTracing::addModel(Model const &model, glm::mat4 const &transform, uint8_t mask) {
   if (model.getTriangleCount() == 0) {
     return;
   }
-  candidates.push_back({{}, &model, transform, glm::distance(eye, glm::vec3(transform[3]))});
+  candidates.push_back({{}, &model, transform, glm::distance(eye, glm::vec3(transform[3])), mask});
 }
 
 void RayTracing::allocate(Blas &blas, vk::DeviceSize size) {
@@ -259,13 +266,14 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     VkAccelerationStructureInstanceKHR &instance = instances[count];
     instance.transform = toTransform(candidate.transform);
     instance.instanceCustomIndex = count;
-    instance.mask = 0xFF;
+    instance.mask = candidate.mask;
     instance.instanceShaderBindingTableRecordOffset = 0;
     // A surface is hit from either side (a shadow ray starts outside the surface that casts it, but a thin model has no inside), and every triangle counts: nothing
     // is see-through here, so no ray has to ask whether it hit anything (see the shaders).
     instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
     instance.accelerationStructureReference = blas->address;
-    table[count] = InstanceEntry{blas->vertices, blas->indices, blas->kind, {0, 0, 0}};
+    glm::vec3 const tint = candidate.model ? candidate.model->getAverageColor() : glm::vec3(0.0f);
+    table[count] = InstanceEntry{blas->vertices, blas->indices, blas->kind, {tint.r, tint.g, tint.b}};
     ++count;
   }
 

@@ -504,6 +504,10 @@ int main(int argc, char **argv) {
         case 12: engine.setRequestedMsaaSamples(4); break;
         case 13: engine.requestWindowMode(WindowMode::Windowed, DisplayMode{1280, 720, 0}); break;
         case 14: engine.setRenderScale(1.0f); break;
+        case 15: rays.reflections = true; renderer.setRayTracing(rays); break;
+        case 16: rays.reflections = true; rays.shadows = true; renderer.setRayTracing(rays); break;
+        case 17: rays.shadows = false; renderer.setRayTracing(rays); break;
+        case 18: rays.reflections = false; renderer.setRayTracing(rays); break;
         default: break;
         }
         std::cout << "Test change " << *step - 1 << std::endl;

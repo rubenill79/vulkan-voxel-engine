@@ -528,6 +528,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   ++frameCounter;
   // The shadows are traced while the sun casts them and the shaders that trace are the ones loaded (a change of options takes a frame to be made).
   tracedShadows = rayOptions.shadows && rayTracing && usingRayTracingShaders && shadow.enabled;
+  tracedReflections = isTracingReflections();
   if (tracedShadows) {
     // (Nothing is drawn into the shadow map in such a frame: the picture of it that culling would use gets no newer.)
     shadowOcclusion.invalidate();
@@ -603,7 +604,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .materialParams = glm::vec4(terrainPbr ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f),
         .rayTracingParams = glm::vec4(tracedShadows ? 1.0f : 0.0f, std::tan(glm::radians(0.5f * rayOptions.sunSize)),
                                       static_cast<float>(rayOptions.shadowRays), rayOptions.distance * 2.0f + 64.0f),
-        .rayTracingMore = glm::vec4(0.0f, rayOptions.reflectionDistance, 0.0f, 0.0f),
+        .rayTracingMore = glm::vec4(tracedReflections ? 1.0f : 0.0f, rayOptions.reflectionDistance, 0.0f, 0.0f),
         .weatherClimate = weather.climate};
   };
   GlobalUniforms uniforms = makeUniforms(view, proj, -1);
@@ -776,11 +777,16 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
         ++commandTotal;
         ++translucentCount;
       }
+      // What the reflection rays can hit: the opaque faces of the chunks within their reach (the world marked them, whatever the camera sees).
+      if (item.traced && tracedReflections) {
+        // (When the shadows are not traced, nothing else is in the structure to shadow what a reflection shows: these faces cast the shadows there.)
+        rayTracing->addMesh(item.mesh, item.model, tracedShadows ? RT_MASK_REFLECTION : static_cast<uint8_t>(RT_MASK_REFLECTION | RT_MASK_SHADOW));
+      }
       if ((item.passes & DRAW_SHADOW) && tracedShadows) {
         // A mesh that casts a shadow is a copy in what the rays are traced against, not a draw into the shadow map (the nearer than a chunk's width past the
         // range ones are in: its box reaches into it).
         if (glm::distance(eyePosition, glm::vec3(item.model[3])) <= rayOptions.distance + RAY_RANGE_MARGIN) {
-          rayTracing->addMesh(item.mesh, item.model);
+          rayTracing->addMesh(item.mesh, item.model, RT_MASK_SHADOW);
         }
       } else if ((item.passes & DRAW_SHADOW) && sunShadow.enabled && (runs = runsFor(item, item.shadowDirections, indices)) > 0) {
         placement.shadowBatch = findBatch(shadowBatches, lastShadowBatch, nullptr, page);
@@ -1476,7 +1482,8 @@ void Renderer::saveScreenshot() {
 void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::vector<DrawItem> const &drawList) {
   vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
 
-  if (tracedShadows) {
+  bool const tracing = tracedShadows || tracedReflections;
+  if (tracing) {
     rayTracing->beginFrame(frameCounter, eyePosition);
   }
   auto buildStart = std::chrono::steady_clock::now();
@@ -1488,11 +1495,13 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   modelRenderer.prepare(frameIndex, frameViewProjection);
   stats.modelInstances = modelRenderer.getInstanceCount();
   stats.modelsDrawn = modelRenderer.getVisibleCount();
-  if (tracedShadows) {
-    // The copies of models cast shadows wherever they are (in range), seen or not.
+  if (tracing) {
+    // The copies of models cast shadows wherever they are (in range), seen or not, and are in the reflections.
+    float const reach = std::max(tracedShadows ? rayOptions.distance : 0.0f, tracedReflections ? rayOptions.reflectionDistance : 0.0f) + RAY_RANGE_MARGIN;
+    uint8_t const mask = static_cast<uint8_t>((tracedShadows ? RT_MASK_SHADOW : 0) | (tracedReflections ? RT_MASK_REFLECTION : 0));
     for (ModelRenderer::Instance const &instance : modelRenderer.getInstances()) {
-      if (glm::distance(eyePosition, glm::vec3(instance.transform[3])) <= rayOptions.distance + RAY_RANGE_MARGIN) {
-        rayTracing->addModel(*instance.model, instance.transform);
+      if (glm::distance(eyePosition, glm::vec3(instance.transform[3])) <= reach) {
+        rayTracing->addModel(*instance.model, instance.transform, mask);
       }
     }
   }
@@ -1515,13 +1524,16 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   meshPool.recordUploads(commandBuffer);
   stamp(STAMP_UPLOADS_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
-  if (tracedShadows) {
+  if (tracing) {
     // The acceleration structures the shaders trace rays against, in the place of the shadow pass (which is what this stretch of the frame is timed as).
     rayTracing->record(commandBuffer, frameIndex);
-    recordUnusedShadowMap(frame);
     stats.rayTracing = rayTracing->getStats();
   } else {
     stats.rayTracing = RayTracingStats{};
+  }
+  if (tracedShadows) {
+    recordUnusedShadowMap(frame);
+  } else {
     recordShadowPass(frame);
     if (sunShadow.enabled && shadowReducer.isSupported()) {
       // The shadow map is left readable: shrink it to a picture of what the sun sees, for skipping chunks it can't.

@@ -708,6 +708,8 @@ struct World::CullContext {
   MirrorCulling const *mirror = nullptr;
   std::vector<Frustum> mirrorFrustums;
   bool collectWater = false;
+  std::optional<glm::vec3> traceEye; // where reflection rays start from, and how far they go (zero: none: see DrawItem::traced)
+  float traceDistance = 0.0f;
   Material const *drawMaterial = nullptr;
   ChunkVisibility const *visibility = nullptr;
 };
@@ -822,6 +824,11 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     if (searched && !reachable) {
       mirrored = 0;
     }
+    // The faces that reflection rays can hit: all the chunks within their reach, whether the camera sees them or not.
+    bool traced = false;
+    if (context.traceDistance > 0.0f && context.traceEye) {
+      traced = glm::distance(*context.traceEye, glm::clamp(*context.traceEye, boxMin, boxMax)) <= context.traceDistance;
+    }
     // Where the water the camera sees is, to choose the next frame's mirrors from.
     if (seen && context.collectWater && renderable.waterLevels != 0) {
       for (int bit = 0; bit < CHUNK_SIZE; ++bit) {
@@ -833,7 +840,7 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
         }
       }
     }
-    if (!seen && !casts && !mirrored) {
+    if (!seen && !casts && !mirrored && !traced) {
       continue;
     }
     // At the edge of the loaded world the chunks dissolve into the far terrain: a chunk with some of itself in the dissolving is
@@ -903,7 +910,8 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
         item.depthBucket = static_cast<uint8_t>(std::min(static_cast<int>(glm::length(away) * context.ringScale), DEPTH_BUCKETS - 1));
       }
       item.mirrors = drawMirrors;
-      if (item.passes != 0) {
+      item.traced = traced;
+      if (item.passes != 0 || traced) {
         out.items.push_back(item);
       }
       counts.shadowCasters += drawShadow;
@@ -972,7 +980,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
                                        OcclusionBuffer const *occlusion, int occlusionMargin,
                                        OcclusionBuffer const *shadowOcclusion, int shadowOcclusionMargin,
                                        MirrorCulling const *mirror, WaterLevels *waterLevels, uint8_t shadowDirections,
-                                       SunShadow const *sunShadow) const {
+                                       SunShadow const *sunShadow, float traceDistance) const {
   if (!material) {
     return {};
   }
@@ -1000,6 +1008,8 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   context.shadowOcclusion = shadowOcclusion;
   context.shadowOcclusionMargin = shadowOcclusionMargin;
   context.collectWater = waterLevels != nullptr;
+  context.traceEye = eye;
+  context.traceDistance = eye ? traceDistance : 0.0f;
 
   // What each mirror sees: the same cull as the camera's, from where the mirrored camera is.
   context.mirrorCount = mirror ? mirror->count : 0;

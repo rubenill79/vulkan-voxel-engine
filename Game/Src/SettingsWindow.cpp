@@ -541,11 +541,20 @@ void SettingsWindow::drawRayTracingTab() {
   row("Range", "What is farther than this from the camera does not cast shadows.");
   changed |= ImGui::SliderFloat("##rtRange", &options.distance, 64.0f, 1024.0f, "%.0f blocks");
   ImGui::EndDisabled();
+
+  ImGui::SeparatorText("Reflections");
+  row("Ray traced water", "The water and the ice mirror what is around them by rays: the world is not drawn again for each height of water (a pass each, at the reflection quality),\n"
+                          "what is behind the camera and the ripples are exact. They only reach as far as the range below; farther the sky is mirrored, not the far terrain.");
+  changed |= ImGui::Checkbox("On##rtReflections", &options.reflections);
+  ImGui::BeginDisabled(!options.reflections);
+  row("Reflection range", "How far a reflection ray goes, and from how far the world is kept in the structure for it (it costs GPU memory): the far end fades into the sky.");
+  changed |= ImGui::SliderFloat("##rtReflectionRange", &options.reflectionDistance, 64.0f, 1024.0f, "%.0f blocks");
+  ImGui::EndDisabled();
   if (changed) {
     renderer.setRayTracing(options);
   }
 
-  if (renderer.getRayTracing().shadows) {
+  if (renderer.getRayTracing().shadows || renderer.getRayTracing().reflections) {
     RenderStats const &stats = renderer.getStats();
     ImGui::Spacing();
     ImGui::TextDisabled("%u instances in %u structures (%.1f MB); %u built in the last frame, %u waiting", stats.rayTracing.instances, stats.rayTracing.geometries,

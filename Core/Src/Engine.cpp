@@ -789,7 +789,8 @@ void Engine::render() {
   // culling below is what finds out which water is in view, and it needs the mirrored cameras to cull for them).
   Water const &water = renderer.getWater();
   MirrorCulling mirrors;
-  if (water.reflections && water.terrain) {
+  // (The water mirrors the world by rays when they are on: no picture of the world seen from below the water is drawn.)
+  if (water.reflections && water.terrain && !renderer.isTracingReflections()) {
     std::array<float, MAX_MIRRORS> heights{};
     for (int i = 0; i < lastMirrorCount; ++i) {
       waterLevels.scale(lastMirrorHeights[static_cast<std::size_t>(i)], 1.25f);
@@ -878,7 +879,8 @@ void Engine::render() {
                                                       occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin,
                                                       shadowMargin >= 0 ? &shadowPicture : nullptr, shadowMargin,
                                                       mirrors.count > 0 ? &mirrors : nullptr, &seenWater, shadowDirections,
-                                                      sunFrustum ? &shadow : nullptr);
+                                                      sunFrustum ? &shadow : nullptr,
+                                                      renderer.isTracingReflections() ? renderer.getRayTracing().reflectionDistance : 0.0f);
   if (world.getEpoch() != farCoverEpoch) {
     farCoverEpoch = world.getEpoch(); // (a world was loaded: what the chunks covered before is not there)
     farTerrain.forgetCover();
