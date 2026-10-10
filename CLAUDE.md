@@ -107,9 +107,15 @@ automatically based on `CMAKE_BUILD_TYPE`, no manual editing needed.
 
 The game keeps what the menus change for the display, graphics, culling and environment (sky, clouds, water, colors) in
 `settings.ini`, in the working directory (`build/Game`): plain `name = value` lines, written by the game within a second of
-a change and read at startup (`Engine::applyStartupSettings()` before the engine exists, for the window's size and the
-anti-aliasing; `Engine::loadSettings()` and `LightingController::loadSettings()` after). Delete the file to reset. The
+a change and read at startup (`Engine::applyStartupSettings()` before the engine exists, for the window's size, the
+anti-aliasing and the graphics card; `Engine::loadSettings()` and `LightingController::loadSettings()` after). Delete the file to reset. The
 command line still wins over it for what it can set.
+
+Which GPU the game draws with: `graphics.gpu` in `settings.ini` (Settings > Graphics > Graphics card, used from the next start, since the device is made once with the
+window) holds a GPU's name as `Device::getGpus()` lists it; empty, or a name no suitable GPU has, picks the best one (`Device::pickPhysicalDevice()`: a discrete GPU before an
+integrated one, since on a laptop with two the loader lists the integrated one first); a second card of one model has ` #2` after its name, a third ` #3`, so that a name
+says which card is meant. `GAME_GPU=<name>` picks a card for one run without touching the setting (`EngineConfig::gpuOverride`, read in `Main.cpp`; the settings window says so
+when it is in force), which is what a test script wants. The log line `GPU: ...` at startup says which one is in use.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for
 `find_package(Vulkan)` and to locate `slangc` for shader compilation.

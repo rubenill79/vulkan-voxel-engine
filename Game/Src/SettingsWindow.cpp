@@ -99,6 +99,21 @@ constexpr std::array<char const *, 5> ANISOTROPY_LABELS = {"Trilinear (off)", "A
 constexpr std::array<float, 4> REFLECTION_SIZES = {0.25f, 0.5f, 0.75f, 1.0f};
 constexpr std::array<char const *, 4> REFLECTION_LABELS = {"Quarter of the screen", "Half", "Three quarters", "Full"};
 
+char const *gpuKindName(vk::PhysicalDeviceType type) {
+  switch (type) {
+  case vk::PhysicalDeviceType::eDiscreteGpu:
+    return "discrete";
+  case vk::PhysicalDeviceType::eIntegratedGpu:
+    return "integrated";
+  case vk::PhysicalDeviceType::eVirtualGpu:
+    return "virtual";
+  case vk::PhysicalDeviceType::eCpu:
+    return "software";
+  default:
+    return "other";
+  }
+}
+
 int nearestIndex(float value, float const *values, int count) {
   int best = 0;
   for (int i = 1; i < count; ++i) {
@@ -361,8 +376,60 @@ void SettingsWindow::drawKeepDisplayBox() {
   }
 }
 
+// The graphics card. The device is made once, with the window, so the choice is kept with the settings and takes effect the next time the game starts.
+void SettingsWindow::drawGpuControls() {
+  Device const &device = engine.getDevice();
+  std::vector<GpuInfo> const &gpus = device.getGpus();
+  if (gpus.empty()) {
+    return;
+  }
+  auto describe = [&gpus](std::size_t index) { return gpus[index].name + " (" + gpuKindName(gpus[index].type) + ")"; };
+
+  // Which one the choice means: the named one if this machine has it and it can run the game, else the best.
+  std::string const &requested = engine.getRequestedGpu();
+  std::size_t target = device.getAutomaticGpuIndex();
+  bool named = false;
+  for (std::size_t i = 0; i < gpus.size() && !requested.empty(); ++i) {
+    if (gpus[i].suitable && gpus[i].name == requested) {
+      target = i;
+      named = true;
+      break;
+    }
+  }
+  // (without the kind, which "In use" below gives: the name alone fits the combo at the window's usual width)
+  std::string const automatic = "Automatic: " + gpus[device.getAutomaticGpuIndex()].name;
+
+  ImGui::SeparatorText("Graphics card");
+  row("GPU", "The graphics card the game draws with. Automatic takes a discrete GPU over an integrated one (a laptop with two lists the integrated one first).\n"
+             "The choice is used from the next start of the game: the window and everything drawn on it are made on one card.");
+  if (ImGui::BeginCombo("##gpu", (named ? describe(target) : automatic).c_str())) {
+    if (ImGui::Selectable((automatic + "##gpuAutomatic").c_str(), !named)) {
+      engine.setRequestedGpu("");
+    }
+    for (std::size_t i = 0; i < gpus.size(); ++i) {
+      std::string text = describe(i) + (gpus[i].suitable ? "" : " - can't run the game") + "##gpu" + std::to_string(i);
+      ImGui::BeginDisabled(!gpus[i].suitable);
+      if (ImGui::Selectable(text.c_str(), named && i == target)) {
+        engine.setRequestedGpu(gpus[i].name);
+      }
+      ImGui::EndDisabled();
+    }
+    ImGui::EndCombo();
+  }
+  row("");
+  ImGui::TextDisabled("In use: %s", describe(device.getGpuIndex()).c_str());
+  if (!engine.getGpuOverride().empty()) {
+    hint("This run was started with GAME_GPU, which wins over the choice above (it is kept for the runs without it).");
+  } else if (target != device.getGpuIndex()) {
+    hint("The game has to be started again to draw with the card chosen.");
+  }
+}
+
 void SettingsWindow::drawGraphicsTab() {
+  drawGpuControls();
+
   // The quality preset: the settings below, all at once. What is set that is none of them is "Custom".
+  ImGui::SeparatorText("Quality");
   int const preset = currentPreset();
   row("Quality preset", "Sets the anti-aliasing, the texture filtering, the shadows, the view distance, the plants, the materials, the water and the shafts of light\n"
                         "together. The settings below can still be changed one by one.");

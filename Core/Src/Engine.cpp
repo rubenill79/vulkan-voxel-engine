@@ -27,7 +27,7 @@
 
 Engine::Engine(EngineConfig const &config)
     : window(config.appName, config.width, config.height, config.windowVisible), context(window, config.appName, config.enableValidation),
-      device(context, config.msaaSamples, config.rayTracing), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
+      device(context, config.msaaSamples, config.rayTracing, config.gpuOverride.empty() ? config.gpu : config.gpuOverride), renderer(window, context, device, config.shaderDirectory, config.shadowMapSize),
       workers(std::make_unique<ThreadPool>(config.workerThreads > 0 ? config.workerThreads
                                                                     : ThreadPool::recommendedThreadCount())),
       world(renderer.getMeshPool(), *workers), streamer(world, *workers), farTerrain(renderer.getMeshPool(), *workers),
@@ -40,6 +40,8 @@ Engine::Engine(EngineConfig const &config)
   window.setIcon(config.windowIcons);
   shadowMapSize = config.shadowMapSize;
   requestedMsaaSamples = config.msaaSamples;
+  requestedGpu = config.gpu;
+  gpuOverride = config.gpuOverride;
   setShadowDistance(config.shadowDistance);
   farTerrain.setCoverQuery([this](glm::vec2 low, glm::vec2 high) { return world.chunksMeshedOver(low, high); });
   chunkBorderRadius = config.chunkBorderRadius;
@@ -508,6 +510,8 @@ void Engine::applyStartupSettings(Settings const &in, EngineConfig &config) {
     config.height = static_cast<uint32_t>(height);
   }
   config.msaaSamples = static_cast<uint32_t>(std::clamp(in.getInt("graphics.msaa", static_cast<int>(config.msaaSamples)), 0, 64));
+  // (A name that no GPU has is not an error: the device picks the best one then, see Device::Device().)
+  config.gpu = in.getString("graphics.gpu", config.gpu);
 }
 
 void Engine::saveSettings(Settings &out) const {
@@ -536,6 +540,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setString("display.presentMode", vk::to_string(renderer.getPresentMode()));
 
   out.setInt("graphics.msaa", static_cast<int>(requestedMsaaSamples));
+  out.setString("graphics.gpu", requestedGpu);
   out.setBool("graphics.shadows", shadowsEnabled);
   out.setBool("graphics.pbr", renderer.isTerrainPbr());
   RayTracingOptions const &rays = renderer.getRayTracing();

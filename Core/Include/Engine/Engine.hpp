@@ -79,6 +79,16 @@ struct EngineConfig {
   uint32_t msaaSamples = 0;
   /** @brief Whether to use the GPU's ray tracing (acceleration structures and ray queries) if it has it. */
   bool rayTracing = true;
+  /**
+   * @brief The name of the GPU to use, as Device::getGpus() lists it. Empty picks the best one that can run the engine (a discrete GPU before an integrated
+   * one); so does a name that no suitable GPU of this machine has.
+   */
+  std::string gpu;
+  /**
+   * @brief A GPU asked for by the environment (GAME_GPU) for this run only: it wins over `gpu`, and is not kept with the settings (as the settings window's choice is).
+   * Empty for none.
+   */
+  std::string gpuOverride;
   /** @brief How many chunks around the camera's focus the debug chunk borders (F6) are drawn for. */
   int chunkBorderRadius = 3;
   /** @brief Where saves are kept (created when the first one is written), relative to the working directory. */
@@ -599,6 +609,25 @@ public:
     renderer.setMsaaSamples(samples);
   }
 
+  /**
+   * @brief Get which GPU is asked for the next time the game starts (see EngineConfig::gpu). What is in use is Device::getGpus()[Device::getGpuIndex()].
+   * @return The GPU's name, or an empty string for the best one.
+   */
+  std::string const &getRequestedGpu() const { return requestedGpu; }
+
+  /**
+   * @brief Get the GPU this run was told to use whatever the settings say (EngineConfig::gpuOverride).
+   * @return The GPU's name, or an empty string if the settings choose.
+   */
+  std::string const &getGpuOverride() const { return gpuOverride; }
+
+  /**
+   * @brief Choose the GPU to use from the next start of the game, and keep the choice with the settings. The device is made once, with the window, so this does
+   * not move the running game to another GPU.
+   * @param name A name from Device::getGpus(), or an empty string for the best one.
+   */
+  void setRequestedGpu(std::string name) { requestedGpu = std::move(name); }
+
 private:
   // Declared in creation order: C++ destroys members in reverse declaration order, so the entities
   // and the world (and the meshes/materials they reference) go before the GUI, the GUI before the
@@ -642,6 +671,8 @@ private:
   uint32_t shadowMapSize = 0;
   float shadowDistance = 0.0f;
   uint32_t requestedMsaaSamples = 0;
+  std::string requestedGpu;
+  std::string gpuOverride;
   // The heights of the water the camera saw in the last frame: which of them get a reflection in this one. The ones that
   // had one in the last frame count for a little more, so that two that are seen about equally don't take turns.
   WaterLevels waterLevels;

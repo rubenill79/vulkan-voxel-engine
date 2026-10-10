@@ -18,8 +18,9 @@ class LightingController;
  * - Display: how the window sits on the screen (a window, a borderless window over the monitor, or fullscreen), the resolution, VSync, a limit to the frame rate, the
  *   field of view. A change of window or resolution is staged and applied with a button, and then has to be kept in a box that reverts it by itself after a few seconds
  *   (the picture could be one the monitor can't show).
- * - Graphics: a quality preset (Low to Ultra; "Custom" when what is set is none of them), anti-aliasing, texture filtering, materials, shadows, how far the world is
- *   drawn, water, haze, clouds. Everything but the display takes effect as it is changed.
+ * - Graphics: the graphics card (kept with the settings and used from the next start, since the device is made once), a quality preset (Low to Ultra; "Custom" when what
+ *   is set is none of them), anti-aliasing, texture filtering, materials, shadows, how far the world is drawn, water, haze, clouds. Everything but the display and the
+ *   graphics card takes effect as it is changed.
  * - Ray tracing: when the GPU can do it (see Device::supportsRayTracing()), the sun's shadows found with rays instead of a shadow map, and how soft and how far.
  * - Advanced: what is skipped when drawing, and how much of a frame goes to loading the world.
  *
@@ -110,6 +111,7 @@ private:
   void syncStaged();
   void drawDisplayTab();
   void drawGraphicsTab();
+  void drawGpuControls();
   void drawRayTracingTab();
   void drawAdvancedTab();
   void drawKeepDisplayBox();

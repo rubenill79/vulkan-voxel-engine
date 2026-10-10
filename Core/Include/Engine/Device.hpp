@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -7,6 +8,18 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include "Engine/Context.hpp"
+
+/**
+ * @brief One of the machine's GPUs, as the Vulkan loader lists them.
+ */
+struct GpuInfo {
+  /** @brief The name the driver gives it; the second card of a model that the machine has twice has " #2" after it, the third " #3" (the names tell the cards apart). */
+  std::string name;
+  /** @brief Discrete, integrated, virtual or software. */
+  vk::PhysicalDeviceType type = vk::PhysicalDeviceType::eOther;
+  /** @brief Whether the engine can run on it: Vulkan 1.3, the extensions and features it needs, and presenting to the window. */
+  bool suitable = false;
+};
 
 /**
  * @brief Wraps the physical/logical Vulkan device, its queue and its command pool.
@@ -23,8 +36,10 @@ public:
    * the GPU supports that is not more than this. 0 means as many as the GPU supports. Fewer samples cost the GPU
    * less time and memory (a multisampled color and depth image are each the window's size times the count).
    * @param allowRayTracing False to leave the GPU's ray tracing alone even if it has it (see supportsRayTracing()).
+   * @param preferredGpu The name of the GPU to use, as getGpus() lists it. Empty, or a name no suitable GPU has, picks the best one that can run
+   * the engine: a discrete GPU before an integrated one (the order the loader lists them in is not that: on a laptop the integrated one is often first).
    */
-  explicit Device(Context const &context, uint32_t maxMsaaSamples = 0, bool allowRayTracing = true);
+  explicit Device(Context const &context, uint32_t maxMsaaSamples = 0, bool allowRayTracing = true, std::string const &preferredGpu = "");
 
   /**
    * @brief Get the selected physical device.
@@ -75,6 +90,24 @@ public:
    * @return The name the driver gives it.
    */
   std::string getDeviceName() const { return std::string(physicalDevice.getProperties().deviceName.data()); }
+
+  /**
+   * @brief List the GPUs of this machine (the ones that cannot run the engine too: see GpuInfo::suitable).
+   * @return The GPUs, in the order the Vulkan loader gives them.
+   */
+  std::vector<GpuInfo> const &getGpus() const { return gpus; }
+
+  /**
+   * @brief Get which of getGpus() is in use.
+   * @return Its index.
+   */
+  std::size_t getGpuIndex() const { return gpuIndex; }
+
+  /**
+   * @brief Get which of getGpus() is picked when no GPU is asked for: the best one that is suitable (a discrete GPU before an integrated one).
+   * @return Its index.
+   */
+  std::size_t getAutomaticGpuIndex() const { return automaticGpuIndex; }
 
   /**
    * @brief Check whether the GPU can do ray queries against acceleration structures (VK_KHR_acceleration_structure and VK_KHR_ray_query, with the buffer
@@ -138,6 +171,9 @@ public:
 
 private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
+  std::vector<GpuInfo> gpus;
+  std::size_t gpuIndex = 0;
+  std::size_t automaticGpuIndex = 0;
   mutable vk::SampleCountFlagBits msaaSamples = vk::SampleCountFlagBits::e1; // (it changes while the game runs: see Renderer::setMsaaSamples())
   bool wireframeSupported = false;
   bool drawIndirectCountSupported = false;
@@ -149,7 +185,7 @@ private:
   vk::raii::CommandPool commandPool = nullptr;
 
   void pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface,
-                          uint32_t maxMsaaSamples);
+                          uint32_t maxMsaaSamples, std::string const &preferredGpu);
   vk::SampleCountFlagBits getMaxUsableSampleCount(uint32_t limit) const;
   void createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allowRayTracing);
   bool deviceHasRayTracing() const;

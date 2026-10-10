@@ -1,18 +1,40 @@
 #include "Engine/Device.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
+#include <iostream>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 
 const std::vector<char const *> requiredDeviceExtension = {vk::KHRSwapchainExtensionName};
 
+// How much a kind of GPU is preferred when none is asked for (lower is better): a discrete GPU is the fast one of a laptop that has two, and
+// the others follow. The loader's own order can't be used for this: on a laptop it often lists the integrated GPU first.
+int gpuRank(vk::PhysicalDeviceType type) {
+  switch (type) {
+  case vk::PhysicalDeviceType::eDiscreteGpu:
+    return 0;
+  case vk::PhysicalDeviceType::eIntegratedGpu:
+    return 1;
+  case vk::PhysicalDeviceType::eVirtualGpu:
+    return 2;
+  case vk::PhysicalDeviceType::eCpu:
+    return 3;
+  default:
+    return 4;
+  }
+}
+
 } // namespace
 
-Device::Device(Context const &context, uint32_t maxMsaaSamples, bool allowRayTracing) {
-  pickPhysicalDevice(context.getInstance(), context.getSurface(), maxMsaaSamples);
+Device::Device(Context const &context, uint32_t maxMsaaSamples, bool allowRayTracing, std::string const &preferredGpu) {
+  pickPhysicalDevice(context.getInstance(), context.getSurface(), maxMsaaSamples, preferredGpu);
   createLogicalDevice(context.getSurface(), allowRayTracing);
   createCommandPool();
 }
@@ -37,14 +59,48 @@ bool Device::deviceHasRayTracing() const {
 }
 
 void Device::pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface,
-                                uint32_t maxMsaaSamples) {
+                                uint32_t maxMsaaSamples, std::string const &preferredGpu) {
   std::vector<vk::raii::PhysicalDevice> physicalDevices = instance.enumeratePhysicalDevices();
-  auto const devIter = std::ranges::find_if(
-      physicalDevices, [&](auto const &physicalDevice) { return isDeviceSuitable(physicalDevice, surface); });
-  if (devIter == physicalDevices.end()) {
+  gpus.clear();
+  std::vector<std::string> driverNames;
+  for (vk::raii::PhysicalDevice const &candidate : physicalDevices) {
+    vk::PhysicalDeviceProperties const properties = candidate.getProperties();
+    std::string name(properties.deviceName.data());
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) {
+      name.pop_back();
+    }
+    // Two cards of one model have one name: the later ones get a number after it (in the order the loader lists them in), so that a name says which card is meant.
+    auto const sameBefore = std::ranges::count(driverNames, name);
+    driverNames.push_back(name);
+    if (sameBefore > 0) {
+      name += " #" + std::to_string(sameBefore + 1);
+    }
+    gpus.push_back({std::move(name), properties.deviceType, isDeviceSuitable(candidate, surface)});
+  }
+
+  // Without a choice: the best kind of GPU among those that can run the engine (the first of them if two are of the same kind).
+  std::optional<std::size_t> automatic;
+  for (std::size_t i = 0; i < gpus.size(); ++i) {
+    if (gpus[i].suitable && (!automatic || gpuRank(gpus[i].type) < gpuRank(gpus[*automatic].type))) {
+      automatic = i;
+    }
+  }
+  if (!automatic) {
     throw std::runtime_error("failed to find a suitable GPU!");
   }
-  physicalDevice = *devIter;
+  automaticGpuIndex = *automatic;
+  gpuIndex = automaticGpuIndex;
+
+  if (!preferredGpu.empty()) {
+    auto const wanted = std::ranges::find_if(gpus, [&](GpuInfo const &gpu) { return gpu.suitable && gpu.name == preferredGpu; });
+    if (wanted != gpus.end()) {
+      gpuIndex = static_cast<std::size_t>(wanted - gpus.begin());
+    } else {
+      // (a GPU taken out of the machine, or a setting edited: the game still starts)
+      std::cerr << "GPU \"" << preferredGpu << "\" is not available here, using \"" << gpus[gpuIndex].name << "\" instead" << std::endl;
+    }
+  }
+  physicalDevice = physicalDevices[gpuIndex];
   msaaSamples = getMaxUsableSampleCount(maxMsaaSamples);
 }
 

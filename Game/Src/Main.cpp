@@ -93,6 +93,10 @@ int main(int argc, char **argv) {
     engineConfig.windowVisible = std::getenv("GAME_HIDDEN") == nullptr;
     // (GAME_NO_RT: leave the GPU's ray tracing alone even if it has it, to see the game as it is on one without.)
     engineConfig.rayTracing = std::getenv("GAME_NO_RT") == nullptr;
+    // (GAME_GPU=<name>: draw with that card for this run, a name as Settings > Graphics > Graphics card lists them; the setting is left as it is.)
+    if (char const *gpu = std::getenv("GAME_GPU")) {
+      engineConfig.gpuOverride = gpu;
+    }
     WorldConfig savedConfig;
     savedConfig.viewRadius = std::clamp(settingsFile.get().getInt("graphics.viewDistance", savedConfig.viewRadius), 4,
                                         ChunkStreamer::MAX_VIEW_RADIUS);
