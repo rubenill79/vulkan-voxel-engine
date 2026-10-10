@@ -278,6 +278,12 @@ struct RayTracingOptions {
    * LAMP_SHADOW_REACH of the camera. Without it the light of a lamp goes through walls and under machines.
    */
   bool lightShadows = false;
+  /**
+   * @brief How much CPU time a frame may spend making the structures that rays are traced against, in milliseconds (0: no limit): when new land comes into range
+   * hundreds are needed at once, each tens of microseconds of the driver's time, and what does not fit waits for the next frames (nearest first). Less is a
+   * steadier frame and slower reflections and shadows of new land; see RayTracing::setBuildCpuBudget().
+   */
+  float buildBudgetMs = 2.0f;
 };
 
 /**

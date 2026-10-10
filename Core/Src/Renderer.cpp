@@ -1188,6 +1188,10 @@ void Renderer::setRayTracing(RayTracingOptions const &options) {
   rayOptions.shadowRays = std::clamp(rayOptions.shadowRays, 1, 32);
   rayOptions.distance = std::clamp(rayOptions.distance, 32.0f, 4096.0f);
   rayOptions.reflectionDistance = std::clamp(rayOptions.reflectionDistance, 16.0f, 4096.0f);
+  rayOptions.buildBudgetMs = std::clamp(rayOptions.buildBudgetMs, 0.0f, 16.0f);
+  if (rayTracing) {
+    rayTracing->setBuildCpuBudget(rayOptions.buildBudgetMs);
+  }
   if (!rayTracing) {
     rayOptions.shadows = false;
     rayOptions.reflections = false;

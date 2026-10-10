@@ -82,17 +82,16 @@ void RayTracing::beginFrame(uint64_t number, glm::vec3 const &cameraPosition) {
   frameNumber = number;
   eye = cameraPosition;
   candidates.clear();
-  candidateOfMesh.clear();
 }
 
 void RayTracing::addMesh(MeshRange const &mesh, glm::mat4 const &model, uint8_t mask) {
   if (mesh.indexCount < 3 || mesh.vertexCount == 0 || mesh.serial == 0) {
     return;
   }
-  // (A chunk without a shadow mesh casts its shadows with its opaque faces, which reflections also look at: one instance for both.)
-  auto const [known, isNew] = candidateOfMesh.try_emplace(mesh.serial, static_cast<uint32_t>(candidates.size()));
-  if (!isNew) {
-    candidates[known->second].mask |= mask;
+  // (A chunk without a shadow mesh casts its shadows with its opaque faces, which reflections also look at: it is given for both, one after the other, and is one
+  // instance.)
+  if (!candidates.empty() && !candidates.back().model && candidates.back().mesh.serial == mesh.serial) {
+    candidates.back().mask |= mask;
     return;
   }
   // The positions are read as snorm numbers (the 16-bit whole numbers, over 32767), so what the instance does to them is the draw's matrix
@@ -146,6 +145,15 @@ RayTracing::Blas *RayTracing::structureForMesh(MeshRange const &mesh, uint32_t &
   if (budgetBuilds == 0 || budgetTriangles < triangles) {
     return nullptr; // (a mesh that is bigger than the budget is built when it is first in line, which the nearest first order makes sure of)
   }
+  auto const makeStart = std::chrono::steady_clock::now();
+  if (buildBudgetMs > 0.0f && !builds.empty()) {
+    // The time making structures has taken so far in the frame, and what recording the builds that are chosen already (and this one) will take: past the
+    // limit, the rest waits. (Only the making counts: going through the candidates is not what the limit is for, and a frame with many of them must still
+    // build.)
+    if (makingMs + static_cast<float>(builds.size() + 1) * recordMsPerBuild > buildBudgetMs) {
+      return nullptr;
+    }
+  }
   Blas blas;
   blas.vertices = pool.getVertexAddress(mesh.page) + vk::DeviceSize{static_cast<uint32_t>(mesh.vertexOffset)} * sizeof(Vertex);
   blas.indices = pool.getIndexAddress(mesh.page) + vk::DeviceSize{mesh.firstIndex} * sizeof(uint32_t);
@@ -174,11 +182,14 @@ RayTracing::Blas *RayTracing::structureForMesh(MeshRange const &mesh, uint32_t &
   build.scratchSize = alignUp(sizes.buildScratchSize, device.getAccelerationStructureScratchAlignment());
 
   allocate(blas, sizes.accelerationStructureSize);
+  liveTriangles += blas.triangles;
+  liveBytes += uint64_t{blas.unitCount} * UNIT;
   auto [entry, inserted] = meshStructures.emplace(mesh.serial, std::move(blas));
   build.blas = &entry->second;
   builds.push_back(build);
   --budgetBuilds;
   budgetTriangles -= triangles;
+  makingMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - makeStart).count();
   return build.blas;
 }
 
@@ -217,6 +228,8 @@ RayTracing::Blas *RayTracing::structureForModel(Model const &model, uint32_t &, 
   build.scratchSize = alignUp(sizes.buildScratchSize, device.getAccelerationStructureScratchAlignment());
 
   allocate(blas, sizes.accelerationStructureSize);
+  liveTriangles += blas.triangles;
+  liveBytes += uint64_t{blas.unitCount} * UNIT;
   auto [entry, inserted] = modelStructures.emplace(&model, std::move(blas));
   build.blas = &entry->second;
   builds.push_back(build);
@@ -229,8 +242,14 @@ void RayTracing::dropOld() {
     release(retired.front().blas);
     retired.pop_front();
   }
+  // (Looking at every structure is a walk through a big table: every few frames is soon enough for what is kept for a hundred.)
+  if (frameNumber % 8 != 0) {
+    return;
+  }
   for (auto it = meshStructures.begin(); it != meshStructures.end();) {
     if (frameNumber - it->second.lastUsed > keepFrames) {
+      liveTriangles -= it->second.triangles;
+      liveBytes -= uint64_t{it->second.unitCount} * UNIT;
       retired.push_back({std::move(it->second), frameNumber});
       it = meshStructures.erase(it);
     } else {
@@ -241,12 +260,19 @@ void RayTracing::dropOld() {
 
 void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame) {
   Slot &slot = slots[frame];
+  recordStart = std::chrono::steady_clock::now();
+  makingMs = 0.0f;
   dropOld();
 
-  // The nearest first: they are what the picture shows, and what the budget of builds goes to.
-  std::ranges::sort(candidates, [](Candidate const &a, Candidate const &b) { return a.distance < b.distance; });
-  if (candidates.size() > MAX_INSTANCES) {
-    candidates.resize(MAX_INSTANCES);
+  // The nearest first: they are what the picture shows, and what the budget of builds goes to. (Sorted by distances copied next to the candidates' places: the
+  // candidates themselves are big.)
+  order.clear();
+  for (uint32_t i = 0; i < candidates.size(); ++i) {
+    order.emplace_back(candidates[i].distance, i);
+  }
+  std::ranges::sort(order, [](std::pair<float, uint32_t> const &a, std::pair<float, uint32_t> const &b) { return a.first < b.first; });
+  if (order.size() > MAX_INSTANCES) {
+    order.resize(MAX_INSTANCES);
   }
 
   builds.clear();
@@ -256,14 +282,17 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
   auto *instances = static_cast<VkAccelerationStructureInstanceKHR *>(slot.instances.map());
   auto *table = static_cast<InstanceEntry *>(slot.table.map());
   uint32_t count = 0;
-  for (Candidate const &candidate : candidates) {
+  for (auto const &[distance, place] : order) {
+    Candidate const &candidate = candidates[place];
     Blas *blas = candidate.model ? structureForModel(*candidate.model, budgetBuilds, budgetTriangles)
                                  : structureForMesh(candidate.mesh, budgetBuilds, budgetTriangles);
     if (!blas) {
       ++stats.waiting;
       continue;
     }
-    VkAccelerationStructureInstanceKHR &instance = instances[count];
+    // (Made on the stack and copied whole: the instances live in memory the CPU only writes, which a read is very slow from, and the fields that share a word (the
+    // custom index and the mask) would be written by reading it first.)
+    VkAccelerationStructureInstanceKHR instance{};
     instance.transform = toTransform(candidate.transform);
     instance.instanceCustomIndex = count;
     instance.mask = candidate.mask;
@@ -272,24 +301,18 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     // is see-through here, so no ray has to ask whether it hit anything (see the shaders).
     instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
     instance.accelerationStructureReference = blas->address;
+    std::memcpy(&instances[count], &instance, sizeof(instance));
     glm::vec3 const tint = candidate.model ? candidate.model->getAverageColor() : glm::vec3(0.0f);
-    table[count] = InstanceEntry{blas->vertices, blas->indices, blas->kind, {tint.r, tint.g, tint.b}};
+    InstanceEntry const entry{blas->vertices, blas->indices, blas->kind, {tint.r, tint.g, tint.b}};
+    std::memcpy(&table[count], &entry, sizeof(entry));
     ++count;
   }
 
   stats.instances = count;
   stats.built = static_cast<uint32_t>(builds.size());
   stats.geometries = static_cast<uint32_t>(meshStructures.size() + modelStructures.size());
-  stats.triangles = 0;
-  stats.bytes = 0;
-  for (auto const &entry : meshStructures) {
-    stats.triangles += entry.second.triangles;
-    stats.bytes += uint64_t{entry.second.unitCount} * UNIT;
-  }
-  for (auto const &entry : modelStructures) {
-    stats.triangles += entry.second.triangles;
-    stats.bytes += uint64_t{entry.second.unitCount} * UNIT;
-  }
+  stats.triangles = liveTriangles;
+  stats.bytes = liveBytes;
 
   // The scratch memory of the builds (each in a place of its own, so that they run side by side) and of the top level one, after them.
   vk::DeviceSize scratchNeeded = topScratchSize;
@@ -324,7 +347,12 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
       infos.push_back(build.info);
       ranges.push_back(&build.range);
     }
+    auto const buildsStart = std::chrono::steady_clock::now();
     commandBuffer.buildAccelerationStructuresKHR(infos, ranges);
+    float const recordingMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - buildsStart).count();
+    makingMs += recordingMs;
+    // (An average of the last frames, to guess what the builds of the next one will cost.)
+    recordMsPerBuild = 0.8f * recordMsPerBuild + 0.2f * recordingMs / static_cast<float>(builds.size());
   }
 
   // The top level structure reads the bottom level ones that were just built.
@@ -353,4 +381,6 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
                              .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader,
                              .dstAccessMask = vk::AccessFlagBits2::eAccelerationStructureReadKHR};
   commandBuffer.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &topDone});
+  stats.cpuMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - recordStart).count();
+  stats.buildCpuMs = makingMs;
 }

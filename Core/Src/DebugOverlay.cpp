@@ -196,9 +196,9 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     ImGui::Text("Shadows: %u meshes in %u draw calls, %u triangles", stats.shadowMeshes, stats.shadowDrawCalls,
                 stats.shadowTriangles);
     if (stats.tracedShadows || stats.rayTracing.instances > 0) {
-      ImGui::Text("Rays: %u instances in %u structures (%.1f MB), %u built, %u waiting", stats.rayTracing.instances,
+      ImGui::Text("Rays: %u instances in %u structures (%.1f MB), %u built, %u waiting; CPU %.2f ms (%.2f making them)", stats.rayTracing.instances,
                   stats.rayTracing.geometries, static_cast<double>(stats.rayTracing.bytes) / 1.0e6, stats.rayTracing.built,
-                  stats.rayTracing.waiting);
+                  stats.rayTracing.waiting, static_cast<double>(stats.rayTracing.cpuMs), static_cast<double>(stats.rayTracing.buildCpuMs));
     }
     ImGui::Text("Water reflections: %u drawn, %llu triangles", stats.mirrorPasses,
                 static_cast<unsigned long long>(stats.mirrorTriangles));

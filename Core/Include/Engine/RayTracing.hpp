@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -36,6 +37,9 @@ struct RayTracingStats {
   uint64_t triangles = 0;
   /** @brief The GPU memory the structures alive occupy, in bytes. */
   uint64_t bytes = 0;
+  /** @brief The CPU time record() took in the last frame, in milliseconds, and the part of it that went into making and recording the bottom level structures. */
+  float cpuMs = 0.0f;
+  float buildCpuMs = 0.0f;
 };
 
 /**
@@ -137,6 +141,14 @@ public:
    */
   void setKeepFrames(uint32_t frames) { keepFrames = frames > 0 ? frames : 1; }
 
+  /**
+   * @brief Set how much CPU time record() may spend, in milliseconds, before it stops making new structures for the frame (the rest wait for the next frames, nearest
+   * first). Making one (its handle, its size, its build) costs the driver tens of microseconds on the CPU, so a frame that has to make the sixty-four that the budget of
+   * builds allows takes milliseconds: the time limit keeps a frame from stalling when new land comes into range. At least one is made in every frame.
+   * @param milliseconds The time; 0 for no limit.
+   */
+  void setBuildCpuBudget(float milliseconds) { buildBudgetMs = milliseconds; }
+
 private:
   /** @brief A page of GPU memory the structures live in, handed out in units. */
   struct Page {
@@ -201,13 +213,22 @@ private:
   std::unordered_map<Model const *, Blas> modelStructures;
   std::deque<Retired> retired;
   std::vector<Candidate> candidates;
-  std::unordered_map<uint32_t, uint32_t> candidateOfMesh; // a mesh's place in candidates, by MeshRange::serial
+  std::vector<std::pair<float, uint32_t>> order; // scratch: the candidates' distances and places, sorted (the candidates are big, and far apart in memory)
+  // What the structures alive hold, kept as they come and go rather than added up every frame.
+  uint64_t liveTriangles = 0;
+  uint64_t liveBytes = 0;
   std::vector<Build> builds;
   uint64_t frameNumber = 0;
   glm::vec3 eye{0.0f};
   uint32_t maxBuilds = 64;
   uint32_t maxBuildTriangles = 400000;
   uint32_t keepFrames = 120;
+  float buildBudgetMs = 2.0f;
+  // How long the CPU took to record one structure's build in the last frames (an average, in milliseconds), to know what the builds already chosen will still cost.
+  float recordMsPerBuild = 0.04f;
+  // When record() started and how long making structures has taken in it, for the time limit.
+  std::chrono::steady_clock::time_point recordStart;
+  float makingMs = 0.0f;
   vk::DeviceSize topScratchSize = 0;
   RayTracingStats stats;
 

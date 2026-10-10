@@ -551,6 +551,12 @@ void SettingsWindow::drawRayTracingTab() {
   changed |= ImGui::SliderFloat("##rtReflectionRange", &options.reflectionDistance, 64.0f, 1024.0f, "%.0f blocks");
   ImGui::EndDisabled();
 
+  ImGui::SeparatorText("Structures");
+  row("Build time per frame", "How much CPU time a frame may spend making the structures that rays are traced against (one for each piece of land in range, made when it comes into\n"
+                              "range). New land is waited for, nearest first, when it does not fit: less is a steadier frame (the recording of the scene) and shadows and reflections\n"
+                              "that take longer to appear on land that has just come into range. 0 is no limit.");
+  changed |= ImGui::SliderFloat("##rtBuildBudget", &options.buildBudgetMs, 0.0f, 8.0f, options.buildBudgetMs > 0.0f ? "%.1f ms" : "No limit");
+
   ImGui::SeparatorText("Lamps");
   row("Ray traced lamp shadows", "The nearest lamps (models with a light, like the Lamp) cast shadows, found by a ray from every lit pixel to each of them, against what is within 96 blocks of the\n"
                                  "camera. Without it the light of a lamp goes through walls and under machines.");

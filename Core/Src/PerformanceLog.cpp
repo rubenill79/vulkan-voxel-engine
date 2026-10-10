@@ -203,6 +203,8 @@ void PerformanceLog::recordFrame(FrameTimings const &timings, RenderStats const 
       .add("rt_shadows", asCount(stats.tracedShadows ? 1u : 0u))
       .add("rt_instances", asCount(stats.rayTracing.instances))
       .add("rt_built", asCount(stats.rayTracing.built))
+      .add("rt_cpu_ms", stats.rayTracing.cpuMs)
+      .add("rt_build_ms", stats.rayTracing.buildCpuMs)
       .add("rt_waiting", asCount(stats.rayTracing.waiting))
       .add("rt_structures", asCount(stats.rayTracing.geometries))
       .add("rt_megabytes", static_cast<double>(stats.rayTracing.bytes) / 1.0e6)

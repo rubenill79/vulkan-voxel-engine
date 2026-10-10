@@ -546,6 +546,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setBool("rt.lightShadows", rays.lightShadows);
   out.setBool("rt.reflections", rays.reflections);
   out.setFloat("rt.reflectionDistance", rays.reflectionDistance);
+  out.setFloat("rt.buildBudgetMs", rays.buildBudgetMs);
   out.setFloat("graphics.shadowDistance", shadowDistance);
   vk::CullModeFlagBits const shadowCull = renderer.getShadowCullMode();
   out.setString("graphics.shadowPassCulling", shadowCull == vk::CullModeFlagBits::eFront  ? "front"
@@ -582,6 +583,7 @@ void Engine::loadSettings(Settings const &in) {
     rays.lightShadows = in.getBool("rt.lightShadows", rays.lightShadows);
     rays.reflections = in.getBool("rt.reflections", rays.reflections);
     rays.reflectionDistance = in.getFloat("rt.reflectionDistance", rays.reflectionDistance);
+    rays.buildBudgetMs = in.getFloat("rt.buildBudgetMs", rays.buildBudgetMs);
     renderer.setRayTracing(rays);
   }
   setShadowDistance(std::min(in.getFloat("graphics.shadowDistance", shadowDistance), 8192.0f));
