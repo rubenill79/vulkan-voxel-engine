@@ -552,6 +552,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setBool("rt.reflections", rays.reflections);
   out.setFloat("rt.reflectionDistance", rays.reflectionDistance);
   out.setFloat("rt.buildBudgetMs", rays.buildBudgetMs);
+  out.setInt("rt.memoryMegabytes", rays.memoryMegabytes);
   out.setFloat("graphics.shadowDistance", shadowDistance);
   vk::CullModeFlagBits const shadowCull = renderer.getShadowCullMode();
   out.setString("graphics.shadowPassCulling", shadowCull == vk::CullModeFlagBits::eFront  ? "front"
@@ -590,6 +591,7 @@ void Engine::loadSettings(Settings const &in) {
     rays.reflections = in.getBool("rt.reflections", rays.reflections);
     rays.reflectionDistance = in.getFloat("rt.reflectionDistance", rays.reflectionDistance);
     rays.buildBudgetMs = in.getFloat("rt.buildBudgetMs", rays.buildBudgetMs);
+    rays.memoryMegabytes = in.getInt("rt.memoryMegabytes", rays.memoryMegabytes);
     renderer.setRayTracing(rays);
   }
   setShadowDistance(std::min(in.getFloat("graphics.shadowDistance", shadowDistance), 8192.0f));
@@ -921,7 +923,7 @@ void Engine::render() {
                                             shadowCull == vk::CullModeFlagBits::eBack || shadowCull == vk::CullModeFlagBits::eFrontAndBack);
   }
   world.setGpuDrawing(renderer.canDrawOnGpu());
-  world.setRayReach(renderer.getRayShadowReach(), renderer.isShadowMapUnused());
+  world.setRayReach(renderer.getRayShadowReach(), renderer.isShadowMapUnused(), renderer.getTracedSetConfig());
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
                                                       sunFrustum ? &*sunFrustum : nullptr, eye,
                                                       occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin,
@@ -938,6 +940,9 @@ void Engine::render() {
     chunkCounts.shadowOccluded += gpuStats.shadowOccludedChunks;
     chunkCounts.shadowCasters += gpuStats.shadowCasters;
   }
+  // (The rays' structures keep the meshes they hold while they stay the same: see World::isTracedSetKept(). GAME_NO_RT_KEEP gives them every frame, to compare.)
+  static bool const giveTracedSetAlways = std::getenv("GAME_NO_RT_KEEP") != nullptr;
+  renderer.setTracedSetKept(world.isTracedSetKept() && !giveTracedSetAlways);
   if (world.getEpoch() != farCoverEpoch) {
     farCoverEpoch = world.getEpoch(); // (a world was loaded: what the chunks covered before is not there)
     farTerrain.forgetCover();
@@ -985,4 +990,9 @@ void Engine::render() {
   }
 
   renderer.render(drawList, view, projection, shadow, mirrors);
+  if (renderer.wasTracedSetLacking() || giveTracedSetAlways) {
+    world.forgetTracedSet();
+  } else if (renderer.wasTracedSetBuilt()) {
+    world.confirmTracedSet();
+  }
 }

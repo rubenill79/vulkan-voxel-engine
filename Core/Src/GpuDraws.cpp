@@ -29,6 +29,8 @@ constexpr vk::DeviceSize COMMAND_SIZE = sizeof(vk::DrawIndexedIndirectCommand);
 // What a pass draws at most from one entry (the six groups of faces in a row, the chosen ones next to each other joined).
 constexpr uint32_t COMMANDS_PER_ENTRY = 3;
 constexpr auto HOST_VISIBLE = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+// What the CPU reads (the counters, the check's commands) is in cached memory: reading write-combined memory is a trip over the bus for every few bytes.
+constexpr auto HOST_READBACK = HOST_VISIBLE | vk::MemoryPropertyFlagBits::eHostCached;
 
 struct UpdateParams {
   uint32_t count;
@@ -82,7 +84,7 @@ GpuDraws::GpuDraws(Device const &device, std::filesystem::path const &shaderDire
                            vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eIndirectBuffer |
                                vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
                            vk::MemoryPropertyFlagBits::eDeviceLocal);
-    slot.countsReadback = Buffer(device, vk::DeviceSize{COUNTER_WORDS} * sizeof(uint32_t), vk::BufferUsageFlagBits::eTransferDst, HOST_VISIBLE);
+    slot.countsReadback = Buffer(device, vk::DeviceSize{COUNTER_WORDS} * sizeof(uint32_t), vk::BufferUsageFlagBits::eTransferDst, HOST_READBACK);
     slot.countsReadback.map();
     slots.push_back(std::move(slot));
   }
@@ -415,7 +417,7 @@ void GpuDraws::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t fra
   commandBuffer.copyBuffer(slot.counters.getBuffer(), slot.countsReadback.getBuffer(), countsCopy);
   slot.commandsCopied = false;
   if (readbackRequested && start > 0) {
-    ensureBuffer(device, slot.commandsReadback, slot.commandsRead, start, COMMAND_SIZE, vk::BufferUsageFlagBits::eTransferDst, HOST_VISIBLE);
+    ensureBuffer(device, slot.commandsReadback, slot.commandsRead, start, COMMAND_SIZE, vk::BufferUsageFlagBits::eTransferDst, HOST_READBACK);
     vk::BufferCopy commandsCopy{.srcOffset = 0, .dstOffset = 0, .size = vk::DeviceSize{start} * COMMAND_SIZE};
     commandBuffer.copyBuffer(slot.commands.getBuffer(), slot.commandsReadback.getBuffer(), commandsCopy);
     slot.commandsCopied = true;

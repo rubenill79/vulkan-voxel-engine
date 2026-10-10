@@ -93,7 +93,9 @@ OcclusionReducer::OcclusionReducer(Device const &device, std::filesystem::path c
       .descriptorPool = *descriptorPool, .descriptorSetCount = framesInFlight, .pSetLayouts = layouts.data()};
   std::vector<vk::raii::DescriptorSet> sets = device.getDevice().allocateDescriptorSets(allocInfo);
 
-  constexpr auto hostVisible = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+  // (Cached: the CPU reads the picture the pass wrote, and a read from write-combined memory costs milliseconds for it.)
+  constexpr auto hostVisible =
+      vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached;
   for (uint32_t frame = 0; frame < framesInFlight; ++frame) {
     Slot slot;
     slot.buffer = Buffer(device, sizeof(float) * outputWidth * outputHeight, vk::BufferUsageFlagBits::eStorageBuffer,

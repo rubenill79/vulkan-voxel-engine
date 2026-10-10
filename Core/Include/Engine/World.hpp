@@ -460,10 +460,30 @@ public:
    * @param shadowReach How far from the eye, in blocks, a chunk can cast a shadow that is traced (0: none are traced).
    * @param shadowMapUnused True if the shadow map is not drawn, so the GPU need not make its commands.
    */
-  void setRayReach(float shadowReach, bool shadowMapUnused) {
+  void setRayReach(float shadowReach, bool shadowMapUnused, uint32_t tracedConfig = 0) {
     rayShadowReach = shadowReach;
     shadowMapOff = shadowMapUnused;
+    rayTracedConfig = tracedConfig;
   }
+
+  /**
+   * @brief Whether the last appendDrawItems() left out the meshes that reflection rays hit (DrawItem::traced) because the structures the rays are traced against
+   * hold them already: they are the chunks within the rays' reach of the eye, which are the same from frame to frame while the eye stays in one cell of the world (a
+   * chunk's width) and the meshes do not change, and going through every chunk to say so again took more time than all the rest of recording the frame. The list that
+   * is kept is made for the cell's middle and a reach longer by a cell's half diagonal, so it holds for any eye in the cell. Not while the sun's shadows are traced
+   * (what casts them depends on the camera and the sun, and is given every frame).
+   * @return True if the draw items have no traced meshes in this frame, because the list of the last frame holds.
+   */
+  bool isTracedSetKept() const { return tracedKept; }
+
+  /**
+   * @brief Say that the structures were made from the traced meshes that the last appendDrawItems() gave, so that the next frames, while nothing changes, may be
+   * asked to keep them (isTracedSetKept()).
+   */
+  void confirmTracedSet() { confirmedKey = pendingKey; }
+
+  /** @brief Say that the structures do not hold the list the world thought they did: the next appendDrawItems() gives the traced meshes again. */
+  void forgetTracedSet() { confirmedKey.valid = false; }
 
   /**
    * @brief Check the GPU's culling against the CPU's: both cull, the CPU draws, and the commands the GPU makes are compared with the ones the CPU's
@@ -727,6 +747,23 @@ private:
   bool gpuCheck = false;
   float rayShadowReach = 0.0f;
   bool shadowMapOff = false;
+  uint32_t rayTracedConfig = 0;
+  // What a list of traced meshes was made for (see isTracedSetKept()).
+  struct TracedKey {
+    glm::ivec3 cell{0};
+    float distance = 0.0f;
+    uint32_t config = 0;
+    uint64_t version = 0;
+    uint32_t epoch = 0;
+    bool valid = false;
+    bool operator==(TracedKey const &other) const {
+      return valid && other.valid && cell == other.cell && distance == other.distance && config == other.config && version == other.version && epoch == other.epoch;
+    }
+  };
+  uint64_t meshVersion = 0; // goes up whenever a chunk's meshes are set, replaced or removed
+  mutable TracedKey pendingKey;
+  mutable TracedKey confirmedKey;
+  mutable bool tracedKept = false;
   void syncGpuEntries();
   void addGpuEntries(glm::ivec3 const &coord, ChunkBounds const &bounds, RenderableMeshes &meshes);
   void releaseGpuEntries(RenderableMeshes &meshes);

@@ -260,6 +260,20 @@ timings need an unfrozen pose.
   (`Renderer::isTracingReflections()` empties the mirrors of the frame): at the lake view (one height of water in view, 2560x1331, 8x MSAA) 4.1 ms of GPU time against 4.7-4.8 with the
   mirror pass, and with three heights the saving is bigger. The price is range: nothing beyond `reflectionDistance` (256 blocks by default) is mirrored, where the planar picture
   has the far terrain too. Ice is the same with the ray turned a little by a noise that differs from pixel to pixel (its frosted blur).
+- **Ray tracing's CPU and memory cost** (2026-10-11, RTX 3050 Ti laptop): with reflections traced, `RayTracing::record()` used to sort every candidate (30k+ chunk meshes within
+  `reflectionDistance`) and look each up in a node based map every frame (4 to 7 ms of CPU, plus the world making and the renderer going through 30k+ items that are not drawn).
+  Now (1) the structures of meshes are found by serial in one flat open-addressing table (`RayTracing::meshTable`, read ahead with a prefetch; only the meshes without a structure
+  are sorted, and only the nearest few hundred of them), the instances are made in the CPU's memory and copied whole, and the sweep that drops unused structures looks at an eighth
+  of the table a frame; (2) the list of meshes is kept from frame to frame while the eye stays in one chunk-sized cell, the meshes do not change (`World::meshVersion`) and the
+  shadows are not traced: the world gives no traced items then (`World::isTracedSetKept()`; the list is made for the cell's middle and a reach 14 blocks longer, so it holds for
+  any eye in the cell; `Renderer::setTracedSetKept()`, `RayTracing::beginFrame(..., keepMeshes)`; the renderer tells the world when a list was built or was missing, so a skipped
+  frame cannot leave it believing in a list that is not there; `GAME_NO_RT_KEEP=1` gives the list every frame, to compare: the pictures differ by 0.01% of the pixels by more than 2);
+  (3) the structures' memory is limited (`RayTracing::setMemoryBudget()`, `rt.memoryMegabytes`, the Ray tracing tab's "Memory for structures"; automatic is an eighth of the biggest
+  device heap): the reflections' structures took 0.8 to 1 GB on the 4 GB laptop and the game died with `ErrorOutOfDeviceMemory`; what does not fit waits, nearest first, and near the
+  limit the structures nobody asks for are dropped after 8 frames, not 120. The structures are not compacted (a compacted copy would about halve them: not done). Measured (benchmark
+  route at half length, 1920x1009, 8x MSAA, view 64, reflections only): low flight 12.7 -> 8.6 ms a frame with a 519 MB budget (RT off: 6.3), `rt_cpu_ms` 3.2 -> 2.0.
+  Also found with it: the occlusion and shadow reducers' pictures (and the GPU draws' counters) were read by the CPU from write-combined memory, 2 to 5 ms a frame, and 18 ms when the
+  laptop was in its slow state; they are cached memory now (`HOST_READBACK`, `Buffer` falls back if the device has no such type): 0.1 ms.
 - **GPU culling and draw commands** (`Core/Src/GpuDraws.cpp`, `Game/Resources/Shaders/cull.slang`; `culling.gpu`, menu "Cull and draw the chunks on the GPU", `GAME_NO_GPU_DRAWS`):
   the CPU used to cull every chunk each frame (`World::cullRange()`) and write every pass's draw commands (`Renderer::buildDraws()`): at a long view distance most of what it did.
   Now `World` keeps a table of the chunks' opaque meshes on the GPU (`GpuDraws::add()/remove()` from `setMeshes()`: one 64-byte entry for each mesh, the faces that look out, each

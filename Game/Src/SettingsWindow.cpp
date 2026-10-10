@@ -623,6 +623,9 @@ void SettingsWindow::drawRayTracingTab() {
                               "range). New land is waited for, nearest first, when it does not fit: less is a steadier frame (the recording of the scene) and shadows and reflections\n"
                               "that take longer to appear on land that has just come into range. 0 is no limit.");
   changed |= ImGui::SliderFloat("##rtBuildBudget", &options.buildBudgetMs, 0.0f, 8.0f, options.buildBudgetMs > 0.0f ? "%.1f ms" : "No limit");
+  row("Memory for structures", "How much of the card's memory the structures may take. When they are at it, the land farthest from the camera waits (its shadows and reflections are not\n"
+                               "there) instead of the game running out of memory. Automatic is an eighth of the card's memory.");
+  changed |= ImGui::SliderInt("##rtMemory", &options.memoryMegabytes, 0, 4096, options.memoryMegabytes > 0 ? "%d MB" : "Automatic");
 
   ImGui::SeparatorText("Lamps");
   row("Ray traced lamp shadows", "The nearest lamps (models with a light, like the Lamp) cast shadows, found by a ray from every lit pixel to each of them, against what is within 96 blocks of the\n"

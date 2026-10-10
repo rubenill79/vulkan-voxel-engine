@@ -9,9 +9,20 @@ Buffer::Buffer(Device const &device, vk::DeviceSize size, vk::BufferUsageFlags u
   vk::BufferCreateInfo bufferInfo{.size = size, .usage = usage, .sharingMode = vk::SharingMode::eExclusive};
   buffer = vk::raii::Buffer(device.getDevice(), bufferInfo);
   vk::MemoryRequirements memRequirements = buffer.getMemoryRequirements();
+  // (Memory the CPU reads must be cached: a read of what the GPU wrote from the other kind is a trip over the bus for every few bytes. If the device has no such
+  // type, the buffer is in the memory it would have had.)
+  uint32_t memoryType = 0;
+  try {
+    memoryType = device.findMemoryType(memRequirements.memoryTypeBits, properties);
+  } catch (std::runtime_error const &) {
+    if (!(properties & vk::MemoryPropertyFlagBits::eHostCached)) {
+      throw;
+    }
+    memoryType = device.findMemoryType(memRequirements.memoryTypeBits, properties & ~vk::MemoryPropertyFlagBits::eHostCached);
+  }
   // A buffer whose address is taken (by an acceleration structure build, or a shader) needs its memory allocated for it.
   vk::StructureChain<vk::MemoryAllocateInfo, vk::MemoryAllocateFlagsInfo> allocChain{
-      {.allocationSize = memRequirements.size, .memoryTypeIndex = device.findMemoryType(memRequirements.memoryTypeBits, properties)},
+      {.allocationSize = memRequirements.size, .memoryTypeIndex = memoryType},
       {.flags = vk::MemoryAllocateFlagBits::eDeviceAddress}};
   if (!(usage & vk::BufferUsageFlagBits::eShaderDeviceAddress)) {
     allocChain.unlink<vk::MemoryAllocateFlagsInfo>();

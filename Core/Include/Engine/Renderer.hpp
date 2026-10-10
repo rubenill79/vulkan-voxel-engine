@@ -286,6 +286,12 @@ struct RayTracingOptions {
    * steadier frame and slower reflections and shadows of new land; see RayTracing::setBuildCpuBudget().
    */
   float buildBudgetMs = 2.0f;
+  /**
+   * @brief How much GPU memory the structures that rays are traced against may take, in megabytes (0: automatic, an eighth of the card's memory): the reflections put
+   * every chunk within their range in them, which on a card with little memory is more than what the world leaves; what does not fit waits (nearest first). See
+   * RayTracing::setMemoryBudget().
+   */
+  int memoryMegabytes = 0;
 };
 
 /**
@@ -433,6 +439,25 @@ public:
   float getTracedSurfaceDistance() const {
     return std::max(isTracingReflections() ? rayOptions.reflectionDistance : 0.0f, isTracingLightShadows() ? LAMP_SHADOW_REACH : 0.0f);
   }
+
+  /**
+   * @brief Say that the world gives no meshes for the rays' structures in the next frame, because they are the ones of the last frame (World::isTracedSetKept()):
+   * the structures keep the list they have. Only the reflections' and the lamps' meshes can be kept (the sun's shadows' casters change with the sun and the camera).
+   * @param kept True to keep.
+   */
+  void setTracedSetKept(bool kept) { tracedSetKept = kept; }
+
+  /** @brief Whether the last frame's structures were made from a list of meshes the world gave in that frame (so that a world that kept it can say it is held). */
+  bool wasTracedSetBuilt() const { return tracedSetBuilt; }
+
+  /** @brief Whether the last frame was told to keep a list of meshes and had none (the world has to give it again). */
+  bool wasTracedSetLacking() const { return tracedSetLacking; }
+
+  /**
+   * @brief Get what the lists of the world's meshes that rays hit depend on, besides where the camera is and the meshes: the faces they are in the structures for.
+   * @return A number that is the same while the same rays are traced.
+   */
+  uint32_t getTracedSetConfig() const { return (isTracingReflections() ? 1u : 0u) | (isTracingLightShadows() ? 2u : 0u); }
 
   /**
    * @brief Get what rays are used for.
@@ -905,6 +930,9 @@ private:
   bool tracedShadows = false;          // whether the frame being drawn traces the sun's shadows
   bool tracedReflections = false;      // and the reflections of the water
   bool tracedLightShadows = false;     // and the shadows of the lamps
+  bool tracedSetKept = false;          // the world gives no meshes for the structures in the frame being drawn: they are the last frame's (see setTracedSetKept())
+  bool tracedSetBuilt = false;
+  bool tracedSetLacking = false;
   bool lampsActive = false;            // whether the frame has lamps: the pipelines with the lamps' code in are the ones drawn with (see Pipeline::getPipeline())
   std::vector<PointLight> pointLights; // the lamps given for the next frame (see addPointLight())
   std::vector<PointLight> frameLights; // the ones that shine in the frame being drawn: the nearest MAX_POINT_LIGHTS of them

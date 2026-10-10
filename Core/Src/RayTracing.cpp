@@ -11,15 +11,6 @@ namespace {
 constexpr vk::DeviceSize UNIT = 256;
 constexpr vk::DeviceSize PAGE_BYTES = vk::DeviceSize{64} * 1024 * 1024;
 
-// What the shaders read of an instance (RtInstance in common.slang has the same): the addresses of the vertices and the indices of the mesh it is a copy of.
-struct InstanceEntry {
-  uint64_t vertices;
-  uint64_t indices;
-  uint32_t kind;
-  float tint[3]; // a model's average color (what a ray that hits it shows); unused for a mesh of the pool
-};
-static_assert(sizeof(InstanceEntry) == 32);
-
 constexpr auto HOST_VISIBLE = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
 
 // A matrix in the row-major 3 by 4 form that instances have.
@@ -45,7 +36,7 @@ RayTracing::Page::Page(Device const &device, vk::DeviceSize bytes)
       units(static_cast<uint32_t>(bytes / UNIT)) {}
 
 RayTracing::RayTracing(Device const &device, MeshPool const &pool, uint32_t framesInFlight)
-    : device(device), pool(pool), framesInFlight(framesInFlight) {
+    : device(device), pool(pool), framesInFlight(framesInFlight), meshTable(1024) {
   // The top level structure is made for as many instances as there can be, once: the descriptor sets name it and never have to change.
   vk::AccelerationStructureGeometryInstancesDataKHR instancesData{.arrayOfPointers = vk::False};
   vk::AccelerationStructureGeometryKHR geometry{.geometryType = vk::GeometryTypeKHR::eInstances, .geometry = instancesData};
@@ -57,6 +48,17 @@ RayTracing::RayTracing(Device const &device, MeshPool const &pool, uint32_t fram
   vk::AccelerationStructureBuildSizesInfoKHR const sizes =
       device.getDevice().getAccelerationStructureBuildSizesKHR(vk::AccelerationStructureBuildTypeKHR::eDevice, info, MAX_INSTANCES);
   topScratchSize = alignUp(sizes.buildScratchSize, device.getAccelerationStructureScratchAlignment());
+
+  // What the structures of meshes may take: an eighth of the biggest heap of the device's own memory (the world, the pictures and the pool have the rest).
+  vk::PhysicalDeviceMemoryProperties const memory = device.getPhysicalDevice().getMemoryProperties();
+  vk::DeviceSize heap = 0;
+  for (uint32_t i = 0; i < memory.memoryHeapCount; ++i) {
+    if (memory.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+      heap = std::max(heap, memory.memoryHeaps[i].size);
+    }
+  }
+  automaticBytes = std::clamp<uint64_t>(heap / 8, uint64_t{256} << 20, uint64_t{3} << 30);
+  maxBytes = automaticBytes;
 
   slots.resize(framesInFlight);
   for (Slot &slot : slots) {
@@ -78,10 +80,16 @@ RayTracing::RayTracing(Device const &device, MeshPool const &pool, uint32_t fram
   }
 }
 
-void RayTracing::beginFrame(uint64_t number, glm::vec3 const &cameraPosition) {
+void RayTracing::beginFrame(uint64_t number, glm::vec3 const &cameraPosition, bool keepMeshes) {
   frameNumber = number;
   eye = cameraPosition;
-  candidates.clear();
+  keeping = keepMeshes && meshSetValid;
+  meshSetLacking = keepMeshes && !meshSetValid;
+  if (!keeping) {
+    candidates.clear();
+    meshSetValid = false;
+  }
+  modelCandidates.clear();
 }
 
 void RayTracing::addMesh(MeshRange const &mesh, glm::mat4 const &model, uint8_t mask) {
@@ -96,18 +104,32 @@ void RayTracing::addMesh(MeshRange const &mesh, glm::mat4 const &model, uint8_t 
   }
   // The positions are read as snorm numbers (the 16-bit whole numbers, over 32767), so what the instance does to them is the draw's matrix
   // with the range's scale and that factor folded into its columns.
-  glm::mat4 transform = model;
-  for (int column = 0; column < 3; ++column) {
-    transform[column] *= mesh.scale * 32767.0f;
+  float const factor = mesh.scale * 32767.0f;
+  Candidate &candidate = candidates.emplace_back();
+  candidate.mesh = mesh;
+  candidate.model = nullptr;
+  for (int row = 0; row < 3; ++row) {
+    candidate.transform.matrix[row][0] = model[0][row] * factor;
+    candidate.transform.matrix[row][1] = model[1][row] * factor;
+    candidate.transform.matrix[row][2] = model[2][row] * factor;
+    candidate.transform.matrix[row][3] = model[3][row];
   }
-  candidates.push_back({mesh, nullptr, transform, glm::distance(eye, glm::vec3(model[3])), mask});
+  glm::vec3 const offset = glm::vec3(model[3]) - eye;
+  candidate.distance2 = glm::dot(offset, offset);
+  candidate.mask = mask;
 }
 
 void RayTracing::addModel(Model const &model, glm::mat4 const &transform, uint8_t mask) {
   if (model.getTriangleCount() == 0) {
     return;
   }
-  candidates.push_back({{}, &model, transform, glm::distance(eye, glm::vec3(transform[3])), mask});
+  Candidate &candidate = modelCandidates.emplace_back();
+  candidate.mesh = MeshRange{};
+  candidate.model = &model;
+  candidate.transform = toTransform(transform);
+  glm::vec3 const offset = glm::vec3(transform[3]) - eye;
+  candidate.distance2 = glm::dot(offset, offset);
+  candidate.mask = mask;
 }
 
 void RayTracing::allocate(Blas &blas, vk::DeviceSize size) {
@@ -135,14 +157,62 @@ void RayTracing::release(Blas &blas) {
   pages[blas.page]->units.free(blas.firstUnit, blas.unitCount);
 }
 
-RayTracing::Blas *RayTracing::structureForMesh(MeshRange const &mesh, uint32_t &budgetBuilds, uint64_t &budgetTriangles) {
-  auto found = meshStructures.find(mesh.serial);
-  if (found != meshStructures.end()) {
-    found->second.lastUsed = frameNumber;
-    return &found->second;
+RayTracing::MeshSlot *RayTracing::findMesh(uint32_t serial) {
+  uint32_t const mask = static_cast<uint32_t>(meshTable.size()) - 1;
+  for (uint32_t i = (serial * 2654435761u) & mask;; i = (i + 1) & mask) {
+    MeshSlot &slot = meshTable[i];
+    if (slot.serial == serial) {
+      return &slot;
+    }
+    if (slot.serial == 0) {
+      return nullptr;
+    }
   }
+}
+
+void RayTracing::insertMesh(MeshSlot const &slot) {
+  // (At most half of the slots are in use or erased, so that a probe ends soon.)
+  if ((meshUsed + 1) * 2 > meshTable.size()) {
+    rehashMeshes();
+  }
+  uint32_t const mask = static_cast<uint32_t>(meshTable.size()) - 1;
+  uint32_t i = (slot.serial * 2654435761u) & mask;
+  while (meshTable[i].serial != 0 && meshTable[i].serial != ERASED) {
+    i = (i + 1) & mask;
+  }
+  if (meshTable[i].serial == 0) {
+    ++meshUsed;
+  }
+  meshTable[i] = slot;
+  ++meshLive;
+}
+
+void RayTracing::rehashMeshes() {
+  // Made again without the erased slots, and twice as big when more than a quarter of it is alive.
+  std::size_t capacity = meshTable.size();
+  while (static_cast<std::size_t>(meshLive + 1) * 4 > capacity) {
+    capacity *= 2;
+  }
+  std::vector<MeshSlot> old(capacity);
+  old.swap(meshTable);
+  uint32_t const mask = static_cast<uint32_t>(capacity) - 1;
+  for (MeshSlot const &slot : old) {
+    if (slot.serial == 0 || slot.serial == ERASED) {
+      continue;
+    }
+    uint32_t i = (slot.serial * 2654435761u) & mask;
+    while (meshTable[i].serial != 0) {
+      i = (i + 1) & mask;
+    }
+    meshTable[i] = slot;
+  }
+  meshUsed = meshLive;
+  sweepPosition = 0;
+}
+
+RayTracing::MeshSlot *RayTracing::makeStructureForMesh(MeshRange const &mesh, uint32_t &budgetBuilds, uint64_t &budgetTriangles) {
   uint32_t const triangles = mesh.indexCount / 3;
-  if (budgetBuilds == 0 || budgetTriangles < triangles) {
+  if (budgetBuilds == 0 || budgetTriangles < triangles || liveBytes >= maxBytes) {
     return nullptr; // (a mesh that is bigger than the budget is built when it is first in line, which the nearest first order makes sure of)
   }
   auto const makeStart = std::chrono::steady_clock::now();
@@ -158,7 +228,7 @@ RayTracing::Blas *RayTracing::structureForMesh(MeshRange const &mesh, uint32_t &
   blas.vertices = pool.getVertexAddress(mesh.page) + vk::DeviceSize{static_cast<uint32_t>(mesh.vertexOffset)} * sizeof(Vertex);
   blas.indices = pool.getIndexAddress(mesh.page) + vk::DeviceSize{mesh.firstIndex} * sizeof(uint32_t);
   blas.triangles = triangles;
-  blas.lastUsed = frameNumber;
+  blas.lastUsed = static_cast<uint64_t>(frameNumber);
   blas.kind = 1;
 
   vk::AccelerationStructureGeometryTrianglesDataKHR triangleData{.vertexFormat = vk::Format::eR16G16B16A16Snorm,
@@ -180,20 +250,32 @@ RayTracing::Blas *RayTracing::structureForMesh(MeshRange const &mesh, uint32_t &
   vk::AccelerationStructureBuildSizesInfoKHR const sizes =
       device.getDevice().getAccelerationStructureBuildSizesKHR(vk::AccelerationStructureBuildTypeKHR::eDevice, build.info, triangles);
   build.scratchSize = alignUp(sizes.buildScratchSize, device.getAccelerationStructureScratchAlignment());
+  if (liveBytes + alignUp(sizes.accelerationStructureSize, UNIT) > maxBytes) {
+    return nullptr; // (the limit of memory)
+  }
 
   allocate(blas, sizes.accelerationStructureSize);
   liveTriangles += blas.triangles;
   liveBytes += uint64_t{blas.unitCount} * UNIT;
-  auto [entry, inserted] = meshStructures.emplace(mesh.serial, std::move(blas));
-  build.blas = &entry->second;
+  uint32_t place;
+  if (!freeBlases.empty()) {
+    place = freeBlases.back();
+    freeBlases.pop_back();
+    blases[place] = std::move(blas);
+  } else {
+    place = static_cast<uint32_t>(blases.size());
+    blases.push_back(std::move(blas));
+  }
+  build.blas = &blases[place];
   builds.push_back(build);
   --budgetBuilds;
   budgetTriangles -= triangles;
+  insertMesh(MeshSlot{mesh.serial, 1, build.blas->address, build.blas->vertices, build.blas->indices, static_cast<uint32_t>(frameNumber), place});
   makingMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - makeStart).count();
-  return build.blas;
+  return findMesh(mesh.serial);
 }
 
-RayTracing::Blas *RayTracing::structureForModel(Model const &model, uint32_t &, uint64_t &) {
+RayTracing::Blas *RayTracing::structureForModel(Model const &model) {
   auto found = modelStructures.find(&model);
   if (found != modelStructures.end()) {
     found->second.lastUsed = frameNumber;
@@ -236,81 +318,177 @@ RayTracing::Blas *RayTracing::structureForModel(Model const &model, uint32_t &, 
   return build.blas;
 }
 
-void RayTracing::dropOld() {
+void RayTracing::dropOld(bool sweep) {
   // What was dropped a few frames ago can be freed: no frame in flight uses it any more.
   while (!retired.empty() && retired.front().frame + framesInFlight + 1 <= frameNumber) {
     release(retired.front().blas);
     retired.pop_front();
   }
-  // (Looking at every structure is a walk through a big table: every few frames is soon enough for what is kept for a hundred.)
-  if (frameNumber % 8 != 0) {
+  // (While the list of meshes is kept from the last frame nothing asks for the structures: they are not looked at, or they would all be dropped.)
+  if (!sweep) {
     return;
   }
-  for (auto it = meshStructures.begin(); it != meshStructures.end();) {
-    if (frameNumber - it->second.lastUsed > keepFrames) {
-      liveTriangles -= it->second.triangles;
-      liveBytes -= uint64_t{it->second.unitCount} * UNIT;
-      retired.push_back({std::move(it->second), frameNumber});
-      it = meshStructures.erase(it);
-    } else {
-      ++it;
+  // (The table is looked through an eighth of it a frame, so that what is kept for a hundred frames is dropped a few frames late, and no frame pays for all of it.)
+  uint32_t const size = static_cast<uint32_t>(meshTable.size());
+  uint32_t const count = std::max<uint32_t>(size / 8, 1);
+  uint32_t const now = static_cast<uint32_t>(frameNumber);
+  // (Near the limit of memory what is not asked for is let go of soon: what is wanted instead is waiting.)
+  uint32_t const keep = liveBytes + liveBytes / 8 > maxBytes ? std::min<uint32_t>(keepFrames, 8) : keepFrames;
+  for (uint32_t n = 0; n < count; ++n) {
+    MeshSlot &slot = meshTable[sweepPosition];
+    sweepPosition = (sweepPosition + 1) % size;
+    if (slot.serial == 0 || slot.serial == ERASED || now - slot.lastUsed <= keep) {
+      continue;
     }
+    Blas &blas = blases[slot.blas];
+    liveTriangles -= blas.triangles;
+    liveBytes -= uint64_t{blas.unitCount} * UNIT;
+    retired.push_back({std::move(blas), frameNumber});
+    freeBlases.push_back(slot.blas);
+    slot.serial = ERASED;
+    --meshLive;
   }
+}
+
+void RayTracing::stage(VkTransformMatrixKHR const &transform, uint8_t mask, float distance2, vk::DeviceAddress address, vk::DeviceAddress vertices,
+                       vk::DeviceAddress indices, uint32_t kind, glm::vec3 const &tint) {
+  VkAccelerationStructureInstanceKHR &instance = stagedInstances.emplace_back();
+  std::memset(&instance, 0, sizeof(instance));
+  instance.transform = transform;
+  instance.instanceCustomIndex = static_cast<uint32_t>(stagedInstances.size() - 1);
+  instance.mask = mask;
+  instance.instanceShaderBindingTableRecordOffset = 0;
+  // A surface is hit from either side (a shadow ray starts outside the surface that casts it, but a thin model has no inside), and every triangle counts: nothing
+  // is see-through here, so no ray has to ask whether it hit anything (see the shaders).
+  instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
+  instance.accelerationStructureReference = address;
+  stagedEntries.push_back(InstanceEntry{vertices, indices, kind, {tint.r, tint.g, tint.b}});
+  stagedDistances.push_back(distance2);
 }
 
 void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame) {
   Slot &slot = slots[frame];
   recordStart = std::chrono::steady_clock::now();
   makingMs = 0.0f;
-  dropOld();
-
-  // The nearest first: they are what the picture shows, and what the budget of builds goes to. (Sorted by distances copied next to the candidates' places: the
-  // candidates themselves are big.)
-  order.clear();
-  for (uint32_t i = 0; i < candidates.size(); ++i) {
-    order.emplace_back(candidates[i].distance, i);
-  }
-  std::ranges::sort(order, [](std::pair<float, uint32_t> const &a, std::pair<float, uint32_t> const &b) { return a.first < b.first; });
-  if (order.size() > MAX_INSTANCES) {
-    order.resize(MAX_INSTANCES);
-  }
+  dropOld(!keeping);
 
   builds.clear();
   stats.waiting = 0;
   uint32_t budgetBuilds = maxBuilds;
   uint64_t budgetTriangles = maxBuildTriangles;
-  auto *instances = static_cast<VkAccelerationStructureInstanceKHR *>(slot.instances.map());
-  auto *table = static_cast<InstanceEntry *>(slot.table.map());
-  uint32_t count = 0;
-  for (auto const &[distance, place] : order) {
-    Candidate const &candidate = candidates[place];
-    Blas *blas = candidate.model ? structureForModel(*candidate.model, budgetBuilds, budgetTriangles)
-                                 : structureForMesh(candidate.mesh, budgetBuilds, budgetTriangles);
-    if (!blas) {
-      ++stats.waiting;
-      continue;
+  // The top level structure's room is shared with the models of the frame, which have places of their own at the end.
+  std::size_t const limit = MAX_INSTANCES > modelCandidates.size() ? MAX_INSTANCES - modelCandidates.size() : 0;
+  if (keeping) {
+    // The list of meshes is the last frame's: its instances are still there, and what waits for a structure goes on being built.
+    // (If what waits is held up by the memory limit, the list is made again now and then: that is a frame that lets go of the structures nothing asks for.)
+    if (!missing.empty() && liveBytes + liveBytes / 8 > maxBytes && frameNumber - rebuiltFrame > 60) {
+      meshSetLacking = true; // (it is told to the world as a list that is not there: the next frame gives the meshes again)
+      rebuiltFrame = frameNumber;
     }
-    // (Made on the stack and copied whole: the instances live in memory the CPU only writes, which a read is very slow from, and the fields that share a word (the
-    // custom index and the mask) would be written by reading it first.)
-    VkAccelerationStructureInstanceKHR instance{};
-    instance.transform = toTransform(candidate.transform);
-    instance.instanceCustomIndex = count;
-    instance.mask = candidate.mask;
-    instance.instanceShaderBindingTableRecordOffset = 0;
-    // A surface is hit from either side (a shadow ray starts outside the surface that casts it, but a thin model has no inside), and every triangle counts: nothing
-    // is see-through here, so no ray has to ask whether it hit anything (see the shaders).
-    instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
-    instance.accelerationStructureReference = blas->address;
-    std::memcpy(&instances[count], &instance, sizeof(instance));
-    glm::vec3 const tint = candidate.model ? candidate.model->getAverageColor() : glm::vec3(0.0f);
-    InstanceEntry const entry{blas->vertices, blas->indices, blas->kind, {tint.r, tint.g, tint.b}};
-    std::memcpy(&table[count], &entry, sizeof(entry));
-    ++count;
+    stagedInstances.resize(persistentCount);
+    stagedEntries.resize(persistentCount);
+    stagedDistances.resize(persistentCount);
+    meshSetBuilt = false;
+  } else {
+    stagedInstances.clear();
+    stagedEntries.clear();
+    stagedDistances.clear();
+    missing.clear();
+    meshSetBuilt = true;
+    meshSetValid = true;
+    rebuiltFrame = frameNumber;
+
+    // Every mesh that has a structure becomes an instance; the ones that have not are kept to be built, nearest first (a sort of only those: most frames have
+    // few). The table is read ahead of the walk, which is a memory access for each mesh: that is all the work of a frame in which nothing is new.
+    constexpr std::size_t AHEAD = 12;
+    uint32_t const now = static_cast<uint32_t>(frameNumber);
+    uint32_t const tableMask = static_cast<uint32_t>(meshTable.size()) - 1;
+    std::size_t const total = candidates.size();
+    for (std::size_t i = 0; i < total; ++i) {
+      if (i + AHEAD < total) {
+        __builtin_prefetch(&meshTable[(candidates[i + AHEAD].mesh.serial * 2654435761u) & tableMask]);
+      }
+      Candidate const &candidate = candidates[i];
+      if (MeshSlot *found = findMesh(candidate.mesh.serial)) {
+        found->lastUsed = now;
+        stage(candidate.transform, candidate.mask, candidate.distance2, found->address, found->vertices, found->indices, found->kind, glm::vec3(0.0f));
+      } else {
+        missing.emplace_back(candidate.distance2, static_cast<uint32_t>(i));
+      }
+    }
+  }
+
+  // The nearest of the ones without a structure are built, as many as the budget allows; the rest wait for the next frames. (The budget goes by the nearest first
+  // because that is what the picture shows. A few times the number of builds are looked at: some of them are left out by the budget of triangles.)
+  if (!missing.empty()) {
+    std::size_t const looked = std::min<std::size_t>(missing.size(), std::size_t{maxBuilds} * 4);
+    auto const nearer = [](std::pair<float, uint32_t> const &a, std::pair<float, uint32_t> const &b) { return a.first < b.first; };
+    if (looked < missing.size()) {
+      std::nth_element(missing.begin(), missing.begin() + static_cast<std::ptrdiff_t>(looked), missing.end(), nearer);
+    }
+    std::sort(missing.begin(), missing.begin() + static_cast<std::ptrdiff_t>(looked), nearer);
+    std::size_t waiting = 0; // the ones looked at that stay in the list, which are kept at its front
+    for (std::size_t i = 0; i < looked; ++i) {
+      Candidate const &candidate = candidates[missing[i].second];
+      // (A mesh that was added twice, not one after the other, is here twice: the second finds what the first built.)
+      MeshSlot *made = findMesh(candidate.mesh.serial);
+      if (!made && stagedInstances.size() < limit) {
+        made = makeStructureForMesh(candidate.mesh, budgetBuilds, budgetTriangles);
+      }
+      if (made && stagedInstances.size() < limit) {
+        stage(candidate.transform, candidate.mask, candidate.distance2, made->address, made->vertices, made->indices, made->kind, glm::vec3(0.0f));
+      } else {
+        missing[waiting++] = missing[i];
+      }
+    }
+    missing.erase(missing.begin() + static_cast<std::ptrdiff_t>(waiting), missing.begin() + static_cast<std::ptrdiff_t>(looked));
+  }
+
+  // More than the top level structure holds (with the models): the farthest are left out, and what waits for a structure is not wanted any more.
+  if (stagedInstances.size() > limit) {
+    std::vector<float> sorted(stagedDistances);
+    std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(limit), sorted.end());
+    float const cutoff = sorted[limit];
+    std::size_t kept = 0;
+    std::size_t const staged = stagedInstances.size();
+    for (std::size_t i = 0; i < staged && kept < limit; ++i) {
+      if (stagedDistances[i] < cutoff || (stagedDistances[i] == cutoff && kept + (staged - i) > limit)) {
+        stagedInstances[kept] = stagedInstances[i];
+        stagedInstances[kept].instanceCustomIndex = static_cast<uint32_t>(kept);
+        stagedEntries[kept] = stagedEntries[i];
+        stagedDistances[kept] = stagedDistances[i];
+        ++kept;
+      }
+    }
+    stagedInstances.resize(kept);
+    stagedEntries.resize(kept);
+    stagedDistances.resize(kept);
+  }
+  if (stagedInstances.size() >= limit) {
+    missing.clear();
+  }
+  stats.waiting = static_cast<uint32_t>(missing.size());
+  persistentCount = static_cast<uint32_t>(stagedInstances.size());
+
+  // The models of the frame go after the list of meshes (the structures of models are made as they are asked for: there are few of them).
+  for (Candidate const &candidate : modelCandidates) {
+    if (stagedInstances.size() >= MAX_INSTANCES) {
+      break;
+    }
+    Blas *blas = structureForModel(*candidate.model);
+    stage(candidate.transform, candidate.mask, candidate.distance2, blas->address, blas->vertices, blas->indices, blas->kind, candidate.model->getAverageColor());
+  }
+  uint32_t const count = static_cast<uint32_t>(stagedInstances.size());
+  // (The instances were made in the CPU's own memory and are copied whole: they live in memory the CPU only writes, which a read is very slow from, and the fields
+  // that share a word (the custom index and the mask) would be written by reading it first.)
+  if (count > 0) {
+    std::memcpy(slot.instances.map(), stagedInstances.data(), std::size_t{count} * sizeof(VkAccelerationStructureInstanceKHR));
+    std::memcpy(slot.table.map(), stagedEntries.data(), std::size_t{count} * sizeof(InstanceEntry));
   }
 
   stats.instances = count;
   stats.built = static_cast<uint32_t>(builds.size());
-  stats.geometries = static_cast<uint32_t>(meshStructures.size() + modelStructures.size());
+  stats.geometries = meshLive + static_cast<uint32_t>(modelStructures.size());
   stats.triangles = liveTriangles;
   stats.bytes = liveBytes;
 

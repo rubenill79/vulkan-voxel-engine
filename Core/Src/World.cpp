@@ -245,6 +245,7 @@ void World::clear() {
   inFlight -= ready.size();
   ready.clear();
   ++epoch;
+  ++meshVersion;
 
   chunks.clear();
   renderables.clear();
@@ -692,6 +693,7 @@ void World::applyMeshResult(MeshResult &result) {
 
 void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint32_t waterLevels,
                       RenderableMeshes meshes) {
+  ++meshVersion;
   auto count = [this](RenderableMeshes const &held, bool add) {
     auto countMesh = [&](std::shared_ptr<Mesh const> const &mesh) {
       if (mesh) {
@@ -966,9 +968,16 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     glm::vec3 const boxMax = origin + glm::vec3(renderable.bounds.max[0], renderable.bounds.max[1], renderable.bounds.max[2]);
     if (gpuMade && renderableMeshes[index].translucentRange.indexCount == 0 && renderableMeshes[index].plantRange.indexCount == 0 &&
         renderable.waterLevels == 0) {
-      // Nothing is left to draw: only the rays' structures may want it, if it is within their reach.
-      if (!context.rayItems || !context.eye ||
-          glm::distance(*context.eye, glm::clamp(*context.eye, boxMin, boxMax)) > context.rayReach) {
+      // Nothing is left to draw: only the rays' structures may want it, if it is within their reach (the sun's shadows', from the eye; the other rays', from
+      // where the list of them is made for).
+      bool wanted = false;
+      if (context.rayItems && context.eye) {
+        wanted = context.rayShadows && glm::distance(*context.eye, glm::clamp(*context.eye, boxMin, boxMax)) <= context.rayReach;
+        if (!wanted && context.traceDistance > 0.0f && context.traceEye) {
+          wanted = glm::distance(*context.traceEye, glm::clamp(*context.traceEye, boxMin, boxMax)) <= context.traceDistance;
+        }
+      }
+      if (!wanted) {
         continue;
       }
     }
@@ -1254,6 +1263,23 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   context.collectWater = waterLevels != nullptr;
   context.traceEye = eye;
   context.traceDistance = eye ? traceDistance : 0.0f;
+  // The faces that reflection rays hit are the chunks within their reach of the eye: the same list from frame to frame while the eye stays in one cell of the world
+  // and the meshes stay as they are, so the structures keep the list and the chunks are not gone through to make it again (see isTracedSetKept()). The list is made for
+  // the cell's middle and a reach longer by the half diagonal of a cell, which holds for any eye in the cell.
+  tracedKept = false;
+  pendingKey.valid = false;
+  if (context.traceDistance > 0.0f && rayShadowReach == 0.0f) {
+    glm::vec3 const cell = glm::floor(*eye / static_cast<float>(CHUNK_SIZE));
+    pendingKey = TracedKey{glm::ivec3(cell), context.traceDistance, rayTracedConfig, meshVersion, epoch, true};
+    context.traceEye = (cell + 0.5f) * static_cast<float>(CHUNK_SIZE);
+    context.traceDistance += 0.87f * static_cast<float>(CHUNK_SIZE);
+    if (pendingKey == confirmedKey) {
+      tracedKept = true;
+      context.traceDistance = 0.0f; // (nothing is marked: the structures have them)
+    }
+  } else if (confirmedKey.valid) {
+    confirmedKey.valid = false; // (the structures may be told something else in this frame: what they hold is not the list for a key)
+  }
 
   // What each mirror sees: the same cull as the camera's, from where the mirrored camera is.
   context.mirrorCount = mirror ? mirror->count : 0;
@@ -1356,8 +1382,8 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
     }
     // What the rays' structures take of the chunks the GPU draws on its own: the CPU gives it as items that are not drawn.
     context.rayShadows = rayShadowReach > 0.0f && sunFrustum != nullptr;
-    context.rayItems = context.gpuOpaque && eye && (context.rayShadows || traceDistance > 0.0f);
-    context.rayReach = std::max(context.rayShadows ? rayShadowReach : 0.0f, traceDistance);
+    context.rayItems = context.gpuOpaque && eye && (context.rayShadows || context.traceDistance > 0.0f);
+    context.rayReach = context.rayShadows ? rayShadowReach : 0.0f;
   }
 
   // The chunks are culled in ranges that the calling thread and the workers take one after another (an atomic counter hands them

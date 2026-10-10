@@ -75,11 +75,14 @@ public:
    * @brief Start a frame's list of what can be hit by a rays, forgetting the last one.
    * @param frameNumber A number that goes up by one every frame (structures not used for a while are dropped by it).
    * @param eye Where the camera is: what is nearer is built and kept first.
+   * @param keepMeshes True to keep the last frame's meshes (the ones given to addMesh()) as they are, and no more are given in this frame: what the world has near the
+   * eye does not change from one frame to the next while the eye stays in a cell of it (see World::isTracedSetKept()), and going through every chunk's meshes to say so
+   * again cost more than the rest of recording. The models are always given again. If there is no list to keep (none was given), lackedMeshSet() is true after record().
    */
-  void beginFrame(uint64_t frameNumber, glm::vec3 const &eye);
+  void beginFrame(uint64_t frameNumber, glm::vec3 const &eye, bool keepMeshes = false);
 
   /**
-   * @brief Say that a mesh of the pool is to be hit by rays in this frame.
+   * @brief Say that a mesh of the pool is to be hit by rays in this frame (and, with keepMeshes, in the frames after it, until a frame that is not kept).
    * @param mesh Where it is (MeshRange::vertexCount and serial must be set: they are, for a range from Mesh::getRange()).
    * @param model Where it is: the matrix of its draw item (the range's scale is applied here).
    * @param mask Which rays can hit it (RT_MASK_SHADOW, RT_MASK_REFLECTION, or both). A mesh that is added twice has the masks of both.
@@ -125,6 +128,12 @@ public:
    */
   RayTracingStats const &getStats() const { return stats; }
 
+  /** @brief Whether the last record() made its list of meshes from what addMesh() was given (and not from the last frame's). */
+  bool builtMeshSet() const { return meshSetBuilt; }
+
+  /** @brief Whether the last frame was asked to keep the meshes of the frame before and had none: it is traced against models only, and addMesh() is needed again. */
+  bool lackedMeshSet() const { return meshSetLacking; }
+
   /**
    * @brief Set how many structures may be built in a frame at most, and how many triangles they may hold together (see the class description).
    * @param count The structures; at least 1.
@@ -148,6 +157,17 @@ public:
    * @param milliseconds The time; 0 for no limit.
    */
   void setBuildCpuBudget(float milliseconds) { buildBudgetMs = milliseconds; }
+
+  /**
+   * @brief Set how much GPU memory the structures of meshes may take, in bytes: when they are at it, the meshes without one wait (nearest first), and the structures that
+   * are not asked for are let go of after a few frames, not many. Reflections that reach far put every chunk in range in the structure, and on a card with 4 GB of memory
+   * that is more than what is left after the world, so that a new page of memory failed and the game ended.
+   * @param bytes The limit; 0 for what is automatic (an eighth of the biggest heap of device memory).
+   */
+  void setMemoryBudget(uint64_t bytes) { maxBytes = bytes > 0 ? bytes : automaticBytes; }
+
+  /** @brief Get the limit in force, in bytes. */
+  uint64_t getMemoryBudget() const { return maxBytes; }
 
 private:
   /** @brief A page of GPU memory the structures live in, handed out in units. */
@@ -173,6 +193,15 @@ private:
     uint32_t kind = 1;
   };
 
+  /** @brief What the shaders read of an instance (RtInstance in common.slang has the same): the addresses of the vertices and the indices of the mesh it is a copy of. */
+  struct InstanceEntry {
+    uint64_t vertices;
+    uint64_t indices;
+    uint32_t kind;
+    float tint[3]; // a model's average color (what a ray that hits it shows); unused for a mesh of the pool
+  };
+  static_assert(sizeof(InstanceEntry) == 32);
+
   /** @brief A request for a structure to be built in this frame. */
   struct Build {
     Blas *blas;
@@ -186,9 +215,24 @@ private:
   struct Candidate {
     MeshRange mesh;
     Model const *model = nullptr;
-    glm::mat4 transform;
-    float distance;
+    VkTransformMatrixKHR transform; // the instance's (row-major 3 by 4), with the range's scale folded in for a mesh
+    float distance2;                // from the eye, squared (only the order matters)
     uint8_t mask = 0;
+  };
+
+  /**
+   * @brief What the frame needs of a mesh's structure: one entry of the table that finds a structure by its mesh's serial. The table is open addressing in one array,
+   * and holds what an instance is made of itself, so that the many meshes of a frame that already have a structure cost one memory access each (a node based map
+   * cost two, and a sort of everything: every frame, most of the time of recording).
+   */
+  struct MeshSlot {
+    uint32_t serial = 0; // 0: empty; ERASED: a structure that was dropped (the probe goes on past it)
+    uint32_t kind = 1;
+    vk::DeviceAddress address = 0;
+    vk::DeviceAddress vertices = 0;
+    vk::DeviceAddress indices = 0;
+    uint32_t lastUsed = 0; // the frame number (its low 32 bits) the mesh was last asked for in
+    uint32_t blas = 0;     // the place of the structure in `blases`
   };
 
   struct Slot {
@@ -209,11 +253,27 @@ private:
   uint32_t framesInFlight;
   std::vector<Slot> slots;
   std::vector<std::unique_ptr<Page>> pages;
-  std::unordered_map<uint32_t, Blas> meshStructures;           // by MeshRange::serial
+  std::deque<Blas> blases;                // the meshes' structures (a deque: the builds point at them while the container grows)
+  std::vector<uint32_t> freeBlases;       // places of `blases` that are free
+  std::vector<MeshSlot> meshTable;        // by MeshRange::serial, open addressing (a power of two many slots)
+  uint32_t meshLive = 0;                  // slots in use
+  uint32_t meshUsed = 0;                  // slots in use or erased (what the probes pass)
+  uint32_t sweepPosition = 0;             // where the walk that drops what is not used any more goes on
   std::unordered_map<Model const *, Blas> modelStructures;
   std::deque<Retired> retired;
-  std::vector<Candidate> candidates;
-  std::vector<std::pair<float, uint32_t>> order; // scratch: the candidates' distances and places, sorted (the candidates are big, and far apart in memory)
+  std::vector<Candidate> candidates;      // the meshes of the list (it is kept from frame to frame when asked: see beginFrame())
+  std::vector<Candidate> modelCandidates; // the models of this frame
+  bool meshSetValid = false;              // `candidates` is a list that record() went through
+  bool keeping = false;                   // this frame goes on with the list as it is
+  bool meshSetBuilt = false;
+  bool meshSetLacking = false;
+  uint32_t persistentCount = 0;           // how many of the staged instances are the list's (the rest, after them, are this frame's models)
+  // Scratch, kept from one frame to the next so that nothing is allocated: the instances of the frame as they are made (and how far each is), the meshes that have
+  // no structure yet (the candidate and its distance), and what is chosen to be built.
+  std::vector<VkAccelerationStructureInstanceKHR> stagedInstances;
+  std::vector<InstanceEntry> stagedEntries;
+  std::vector<float> stagedDistances;
+  std::vector<std::pair<float, uint32_t>> missing;
   // What the structures alive hold, kept as they come and go rather than added up every frame.
   uint64_t liveTriangles = 0;
   uint64_t liveBytes = 0;
@@ -223,6 +283,9 @@ private:
   uint32_t maxBuilds = 64;
   uint32_t maxBuildTriangles = 400000;
   uint32_t keepFrames = 120;
+  uint64_t automaticBytes = 0;
+  uint64_t maxBytes = 0;
+  uint64_t rebuiltFrame = 0; // the last frame the list of meshes was made, or asked for again, in (see record())
   float buildBudgetMs = 2.0f;
   // How long the CPU took to record one structure's build in the last frames (an average, in milliseconds), to know what the builds already chosen will still cost.
   float recordMsPerBuild = 0.04f;
@@ -232,9 +295,16 @@ private:
   vk::DeviceSize topScratchSize = 0;
   RayTracingStats stats;
 
-  Blas *structureForMesh(MeshRange const &mesh, uint32_t &budgetBuilds, uint64_t &budgetTriangles);
-  Blas *structureForModel(Model const &model, uint32_t &budgetBuilds, uint64_t &budgetTriangles);
+  static constexpr uint32_t ERASED = 0xFFFFFFFFu;
+
+  MeshSlot *findMesh(uint32_t serial);
+  MeshSlot *makeStructureForMesh(MeshRange const &mesh, uint32_t &budgetBuilds, uint64_t &budgetTriangles);
+  Blas *structureForModel(Model const &model);
+  void insertMesh(MeshSlot const &slot);
+  void rehashMeshes();
   void allocate(Blas &blas, vk::DeviceSize size);
   void release(Blas &blas);
-  void dropOld();
+  void dropOld(bool sweep);
+  void stage(VkTransformMatrixKHR const &transform, uint8_t mask, float distance2, vk::DeviceAddress address, vk::DeviceAddress vertices, vk::DeviceAddress indices,
+             uint32_t kind, glm::vec3 const &tint);
 };

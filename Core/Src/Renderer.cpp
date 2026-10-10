@@ -509,6 +509,9 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   vk::raii::Device const &vulkanDevice = device.getDevice();
   FrameData &frame = frames[frameIndex];
 
+  // (Set by this frame if it gets as far as tracing: the world is told what the structures were made from only then.)
+  tracedSetBuilt = false;
+  tracedSetLacking = false;
   applyPendingChanges();
 
   // Note: the fence, present-complete semaphore and command buffer are per frame in flight (indexed by
@@ -1206,8 +1209,10 @@ void Renderer::setRayTracing(RayTracingOptions const &options) {
   rayOptions.distance = std::clamp(rayOptions.distance, 32.0f, 4096.0f);
   rayOptions.reflectionDistance = std::clamp(rayOptions.reflectionDistance, 16.0f, 4096.0f);
   rayOptions.buildBudgetMs = std::clamp(rayOptions.buildBudgetMs, 0.0f, 16.0f);
+  rayOptions.memoryMegabytes = std::clamp(rayOptions.memoryMegabytes, 0, 65536);
   if (rayTracing) {
     rayTracing->setBuildCpuBudget(rayOptions.buildBudgetMs);
+    rayTracing->setMemoryBudget(uint64_t{static_cast<uint32_t>(rayOptions.memoryMegabytes)} << 20);
   }
   if (!rayTracing) {
     rayOptions.shadows = false;
@@ -1583,7 +1588,8 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
 
   bool const tracing = tracedShadows || tracedReflections || tracedLightShadows;
   if (tracing) {
-    rayTracing->beginFrame(frameCounter, eyePosition);
+    // (The meshes of the sun's shadows are given every frame; only the reflections' and the lamps' can be kept.)
+    rayTracing->beginFrame(frameCounter, eyePosition, tracedSetKept && !tracedShadows);
   }
   auto buildStart = std::chrono::steady_clock::now();
   buildDraws(frame, drawList);
@@ -1647,8 +1653,12 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     // The acceleration structures the shaders trace rays against, in the place of the shadow pass (which is what this stretch of the frame is timed as).
     rayTracing->record(commandBuffer, frameIndex);
     stats.rayTracing = rayTracing->getStats();
+    tracedSetBuilt = rayTracing->builtMeshSet();
+    tracedSetLacking = rayTracing->lackedMeshSet();
   } else {
     stats.rayTracing = RayTracingStats{};
+    tracedSetBuilt = false;
+    tracedSetLacking = false;
   }
   if (tracedShadows) {
     recordUnusedShadowMap(frame);
