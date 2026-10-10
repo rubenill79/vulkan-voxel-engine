@@ -307,7 +307,10 @@ timings need an unfrozen pose.
   images of the scaled extent, resolved into `getSceneImage()` and blitted, bilinearly, into the swap chain image, over which the menus are drawn at the window's size; the
   uniforms, the occlusion pass and the reflections follow `getRenderExtent()`). The window reads what it shows from the engine every frame, so a menu or a key that changes a setting
   shows in it. `GAME_SHOW_SETTINGS=Graphics` opens it on a tab at the start (for pictures: with `GAME_SCREENSHOT_UI`); `GAME_TEST_CHANGES=1` changes the live settings one after
-  the other, a second apart, which is how the remaking is checked with the validation layers (`build-debug`).
+  the other, a second apart, which is how the remaking is checked with the validation layers (`build-debug`: run it with `display.presentMode = Fifo` in its `settings.ini`;
+  with Mailbox, on an NVIDIA card, the newest layers report "semaphore may still be in use by the swapchain" for the render-finished semaphores, which are per swap chain image
+  as the guide says: it is the present mode, not the frame, and the same run with Fifo is clean). A whole benchmark flight, a flight with every ray option on, and 64 live
+  changes of settings with `GAME_GPU_DRAW_CHECK=1` gave no message and no mismatch of the GPU's commands (2026-10-10, RTX 3050 Ti laptop; also clean on its AMD integrated GPU).
 - **Building** (`Game/Src/BuildController.cpp`, `Brush.hpp`): a click changes a brush of blocks, not one: a width (1 to 9, `[` and `]`), a depth (`-` and `=`) and a square or
   round footprint (`Tab`), across the face that is aimed at; the menu and the status line show it, and boxes outline what a break (red) and a place (yellow) would change.
 
