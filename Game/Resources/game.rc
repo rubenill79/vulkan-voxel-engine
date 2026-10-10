@@ -1,3 +1,6 @@
 // The executable's icon: what Explorer, shortcuts and the taskbar's pinned entries show. (The running window's own icon is set from
 // the PNGs next to it, see Window::setIcon().)
 1 ICON "Icons/game.ico"
+// GLFW gives its windows' class the icon of a resource of this name (without one, Windows' generic icon). A window that has not been given its own
+// yet, the game's while it starts up (the taskbar makes its button then) and the ImGui windows that leave it, shows this one.
+GLFW_ICON ICON "Icons/game.ico"

@@ -160,7 +160,8 @@ timings need an unfrozen pose.
   `<build-dir>/Game/textures/` and `<build-dir>/Game/models/`. The app icon (a grass block drawn with the game's own tiles) is
   `Game/Resources/Icons/` (PNGs in several sizes, plus `game.ico`): the PNGs are copied to `<build-dir>/Game/icons/` and set as the
   window's icon at startup (`Window::setIcon()`, `EngineConfig::windowIcons`), and on Windows `Game/Resources/game.rc` builds `game.ico`
-  into the executable (CMake's `RC` language, via `windres`) for Explorer and shortcuts.
+  into the executable (CMake's `RC` language, via `windres`) for Explorer and shortcuts, a second time under the name `GLFW_ICON`, which GLFW uses as its windows' class
+  icon (without it a window that has no icon of its own yet shows Windows' generic one: the game's taskbar button, made while it starts up, and the ImGui windows that leave its window).
 - **`Core/Dependencies/`**: git submodules, wired up in `Core/Dependencies.cmake` — `glfw`
   (windowing/input), `glm` (math), `imgui-docking/imgui` (Dear ImGui, docking branch), `stb/stb`
   (`nothings/stb`, only `stb_image.h` is actually used), `tinyobjloader/tinyobjloader`
