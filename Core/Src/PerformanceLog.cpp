@@ -209,6 +209,7 @@ void PerformanceLog::recordFrame(FrameTimings const &timings, RenderStats const 
       .add("rt_structures", asCount(stats.rayTracing.geometries))
       .add("rt_megabytes", static_cast<double>(stats.rayTracing.bytes) / 1.0e6)
       .add("mirror_passes", asCount(stats.mirrorPasses))
+      .add("mirror_area", stats.mirrorArea)
       .add("mirror_triangles", asCount(stats.mirrorTriangles))
       .add("far_tiles", asCount(scene.farTerrain.tiles))
       .add("far_tiles_building", asCount(scene.farTerrain.building))

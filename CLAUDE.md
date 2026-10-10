@@ -280,6 +280,22 @@ timings need an unfrozen pose.
   thousand is missing, a borderline float. Measured (same build, still pose 700 blocks up, 2560x1331, 8x MSAA): CPU 5.28 -> 3.83 ms a frame (draw commands 0.98 -> 0.16, cull
   2.38 -> 1.96, recording 0.14 -> 0.31), GPU 8.07 -> 8.20 (the culling pass 0.11 ms, `gpu_cull_ms` in the log); the very same 34072 commands and 3.66M triangles. In a long
   flight over the land (overhead still) the CPU goes 10.3 -> 7.3 ms. What is left of the CPU in a heavy view is the search (2 to 3.4 ms), then mesh integration.
+- **Reflections only where there is water** (`culling.mirrorArea`, menu "Draw the reflections only where there is water", `Engine::setMirrorCropping()`): the water mirrors the world
+  through a picture drawn from the other side of its plane, and reads it at its own place on the screen turned left to right (`terrainReflection()` in `scene.slang`: `uv = (1 - x,
+  y)`, moved by the ripples, and the ice's frost blurs it over 10 pixels), so only that part of the picture is ever looked at. Each frame `Engine::render()` tells a `WaterScreen`
+  (`Core/Include/Engine/Mirror.hpp`) every horizontal surface of water or ice that the camera could see (`World::addWaterSurfaces()`: the chunks that have some, found in a
+  small map kept by `setMeshes()`, at the heights of `ChunkMeshes::waterLevels`; `FarTerrain::addWaterSurfaces()`: the tiles' water), it projects their four corners, and gives each
+  mirror (the surfaces within 0.6 of its height are its own, as the shader takes them within 0.55) the rectangle that holds them, turned left to right and widened by the most a
+  ripple moves the reflection (0.115 of the picture times the ripples), the ice's blur and a margin of filtering: `MirrorView::area`. `Renderer::recordMirrors()` draws into that
+  rectangle only (the render area and the scissor; the backdrop's depth clears are cut to it too), and the chunks and tiles are culled against the mirror's frustum narrowed to it
+  (`MirrorView::cullMatrix`, used by `World::cullRange()`, the GPU's culling parameters and `FarTerrain`; a far tile's water is the rectangle of its cells that have some,
+  `FarTerrain::Tile::waterLow/High`, not the whole tile). A surface that reaches behind the camera, or no surface on the screen, leaves the whole picture, and the search stops
+  when it has found that the picture is needed whole (`WaterScreen::isWhole()`: a sea). `mirror_area` in the log says how much of the pictures is drawn (1: all), and
+  `GAME_MIRROR_DEBUG=1` prints what was found for each mirror about once a second (the rectangle on the screen, the part of the picture, and whether a surface reached
+  behind the camera). One rectangle holds all of a mirror's water, so it only helps where the water is one body on part of the screen: over the sea, or with lakes and rivers spread
+  across the view, the rectangle is the whole screen and nothing is saved (an earlier version of this, 2026-10-02, was reverted for that). Measured on the RTX 3050 Ti laptop
+  (1920x1080, 8x MSAA, view 64), a pose on the coast with the sea in the upper half of the view: `mirror_area` 0.53, the reflection pass 1.5 -> 1.0 ms and GPU busy 6.4-6.9 -> 5.7-5.8 ms,
+  the picture the same (frozen-pose pictures differ by 0.05% of the pixels by more than 2, none of them at the water's edge), the search about 0.25 ms of CPU (`shadow_fit_ms`).
 - **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Graphics, Ray tracing and Advanced. Display: the window mode
   (`WindowMode`: windowed, borderless over the monitor, fullscreen; `Window::enterBorderless()`), the resolution, VSync (the present modes), a frame rate limit
   (`Core/Src/FrameLimiter.cpp`: a high resolution waitable timer on Windows, then the clock) and the field of view; a change of window or resolution is staged, applied by a

@@ -114,6 +114,8 @@ FarTerrain::BuiltTile FarTerrain::buildTile(Sampler const &sample, uint32_t plai
   built.minHeight = std::numeric_limits<float>::max();
   built.maxHeight = std::numeric_limits<float>::lowest();
   built.mesh.vertices.reserve(static_cast<std::size_t>(GRID * GRID));
+  glm::vec2 waterLow(1e30f);
+  glm::vec2 waterHigh(-1e30f);
   for (int j = 0; j <= CELLS; ++j) {
     for (int i = 0; i <= CELLS; ++i) {
       float height = heightAt(i, j);
@@ -130,9 +132,15 @@ FarTerrain::BuiltTile FarTerrain::buildTile(Sampler const &sample, uint32_t plai
       built.maxHeight = std::max(built.maxHeight, height);
       if (reflective[static_cast<std::size_t>(j * GRID + i)]) {
         built.waterHeight = std::max(built.waterHeight, height);
+        // (A corner with water has it in the four cells that meet there.)
+        waterLow = glm::min(waterLow, glm::vec2(static_cast<float>(std::max(i - 1, 0) * cell), static_cast<float>(std::max(j - 1, 0) * cell)));
+        waterHigh = glm::max(waterHigh, glm::vec2(static_cast<float>(std::min(i + 1, CELLS) * cell), static_cast<float>(std::min(j + 1, CELLS) * cell)));
       }
     }
   }
+
+  built.waterLow = waterLow;
+  built.waterHigh = waterHigh;
 
   // Two triangles a cell, counter-clockwise seen from above.
   built.mesh.indices.reserve(static_cast<std::size_t>(CELLS * CELLS * 6));
@@ -198,6 +206,8 @@ void FarTerrain::update(glm::vec3 const &focus, float budgetMs) {
     tile.boxMin = {origin.x, origin.y, result.tile.minHeight};
     tile.boxMax = {origin.x + size, origin.y + size, result.tile.maxHeight};
     tile.waterHeight = result.tile.waterHeight;
+    tile.waterLow = origin + result.tile.waterLow;
+    tile.waterHigh = origin + result.tile.waterHigh;
     tile.state = State::Ready;
     ++added;
   }
@@ -271,6 +281,24 @@ void FarTerrain::update(glm::vec3 const &focus, float budgetMs) {
   }
 }
 
+void FarTerrain::addWaterSurfaces(WaterScreen &screen, Frustum const &frustum) const {
+  if (!enabled) {
+    return;
+  }
+  for (auto const &[key, tile] : tiles) {
+    if (screen.isWhole()) {
+      return;
+    }
+    if (tile.state != State::Ready || tile.range.indexCount == 0 || !(tile.waterHeight > NO_WATER)) {
+      continue;
+    }
+    if (frustum.intersectsBox(tile.boxMin, tile.boxMax)) {
+      // (Only the cells that have water: a tile of land with a lake is a small rectangle.)
+      screen.addSurface(tile.waterHeight, tile.waterLow, tile.waterHigh);
+    }
+  }
+}
+
 void FarTerrain::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const *frustum, MirrorCulling const *mirror,
                                  WaterLevels *waterLevels, ChunkFade const *fade) const {
   if (!enabled || !material) {
@@ -283,8 +311,7 @@ void FarTerrain::appendDrawItems(std::vector<DrawItem> &drawList, Frustum const 
   int const mirrorCount = mirror ? mirror->count : 0;
   std::vector<Frustum> mirrorFrustums;
   for (int i = 0; i < mirrorCount; ++i) {
-    mirrorFrustums.emplace_back(mirror->views[static_cast<std::size_t>(i)].proj *
-                                mirror->views[static_cast<std::size_t>(i)].view);
+    mirrorFrustums.emplace_back(mirror->views[static_cast<std::size_t>(i)].cullMatrix);
   }
   Material const *drawMaterial = material.get();
   for (auto const &[key, tile] : tiles) {

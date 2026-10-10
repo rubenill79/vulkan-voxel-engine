@@ -249,6 +249,8 @@ void World::clear() {
   chunks.clear();
   renderables.clear();
   renderableMeshes.clear();
+  waterChunks.clear();
+  waterPlace.clear();
   if (gpuDraws) {
     gpuDraws->clear();
   }
@@ -756,6 +758,7 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
       }
       renderables.pop_back();
       renderableMeshes.pop_back();
+      noteWater(coord, ChunkBounds{}, 0);
       boundsDirty = true;
       return;
     }
@@ -764,6 +767,7 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
     renderable.bounds = bounds;
     renderable.waterLevels = waterLevels;
     renderableMeshes[entry.renderable] = std::move(meshes);
+    noteWater(coord, bounds, waterLevels);
     addGpuEntries(coord, bounds, renderableMeshes[entry.renderable]);
   } else if (drawable) {
     boundsDirty = true;
@@ -771,12 +775,62 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
     locate(meshes);
     renderables.push_back(Renderable{coord, bounds, waterLevels});
     renderableMeshes.push_back(std::move(meshes));
+    noteWater(coord, bounds, waterLevels);
     addGpuEntries(coord, bounds, renderableMeshes.back());
   } else {
     return;
   }
 
   count(renderableMeshes[entry.renderable], true);
+}
+
+void World::noteWater(glm::ivec3 const &coord, ChunkBounds const &bounds, uint32_t levels) {
+  auto const found = waterPlace.find(coord);
+  if (levels == 0) {
+    if (found == waterPlace.end()) {
+      return;
+    }
+    uint32_t const index = found->second;
+    waterPlace.erase(found);
+    if (index != waterChunks.size() - 1) {
+      waterChunks[index] = waterChunks.back();
+      waterPlace[waterChunks[index].coord] = index;
+    }
+    waterChunks.pop_back();
+    return;
+  }
+  if (found != waterPlace.end()) {
+    waterChunks[found->second] = WaterChunk{coord, bounds, levels};
+  } else {
+    waterPlace[coord] = static_cast<uint32_t>(waterChunks.size());
+    waterChunks.push_back(WaterChunk{coord, bounds, levels});
+  }
+}
+
+void World::addWaterSurfaces(WaterScreen &screen, Frustum const &frustum) const {
+  for (WaterChunk const &water : waterChunks) {
+    if (screen.isWhole()) {
+      return; // (a sea that fills the screen: nothing more can change it)
+    }
+    glm::ivec3 const &coord = water.coord;
+    glm::vec3 const origin(coord * CHUNK_SIZE);
+    glm::vec3 const boxMin = origin + glm::vec3(water.bounds.min[0], water.bounds.min[1], water.bounds.min[2]);
+    glm::vec3 const boxMax = origin + glm::vec3(water.bounds.max[0], water.bounds.max[1], water.bounds.max[2]);
+    if (!frustum.intersectsBox(boxMin, boxMax)) {
+      continue;
+    }
+    // (A surface is a horizontal rectangle, as big as the chunk's box is across.)
+    glm::vec2 const low(boxMin.x, boxMin.y);
+    glm::vec2 const high(boxMax.x, boxMax.y);
+    for (int bit = 0; bit < CHUNK_SIZE; ++bit) {
+      if (water.levels & (1u << bit)) {
+        screen.addSurface(origin.z + static_cast<float>(bit) + WATER_SURFACE_HEIGHT, low, high);
+      }
+      if (water.levels & (1u << (16 + bit))) {
+        screen.addSurface(origin.z + static_cast<float>(bit) + 1.0f, low, high); // ice: at the top of its block
+      }
+    }
+  }
 }
 
 WorldStats World::getStats() const {
@@ -1205,8 +1259,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   context.mirrorCount = mirror ? mirror->count : 0;
   context.mirror = mirror;
   for (int i = 0; i < context.mirrorCount; ++i) {
-    context.mirrorFrustums.emplace_back(mirror->views[static_cast<std::size_t>(i)].proj *
-                                        mirror->views[static_cast<std::size_t>(i)].view);
+    context.mirrorFrustums.emplace_back(mirror->views[static_cast<std::size_t>(i)].cullMatrix);
   }
 
   // Which chunks can be seen into from the camera: found by searching outwards from the chunk it is in (or from the

@@ -143,6 +143,22 @@ constexpr float SHAFT_DISTANCE = 3000.0f;
 // How much a ripple moves the reflection in it, in fractions of the picture, for a surface normal that leans one unit sideways (they lean a fraction of that).
 constexpr float MIRROR_RIPPLE_MOVE = 0.25f;
 
+// The part of a reflection's picture that is drawn, in pixels: the fractions (left, top, right, bottom) rounded outwards to steps of 8 pixels.
+vk::Rect2D mirrorRect(glm::vec4 const &area, vk::Extent2D extent) {
+  constexpr uint32_t STEP = 8;
+  auto down = [](float value, uint32_t size) {
+    return std::min(static_cast<uint32_t>(std::max(std::floor(value * static_cast<float>(size)), 0.0f)), size - 1) / STEP * STEP;
+  };
+  auto up = [](float value, uint32_t size) {
+    return std::min((static_cast<uint32_t>(std::max(std::ceil(value * static_cast<float>(size)), 1.0f)) + STEP - 1) / STEP * STEP, size);
+  };
+  uint32_t const x0 = down(area.x, extent.width);
+  uint32_t const y0 = down(area.y, extent.height);
+  uint32_t const x1 = std::min(std::max(up(area.z, extent.width), x0 + 1), extent.width);
+  uint32_t const y1 = std::min(std::max(up(area.w, extent.height), y0 + 1), extent.height);
+  return vk::Rect2D{{static_cast<int32_t>(x0), static_cast<int32_t>(y0)}, {x1 - x0, y1 - y0}};
+}
+
 } // namespace
 
 Renderer::Renderer(Window const &window, Context const &context, Device const &device,
@@ -971,6 +987,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   stats.shadowMeshes = shadowCount;
   stats.shadowTriangles = 0;
   stats.mirrorPasses = static_cast<uint32_t>(mirrorViews.count);
+  stats.mirrorArea = 1.0f;
   stats.mirrorTriangles = mirrorTriangles;
   if (slotCount == 0) {
     return;
@@ -1411,7 +1428,12 @@ void Renderer::recordMirrors(FrameData const &frame) {
       vk::ClearColorValue(lighting.skyColor.r, lighting.skyColor.g, lighting.skyColor.b, 0.0f);
   vk::ClearValue clearDepth = vk::ClearDepthStencilValue(1.0f, 0);
 
+  float areaShare = 0.0f;
   for (int mirror = 0; mirror < count; ++mirror) {
+    // Only the part of the picture that the water on the screen reads is drawn (the rest is never looked at: see MirrorView::area).
+    vk::Rect2D const area = mirrorRect(mirrorViews.views[static_cast<std::size_t>(mirror)].area, extent);
+    areaShare += static_cast<float>(area.extent.width) * static_cast<float>(area.extent.height) /
+                 (static_cast<float>(extent.width) * static_cast<float>(extent.height));
     // The multisampled pictures are shared by the reflections in turn, and thrown away after each: this one waits for the
     // one before to be finished with them.
     transitionImageLayout(commandBuffer, mirrorMap.getColorImage().getImage(), vk::ImageLayout::eUndefined,
@@ -1438,7 +1460,7 @@ void Renderer::recordMirrors(FrameData const &frame) {
                                                        .loadOp = vk::AttachmentLoadOp::eClear,
                                                        .storeOp = vk::AttachmentStoreOp::eDontCare,
                                                        .clearValue = clearDepth};
-    vk::RenderingInfo renderingInfo = {.renderArea = {.offset = {0, 0}, .extent = extent},
+    vk::RenderingInfo renderingInfo = {.renderArea = area,
                                        .layerCount = 1,
                                        .colorAttachmentCount = 1,
                                        .pColorAttachments = &colorAttachmentInfo,
@@ -1447,7 +1469,7 @@ void Renderer::recordMirrors(FrameData const &frame) {
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getPipeline(lampsActive));
     commandBuffer.setViewport(0, vk::Viewport(0.0f, static_cast<float>(extent.height), static_cast<float>(extent.width),
                                               -static_cast<float>(extent.height), 0.0f, 1.0f));
-    commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), extent));
+    commandBuffer.setScissor(0, area);
     // This mirror's own uniforms: the mirrored camera, and the cut at the water's plane.
     commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 0,
                                      *mirrorDescriptorSets[frameIndex * MAX_MIRRORS + static_cast<uint32_t>(mirror)],
@@ -1458,7 +1480,7 @@ void Renderer::recordMirrors(FrameData const &frame) {
     if (sky.enabled) {
       recordSky(frame);
     }
-    recordBackdrop(frame, lists.backdrop, extent);
+    recordBackdrop(frame, lists.backdrop, area);
     if (gpuDraws.hasFrame(frameIndex) && gpuDraws.material()) {
       commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 1,
                                        gpuDraws.material()->getDescriptorSet(), nullptr);
@@ -1473,6 +1495,7 @@ void Renderer::recordMirrors(FrameData const &frame) {
     recordClouds(frame, mirrorViews.views[static_cast<std::size_t>(mirror)].eye.z);
     commandBuffer.endRendering();
   }
+  stats.mirrorArea = areaShare / static_cast<float>(count);
 
   // The water reads the pictures next.
   transitionImageLayout(commandBuffer, mirrorMap.getImage(frameIndex), vk::ImageLayout::eColorAttachmentOptimal,
@@ -1481,7 +1504,7 @@ void Renderer::recordMirrors(FrameData const &frame) {
                         vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor, MAX_MIRRORS);
 }
 
-void Renderer::recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Extent2D extent) {
+void Renderer::recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Rect2D area) {
   if (list.empty()) {
     return;
   }
@@ -1506,8 +1529,8 @@ void Renderer::recordBackdrop(FrameData const &frame, std::vector<Batch> const &
     if (drawn) {
       vk::ClearAttachment clear{.aspectMask = vk::ImageAspectFlagBits::eDepth,
                                 .clearValue = vk::ClearDepthStencilValue(1.0f, 0)};
-      vk::ClearRect area{.rect = {.offset = {0, 0}, .extent = extent}, .baseArrayLayer = 0, .layerCount = 1};
-      commandBuffer.clearAttachments(clear, area);
+      vk::ClearRect rect{.rect = area, .baseArrayLayer = 0, .layerCount = 1};
+      commandBuffer.clearAttachments(clear, rect);
     }
   }
 }
@@ -1761,7 +1784,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     recordSky(frame);
   }
   stamp(STAMP_SKY_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
-  recordBackdrop(frame, backdropBatches, renderExtent);
+  recordBackdrop(frame, backdropBatches, vk::Rect2D(vk::Offset2D(0, 0), renderExtent));
   stamp(STAMP_BACKDROP_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (wireOnly) {
     // The outlines write no depth, and occlusion culling works from the depth of what was drawn: draw the chunks' depth

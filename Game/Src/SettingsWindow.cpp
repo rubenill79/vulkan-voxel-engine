@@ -678,6 +678,12 @@ void SettingsWindow::drawCullingControls(Engine &engine) {
   if (ImGui::Checkbox("Skip chunks that can't be seen (caves)", &caveCulling)) {
     world.setCaveCulling(caveCulling);
   }
+  // A reflection of the water is a picture of the world as the water's plane mirrors it, and the water reads only the part of it that is its own place on the screen:
+  // the rest is not drawn (and the chunks that are only in that rest are not culled in).
+  bool mirrorCropping = engine.isMirrorCropping();
+  if (ImGui::Checkbox("Draw the reflections only where there is water", &mirrorCropping)) {
+    engine.setMirrorCropping(mirrorCropping);
+  }
   // The GPU does the culling of the chunks' opaque meshes and makes their draw commands (the CPU then only does what is see-through, the plants and the far terrain).
   bool gpuCulling = world.isGpuCullingEnabled();
   if (ImGui::Checkbox("Cull and draw the chunks on the GPU", &gpuCulling)) {

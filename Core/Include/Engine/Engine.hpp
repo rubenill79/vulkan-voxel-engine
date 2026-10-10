@@ -628,6 +628,14 @@ public:
    */
   void setRequestedGpu(std::string name) { requestedGpu = std::move(name); }
 
+  /**
+   * @brief Whether a reflection of the water draws only the part of its picture that the water on the screen reads (it starts on): the places of the water
+   * are found each frame (WaterScreen), and the world is culled and drawn for that rectangle of the picture alone. The picture is the same where it is read.
+   * @param enabled True to draw only that.
+   */
+  void setMirrorCropping(bool enabled) { mirrorCropping = enabled; }
+  bool isMirrorCropping() const { return mirrorCropping; }
+
 private:
   // Declared in creation order: C++ destroys members in reverse declaration order, so the entities
   // and the world (and the meshes/materials they reference) go before the GUI, the GUI before the
@@ -673,6 +681,7 @@ private:
   uint32_t requestedMsaaSamples = 0;
   std::string requestedGpu;
   std::string gpuOverride;
+  bool mirrorCropping = true;
   // The heights of the water the camera saw in the last frame: which of them get a reflection in this one. The ones that
   // had one in the last frame count for a little more, so that two that are seen about equally don't take turns.
   WaterLevels waterLevels;

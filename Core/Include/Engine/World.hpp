@@ -535,6 +535,14 @@ public:
   bool isCaveCullingEnabled() const { return caveCulling; }
 
   /**
+   * @brief Tell where the water and the ice that the camera could see are, for the reflections (see WaterScreen): every chunk in view that has some,
+   * whether the search for what can be seen reaches it or not (the places are a rectangle on the screen, and one that is too big costs only some drawing).
+   * @param screen Told the surfaces.
+   * @param frustum What the camera sees.
+   */
+  void addWaterSurfaces(WaterScreen &screen, Frustum const &frustum) const;
+
+  /**
    * @brief Get the box around all the chunks that have a mesh (the ones that can be drawn or cast shadows).
    * @return The box's minimum and maximum corner in world coordinates, or nothing if there are none.
    */
@@ -632,6 +640,16 @@ private:
   std::unordered_map<glm::ivec3, ChunkEntry> chunks;
   std::vector<Renderable> renderables;
   std::vector<RenderableMeshes> renderableMeshes;
+  // The chunks that have water or ice (the heights of their surfaces: see ChunkMeshes::waterLevels), by coordinate: a few of all of them, which
+  // addWaterSurfaces() goes over instead of every chunk.
+  struct WaterChunk {
+    glm::ivec3 coord{0};
+    ChunkBounds bounds;
+    uint32_t levels = 0;
+  };
+  std::vector<WaterChunk> waterChunks;                // (contiguous: a sea is thousands of them, and every frame goes over them)
+  std::unordered_map<glm::ivec3, uint32_t> waterPlace; // where each one is in waterChunks
+  void noteWater(glm::ivec3 const &coord, ChunkBounds const &bounds, uint32_t levels);
   // Chunks to re-mesh: edits go through urgentQueue, which update() empties first. A chunk can be in both;
   // the dirty flag makes sure it is only meshed once.
   std::deque<glm::ivec3> dirtyQueue;

@@ -174,6 +174,8 @@ struct RenderStats {
   uint32_t mirrorPasses = 0;
   /** @brief The triangles drawn into those reflections (in every one), counted from the draw list. */
   uint64_t mirrorTriangles = 0;
+  /** @brief How much of the reflections' pictures is drawn, on average (1: all of it; less when only the part that the water on the screen reads is). */
+  float mirrorArea = 1.0f;
   /**
    * @brief The part of gpuMs spent waiting for the swap chain image to be free to draw into. The GPU has work
    * ready and nothing to do until the display lets go of the image, which is how vsync and the window system show
@@ -937,7 +939,7 @@ private:
   void recordBatch(FrameData const &frame, Batch const &batch, Material const *&boundMaterial);
   void recordBatches(FrameData const &frame, std::vector<Batch> const &list);
   void recordMainBatches(FrameData const &frame);
-  void recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Extent2D extent);
+  void recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Rect2D area);
   void recordPrecipitation(FrameData const &frame);
   void recordClouds(FrameData const &frame, float eyeHeight);
   void recordSky(FrameData const &frame);

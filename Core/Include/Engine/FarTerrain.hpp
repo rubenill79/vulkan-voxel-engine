@@ -184,6 +184,13 @@ public:
                        WaterLevels *waterLevels = nullptr, ChunkFade const *fade = nullptr) const;
 
   /**
+   * @brief Tell where the water of the tiles in view is, for the reflections (see WaterScreen).
+   * @param screen Told the surfaces: a tile is a horizontal rectangle at its water's height.
+   * @param frustum What the camera sees.
+   */
+  void addWaterSurfaces(WaterScreen &screen, Frustum const &frustum) const;
+
+  /**
    * @brief Get what the far terrain is doing.
    * @return The statistics.
    */
@@ -203,6 +210,9 @@ private:
     glm::vec3 boxMin{0.0f};
     glm::vec3 boxMax{0.0f};
     float waterHeight = NO_WATER;
+    // The rectangle (x and y, in the world) that holds the cells of the tile that have water in them.
+    glm::vec2 waterLow{0.0f};
+    glm::vec2 waterHigh{0.0f};
     // Whether the chunks were found to cover the ground under the tile, and when that was asked (see appendDrawItems()).
     mutable bool covered = false;
     mutable bool coverAsked = false;
@@ -212,8 +222,10 @@ private:
     MeshData mesh;
     float minHeight = 0.0f;
     float maxHeight = 0.0f;
-    // The height of its surface that mirrors the sky (the sea), if it has one.
+    // The height of its surface that mirrors the sky (the sea), if it has one, and the rectangle of the cells that have some, from the tile's corner.
     float waterHeight = NO_WATER;
+    glm::vec2 waterLow{0.0f};
+    glm::vec2 waterHigh{0.0f};
   };
 
   struct Result {

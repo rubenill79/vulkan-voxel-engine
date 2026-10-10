@@ -564,6 +564,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setBool("culling.caves", world.isCaveCullingEnabled());
   out.setBool("culling.occlusion", world.isOcclusionCullingEnabled());
   out.setBool("culling.gpu", world.isGpuCullingEnabled());
+  out.setBool("culling.mirrorArea", mirrorCropping);
   out.setBool("culling.farTerrainUnderChunks", farTerrain.isSkippingCovered());
   out.setBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled());
   out.setBool("culling.directions", world.isDirectionCullingEnabled());
@@ -607,6 +608,7 @@ void Engine::loadSettings(Settings const &in) {
   world.setCaveCulling(in.getBool("culling.caves", world.isCaveCullingEnabled()));
   world.setOcclusionCulling(in.getBool("culling.occlusion", world.isOcclusionCullingEnabled()));
   world.setGpuCulling(in.getBool("culling.gpu", world.isGpuCullingEnabled()));
+  mirrorCropping = in.getBool("culling.mirrorArea", mirrorCropping);
   farTerrain.setSkipCovered(in.getBool("culling.farTerrainUnderChunks", farTerrain.isSkippingCovered()));
   world.setShadowOcclusionCulling(in.getBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled()));
   world.setDirectionCulling(in.getBool("culling.directions", world.isDirectionCullingEnabled()));
@@ -824,6 +826,31 @@ void Engine::render() {
     mirrors.radius = std::max(water.distance, 0.0f);
   }
   lastMirrorCount = mirrors.count;
+  if (mirrors.count > 0 && mirrorCropping) {
+    // What reads each reflection's picture is the water that is seen: the part of the picture that it is (turned left to right) is all that is drawn of it, with
+    // what a ripple moves the reflection by (a quarter of the picture for a surface that leans one unit; the ripples lean a third of one at most), the blur of the
+    // ice and the filtering round it.
+    WaterScreen screen(mirrors, projection * view);
+    world.addWaterSurfaces(screen, frustum);
+    farTerrain.addWaterSurfaces(screen, frustum);
+    float const ripples = std::min(water.ripples + 0.1f, 1.0f);
+    screen.apply(mirrors, 0.115f * ripples + 12.0f / static_cast<float>(extent.width) + 0.01f,
+                 0.115f * ripples + 12.0f / static_cast<float>(extent.height) + 0.01f);
+    // (GAME_MIRROR_DEBUG: what was found for each reflection, about once a second, for finding out why a picture is drawn whole.)
+    static bool const debug = std::getenv("GAME_MIRROR_DEBUG") != nullptr;
+    static uint32_t debugFrame = 0;
+    if (debug && ++debugFrame % 120 == 0) {
+      for (int i = 0; i < mirrors.count; ++i) {
+        bool found = false;
+        bool whole = false;
+        glm::vec4 const rect = screen.describe(i, found, whole);
+        glm::vec4 const area = mirrors.views[static_cast<std::size_t>(i)].area;
+        std::cerr << "mirror " << i << " at " << mirrors.views[static_cast<std::size_t>(i)].height << ": " << (found ? "found" : "none") << (whole ? ", reaches behind the camera" : "")
+                  << ", screen (" << rect.x << ", " << rect.y << ")-(" << rect.z << ", " << rect.w << "), picture (" << area.x << ", " << area.y << ")-(" << area.z << ", "
+                  << area.w << ")" << std::endl;
+      }
+    }
+  }
 
   // The sun's shadow map is fitted to what the camera sees of the world. There is no shadow while the sun is
   // off or below the horizon, or when shadows are switched off.

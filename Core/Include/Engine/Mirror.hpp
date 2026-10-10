@@ -76,6 +76,17 @@ struct MirrorView {
   glm::mat4 proj{1.0f};
   /** @brief Where the mirrored camera is: the real one, on the other side of the plane. */
   glm::vec3 eye{0.0f};
+  /**
+   * @brief The part of the picture that anything reads, as fractions of it from the top left: (left, top, right, bottom). The water mirrors a part of
+   * the picture that is its own place on the screen (turned left to right), so what is drawn outside the places that water is seen in is not
+   * looked at. The whole picture, unless the water's places were found (see WaterScreen).
+   */
+  glm::vec4 area{0.0f, 0.0f, 1.0f, 1.0f};
+  /**
+   * @brief The matrix the world is culled for this mirror with: proj * view, narrowed to `area` by WaterScreen::apply() (a chunk or a tile outside it is
+   * not drawn in the reflection).
+   */
+  glm::mat4 cullMatrix{1.0f};
 };
 
 /**
@@ -122,4 +133,80 @@ struct MirrorCulling {
   glm::vec2 center{0.0f};
   /** @brief How far from it, in blocks, chunks are drawn in reflections. */
   float radius = 0.0f;
+};
+
+/**
+ * @brief What the water's reflections are for: where on the screen the water (and the ice) that each mirror's picture is read by is seen, so that the mirror
+ * draws only that part of its picture. A water surface is told as a horizontal rectangle of the world at a height; the screen's rectangle that holds it is
+ * worked out for the mirror whose plane it is at, and what a mirror draws is that rectangle (turned left to right, as the water reads it), widened by what a
+ * ripple moves the reflection and the ice's blur look round. A surface that reaches behind the camera, or no surface at all, leaves the whole picture.
+ */
+class WaterScreen {
+public:
+  /**
+   * @brief Start for a frame.
+   * @param mirrors The frame's mirrors (their heights say which surfaces are theirs).
+   * @param viewProjection The camera's projection times its view.
+   */
+  WaterScreen(MirrorCulling const &mirrors, glm::mat4 const &viewProjection);
+
+  /**
+   * @brief Say that there is a surface of water (or ice) at a height, as seen from the camera if it is in view.
+   * @param height The surface's height, in blocks.
+   * @param low The minimum x and y of the rectangle that the surface is in.
+   * @param high The maximum.
+   */
+  void addSurface(float height, glm::vec2 low, glm::vec2 high);
+
+  /**
+   * @brief Give each mirror the part of its picture that the surfaces told read (MirrorView::area, and MirrorView::cullMatrix narrowed to it).
+   * @param mirrors The mirrors to narrow.
+   * @param marginX How much to widen it by on the left and the right, as a fraction of the picture's width.
+   * @param marginY The same up and down.
+   */
+  void apply(MirrorCulling &mirrors, float marginX, float marginY) const;
+
+  /**
+   * @brief Whether every mirror is already known to need all of its picture (a surface that reaches behind the camera, or surfaces that cover the whole
+   * screen): further surfaces change nothing, so the search for them can stop.
+   * @return True if so.
+   */
+  bool isWhole() const {
+    for (int i = 0; i < count; ++i) {
+      Region const &region = regions[static_cast<std::size_t>(i)];
+      if (!region.whole && !(region.found && region.left <= 0.0f && region.right >= 1.0f && region.top <= 0.0f && region.bottom >= 1.0f)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * @brief Say what was found for a mirror, for a debug line: whether any surface was on the screen, whether one could not be put on it (so the whole picture
+   * is drawn), and the rectangle of the screen, as fractions from the top left (left, top, right, bottom).
+   * @param mirror The mirror's number.
+   * @param found Whether a surface was on the screen.
+   * @param whole Whether one reached behind the camera.
+   * @return The rectangle.
+   */
+  glm::vec4 describe(int mirror, bool &found, bool &whole) const {
+    Region const &region = regions[static_cast<std::size_t>(mirror)];
+    found = region.found;
+    whole = region.whole;
+    return glm::vec4(region.left, region.top, region.right, region.bottom);
+  }
+
+private:
+  struct Region {
+    float left = 1.0f;
+    float right = 0.0f;
+    float top = 1.0f;
+    float bottom = 0.0f;
+    bool found = false;
+    bool whole = false; // a surface that can't be put on the screen: all of it
+  };
+  std::array<float, MAX_MIRRORS> heights{};
+  int count = 0;
+  glm::mat4 viewProjection;
+  std::array<Region, MAX_MIRRORS> regions;
 };

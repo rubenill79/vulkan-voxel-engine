@@ -200,8 +200,13 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
                   stats.rayTracing.geometries, static_cast<double>(stats.rayTracing.bytes) / 1.0e6, stats.rayTracing.built,
                   stats.rayTracing.waiting, static_cast<double>(stats.rayTracing.cpuMs), static_cast<double>(stats.rayTracing.buildCpuMs));
     }
-    ImGui::Text("Water reflections: %u drawn, %llu triangles", stats.mirrorPasses,
-                static_cast<unsigned long long>(stats.mirrorTriangles));
+    if (stats.mirrorPasses > 0) {
+      // (Less than all of a picture is drawn when the water is seen on part of the screen only: Settings > Advanced, "Draw the reflections only where there is water".)
+      ImGui::Text("Water reflections: %u drawn, %.0f%% of their pictures, %llu triangles", stats.mirrorPasses, static_cast<double>(stats.mirrorArea) * 100.0,
+                  static_cast<unsigned long long>(stats.mirrorTriangles));
+    } else {
+      ImGui::Text("Water reflections: none drawn");
+    }
     if (stats.modelInstances > 0) {
       ImGui::Text("Models: %u placed, %u in view", stats.modelInstances, stats.modelsDrawn);
     }
