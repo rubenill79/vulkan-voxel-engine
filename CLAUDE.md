@@ -289,7 +289,7 @@ timings need an unfrozen pose.
   round footprint (`Tab`), across the face that is aimed at; the menu and the status line show it, and boxes outline what a break (red) and a place (yellow) would change.
 
 - **`Tools/`**: programs for working on the engine without the game, built only when asked for by name (`add_subdirectory(Tools EXCLUDE_FROM_ALL)`
-  in the root `CMakeLists.txt`). Now `cpu_check` (see above); it compiles the world generator's sources of `Game/Src` itself and links `Core`.
+  in the root `CMakeLists.txt`). Now `cpu_check` (see above) and `visibility_check` (`build/Tools/visibility_check.exe [radius [x y]]`: generates the terrain, takes the chunks the game would draw from five cameras, draws their triangles into a software depth picture of 2560x1331 pixels with 2x4 samples, and counts what became of the triangles: seen, hidden behind nearer surfaces, covering no sample, facing away, off the picture, and what the game's coarse depth test (256x144 parts) would take out of them at chunk or cluster granularity; it is what says how little a finer culling can win here: 3 to 5% of the triangles in the high views, 24 to 36% in the low ones); they compile the world generator's sources of `Game/Src` themselves and link `Core`.
 
 ## CMake wiring notes
 
