@@ -147,7 +147,7 @@ timings need an unfrozen pose.
   `PUBLIC`, so anything linking `Core` gets these transitively (`tinygltf` privately: only `GltfLoader.cpp` includes it).
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from
   `Game/Src/*.cpp`. Owns `Game/Resources/` (assets, shaders, textures). The Slang shader
-  (`Game/Resources/Shaders/*.slang`: `scene`, `shadow`, `lines`, `cloud`, `sky`, `wireframe` and the compute shaders `occlusion`, `cloudmap` and `airmap`, sharing `common.slang`) gets compiled
+  (`Game/Resources/Shaders/*.slang`: `scene`, `shadow`, `lines`, `cloud`, `sky`, `wireframe` and the compute shaders `occlusion`, `cloudmap`, `airmap`, `skymap` and `cull`, sharing `common.slang`) gets compiled
   to one SPIR-V module each at build time via `slangc` (found via `VULKAN_SDK`), output to
   `<build-dir>/Game/Shaders/<name>.spv`. Textures and models
   (`Game/Resources/Textures/`, `Game/Resources/Models/`) get a plain copy step (no compilation) to
@@ -253,6 +253,26 @@ timings need an unfrozen pose.
   (`Renderer::isTracingReflections()` empties the mirrors of the frame): at the lake view (one height of water in view, 2560x1331, 8x MSAA) 4.1 ms of GPU time against 4.7-4.8 with the
   mirror pass, and with three heights the saving is bigger. The price is range: nothing beyond `reflectionDistance` (256 blocks by default) is mirrored, where the planar picture
   has the far terrain too. Ice is the same with the ray turned a little by a noise that differs from pixel to pixel (its frosted blur).
+- **GPU culling and draw commands** (`Core/Src/GpuDraws.cpp`, `Game/Resources/Shaders/cull.slang`; `culling.gpu`, menu "Cull and draw the chunks on the GPU", `GAME_NO_GPU_DRAWS`):
+  the CPU used to cull every chunk each frame (`World::cullRange()`) and write every pass's draw commands (`Renderer::buildDraws()`): at a long view distance most of what it did.
+  Now `World` keeps a table of the chunks' opaque meshes on the GPU (`GpuDraws::add()/remove()` from `setMeshes()`: one 64-byte entry for each mesh, the faces that look out, each
+  region's part, the merged shadow mesh) and a copy of the caves' search grid (`ChunkVisibility::takeGpuUpdates()`: the search itself is still the CPU's, one thread), says each
+  frame what the camera, the sun and the reflections see (`GpuCullParams`, filled in `World::appendDrawItems()` from the same `CullContext`), and `cull.slang` (one thread for each
+  entry) decides what `cullRange()` decided (frustum, the search's reach, the picture of nearer surfaces, the sun's outline and pictures, reflections, the dissolving edge, then the
+  runs of faces each pass draws) and writes the commands into a segment for each (pass, pool page), with counts that `vkCmdDrawIndexedIndirectCount` reads (main, dissolving,
+  shadow, one for each reflection: `GpuDraws::recordDraws()` from `recordMainBatches()`, `recordShadowPass()` and `recordMirrors()`). The CPU still makes the draw items of what is
+  see-through, the plants (`gpuCovered` chunks with none of these are skipped by `cullRange()` before any test), the far terrain and the models. While rays are traced the
+  structures still need the chunks as meshes and places (`rayTracing->addMesh()` in `buildDraws()`), which the GPU's draws do not give: for the chunks within the rays' reach
+  (`World::setRayReach()`: `RayTracingOptions::distance` plus a chunk's box for the sun's shadows, `getTracedSurfaceDistance()` for the reflections and the lamps' shadows)
+  `cullRange()` makes items that are not drawn (`DrawItem::rayOnly`: `DRAW_SHADOW` says it casts a shadow, `traced` that other rays hit it), and with the shadows traced the
+  kernel makes no shadow commands (`FLAG_NO_SHADOW_PASS`: the shadow map is not drawn). It is used when the frame can (`Renderer::canDrawOnGpu()`): not in the wireframe
+  views, with the frustum culling off, or with more than 64 pool pages; a chunk that does not fit in the table (262144 entries) is drawn by the CPU. The main pass is not drawn nearest ring first on this path (the rings never
+  measured a difference), and the order within a page is not the chunks' order, so a pixel on a shared edge can come out the other way (frozen-pose pictures: 0.00% of the pixels
+  differ at the low pose, 0.16% by more than 2 on 1-pixel edges of far terraces at the overhead one). Checked: `GAME_GPU_DRAW_CHECK=1` makes the CPU draw and compares, each frame,
+  the commands each pass of the GPU came to with the ones the CPU's decisions come to (`GpuDraws::expect()`; mismatches go to stderr): over a benchmark flight a command in a few
+  thousand is missing, a borderline float. Measured (same build, still pose 700 blocks up, 2560x1331, 8x MSAA): CPU 5.28 -> 3.83 ms a frame (draw commands 0.98 -> 0.16, cull
+  2.38 -> 1.96, recording 0.14 -> 0.31), GPU 8.07 -> 8.20 (the culling pass 0.11 ms, `gpu_cull_ms` in the log); the very same 34072 commands and 3.66M triangles. In a long
+  flight over the land (overhead still) the CPU goes 10.3 -> 7.3 ms. What is left of the CPU in a heavy view is the search (2 to 3.4 ms), then mesh integration.
 - **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Graphics, Ray tracing and Advanced. Display: the window mode
   (`WindowMode`: windowed, borderless over the monitor, fullscreen; `Window::enterBorderless()`), the resolution, VSync (the present modes), a frame rate limit
   (`Core/Src/FrameLimiter.cpp`: a high resolution waitable timer on Windows, then the clock) and the field of view; a change of window or resolution is staged, applied by a

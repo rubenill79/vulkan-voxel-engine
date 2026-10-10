@@ -105,6 +105,13 @@ public:
   bool supportsWireframe() const { return wireframeSupported; }
 
   /**
+   * @brief Check whether the GPU can draw as many commands of an indirect buffer as a number in another buffer says (the drawIndirectCount feature),
+   * which the draws that the GPU makes itself (GpuDraws) need. Without it the CPU makes them.
+   * @return True if it can, and the feature is enabled on the device.
+   */
+  bool supportsDrawIndirectCount() const { return drawIndirectCountSupported; }
+
+  /**
    * @brief Find a memory type index matching a type filter and property flags.
    * @param typeFilter Bitmask of acceptable memory types (from the resource's memory requirements).
    * @param properties The memory properties the type must have.
@@ -133,6 +140,7 @@ private:
   vk::raii::PhysicalDevice physicalDevice = nullptr;
   mutable vk::SampleCountFlagBits msaaSamples = vk::SampleCountFlagBits::e1; // (it changes while the game runs: see Renderer::setMsaaSamples())
   bool wireframeSupported = false;
+  bool drawIndirectCountSupported = false;
   bool rayTracingSupported = false;
   vk::DeviceSize scratchAlignment = 0;
   vk::raii::Device device = nullptr;

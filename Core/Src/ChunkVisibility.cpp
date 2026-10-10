@@ -20,6 +20,8 @@ bool ChunkVisibility::configure(int radius, int newLayers) {
                Cell{});
   pool.clear();
   freePool.clear();
+  gpuResend = gpuTracking;
+  gpuUpdates.clear();
   return true;
 }
 
@@ -27,6 +29,60 @@ void ChunkVisibility::clear() {
   std::ranges::fill(cells, Cell{});
   pool.clear();
   freePool.clear();
+  gpuResend = gpuTracking;
+  gpuUpdates.clear();
+}
+
+void ChunkVisibility::setGpuTracking(bool enabled) {
+  if (enabled == gpuTracking) {
+    return;
+  }
+  gpuTracking = enabled;
+  gpuUpdates.clear();
+  gpuResend = enabled; // (the GPU's copy knows nothing yet)
+}
+
+GpuCellUpdate ChunkVisibility::describe(std::size_t index) const {
+  Cell const &cell = cells[index];
+  GpuCellUpdate update;
+  update.index = static_cast<uint32_t>(index);
+  update.identity = static_cast<uint32_t>(static_cast<uint16_t>(cell.x)) | (static_cast<uint32_t>(static_cast<uint16_t>(cell.y)) << 16);
+  update.stamp = cell.stamp;
+  update.state = (cell.entered & 0x7u) | (static_cast<uint32_t>(cell.reached) << GpuCellUpdate::STATE_REACHED_SHIFT) |
+                 (cell.known ? GpuCellUpdate::STATE_KNOWN : 0u) | (cell.kind != Kind::Unknown ? GpuCellUpdate::STATE_HOLDS : 0u);
+  return update;
+}
+
+void ChunkVisibility::noteCell(std::size_t index) {
+  if (!gpuTracking || gpuResend) {
+    return;
+  }
+  gpuUpdates.push_back(describe(index));
+  if (gpuUpdates.size() > cells.size()) {
+    // More changes than there are cells: sending every cell once is less than sending these.
+    gpuUpdates.clear();
+    gpuResend = true;
+  }
+}
+
+bool ChunkVisibility::takeGpuUpdates(std::vector<GpuCellUpdate> &updates) {
+  updates.clear();
+  if (!gpuTracking) {
+    return false;
+  }
+  if (gpuResend) {
+    gpuResend = false;
+    gpuUpdates.clear();
+    for (std::size_t index = 0; index < cells.size(); ++index) {
+      Cell const &cell = cells[index];
+      if (cell.kind != Kind::Unknown || cell.stamp != 0) {
+        updates.push_back(describe(index));
+      }
+    }
+    return true;
+  }
+  updates.swap(gpuUpdates);
+  return false;
 }
 
 ChunkVisibility::Cell *ChunkVisibility::slot(int x, int y, int z) {
@@ -54,6 +110,7 @@ void ChunkVisibility::release(Cell &cell) {
     freePool.push_back(cell.regions);
   }
   cell = Cell{};
+  noteCell(static_cast<std::size_t>(&cell - cells.data()));
 }
 
 ChunkVisibility::Cell *ChunkVisibility::claim(glm::ivec3 const &coord, bool allowSky) {
@@ -101,6 +158,7 @@ void ChunkVisibility::setChunk(glm::ivec3 const &coord, ChunkRegions const &regi
   if (regions.count == 0) {
     cell->known = true; // a chunk with no see-through space at all: known, and nothing in it to reach
   }
+  noteCell(static_cast<std::size_t>(cell - cells.data()));
 }
 
 void ChunkVisibility::setOpen(glm::ivec3 const &coord) {
@@ -112,6 +170,7 @@ void ChunkVisibility::setOpen(glm::ivec3 const &coord) {
     cell->kind = Kind::Open;
     cell->count = 1;
     cell->known = false;
+    noteCell(static_cast<std::size_t>(cell - cells.data()));
   }
 }
 
@@ -135,8 +194,10 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum) {
       cell.stamp = 0;
     }
     stamp = 1;
+    gpuResend = gpuTracking;
   }
   queue.clear();
+  touched.clear();
 
   glm::vec3 const chunkSize(static_cast<float>(CHUNK_SIZE));
   Cell *const grid = cells.data();
@@ -148,6 +209,7 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum) {
   if (!above) {
     // The viewer's own chunk: everything in it is a place the viewer might be in, so all its regions are reached.
     first->stamp = stamp;
+    touched.push_back(static_cast<uint32_t>(first - grid));
     first->entered = START_BIT;
     first->reached = static_cast<uint8_t>((1u << std::max<int>(first->count, 1)) - 1u);
     for (int region = 0; region < std::max<int>(first->count, 1); ++region) {
@@ -171,6 +233,7 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum) {
       glm::vec3 low(static_cast<float>(x * CHUNK_SIZE), static_cast<float>(y * CHUNK_SIZE),
                     static_cast<float>(topLayer * CHUNK_SIZE));
       cell.stamp = stamp;
+      touched.push_back(static_cast<uint32_t>(&cell - grid));
       cell.reached = 0;
       if (frustum.intersectsBox(low, low + chunkSize)) {
         cell.entered = START_BIT;
@@ -218,6 +281,7 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum) {
       }
       if (next.stamp != stamp) {
         next.stamp = stamp;
+        touched.push_back(static_cast<uint32_t>(&next - grid));
         next.reached = 0;
         glm::vec3 low(static_cast<float>(nx * CHUNK_SIZE), static_cast<float>(ny * CHUNK_SIZE),
                       static_cast<float>(nz * CHUNK_SIZE));
@@ -241,6 +305,11 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum) {
         next.reached = static_cast<uint8_t>(next.reached | bit);
         queue.push_back(Step{nx, ny, nz, region});
       }
+    }
+  }
+  if (gpuTracking) {
+    for (uint32_t const index : touched) {
+      noteCell(index);
     }
   }
   return true;

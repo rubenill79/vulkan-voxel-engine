@@ -98,6 +98,12 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
   // Drawing triangles as lines is only for the wireframe debug view, so it is used if the GPU has it and not required.
   wireframeSupported = physicalDevice.getFeatures().fillModeNonSolid == vk::True;
 
+  // Drawing as many commands as a number the GPU wrote says is for the draws the GPU makes itself, and is used if the GPU has it.
+  drawIndirectCountSupported =
+      physicalDevice.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features>()
+          .template get<vk::PhysicalDeviceVulkan12Features>()
+          .drawIndirectCount == vk::True;
+
   // Ray queries are used if the GPU has them (the features are asked for only then: a device made with a feature it lacks fails).
   rayTracingSupported = allowRayTracing && deviceHasRayTracing();
 
@@ -118,7 +124,8 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
           // (shaderDrawParameters: the sky's and the rain's vertex shaders take the vertex and instance numbers as the HLSL does, without
           // the draw's base, which the compiler works out with the draw's parameters.)
           {.shaderDrawParameters = true},                                    // vk::PhysicalDeviceVulkan11Features
-          {.bufferDeviceAddress = rayTracingSupported ? vk::True : vk::False}, // vk::PhysicalDeviceVulkan12Features
+          {.drawIndirectCount = drawIndirectCountSupported ? vk::True : vk::False,
+           .bufferDeviceAddress = rayTracingSupported ? vk::True : vk::False}, // vk::PhysicalDeviceVulkan12Features
           {.synchronization2 = true, .dynamicRendering = true},              // vk::PhysicalDeviceVulkan13Features
           {.extendedDynamicState = true},                                    // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
           {.accelerationStructure = vk::True},                               // vk::PhysicalDeviceAccelerationStructureFeaturesKHR

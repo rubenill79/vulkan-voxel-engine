@@ -181,6 +181,7 @@ void PerformanceLog::recordFrame(FrameTimings const &timings, RenderStats const 
       .add("gpu_ms", stats.gpuMs)
       .add("gpu_busy_ms", gpuBusy)
       .add("gpu_uploads_ms", stats.gpuUploadsMs)
+      .add("gpu_cull_ms", stats.gpuCullMs)
       .add("gpu_shadow_ms", stats.gpuShadowMs)
       .add("gpu_mirror_ms", stats.gpuMirrorMs)
       .add("gpu_image_wait_ms", gpuImageWait)

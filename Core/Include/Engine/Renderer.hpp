@@ -22,6 +22,7 @@
 #include "Engine/CloudMap.hpp"
 #include "Engine/Context.hpp"
 #include "Engine/Device.hpp"
+#include "Engine/GpuDraws.hpp"
 #include "Engine/Image.hpp"
 #include "Engine/Lighting.hpp"
 #include "Engine/Material.hpp"
@@ -129,6 +130,11 @@ struct DrawItem {
    * what is behind the camera too). It goes into the acceleration structure whatever passes it is in (see RayTracingOptions::reflections).
    */
   bool traced = false;
+  /**
+   * @brief The item is not drawn: it is only here for the structures that rays are traced against (what the GPU draws on its own, see GpuDraws, still has to be
+   * given to them by the CPU, as a mesh and where it is). DRAW_SHADOW then says that it casts a shadow, and `traced` that reflection rays and the lamps' shadow rays hit it.
+   */
+  bool rayOnly = false;
 };
 
 /**
@@ -151,6 +157,8 @@ struct RenderStats {
   float gpuMs = -1.0f;
   /** @brief The part of gpuMs spent copying new meshes into the mesh pool. */
   float gpuUploadsMs = 0.0f;
+  /** @brief The part of gpuMs spent culling the chunks' opaque meshes and making their draw commands (see GpuDraws). */
+  float gpuCullMs = 0.0f;
   /** @brief The part of gpuMs spent drawing the sun's shadow map (or building the acceleration structures that traced shadows use instead). */
   float gpuShadowMs = 0.0f;
   /** @brief What the ray tracing side did in the frame (see RayTracing); all zero while shadows are not traced. */
@@ -211,6 +219,9 @@ struct RenderStats {
   /** @brief Copies of models given to the frame (see Renderer::drawModel()), and how many of them the camera sees. */
   uint32_t modelInstances = 0;
   uint32_t modelsDrawn = 0;
+  /** @brief Whether the GPU culled and drew the chunks' opaque meshes in the frame (see GpuDraws), and how many meshes are in its table. */
+  bool gpuDraws = false;
+  uint32_t gpuDrawEntries = 0;
 };
 
 /**
@@ -716,6 +727,38 @@ public:
   OcclusionBuffer const &getShadowOcclusion() const { return shadowOcclusion; }
 
   /**
+   * @brief Get the GPU's culling and drawing of the chunks' opaque meshes (the world fills its table; see World::setGpuDraws()).
+   * @return The object.
+   */
+  GpuDraws &getGpuDraws() { return gpuDraws; }
+
+  /**
+   * @brief Whether the frame being built can have the GPU draw the chunks' opaque meshes: not while ray tracing needs them (the structures are made
+   * from the draw list), nor in the wireframe views, which draw the batches of the CPU again.
+   * @return True if it can.
+   */
+  bool canDrawOnGpu() const { return gpuDraws.isSupported() && wireframeMode == WireframeMode::Off; }
+
+  /**
+   * @brief Get how far from the camera the chunks that cast the sun's shadows are put in the acceleration structure, when the shadows are traced (0: they are not asked
+   * for). The CPU still has to give the structure what the GPU draws on its own (see DrawItem::rayOnly).
+   * @return The distance, in blocks (with the margin a chunk's box needs).
+   */
+  float getRayShadowReach() const;
+
+  /**
+   * @brief Whether the shadow map is not drawn (the shadows are traced and the shaders that trace them are loaded), so that nothing has to make what goes into it.
+   * @return True if it is not drawn.
+   */
+  bool isShadowMapUnused() const { return rayOptions.shadows && rayTracing && usingRayTracingShaders; }
+
+  /**
+   * @brief Get what the GPU's culling counted in a recent frame (see GpuDraws), zero when it has not made one.
+   * @return The counts.
+   */
+  GpuDrawStats const &getGpuDrawStats() const { return gpuDrawStats; }
+
+  /**
    * @brief Get what was measured about the most recent frame.
    * @return The statistics.
    */
@@ -754,6 +797,7 @@ private:
   SkyMap skyMap;     // the sky's colors in every direction, baked once a frame for the surfaces that mirror it
   MirrorMap mirrorMap; // the pictures of the reflections of the water
   MeshPool meshPool;
+  GpuDraws gpuDraws; // culls the chunks' opaque meshes and makes their draw commands, on the GPU
   std::unique_ptr<RayTracing> rayTracing; // the acceleration structures that rays are traced against; none if the GPU can't
   OcclusionReducer occlusionReducer; // shrinks each frame's depth for occlusion culling; see getOcclusion()
   OcclusionReducer shadowReducer;    // and each frame's shadow map, see getShadowOcclusion()
@@ -763,6 +807,7 @@ private:
   glm::mat4 occlusionViewProjection{1.0f};
   std::vector<float> shadowOcclusionScratch;
   glm::mat4 shadowOcclusionViewProjection{1.0f};
+  GpuDrawStats gpuDrawStats; // what the GPU's culling counted, as of a frame or two ago
   glm::mat4 frameViewProjection{1.0f}; // the camera of the frame being drawn
   glm::mat4 frameProjection{1.0f};
   vk::raii::DescriptorPool descriptorPool = nullptr;

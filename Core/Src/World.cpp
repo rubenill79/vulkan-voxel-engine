@@ -249,6 +249,9 @@ void World::clear() {
   chunks.clear();
   renderables.clear();
   renderableMeshes.clear();
+  if (gpuDraws) {
+    gpuDraws->clear();
+  }
   dirtyQueue.clear();
   urgentQueue.clear();
   pendingCount = 0;
@@ -344,11 +347,119 @@ void World::markDirty(glm::ivec3 const &coord, bool urgent) {
   }
 }
 
+void World::setGpuDraws(GpuDraws *draws) {
+  if (gpuDraws && gpuDraws != draws) {
+    for (RenderableMeshes &meshes : renderableMeshes) {
+      meshes.gpuSlots.clear();
+      meshes.gpuCovered = false;
+    }
+    gpuDraws->clear();
+  }
+  gpuDraws = draws;
+  gpuEntriesKept = false;
+}
+
+// Puts the meshes of every chunk in the GPU's table, or takes them all out of it (when the GPU's drawing is switched on or off).
+void World::syncGpuEntries() {
+  if (gpuDraws) {
+    gpuDraws->setEnabled(gpuCulling);
+  }
+  bool const wanted = gpuDraws && gpuDraws->isEnabled();
+  visibility.setGpuTracking(wanted);
+  if (wanted == gpuEntriesKept) {
+    return;
+  }
+  gpuEntriesKept = wanted;
+  if (wanted) {
+    for (std::size_t i = 0; i < renderables.size(); ++i) {
+      addGpuEntries(renderables[i].coord, renderables[i].bounds, renderableMeshes[i]);
+    }
+  } else if (gpuDraws) {
+    for (RenderableMeshes &meshes : renderableMeshes) {
+      meshes.gpuSlots.clear();
+      meshes.gpuCovered = false;
+    }
+    gpuDraws->clear();
+  }
+}
+
+void World::releaseGpuEntries(RenderableMeshes &meshes) {
+  if (gpuDraws) {
+    for (uint32_t slot : meshes.gpuSlots) {
+      gpuDraws->remove(slot);
+    }
+  }
+  meshes.gpuSlots.clear();
+  meshes.gpuCovered = false;
+}
+
+void World::addGpuEntries(glm::ivec3 const &coord, ChunkBounds const &bounds, RenderableMeshes &meshes) {
+  releaseGpuEntries(meshes);
+  if (!gpuDraws || !gpuEntriesKept) {
+    return;
+  }
+  uint32_t const coordXY = static_cast<uint32_t>(static_cast<uint16_t>(coord.x)) | (static_cast<uint32_t>(static_cast<uint16_t>(coord.y)) << 16);
+  uint32_t const chunkZ = static_cast<uint32_t>(static_cast<uint16_t>(coord.z)) << 16;
+  glm::vec3 const origin(coord * CHUNK_SIZE);
+  bool const hasShadowMesh = meshes.shadowRange.indexCount > 0;
+  auto make = [&](MeshRange const &range, uint32_t flags) {
+    GpuDrawable drawable;
+    drawable.origin[0] = origin.x;
+    drawable.origin[1] = origin.y;
+    drawable.origin[2] = origin.z;
+    drawable.boundsLow = static_cast<uint32_t>(bounds.min[0]) | (static_cast<uint32_t>(bounds.min[1]) << 8) | (static_cast<uint32_t>(bounds.min[2]) << 16);
+    drawable.boundsHigh = static_cast<uint32_t>(bounds.max[0]) | (static_cast<uint32_t>(bounds.max[1]) << 8) | (static_cast<uint32_t>(bounds.max[2]) << 16);
+    drawable.coordXY = coordXY;
+    drawable.flags = flags | chunkZ | (hasShadowMesh ? GpuDrawable::HAS_SHADOW_MESH : 0u);
+    drawable.firstIndex = range.firstIndex;
+    drawable.vertexOffset = range.vertexOffset;
+    drawable.indexCount = range.indexCount;
+    drawable.page = range.page;
+    for (std::size_t i = 0; i < 3; ++i) {
+      drawable.groups[i] = static_cast<uint32_t>(range.faceGroups[2 * i]) | (static_cast<uint32_t>(range.faceGroups[2 * i + 1]) << 16);
+    }
+    drawable.scale = range.scale;
+    return drawable;
+  };
+  bool all = true;
+  bool first = true;
+  auto add = [&](GpuDrawable drawable) {
+    if (first) {
+      drawable.flags |= GpuDrawable::PRIMARY;
+      first = false;
+    }
+    uint32_t const slot = gpuDraws->add(drawable);
+    if (slot == GpuDraws::NO_SLOT) {
+      all = false;
+    } else {
+      meshes.gpuSlots.push_back(slot);
+    }
+  };
+  if (meshes.opaqueRange.indexCount > 0) {
+    add(make(meshes.opaqueRange, 0));
+  }
+  for (std::size_t region = 0; region < meshes.parts.size() && region < 8; ++region) {
+    if (meshes.parts[region].range.indexCount > 0) {
+      add(make(meshes.parts[region].range, GpuDrawable::PART | (static_cast<uint32_t>(region) << 4)));
+    }
+  }
+  if (hasShadowMesh) {
+    add(make(meshes.shadowRange, GpuDrawable::SHADOW_MESH));
+  }
+  if (!all || meshes.parts.size() > 8) {
+    // (Not all of it fits: the CPU draws this chunk's opaque meshes.)
+    releaseGpuEntries(meshes);
+    return;
+  }
+  meshes.gpuCovered = true;
+}
+
 void World::update(std::size_t maxChunksToApply, float budgetMs) {
   using Clock = std::chrono::steady_clock;
   auto elapsedMs = [](Clock::time_point since) {
     return std::chrono::duration<float, std::milli>(Clock::now() - since).count();
   };
+  syncGpuEntries();
 
   // Take the meshes the workers have finished, and apply some of them.
   {
@@ -632,6 +743,7 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
 
   if (entry.renderable != NO_RENDERABLE) {
     count(renderableMeshes[entry.renderable], false);
+    releaseGpuEntries(renderableMeshes[entry.renderable]);
 
     if (!drawable) {
       // Remove it by moving the last renderable into its place, and tell that renderable's chunk.
@@ -652,12 +764,14 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
     renderable.bounds = bounds;
     renderable.waterLevels = waterLevels;
     renderableMeshes[entry.renderable] = std::move(meshes);
+    addGpuEntries(coord, bounds, renderableMeshes[entry.renderable]);
   } else if (drawable) {
     boundsDirty = true;
     entry.renderable = static_cast<uint32_t>(renderables.size());
     locate(meshes);
     renderables.push_back(Renderable{coord, bounds, waterLevels});
     renderableMeshes.push_back(std::move(meshes));
+    addGpuEntries(coord, bounds, renderableMeshes.back());
   } else {
     return;
   }
@@ -712,6 +826,15 @@ struct World::CullContext {
   float traceDistance = 0.0f;
   Material const *drawMaterial = nullptr;
   ChunkVisibility const *visibility = nullptr;
+  // The GPU culls and draws the opaque meshes that are in its table (the draw list has the rest), or only does that to be checked (the CPU draws them
+  // all, and notes what the GPU should make of them).
+  bool gpuOpaque = false;
+  bool gpuCheck = false;
+  // While rays are traced, what the GPU draws on its own still has to be given to the structures they are traced against: the chunks within `rayReach`
+  // of the eye get an item that is not drawn (DrawItem::rayOnly), for the sun's shadows (`rayShadows`) and for what other rays hit (`traceDistance`).
+  bool rayItems = false;
+  bool rayShadows = false;
+  float rayReach = 0.0f;
 };
 
 // What culling one range of renderables made: their draw items, and what it counted along the way.
@@ -719,6 +842,8 @@ struct World::CullSlice {
   std::vector<DrawItem> items;
   ChunkDrawCounts counts;
   WaterLevels waterLevels;
+  // For the check of the GPU's culling: the commands each pass of a chunk in the GPU's table comes to (see GpuDraws::expect()).
+  std::array<std::vector<std::array<uint32_t, 4>>, GpuDraws::PASS_LISTS> expected;
 };
 
 // A frame's culling as a job that any number of threads share (see appendDrawItems()). It is owned by shared pointer, and by the
@@ -772,15 +897,28 @@ static bool insideShadowHull(SunShadow const &shadow, glm::vec3 const &boxMin, g
 void World::cullRange(CullContext const &context, std::size_t first, std::size_t last, CullSlice &out) const {
   Frustum const *cameraFrustum = context.cameraFrustum;
   Frustum const *sunFrustum = context.sunFrustum;
-  ChunkDrawCounts &counts = out.counts;
+  ChunkDrawCounts &cpuCounts = out.counts;
+  ChunkDrawCounts gpuCounts; // (what the GPU culls it counts itself)
   out.items.reserve((last - first) / 2);
   for (std::size_t index = first; index < last; ++index) {
     Renderable const &renderable = renderables[index];
+    // What the GPU makes of the opaque meshes (see setGpuDraws()) is left out of the draw list; a chunk with nothing else to draw is left alone.
+    bool const gpuMade = context.gpuOpaque && renderableMeshes[index].gpuCovered;
+    ChunkDrawCounts &counts = gpuMade ? gpuCounts : cpuCounts;
     glm::vec3 const origin = renderable.origin();
 
     // The box around the chunk's geometry, not the whole chunk: a cave's mesh is only as tall as the cave.
     glm::vec3 const boxMin = origin + glm::vec3(renderable.bounds.min[0], renderable.bounds.min[1], renderable.bounds.min[2]);
     glm::vec3 const boxMax = origin + glm::vec3(renderable.bounds.max[0], renderable.bounds.max[1], renderable.bounds.max[2]);
+    if (gpuMade && renderableMeshes[index].translucentRange.indexCount == 0 && renderableMeshes[index].plantRange.indexCount == 0 &&
+        renderable.waterLevels == 0) {
+      // Nothing is left to draw: only the rays' structures may want it, if it is within their reach.
+      if (!context.rayItems || !context.eye ||
+          glm::distance(*context.eye, glm::clamp(*context.eye, boxMin, boxMax)) > context.rayReach) {
+        continue;
+      }
+    }
+    bool const gpuChecked = context.gpuCheck && renderableMeshes[index].gpuCovered;
     bool seen = !cameraFrustum || cameraFrustum->intersectsBox(boxMin, boxMax);
     // Whether the search for what can be seen (the caves' culling) went over the chunk: only a chunk in the camera's view is searched, and
     // only one that it knows is left out (`reachable` is false): what it says of the chunk is nothing to go by for one out of the view.
@@ -874,6 +1012,17 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       if (opaqueRange.indexCount == 0) {
         return;
       }
+      if (gpuMade) {
+        // The GPU draws this mesh; what is left is what the rays' structures take of it.
+        bool const castsIntoRays = context.rayShadows && casts && !hasShadowMesh;
+        if (castsIntoRays || traced) {
+          DrawItem item{model, context.drawMaterial, opaqueRange, static_cast<uint8_t>(castsIntoRays ? DRAW_SHADOW : 0)};
+          item.traced = traced;
+          item.rayOnly = true;
+          out.items.push_back(item);
+        }
+        return;
+      }
       bool drawMain = drawnByCamera && partSeen;
       bool drawShadow = casts && !hasShadowMesh;
       uint8_t drawMirrors = partSeen ? mirrored : 0;
@@ -911,6 +1060,33 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       }
       item.mirrors = drawMirrors;
       item.traced = traced;
+      if (gpuChecked) {
+        // What the GPU is to make of this mesh, in the commands each pass comes to.
+        auto expect = [&](std::size_t list, uint8_t directions) {
+          std::array<IndexRun, MAX_INDEX_RUNS> runs;
+          int const runCount = faceRuns(item.mesh.faceGroups, item.mesh.indexCount, directions, runs);
+          for (int run = 0; run < runCount; ++run) {
+            out.expected[list].push_back({runs[static_cast<std::size_t>(run)].count, item.mesh.firstIndex + runs[static_cast<std::size_t>(run)].first,
+                                          static_cast<uint32_t>(item.mesh.vertexOffset), item.mesh.page});
+          }
+        };
+        if (item.passes & DRAW_MAIN) {
+          expect(0, item.mainDirections);
+        }
+        if (item.passes & DRAW_MAIN_FADE) {
+          expect(1, item.mainDirections);
+        }
+        if (item.passes & DRAW_SHADOW) {
+          expect(2, item.shadowDirections);
+        }
+        if (item.passes & DRAW_MIRROR_OPAQUE) {
+          for (int i = 0; i < context.mirrorCount; ++i) {
+            if (item.mirrors & (1u << i)) {
+              expect(3 + static_cast<std::size_t>(i), item.mirrorDirections[static_cast<std::size_t>(i)]);
+            }
+          }
+        }
+      }
       if (item.passes != 0 || traced) {
         out.items.push_back(item);
       }
@@ -919,7 +1095,7 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     addOpaque(meshes.opaqueRange, true);
     if (!meshes.parts.empty()) {
       uint8_t reached = 0xFF;
-      if (searched && reachable) {
+      if (searched && reachable && !gpuMade) {
         reached = context.visibility->reachedRegions(renderable.coord);
       }
       for (std::size_t region = 0; region < meshes.parts.size(); ++region) {
@@ -927,7 +1103,13 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       }
     }
     // The sun's shadow map draws the merged faces of the chunk, whole chunks of them at once.
-    if (casts && hasShadowMesh) {
+    if (casts && hasShadowMesh && gpuMade) {
+      if (context.rayShadows) {
+        DrawItem item{model, context.drawMaterial, meshes.shadowRange, DRAW_SHADOW};
+        item.rayOnly = true;
+        out.items.push_back(item);
+      }
+    } else if (casts && hasShadowMesh) {
       MeshRange const &shadowRange = meshes.shadowRange;
       DrawItem item{model, context.drawMaterial, shadowRange, DRAW_SHADOW};
       bool drawShadow = true;
@@ -937,6 +1119,14 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
         drawShadow = faceGroupIndices(groups, item.shadowDirections) > 0;
       }
       if (drawShadow) {
+        if (gpuChecked) {
+          std::array<IndexRun, MAX_INDEX_RUNS> runs;
+          int const runCount = faceRuns(item.mesh.faceGroups, item.mesh.indexCount, item.shadowDirections, runs);
+          for (int run = 0; run < runCount; ++run) {
+            out.expected[2].push_back({runs[static_cast<std::size_t>(run)].count, item.mesh.firstIndex + runs[static_cast<std::size_t>(run)].first,
+                                       static_cast<uint32_t>(item.mesh.vertexOffset), item.mesh.page});
+          }
+        }
         out.items.push_back(item);
         ++counts.shadowCasters;
       }
@@ -1027,6 +1217,96 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   context.testOcclusion = occlusionCulling && cameraFrustum && occlusion && occlusion->isValid();
   context.testShadowOcclusion = shadowOcclusionCulling && sunFrustum && shadowOcclusion && shadowOcclusion->isValid();
 
+  // The GPU culls the opaque meshes of the chunks that are in its table (and draws them), told what this frame sees.
+  if (gpuDraws && gpuDraws->isEnabled() && gpuEntriesKept && gpuAllowed && cameraFrustum && gpuDraws->fits()) {
+    GpuCullParams &params = gpuDraws->beginFrame();
+    uint32_t flags = GpuCullParams::FLAG_CULLING;
+    auto copyPlanes = [&](Frustum const &frustum, std::size_t first) {
+      for (std::size_t i = 0; i < 6; ++i) {
+        params.planes[first + i] = frustum.getPlanes()[i];
+      }
+    };
+    copyPlanes(*cameraFrustum, 0);
+    if (context.cullHidden) {
+      flags |= GpuCullParams::FLAG_CAVES;
+    }
+    if (context.eye) {
+      flags |= GpuCullParams::FLAG_EYE;
+      params.eye = glm::vec4(*context.eye, 1.0f);
+    }
+    if (context.directions) {
+      flags |= GpuCullParams::FLAG_DIRECTIONS;
+    }
+    if (sunFrustum) {
+      flags |= GpuCullParams::FLAG_SUN;
+      copyPlanes(*sunFrustum, 6);
+    }
+    if (context.sunShadow) {
+      // (The outline of what is seen, in the sun's clip space, and the matrix that takes a point there.)
+      flags |= GpuCullParams::FLAG_HULL;
+      for (std::size_t i = 0; i < 4; ++i) {
+        params.sunColumns[i] = context.sunShadow->viewProjection[static_cast<glm::length_t>(i)];
+      }
+      params.margins.z = static_cast<int>(context.sunShadow->hullEdgeCount);
+      for (uint32_t i = 0; i < context.sunShadow->hullEdgeCount; ++i) {
+        SunShadow::HullEdge const &edge = context.sunShadow->hullEdges[i];
+        params.hullEdges[i] = glm::vec4(edge.normal, edge.offset, 0.0f);
+      }
+    }
+    if (context.testOcclusion) {
+      flags |= GpuCullParams::FLAG_OCCLUSION;
+      for (std::size_t i = 0; i < 4; ++i) {
+        params.occlusionColumns[i] = occlusion->getViewProjection()[static_cast<glm::length_t>(i)];
+      }
+      params.occlusionEye = glm::vec4(occlusion->getEye(), occlusion->isEyeKnown() ? 1.0f : 0.0f);
+      params.occlusionInfo = glm::vec4(static_cast<float>(occlusion->getWidth()), static_cast<float>(occlusion->getHeight()), 0.0f, 0.0f);
+      params.margins.x = occlusionMargin;
+    }
+    if (context.testShadowOcclusion) {
+      flags |= GpuCullParams::FLAG_SHADOW_OCCLUSION;
+      for (std::size_t i = 0; i < 4; ++i) {
+        params.shadowColumns[i] = shadowOcclusion->getViewProjection()[static_cast<glm::length_t>(i)];
+      }
+      params.shadowInfo = glm::vec4(static_cast<float>(shadowOcclusion->getWidth()), static_cast<float>(shadowOcclusion->getHeight()),
+                                    shadowOcclusion->getDepthPerUnit(), shadowOcclusion->getDepthGradient().z);
+      params.margins.y = shadowOcclusionMargin;
+    }
+    if (context.fade) {
+      flags |= GpuCullParams::FLAG_FADE;
+      params.fade = glm::vec4(context.fade->center, context.fade->start, context.fade->end);
+    }
+    params.margins.w = context.mirrorCount;
+    if (context.mirrorCount > 0) {
+      params.mirrorArea = glm::vec4(mirror->center, mirror->radius, 0.0f);
+      for (int i = 0; i < context.mirrorCount; ++i) {
+        auto const index = static_cast<std::size_t>(i);
+        copyPlanes(context.mirrorFrustums[index], 12 + 6 * index);
+        params.mirrorEye[index] = glm::vec4(mirror->views[index].eye, mirror->views[index].height);
+      }
+    }
+    params.counts.y = flags;
+    params.counts.z = static_cast<uint32_t>(visibility.getDimension());
+    params.counts.w = visibility.getStamp();
+    params.grid = glm::uvec4(static_cast<uint32_t>(std::max(visibility.getDimension() - 1, 0)), static_cast<uint32_t>(context.layers),
+                             context.runGap, context.shadowDirections);
+    gpuDraws->setPictures(context.testOcclusion ? occlusion : nullptr, context.testShadowOcclusion ? shadowOcclusion : nullptr, material.get());
+    std::vector<GpuCellUpdate> cellUpdates;
+    bool const reset = visibility.takeGpuUpdates(cellUpdates);
+    gpuDraws->setCells(cellUpdates, reset, static_cast<uint32_t>(visibility.getDimension()), static_cast<uint32_t>(context.layers));
+    // (When only checking, the CPU draws everything.)
+    gpuDraws->setReadback(gpuCheck);
+    context.gpuOpaque = !gpuCheck;
+    context.gpuCheck = gpuCheck;
+    // (While the shadows are traced the shadow map is not drawn: its commands are not made. The check wants them all.)
+    if (shadowMapOff && !gpuCheck) {
+      params.counts.y |= GpuCullParams::FLAG_NO_SHADOW_PASS;
+    }
+    // What the rays' structures take of the chunks the GPU draws on its own: the CPU gives it as items that are not drawn.
+    context.rayShadows = rayShadowReach > 0.0f && sunFrustum != nullptr;
+    context.rayItems = context.gpuOpaque && eye && (context.rayShadows || traceDistance > 0.0f);
+    context.rayReach = std::max(context.rayShadows ? rayShadowReach : 0.0f, traceDistance);
+  }
+
   // The chunks are culled in ranges that the calling thread and the workers take one after another (an atomic counter hands them
   // out), each making its draw items in a slice of its own, which are put together in order afterwards: the list comes out as it
   // would from one thread. A job that starts late finds nothing left to take; the caller waits for the ranges that were taken.
@@ -1063,6 +1343,11 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
     counts.hidden += slice.counts.hidden;
     counts.occluded += slice.counts.occluded;
     counts.shadowOccluded += slice.counts.shadowOccluded;
+    if (context.gpuCheck) {
+      for (std::size_t list = 0; list < slice.expected.size(); ++list) {
+        gpuDraws->expect(list, slice.expected[list]);
+      }
+    }
     if (waterLevels) {
       for (int i = 0; i < slice.waterLevels.size(); ++i) {
         waterLevels->add(slice.waterLevels[i].height, slice.waterLevels[i].weight);

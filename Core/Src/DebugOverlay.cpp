@@ -65,6 +65,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
   if (stats.gpuMs >= 0.0f) {
     gpuMs.add(stats.gpuMs);
     gpuUploadsMs.add(stats.gpuUploadsMs);
+    gpuCullMs.add(stats.gpuCullMs);
     gpuShadowMs.add(stats.gpuShadowMs);
     gpuMirrorMs.add(stats.gpuMirrorMs);
     gpuImageWaitMs.add(stats.gpuImageWaitMs);
@@ -148,6 +149,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
       gpuBusySmoothed = std::max(0.0f, gpuMs.value - gpuImageWaitMs.value);
       ImGui::Text("Busy                    %6.2f ms  %3.0f%%", gpuBusySmoothed, percentOfFrame(gpuBusySmoothed));
       ImGui::Text("  copying meshes        %6.2f ms", gpuUploadsMs.value);
+      ImGui::Text("  culling chunks        %6.2f ms", gpuCullMs.value);
       ImGui::Text("  shadow pass           %6.2f ms", gpuShadowMs.value);
       ImGui::Text("  reflections, clouds, air %6.2f ms", gpuMirrorMs.value);
       ImGui::Text("  scene                 %6.2f ms", gpuSceneMs.value);

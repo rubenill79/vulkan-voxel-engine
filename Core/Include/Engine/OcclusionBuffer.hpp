@@ -108,6 +108,18 @@ public:
    */
   float getDistance(uint32_t x, uint32_t y) const { return distances[y * width + x]; }
 
+  /**
+   * @brief What the picture is made of, for the test that the GPU makes of the same boxes (GpuDraws; it works the way isOccluded() does from these).
+   * @return The values, and for a camera's picture the place it was taken from (isEyeKnown() says whether it could be worked out).
+   */
+  std::span<float const> getDistances() const { return distances; }
+  glm::mat4 const &getViewProjection() const { return viewProjection; }
+  glm::vec3 const &getDepthGradient() const { return depthGradient; }
+  float getDepthPerUnit() const { return depthPerUnit; }
+  glm::vec3 const &getEye() const { return eye; }
+  bool isEyeKnown() const { return eyeKnown; }
+  Kind getKind() const { return kind; }
+
 private:
   Kind kind;
   uint32_t width;

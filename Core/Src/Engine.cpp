@@ -70,6 +70,14 @@ Engine::Engine(EngineConfig const &config)
       });
   maxTicksPerFrame = std::max(1u, config.maxTicksPerFrame);
   renderer.setOverlay([this](auto commandBuffer) { gui.render(commandBuffer); });
+  // The GPU culls the chunks' opaque meshes and makes their draw commands (see GpuDraws), when it can; GAME_NO_GPU_DRAWS leaves it to the CPU, and
+  // GAME_GPU_DRAW_CHECK=1 has both cull and compares them (the CPU draws; mismatches are printed).
+  if (std::getenv("GAME_NO_GPU_DRAWS") == nullptr) {
+    world.setGpuDraws(&renderer.getGpuDraws());
+  } else {
+    world.setGpuCulling(false);
+  }
+  world.setGpuCheck(std::getenv("GAME_GPU_DRAW_CHECK") != nullptr);
 
   window.setResizeCallback([this](int, int) { renderer.notifyResized(); });
   window.setKeyCallback([this](int key, bool pressed) {
@@ -549,6 +557,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setFloat("graphics.plantDistance", world.getPlantDistance());
   out.setBool("culling.caves", world.isCaveCullingEnabled());
   out.setBool("culling.occlusion", world.isOcclusionCullingEnabled());
+  out.setBool("culling.gpu", world.isGpuCullingEnabled());
   out.setBool("culling.farTerrainUnderChunks", farTerrain.isSkippingCovered());
   out.setBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled());
   out.setBool("culling.directions", world.isDirectionCullingEnabled());
@@ -590,6 +599,7 @@ void Engine::loadSettings(Settings const &in) {
   world.setPlantDistance(std::clamp(in.getFloat("graphics.plantDistance", world.getPlantDistance()), 0.0f, 2048.0f));
   world.setCaveCulling(in.getBool("culling.caves", world.isCaveCullingEnabled()));
   world.setOcclusionCulling(in.getBool("culling.occlusion", world.isOcclusionCullingEnabled()));
+  world.setGpuCulling(in.getBool("culling.gpu", world.isGpuCullingEnabled()));
   farTerrain.setSkipCovered(in.getBool("culling.farTerrainUnderChunks", farTerrain.isSkippingCovered()));
   world.setShadowOcclusionCulling(in.getBool("culling.shadowOcclusion", world.isShadowOcclusionCullingEnabled()));
   world.setDirectionCulling(in.getBool("culling.directions", world.isDirectionCullingEnabled()));
@@ -876,6 +886,8 @@ void Engine::render() {
                                             shadowCull == vk::CullModeFlagBits::eFront || shadowCull == vk::CullModeFlagBits::eFrontAndBack,
                                             shadowCull == vk::CullModeFlagBits::eBack || shadowCull == vk::CullModeFlagBits::eFrontAndBack);
   }
+  world.setGpuDrawing(renderer.canDrawOnGpu());
+  world.setRayReach(renderer.getRayShadowReach(), renderer.isShadowMapUnused());
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
                                                       sunFrustum ? &*sunFrustum : nullptr, eye,
                                                       occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin,
@@ -883,6 +895,15 @@ void Engine::render() {
                                                       mirrors.count > 0 ? &mirrors : nullptr, &seenWater, shadowDirections,
                                                       sunFrustum ? &shadow : nullptr,
                                                       renderer.getTracedSurfaceDistance());
+  {
+    // What the GPU culled (it counts as the frame is drawn: these are a frame or two old).
+    GpuDrawStats const &gpuStats = renderer.getGpuDrawStats();
+    chunkCounts.seen += gpuStats.seenChunks;
+    chunkCounts.hidden += gpuStats.hiddenChunks;
+    chunkCounts.occluded += gpuStats.occludedChunks;
+    chunkCounts.shadowOccluded += gpuStats.shadowOccludedChunks;
+    chunkCounts.shadowCasters += gpuStats.shadowCasters;
+  }
   if (world.getEpoch() != farCoverEpoch) {
     farCoverEpoch = world.getEpoch(); // (a world was loaded: what the chunks covered before is not there)
     farTerrain.forgetCover();

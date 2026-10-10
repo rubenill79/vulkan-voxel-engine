@@ -26,6 +26,35 @@
  * Only the layers from 0 to `layers` - 1 hold chunks (the terrain); the layer `layers` above them is the open sky,
  * which the search can start from.
  */
+
+/**
+ * @brief One cell of the grid as the GPU's copy of it is to hold it (see ChunkVisibility::takeGpuUpdates()): the culling that the GPU does
+ * (GpuDraws) asks the same questions of the grid as World::cullRange() does, isVisible() and reachedRegions().
+ */
+struct GpuCellUpdate {
+  /** @brief Which cell: its place in the grid, x + dimension * (y + dimension * z), with x and y wrapped. */
+  uint32_t index = 0;
+  /** @brief The chunk the cell holds, as its x (low 16 bits) and y (high 16 bits) coordinates; meaningful when STATE_HOLDS is set. */
+  uint32_t identity = 0;
+  /** @brief The last search that looked at the cell (the one with the number ChunkVisibility::getStamp() gives is the current one). */
+  uint32_t stamp = 0;
+  /** @brief What that search found: the bits of STATE_*. */
+  uint32_t state = 0;
+
+  /** @brief The search was in the chunk (it is the viewer's own). */
+  static constexpr uint32_t STATE_START = 0x1;
+  /** @brief The search went into the chunk. */
+  static constexpr uint32_t STATE_ENTERED = 0x2;
+  /** @brief The search found the chunk outside the view. */
+  static constexpr uint32_t STATE_OUTSIDE = 0x4;
+  /** @brief The regions the search reached, one bit each, from this bit up (eight of them). */
+  static constexpr uint32_t STATE_REACHED_SHIFT = 3;
+  /** @brief The chunk's regions are known (see ChunkVisibility::reachedRegions()). */
+  static constexpr uint32_t STATE_KNOWN = 1u << 11;
+  /** @brief The cell holds a chunk (or a bit of open air). */
+  static constexpr uint32_t STATE_HOLDS = 1u << 12;
+};
+
 class ChunkVisibility {
 public:
   /**
@@ -94,6 +123,40 @@ public:
    */
   int getLayers() const { return layers; }
 
+  /**
+   * @brief Get the width and height of the grid in cells (a power of two): a chunk's cell is its x and y wrapped by it, with a plane of that
+   * many squared cells for each layer.
+   * @return The dimension (0 before configure()).
+   */
+  int getDimension() const { return dimension; }
+
+  /**
+   * @brief Get the number of the last search: a cell was looked at by it if its stamp is this.
+   * @return The number (zero before the first search).
+   */
+  uint32_t getStamp() const { return stamp; }
+
+  /**
+   * @brief Get how many cells the grid has.
+   * @return The count (0 before configure()).
+   */
+  std::size_t getCellCount() const { return cells.size(); }
+
+  /**
+   * @brief Start or stop keeping a list of what changes in the grid, for the GPU's copy of it (see takeGpuUpdates()). Starting asks for
+   * every cell to be sent once.
+   * @param enabled True to keep the list.
+   */
+  void setGpuTracking(bool enabled);
+
+  /**
+   * @brief Take what has changed in the grid since the last call (nothing while tracking is off).
+   * @param updates Where the changed cells are put (the list is replaced).
+   * @return True if the grid was made again, or the list got too long to be worth sending: the GPU's copy has to be cleared first, and
+   * `updates` then holds every cell that holds anything.
+   */
+  bool takeGpuUpdates(std::vector<GpuCellUpdate> &updates);
+
 private:
   enum class Kind : uint8_t { Unknown, Open, Chunk };
 
@@ -133,6 +196,14 @@ private:
   int dimension = 0;
   int mask = 0;
   std::vector<Cell> cells;
+  // For the GPU's copy of the grid (see setGpuTracking()): what changed since it was last taken, and whether it has to be sent whole.
+  bool gpuTracking = false;
+  bool gpuResend = false;
+  std::vector<GpuCellUpdate> gpuUpdates;
+  // The cells the search being made has looked at (what each holds is final when it ends).
+  std::vector<uint32_t> touched;
+  void noteCell(std::size_t index);
+  GpuCellUpdate describe(std::size_t index) const;
   // The regions of the chunks in the grid, and the places in it that are free.
   std::vector<ChunkRegions> pool;
   std::vector<uint32_t> freePool;

@@ -118,7 +118,7 @@ constexpr uint32_t OCCLUSION_HEIGHT = 144;
 constexpr uint32_t SHADOW_OCCLUSION_SIZE = 256;
 
 // The GPU clock is read at these points of a frame's commands, in this order.
-constexpr uint32_t TIMESTAMPS_PER_FRAME = 12;
+constexpr uint32_t TIMESTAMPS_PER_FRAME = 13;
 constexpr uint32_t STAMP_START = 0;
 constexpr uint32_t STAMP_UPLOADS_DONE = 1;
 constexpr uint32_t STAMP_SHADOW_DONE = 2;
@@ -132,6 +132,7 @@ constexpr uint32_t STAMP_BACKDROP_DONE = 8;
 constexpr uint32_t STAMP_OPAQUE_DONE = 9;
 constexpr uint32_t STAMP_TRANSLUCENT_DONE = 10;
 constexpr uint32_t STAMP_CLOUDS_DONE = 11;
+constexpr uint32_t STAMP_CULL_DONE = 12; // after the GPU's culling of the chunks (between STAMP_UPLOADS_DONE and STAMP_SHADOW_DONE)
 
 // Meshes whose corner is this far past the range of the rays are still in what they are traced against (a chunk's origin is its corner, its box reaches 32 to 56 blocks).
 constexpr float RAY_RANGE_MARGIN = 64.0f;
@@ -153,6 +154,7 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
       airMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
       skyMap(device, shaderDirectory, pipeline.getGlobalSetLayout(), MAX_FRAMES_IN_FLIGHT),
       mirrorMap(device, MAX_FRAMES_IN_FLIGHT), meshPool(device, MAX_FRAMES_IN_FLIGHT + 1),
+      gpuDraws(device, shaderDirectory, meshPool, MAX_FRAMES_IN_FLIGHT),
       occlusionReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, OCCLUSION_WIDTH, OCCLUSION_HEIGHT, false, true),
       shadowReducer(device, shaderDirectory, MAX_FRAMES_IN_FLIGHT, SHADOW_OCCLUSION_SIZE, SHADOW_OCCLUSION_SIZE, true, false),
       occlusion(OcclusionBuffer::Kind::Camera, OCCLUSION_WIDTH, OCCLUSION_HEIGHT),
@@ -459,7 +461,8 @@ void Renderer::readGpuTime(FrameData &frame) {
   };
   stats.gpuMs = between(STAMP_START, STAMP_END);
   stats.gpuUploadsMs = between(STAMP_START, STAMP_UPLOADS_DONE);
-  stats.gpuShadowMs = between(STAMP_UPLOADS_DONE, STAMP_SHADOW_DONE);
+  stats.gpuCullMs = between(STAMP_UPLOADS_DONE, STAMP_CULL_DONE);
+  stats.gpuShadowMs = between(STAMP_CULL_DONE, STAMP_SHADOW_DONE);
   stats.gpuMirrorMs = between(STAMP_SHADOW_DONE, STAMP_MIRROR_DONE);
   stats.gpuImageWaitMs = between(STAMP_MIRROR_DONE, STAMP_IMAGE_READY);
   stats.gpuSceneMs = between(STAMP_IMAGE_READY, STAMP_SCENE_DONE);
@@ -504,6 +507,9 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   // The fence is signaled, so the timestamps this slot wrote last time are ready, and so is the picture of the depth it
   // made (the newest one there is, from a frame or two back).
   readGpuTime(frame);
+  if (!gpuDraws.readStats(frameIndex, gpuDrawStats)) {
+    gpuDrawStats = GpuDrawStats{};
+  }
   if (occlusionReducer.read(frameIndex, occlusionScratch, occlusionViewProjection)) {
     occlusion.set(occlusionViewProjection, occlusionScratch);
   }
@@ -697,6 +703,10 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
 }
 
+float Renderer::getRayShadowReach() const {
+  return rayTracing && rayOptions.shadows ? rayOptions.distance + RAY_RANGE_MARGIN : 0.0f;
+}
+
 void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawList) {
   batches.clear();
   translucentBatches.clear();
@@ -828,7 +838,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
         if (glm::distance(eyePosition, glm::vec3(item.model[3])) <= rayOptions.distance + RAY_RANGE_MARGIN) {
           rayTracing->addMesh(item.mesh, item.model, RT_MASK_SHADOW);
         }
-      } else if ((item.passes & DRAW_SHADOW) && sunShadow.enabled && (runs = runsFor(item, item.shadowDirections, indices)) > 0) {
+      } else if ((item.passes & DRAW_SHADOW) && !item.rayOnly && sunShadow.enabled && (runs = runsFor(item, item.shadowDirections, indices)) > 0) {
         placement.shadowBatch = findBatch(shadowBatches, lastShadowBatch, nullptr, page);
         shadowBatches[placement.shadowBatch].commandCount += runs;
         commandTotal += runs;
@@ -1120,7 +1130,8 @@ void Renderer::recordShadowPass(FrameData const &frame) {
   commandBuffer.beginRendering(renderingInfo);
 
   bool const modelShadows = sunShadow.enabled && modelRenderer.hasInstances();
-  if (!shadowBatches.empty() || modelShadows) {
+  bool const gpuShadows = gpuDraws.hasFrame(frameIndex) && sunShadow.enabled;
+  if (!shadowBatches.empty() || modelShadows || gpuShadows) {
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getShadowPipeline());
     // Unlike the scene, the shadow map isn't drawn with a flipped viewport: the shader turns clip space into
     // texture coordinates the same way this maps it to texels.
@@ -1145,6 +1156,9 @@ void Renderer::recordShadowPass(FrameData const &frame) {
             sizeof(vk::DrawIndexedIndirectCommand));
         stats.shadowDrawCalls++;
       }
+    }
+    if (gpuShadows) {
+      stats.shadowDrawCalls += gpuDraws.recordDraws(commandBuffer, frameIndex, GpuDraws::Pass::Shadow);
     }
     if (modelShadows) {
       modelRenderer.recordShadow(commandBuffer, frameIndex);
@@ -1294,12 +1308,24 @@ void Renderer::recordBatch(FrameData const &frame, Batch const &batch, Material 
 // The main pass's batches: the nearest first, and at the end the chunks that dissolve into the far terrain, with their pipeline.
 void Renderer::recordMainBatches(FrameData const &frame) {
   Material const *boundMaterial = nullptr;
+  // The chunks' opaque meshes that the GPU culled and made the commands of go first (what the CPU draws after them is the plants and what else
+  // is in its draw list).
+  bool const gpuFrame = gpuDraws.hasFrame(frameIndex) && gpuDraws.material();
+  if (gpuFrame) {
+    frame.commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 1,
+                                           gpuDraws.material()->getDescriptorSet(), nullptr);
+    boundMaterial = gpuDraws.material();
+    stats.drawCalls += gpuDraws.recordDraws(frame.commandBuffer, frameIndex, GpuDraws::Pass::Main);
+  }
   std::size_t index = 0;
   for (; index < batches.size() && batches[index].layer < DEPTH_BUCKETS; ++index) {
     recordBatch(frame, batches[index], boundMaterial);
   }
-  if (index < batches.size()) {
+  if (index < batches.size() || gpuFrame) {
     frame.commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getFadePipeline(lampsActive));
+    if (gpuFrame) {
+      stats.drawCalls += gpuDraws.recordDraws(frame.commandBuffer, frameIndex, GpuDraws::Pass::Fade);
+    }
     for (; index < batches.size(); ++index) {
       recordBatch(frame, batches[index], boundMaterial);
     }
@@ -1429,6 +1455,11 @@ void Renderer::recordMirrors(FrameData const &frame) {
       recordSky(frame);
     }
     recordBackdrop(frame, lists.backdrop, extent);
+    if (gpuDraws.hasFrame(frameIndex) && gpuDraws.material()) {
+      commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline.getPipelineLayout(), 1,
+                                       gpuDraws.material()->getDescriptorSet(), nullptr);
+      stats.drawCalls += gpuDraws.recordDraws(commandBuffer, frameIndex, GpuDraws::Pass::Mirror0, static_cast<uint32_t>(mirror));
+    }
     recordBatches(frame, lists.opaque);
     modelRenderer.recordScene(commandBuffer, frameIndex, false);
     if (!lists.translucent.empty()) {
@@ -1531,6 +1562,17 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   buildDraws(frame, drawList);
   stats.buildDrawsMs =
       std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
+  // What the GPU draws itself (see GpuDraws): its counts, from a frame or two ago, are added to what the CPU's lists come to.
+  stats.gpuDraws = gpuDraws.isFrameActive() && canDrawOnGpu();
+  stats.gpuDrawEntries = gpuDraws.getUsed();
+  if (stats.gpuDraws) {
+    stats.triangles += gpuDrawStats.mainTriangles;
+    stats.meshesDrawn += gpuDrawStats.mainMeshes;
+    stats.drawCommands += gpuDrawStats.commands;
+    stats.shadowTriangles += gpuDrawStats.shadowTriangles;
+    stats.shadowMeshes += gpuDrawStats.shadowCasters;
+    stats.mirrorTriangles += gpuDrawStats.mirrorTriangles;
+  }
   uploadDebugLines(frame);
   // The copies of models: sorted, culled against the camera and written into this frame slot's instance buffer.
   modelRenderer.prepare(frameIndex, frameViewProjection);
@@ -1565,6 +1607,14 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   // Copy the meshes created since the last frame into the pool before anything draws them.
   meshPool.recordUploads(commandBuffer);
   stamp(STAMP_UPLOADS_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
+
+  // The chunks' opaque meshes are culled and their draw commands made, for every pass that draws them (the shadow map first).
+  if (gpuDraws.isFrameActive() && canDrawOnGpu()) {
+    gpuDraws.record(commandBuffer, frameIndex);
+  } else {
+    gpuDraws.skip(frameIndex);
+  }
+  stamp(STAMP_CULL_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
   if (tracing) {
     // The acceleration structures the shaders trace rays against, in the place of the shadow pass (which is what this stretch of the frame is timed as).

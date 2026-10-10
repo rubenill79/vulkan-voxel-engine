@@ -19,6 +19,7 @@
 #include "Engine/ChunkMesher.hpp"
 #include "Engine/ChunkVisibility.hpp"
 #include "Engine/Frustum.hpp"
+#include "Engine/GpuDraws.hpp"
 #include "Engine/Material.hpp"
 #include "Engine/Mesh.hpp"
 #include "Engine/MeshPool.hpp"
@@ -441,6 +442,48 @@ public:
   void setChunkFade(ChunkFade const &fade) { chunkFade = fade; }
 
   /**
+   * @brief Let the GPU cull the chunks' opaque meshes and make their draw commands (see GpuDraws), when the frame allows it: the world keeps the GPU's table
+   * of the meshes up to date, and appendDrawItems() leaves what the GPU does out of the draw list.
+   * @param draws The GPU's side (must outlive the world), or null for none.
+   */
+  void setGpuDraws(GpuDraws *draws);
+
+  /**
+   * @brief Say whether the coming frames can be drawn that way (not while the draws are traced, or in the wireframe view: the CPU makes them then).
+   * @param allowed True if they can.
+   */
+  void setGpuDrawing(bool allowed) { gpuAllowed = allowed; }
+
+  /**
+   * @brief Say how far the rays' structures want chunks for the sun's shadows, and whether the shadow map is not drawn. The chunks the GPU draws on its own are given to
+   * the structures by the CPU, as items that are not drawn (DrawItem::rayOnly), so that the GPU can keep drawing while rays are traced.
+   * @param shadowReach How far from the eye, in blocks, a chunk can cast a shadow that is traced (0: none are traced).
+   * @param shadowMapUnused True if the shadow map is not drawn, so the GPU need not make its commands.
+   */
+  void setRayReach(float shadowReach, bool shadowMapUnused) {
+    rayShadowReach = shadowReach;
+    shadowMapOff = shadowMapUnused;
+  }
+
+  /**
+   * @brief Check the GPU's culling against the CPU's: both cull, the CPU draws, and the commands the GPU makes are compared with the ones the CPU's
+   * decisions come to (see GpuDraws).
+   * @param on True to check.
+   */
+  void setGpuCheck(bool on) { gpuCheck = on; }
+
+  /** @brief How many meshes the GPU's table holds (zero when the GPU does not draw the chunks). */
+  uint32_t getGpuEntryCount() const { return gpuDraws ? gpuDraws->getUsed() : 0; }
+
+  /**
+   * @brief Switch the GPU's culling and drawing of the chunks' opaque meshes on or off (it starts on, when there is a GPU side to it: see setGpuDraws()).
+   * Off, the CPU culls every chunk and makes every draw command, as it did before the GPU could.
+   * @param enabled True to let the GPU do it.
+   */
+  void setGpuCulling(bool enabled) { gpuCulling = enabled; }
+  bool isGpuCullingEnabled() const { return gpuCulling; }
+
+  /**
    * @brief Check whether the world is streaming (loading the chunks around the camera as it moves) or holds a fixed set.
    * @return True if it is streaming.
    */
@@ -570,6 +613,10 @@ private:
     MeshRange translucentRange;
     MeshRange plantRange;
     MeshRange shadowRange;
+    // The places of the opaque meshes (the faces that look out, each part, the merged shadow mesh) in the GPU's table (see setGpuDraws()), and whether
+    // all of them are there: if so the GPU culls and draws them, and the CPU leaves them out of the draw list.
+    std::vector<uint32_t> gpuSlots;
+    bool gpuCovered = false;
     // How the opaque mesh's indices are grouped by face direction (see ChunkMeshes::opaqueGroups); opaqueRange carries a copy.
     FaceGroups opaqueGroups{};
     // The same for the shadow mesh (see ChunkMeshes::shadowGroups); shadowRange carries a copy.
@@ -653,6 +700,18 @@ private:
   void applyMeshResult(MeshResult &result);
   void setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint32_t waterLevels,
                  RenderableMeshes meshes);
+
+  // The GPU's table of the meshes (see setGpuDraws()).
+  GpuDraws *gpuDraws = nullptr;
+  bool gpuCulling = true;
+  bool gpuEntriesKept = false; // whether the table holds the chunks' meshes (the GPU's drawing is on)
+  bool gpuAllowed = true;
+  bool gpuCheck = false;
+  float rayShadowReach = 0.0f;
+  bool shadowMapOff = false;
+  void syncGpuEntries();
+  void addGpuEntries(glm::ivec3 const &coord, ChunkBounds const &bounds, RenderableMeshes &meshes);
+  void releaseGpuEntries(RenderableMeshes &meshes);
 
   // Culling the chunks into a draw list is shared between threads: each takes ranges of the renderables one after another, and
   // makes the draw items of its range in a CullSlice of its own (see appendDrawItems()).

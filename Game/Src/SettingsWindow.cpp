@@ -605,6 +605,11 @@ void SettingsWindow::drawCullingControls(Engine &engine) {
   if (ImGui::Checkbox("Skip chunks that can't be seen (caves)", &caveCulling)) {
     world.setCaveCulling(caveCulling);
   }
+  // The GPU does the culling of the chunks' opaque meshes and makes their draw commands (the CPU then only does what is see-through, the plants and the far terrain).
+  bool gpuCulling = world.isGpuCullingEnabled();
+  if (ImGui::Checkbox("Cull and draw the chunks on the GPU", &gpuCulling)) {
+    world.setGpuCulling(gpuCulling);
+  }
   // Chunks that a recent frame showed hidden behind nearer ground are not drawn either (a chunk that comes out from behind something can take a few frames to appear).
   bool occlusionCulling = world.isOcclusionCullingEnabled();
   if (ImGui::Checkbox("Skip chunks hidden behind the ground", &occlusionCulling)) {
