@@ -264,7 +264,8 @@ timings need an unfrozen pose.
   `reflectionDistance`) and look each up in a node based map every frame (4 to 7 ms of CPU, plus the world making and the renderer going through 30k+ items that are not drawn).
   Now (1) the structures of meshes are found by serial in one flat open-addressing table (`RayTracing::meshTable`, read ahead with a prefetch; only the meshes without a structure
   are sorted, and only the nearest few hundred of them), the instances are made in the CPU's memory and copied whole, and the sweep that drops unused structures looks at an eighth
-  of the table a frame; (2) the list of meshes is kept from frame to frame while the eye stays in one chunk-sized cell, the meshes do not change (`World::meshVersion`) and the
+  of the table a frame; (2) the list of meshes is kept from frame to frame while the eye stays in one chunk-sized cell, no chunk within its reach changes (`World::setMeshes()` makes the list out of date only for a
+  chunk that is within the reach: what streams in at the edge of the world does not) and the
   shadows are not traced: the world gives no traced items then (`World::isTracedSetKept()`; the list is made for the cell's middle and a reach 14 blocks longer, so it holds for
   any eye in the cell; `Renderer::setTracedSetKept()`, `RayTracing::beginFrame(..., keepMeshes)`; the renderer tells the world when a list was built or was missing, so a skipped
   frame cannot leave it believing in a list that is not there; `GAME_NO_RT_KEEP=1` gives the list every frame, to compare: the pictures differ by 0.01% of the pixels by more than 2);

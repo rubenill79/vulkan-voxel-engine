@@ -245,7 +245,6 @@ void World::clear() {
   inFlight -= ready.size();
   ready.clear();
   ++epoch;
-  ++meshVersion;
 
   chunks.clear();
   renderables.clear();
@@ -693,7 +692,15 @@ void World::applyMeshResult(MeshResult &result) {
 
 void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint32_t waterLevels,
                       RenderableMeshes meshes) {
-  ++meshVersion;
+  // A chunk that changes within the reach of the list of traced meshes makes it out of date (a farther one, such as what streams in at the edge of the world, does not).
+  if (confirmedKey.valid) {
+    glm::vec3 const low = glm::vec3(coord) * static_cast<float>(CHUNK_SIZE);
+    glm::vec3 const middle = (glm::vec3(confirmedKey.cell) + 0.5f) * static_cast<float>(CHUNK_SIZE);
+    float const reach = confirmedKey.distance + 0.87f * static_cast<float>(CHUNK_SIZE) + 1.0f;
+    if (glm::distance(middle, glm::clamp(middle, low, low + static_cast<float>(CHUNK_SIZE))) <= reach) {
+      confirmedKey.valid = false;
+    }
+  }
   auto count = [this](RenderableMeshes const &held, bool add) {
     auto countMesh = [&](std::shared_ptr<Mesh const> const &mesh) {
       if (mesh) {
@@ -1270,7 +1277,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   pendingKey.valid = false;
   if (context.traceDistance > 0.0f && rayShadowReach == 0.0f) {
     glm::vec3 const cell = glm::floor(*eye / static_cast<float>(CHUNK_SIZE));
-    pendingKey = TracedKey{glm::ivec3(cell), context.traceDistance, rayTracedConfig, meshVersion, epoch, true};
+    pendingKey = TracedKey{glm::ivec3(cell), context.traceDistance, rayTracedConfig, epoch, true};
     context.traceEye = (cell + 0.5f) * static_cast<float>(CHUNK_SIZE);
     context.traceDistance += 0.87f * static_cast<float>(CHUNK_SIZE);
     if (pendingKey == confirmedKey) {

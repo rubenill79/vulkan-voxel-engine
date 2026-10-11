@@ -469,7 +469,8 @@ public:
   /**
    * @brief Whether the last appendDrawItems() left out the meshes that reflection rays hit (DrawItem::traced) because the structures the rays are traced against
    * hold them already: they are the chunks within the rays' reach of the eye, which are the same from frame to frame while the eye stays in one cell of the world (a
-   * chunk's width) and the meshes do not change, and going through every chunk to say so again took more time than all the rest of recording the frame. The list that
+   * chunk's width) and no chunk within that reach changes (one that is farther, streamed in at the edge of the world, does not matter), and going through every chunk to say so
+   * again took more time than all the rest of recording the frame. The list that
    * is kept is made for the cell's middle and a reach longer by a cell's half diagonal, so it holds for any eye in the cell. Not while the sun's shadows are traced
    * (what casts them depends on the camera and the sun, and is given every frame).
    * @return True if the draw items have no traced meshes in this frame, because the list of the last frame holds.
@@ -753,14 +754,12 @@ private:
     glm::ivec3 cell{0};
     float distance = 0.0f;
     uint32_t config = 0;
-    uint64_t version = 0;
     uint32_t epoch = 0;
     bool valid = false;
     bool operator==(TracedKey const &other) const {
-      return valid && other.valid && cell == other.cell && distance == other.distance && config == other.config && version == other.version && epoch == other.epoch;
+      return valid && other.valid && cell == other.cell && distance == other.distance && config == other.config && epoch == other.epoch;
     }
   };
-  uint64_t meshVersion = 0; // goes up whenever a chunk's meshes are set, replaced or removed
   mutable TracedKey pendingKey;
   mutable TracedKey confirmedKey;
   mutable bool tracedKept = false;
