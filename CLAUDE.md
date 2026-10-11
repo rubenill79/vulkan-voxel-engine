@@ -270,8 +270,13 @@ timings need an unfrozen pose.
   frame cannot leave it believing in a list that is not there; `GAME_NO_RT_KEEP=1` gives the list every frame, to compare: the pictures differ by 0.01% of the pixels by more than 2);
   (3) the structures' memory is limited (`RayTracing::setMemoryBudget()`, `rt.memoryMegabytes`, the Ray tracing tab's "Memory for structures"; automatic is an eighth of the biggest
   device heap): the reflections' structures took 0.8 to 1 GB on the 4 GB laptop and the game died with `ErrorOutOfDeviceMemory`; what does not fit waits, nearest first, and near the
-  limit the structures nobody asks for are dropped after 8 frames, not 120. The structures are not compacted (a compacted copy would about halve them: not done). Measured (benchmark
-  route at half length, 1920x1009, 8x MSAA, view 64, reflections only): low flight 12.7 -> 8.6 ms a frame with a 519 MB budget (RT off: 6.3), `rt_cpu_ms` 3.2 -> 2.0.
+  limit the structures nobody asks for are dropped after 8 frames, not 120; (4) a mesh's structure is built with `eAllowCompaction`, the size it comes to compacted is asked for
+  (`vkCmdWriteAccelerationStructuresPropertiesKHR`, one query pool for each frame slot, 256 queries) and read when the slot is used again, and a structure that comes to fewer units
+  is copied into a place of that size (`RayTracing::compact()`, `vkCmdCopyAccelerationStructureKHR` in compact mode); the table and the kept list's instances are pointed at the
+  copy (`stagedPlaces`), the old one is retired like a dropped one (the frames in flight may still trace it). It about halves them: the same flight holds 32768 instances (the
+  top level structure's limit) in 220 to 400 MB, where the 519 MB budget left 15 to 25k meshes waiting. Measured (benchmark
+  route at half length, 1920x1009, 8x MSAA, view 64, reflections only): low flight 12.7 -> 8.6 ms a frame with a 519 MB budget (RT off: 6.3), `rt_cpu_ms` 3.2 -> 2.0; with the
+  compaction 7.7 ms, nothing waiting for memory.
   Also found with it: the occlusion and shadow reducers' pictures (and the GPU draws' counters) were read by the CPU from write-combined memory, 2 to 5 ms a frame, and 18 ms when the
   laptop was in its slow state; they are cached memory now (`HOST_READBACK`, `Buffer` falls back if the device has no such type): 0.1 ms.
 - **GPU culling and draw commands** (`Core/Src/GpuDraws.cpp`, `Game/Resources/Shaders/cull.slang`; `culling.gpu`, menu "Cull and draw the chunks on the GPU", `GAME_NO_GPU_DRAWS`):

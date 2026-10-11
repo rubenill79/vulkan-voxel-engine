@@ -186,6 +186,8 @@ private:
     uint32_t unitCount = 0;
     uint32_t triangles = 0;
     uint64_t lastUsed = 0;
+    // The mesh it is for (MeshRange::serial; zero for a model's).
+    uint32_t serial = 0;
     // The addresses of what it was built from, for a shader that looks at the triangle a ray hits (see RtInstance in common.slang).
     vk::DeviceAddress vertices = 0;
     vk::DeviceAddress indices = 0;
@@ -209,6 +211,13 @@ private:
     vk::AccelerationStructureGeometryKHR geometry;
     vk::AccelerationStructureBuildRangeInfoKHR range;
     vk::DeviceSize scratchSize;
+    uint32_t place = 0xFFFFFFFFu; // where the structure is in `blases` (a mesh's)
+  };
+
+  /** @brief A structure whose compacted size was asked for (see compact()): which one it is, and that it is still the one for that mesh when the answer comes. */
+  struct CompactRequest {
+    uint32_t place;
+    uint32_t serial;
   };
 
   /** @brief What is drawn this frame that can be hit, before it is an instance. */
@@ -241,6 +250,9 @@ private:
     Buffer instances; // the instances (host written, read by the top level build)
     Buffer table;     // what a shader reads of them (host written)
     Buffer scratch;
+    // The sizes the structures built in this slot's last frame come to when compacted (read back when the slot is used again).
+    vk::raii::QueryPool compactQueries = nullptr;
+    std::vector<CompactRequest> compactPending;
   };
 
   struct Retired {
@@ -273,6 +285,7 @@ private:
   std::vector<VkAccelerationStructureInstanceKHR> stagedInstances;
   std::vector<InstanceEntry> stagedEntries;
   std::vector<float> stagedDistances;
+  std::vector<uint32_t> stagedPlaces; // where each staged instance's structure is in `blases` (NO_PLACE: a model's), to point them at a compacted copy
   std::vector<std::pair<float, uint32_t>> missing;
   // What the structures alive hold, kept as they come and go rather than added up every frame.
   uint64_t liveTriangles = 0;
@@ -296,6 +309,9 @@ private:
   RayTracingStats stats;
 
   static constexpr uint32_t ERASED = 0xFFFFFFFFu;
+  static constexpr uint32_t NO_PLACE = 0xFFFFFFFFu;
+  // How many structures a frame can ask the size of (the queries of a slot).
+  static constexpr uint32_t COMPACT_QUERIES = 256;
 
   MeshSlot *findMesh(uint32_t serial);
   MeshSlot *makeStructureForMesh(MeshRange const &mesh, uint32_t &budgetBuilds, uint64_t &budgetTriangles);
@@ -305,6 +321,7 @@ private:
   void allocate(Blas &blas, vk::DeviceSize size);
   void release(Blas &blas);
   void dropOld(bool sweep);
+  uint32_t compact(vk::raii::CommandBuffer const &commandBuffer, Slot &slot);
   void stage(VkTransformMatrixKHR const &transform, uint8_t mask, float distance2, vk::DeviceAddress address, vk::DeviceAddress vertices, vk::DeviceAddress indices,
-             uint32_t kind, glm::vec3 const &tint);
+             uint32_t kind, glm::vec3 const &tint, uint32_t place);
 };

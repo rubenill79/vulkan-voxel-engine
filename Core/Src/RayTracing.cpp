@@ -77,6 +77,8 @@ RayTracing::RayTracing(Device const &device, MeshPool const &pool, uint32_t fram
     std::memset(slot.table.map(), 0, static_cast<std::size_t>(getInstanceTableSize()));
     slot.scratch = Buffer(device, topScratchSize, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress,
                           vk::MemoryPropertyFlagBits::eDeviceLocal);
+    slot.compactQueries = vk::raii::QueryPool(device.getDevice(), vk::QueryPoolCreateInfo{.queryType = vk::QueryType::eAccelerationStructureCompactedSizeKHR,
+                                                                                           .queryCount = COMPACT_QUERIES});
   }
 }
 
@@ -230,6 +232,7 @@ RayTracing::MeshSlot *RayTracing::makeStructureForMesh(MeshRange const &mesh, ui
   blas.triangles = triangles;
   blas.lastUsed = static_cast<uint64_t>(frameNumber);
   blas.kind = 1;
+  blas.serial = mesh.serial;
 
   vk::AccelerationStructureGeometryTrianglesDataKHR triangleData{.vertexFormat = vk::Format::eR16G16B16A16Snorm,
                                                                  .vertexData = blas.vertices,
@@ -241,8 +244,10 @@ RayTracing::MeshSlot *RayTracing::makeStructureForMesh(MeshRange const &mesh, ui
   build.geometry = vk::AccelerationStructureGeometryKHR{.geometryType = vk::GeometryTypeKHR::eTriangles,
                                                         .geometry = triangleData,
                                                         .flags = vk::GeometryFlagBitsKHR::eOpaque};
+  // (Built so that it can be compacted: the size a build is given is the most it can come to, which is about twice what it is; see compact().)
   build.info = vk::AccelerationStructureBuildGeometryInfoKHR{.type = vk::AccelerationStructureTypeKHR::eBottomLevel,
-                                                             .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace,
+                                                             .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace |
+                                                                      vk::BuildAccelerationStructureFlagBitsKHR::eAllowCompaction,
                                                              .mode = vk::BuildAccelerationStructureModeKHR::eBuild,
                                                              .geometryCount = 1,
                                                              .pGeometries = &build.geometry};
@@ -267,6 +272,7 @@ RayTracing::MeshSlot *RayTracing::makeStructureForMesh(MeshRange const &mesh, ui
     blases.push_back(std::move(blas));
   }
   build.blas = &blases[place];
+  build.place = place;
   builds.push_back(build);
   --budgetBuilds;
   budgetTriangles -= triangles;
@@ -351,7 +357,7 @@ void RayTracing::dropOld(bool sweep) {
 }
 
 void RayTracing::stage(VkTransformMatrixKHR const &transform, uint8_t mask, float distance2, vk::DeviceAddress address, vk::DeviceAddress vertices,
-                       vk::DeviceAddress indices, uint32_t kind, glm::vec3 const &tint) {
+                       vk::DeviceAddress indices, uint32_t kind, glm::vec3 const &tint, uint32_t place) {
   VkAccelerationStructureInstanceKHR &instance = stagedInstances.emplace_back();
   std::memset(&instance, 0, sizeof(instance));
   instance.transform = transform;
@@ -364,6 +370,56 @@ void RayTracing::stage(VkTransformMatrixKHR const &transform, uint8_t mask, floa
   instance.accelerationStructureReference = address;
   stagedEntries.push_back(InstanceEntry{vertices, indices, kind, {tint.r, tint.g, tint.b}});
   stagedDistances.push_back(distance2);
+  stagedPlaces.push_back(place);
+}
+
+uint32_t RayTracing::compact(vk::raii::CommandBuffer const &commandBuffer, Slot &slot) {
+  // The sizes of the structures this slot's last frame built (its fence was waited on, so they are there): each one that comes to fewer units than it holds is copied
+  // into a place of its own of that size, and the instances that name it are pointed at the copy. The old one is let go of after the frames that may still use it.
+  uint32_t swapped = 0;
+  if (slot.compactPending.empty()) {
+    return 0;
+  }
+  uint32_t const asked = static_cast<uint32_t>(slot.compactPending.size());
+  auto [result, sizes] = slot.compactQueries.getResults<uint64_t>(0, asked, asked * sizeof(uint64_t), sizeof(uint64_t), vk::QueryResultFlagBits::e64);
+  if (result == vk::Result::eSuccess) {
+    // (What was built in the frames before is read by the copies.)
+    vk::MemoryBarrier2 builtBefore{.srcStageMask = vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
+                                   .srcAccessMask = vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
+                                   .dstStageMask = vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
+                                   .dstAccessMask = vk::AccessFlagBits2::eAccelerationStructureReadKHR};
+    commandBuffer.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &builtBefore});
+    for (uint32_t i = 0; i < asked; ++i) {
+      CompactRequest const &request = slot.compactPending[i];
+      MeshSlot *held = findMesh(request.serial);
+      if (!held || held->blas != request.place || sizes[i] == 0) {
+        continue; // (dropped since)
+      }
+      Blas &old = blases[request.place];
+      if ((sizes[i] + UNIT - 1) / UNIT >= old.unitCount) {
+        continue;
+      }
+      Blas small;
+      small.triangles = old.triangles;
+      small.lastUsed = old.lastUsed;
+      small.serial = old.serial;
+      small.vertices = old.vertices;
+      small.indices = old.indices;
+      small.kind = old.kind;
+      allocate(small, sizes[i]);
+      commandBuffer.copyAccelerationStructureKHR(vk::CopyAccelerationStructureInfoKHR{.src = *old.handle,
+                                                                                    .dst = *small.handle,
+                                                                                    .mode = vk::CopyAccelerationStructureModeKHR::eCompact});
+      liveBytes += uint64_t{small.unitCount} * UNIT;
+      liveBytes -= uint64_t{old.unitCount} * UNIT;
+      held->address = small.address;
+      retired.push_back({std::move(old), frameNumber});
+      old = std::move(small);
+      ++swapped;
+    }
+  }
+  slot.compactPending.clear();
+  return swapped;
 }
 
 void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame) {
@@ -371,6 +427,9 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
   recordStart = std::chrono::steady_clock::now();
   makingMs = 0.0f;
   dropOld(!keeping);
+  // (Each frame's queries are reset before they are written; the sizes of the last use of the slot are read first.)
+  uint32_t const compacted = compact(commandBuffer, slot);
+  commandBuffer.resetQueryPool(*slot.compactQueries, 0, COMPACT_QUERIES);
 
   builds.clear();
   stats.waiting = 0;
@@ -388,11 +447,21 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     stagedInstances.resize(persistentCount);
     stagedEntries.resize(persistentCount);
     stagedDistances.resize(persistentCount);
+    stagedPlaces.resize(persistentCount);
+    if (compacted > 0) {
+      // (Some of the structures were copied small: the instances of the list point at the copies.)
+      for (uint32_t i = 0; i < persistentCount; ++i) {
+        if (stagedPlaces[i] != NO_PLACE) {
+          stagedInstances[i].accelerationStructureReference = blases[stagedPlaces[i]].address;
+        }
+      }
+    }
     meshSetBuilt = false;
   } else {
     stagedInstances.clear();
     stagedEntries.clear();
     stagedDistances.clear();
+    stagedPlaces.clear();
     missing.clear();
     meshSetBuilt = true;
     meshSetValid = true;
@@ -411,7 +480,7 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
       Candidate const &candidate = candidates[i];
       if (MeshSlot *found = findMesh(candidate.mesh.serial)) {
         found->lastUsed = now;
-        stage(candidate.transform, candidate.mask, candidate.distance2, found->address, found->vertices, found->indices, found->kind, glm::vec3(0.0f));
+        stage(candidate.transform, candidate.mask, candidate.distance2, found->address, found->vertices, found->indices, found->kind, glm::vec3(0.0f), found->blas);
       } else {
         missing.emplace_back(candidate.distance2, static_cast<uint32_t>(i));
       }
@@ -436,7 +505,7 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
         made = makeStructureForMesh(candidate.mesh, budgetBuilds, budgetTriangles);
       }
       if (made && stagedInstances.size() < limit) {
-        stage(candidate.transform, candidate.mask, candidate.distance2, made->address, made->vertices, made->indices, made->kind, glm::vec3(0.0f));
+        stage(candidate.transform, candidate.mask, candidate.distance2, made->address, made->vertices, made->indices, made->kind, glm::vec3(0.0f), made->blas);
       } else {
         missing[waiting++] = missing[i];
       }
@@ -457,12 +526,14 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
         stagedInstances[kept].instanceCustomIndex = static_cast<uint32_t>(kept);
         stagedEntries[kept] = stagedEntries[i];
         stagedDistances[kept] = stagedDistances[i];
+        stagedPlaces[kept] = stagedPlaces[i];
         ++kept;
       }
     }
     stagedInstances.resize(kept);
     stagedEntries.resize(kept);
     stagedDistances.resize(kept);
+    stagedPlaces.resize(kept);
   }
   if (stagedInstances.size() >= limit) {
     missing.clear();
@@ -476,7 +547,8 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
       break;
     }
     Blas *blas = structureForModel(*candidate.model);
-    stage(candidate.transform, candidate.mask, candidate.distance2, blas->address, blas->vertices, blas->indices, blas->kind, candidate.model->getAverageColor());
+    stage(candidate.transform, candidate.mask, candidate.distance2, blas->address, blas->vertices, blas->indices, blas->kind, candidate.model->getAverageColor(),
+          NO_PLACE);
   }
   uint32_t const count = static_cast<uint32_t>(stagedInstances.size());
   // (The instances were made in the CPU's own memory and are copied whole: they live in memory the CPU only writes, which a read is very slow from, and the fields
@@ -539,6 +611,20 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
                                 .dstStageMask = vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
                                 .dstAccessMask = vk::AccessFlagBits2::eAccelerationStructureReadKHR};
   commandBuffer.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &bottomDone});
+
+  // What the structures built now come to when compacted is asked for (a mesh's: the models are few), and read when this slot is used again.
+  {
+    std::vector<vk::AccelerationStructureKHR> measured;
+    for (Build const &build : builds) {
+      if (build.place != NO_PLACE && measured.size() < COMPACT_QUERIES) {
+        measured.push_back(*build.blas->handle);
+        slot.compactPending.push_back({build.place, build.blas->serial});
+      }
+    }
+    if (!measured.empty()) {
+      commandBuffer.writeAccelerationStructuresPropertiesKHR(measured, vk::QueryType::eAccelerationStructureCompactedSizeKHR, *slot.compactQueries, 0);
+    }
+  }
 
   vk::AccelerationStructureGeometryInstancesDataKHR instancesData{.arrayOfPointers = vk::False, .data = slot.instances.getAddress()};
   vk::AccelerationStructureGeometryKHR geometry{.geometryType = vk::GeometryTypeKHR::eInstances, .geometry = instancesData};
