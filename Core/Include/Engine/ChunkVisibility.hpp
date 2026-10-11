@@ -96,10 +96,13 @@ public:
    * reachedRegions()). A viewer above the terrain starts from every sky chunk in view instead, since its own chunk is not in the grid.
    * @param eye The chunk the viewer is in.
    * @param frustum What the viewer sees; a chunk outside it is not searched through.
+   * @param allowReuse True to keep the last search's result when nothing it depends on has changed: the same chunk, exactly the same planes and no chunk set, opened
+   * or removed since. A camera that is not moving (most of the time, building) then costs no search at all, which at a high view was the biggest part of the CPU's
+   * culling. False to search again (for timing it).
    * @return False if the search could not be made because the chunk (or, above the terrain, the sky over it) is not
    * known, since its column is not loaded; nothing should be skipped then.
    */
-  bool search(glm::ivec3 const &eye, Frustum const &frustum);
+  bool search(glm::ivec3 const &eye, Frustum const &frustum, bool allowReuse = true);
 
   /**
    * @brief Check whether the last search() reached a chunk (or went into it from a chunk next to it: a wall of a cave is a chunk that
@@ -209,6 +212,12 @@ private:
   std::vector<uint32_t> freePool;
   uint32_t stamp = 0;
   std::vector<Step> queue;
+  // What the last search was made for, to know when its result still holds (see search()): the grid changes count up `generation`.
+  uint64_t generation = 0;
+  bool searchHolds = false;
+  uint64_t searchedGeneration = 0;
+  glm::ivec3 searchedEye{0};
+  std::array<glm::vec4, 6> searchedPlanes{};
 
   // The cell a chunk coordinate maps to, whatever it holds (null outside the layers the grid has).
   Cell *slot(int x, int y, int z);

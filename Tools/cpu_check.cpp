@@ -285,7 +285,7 @@ int main(int argc, char **argv) {
     double best = 1e9;
     for (int r = 0; r < repeat; ++r) {
       double const start = wallSeconds();
-      searched = visibility.search(eyeChunk, frustum);
+      searched = visibility.search(eyeChunk, frustum, false);
       best = std::min(best, wallSeconds() - start);
     }
     if (!searched) {

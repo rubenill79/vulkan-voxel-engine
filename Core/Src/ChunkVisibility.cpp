@@ -22,10 +22,12 @@ bool ChunkVisibility::configure(int radius, int newLayers) {
   freePool.clear();
   gpuResend = gpuTracking;
   gpuUpdates.clear();
+  ++generation;
   return true;
 }
 
 void ChunkVisibility::clear() {
+  ++generation;
   std::ranges::fill(cells, Cell{});
   pool.clear();
   freePool.clear();
@@ -106,6 +108,7 @@ ChunkVisibility::Cell const *ChunkVisibility::find(int x, int y, int z) const {
 }
 
 void ChunkVisibility::release(Cell &cell) {
+  ++generation;
   if (cell.regions != NO_REGIONS) {
     freePool.push_back(cell.regions);
   }
@@ -135,6 +138,7 @@ void ChunkVisibility::setChunk(glm::ivec3 const &coord, ChunkRegions const &regi
   if (!cell) {
     return;
   }
+  ++generation;
   cell->kind = Kind::Chunk;
   cell->count = regions.count;
   // A chunk that isn't known is one region that touches everything; asking for it needs no pool entry.
@@ -163,6 +167,7 @@ void ChunkVisibility::setChunk(glm::ivec3 const &coord, ChunkRegions const &regi
 
 void ChunkVisibility::setOpen(glm::ivec3 const &coord) {
   if (Cell *cell = claim(coord, true)) {
+    ++generation;
     if (cell->regions != NO_REGIONS) {
       freePool.push_back(cell->regions);
       cell->regions = NO_REGIONS;
@@ -181,13 +186,18 @@ void ChunkVisibility::remove(glm::ivec3 const &coord) {
   }
 }
 
-bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum) {
+bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool allowReuse) {
   // Above the terrain the viewer is over the sky layer, whose chunk under it is only where the viewer's own column is.
   bool const above = eye.z > layers;
   glm::ivec3 const start(eye.x, eye.y, above ? layers : eye.z);
   Cell *first = slot(start.x, start.y, start.z);
   if (!first || !holds(*first, start.x, start.y)) {
+    searchHolds = false;
     return false;
+  }
+  // The same chunk, the same planes and the same grid: the cells hold what that search left in them (their stamps are the current one), and the GPU's copy has them.
+  if (allowReuse && searchHolds && searchedGeneration == generation && searchedEye == eye && searchedPlanes == frustum.getPlanes()) {
+    return true;
   }
   if (++stamp == 0) {
     for (Cell &cell : cells) {
@@ -312,6 +322,10 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum) {
       noteCell(index);
     }
   }
+  searchHolds = true;
+  searchedGeneration = generation;
+  searchedEye = eye;
+  searchedPlanes = frustum.getPlanes();
   return true;
 }
 

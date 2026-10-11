@@ -299,7 +299,10 @@ timings need an unfrozen pose.
   the commands each pass of the GPU came to with the ones the CPU's decisions come to (`GpuDraws::expect()`; mismatches go to stderr): over a benchmark flight a command in a few
   thousand is missing, a borderline float. Measured (same build, still pose 700 blocks up, 2560x1331, 8x MSAA): CPU 5.28 -> 3.83 ms a frame (draw commands 0.98 -> 0.16, cull
   2.38 -> 1.96, recording 0.14 -> 0.31), GPU 8.07 -> 8.20 (the culling pass 0.11 ms, `gpu_cull_ms` in the log); the very same 34072 commands and 3.66M triangles. In a long
-  flight over the land (overhead still) the CPU goes 10.3 -> 7.3 ms. What is left of the CPU in a heavy view is the search (2 to 3.4 ms), then mesh integration.
+  flight over the land (overhead still) the CPU goes 10.3 -> 7.3 ms. What is left of the CPU in a heavy view is the search (2 to 3.4 ms), then mesh integration. The search is not made again when
+  nothing it depends on changed (`ChunkVisibility::search(..., allowReuse)`: the same chunk, exactly the same frustum planes, and no chunk set, opened or removed: a
+  `generation` counter): with the camera still the cull of the overhead view goes 4.2 -> 1.0 ms of CPU (RTX 3050 Ti laptop, still pose at the start of the benchmark route);
+  a moving camera searches every frame as before. `cpu_check` passes false, to time the search.
 - **Reflections only where there is water** (`culling.mirrorArea`, menu "Draw the reflections only where there is water", `Engine::setMirrorCropping()`): the water mirrors the world
   through a picture drawn from the other side of its plane, and reads it at its own place on the screen turned left to right (`terrainReflection()` in `scene.slang`: `uv = (1 - x,
   y)`, moved by the ripples, and the ice's frost blurs it over 10 pixels), so only that part of the picture is ever looked at. Each frame `Engine::render()` tells a `WaterScreen`
