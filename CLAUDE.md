@@ -409,7 +409,7 @@ timings need an unfrozen pose.
   without a format, and the KHR names of what Vulkan 1.1 and 1.2 made core (`vkGetImageMemoryRequirements2KHR` and the like: it calls them unchecked and a device only gives them out with the
   extension enabled, which `Device` does; it crashed without); its own luma history (made R16G16B16A16_SFLOAT, declared Rgba8 in the shader) draws a layers' message at every dispatch,
   which `Context.cpp` drops by the variable's name. Measured (RTX 3050 Ti laptop in its fast state, 1920x1009, 67%, benchmark route at half length; `gpu_upscale_ms`, the upscaler's passes from
-  the end of the occlusion pass to the end of the scene): FSR 1 0.28 ms, built-in temporal 0.31 to 0.33, DLSS transformer 1.9, DLSS convolutional 0.9, XeSS 1.95; FSR 3 not measured. The laptop
+  the end of the occlusion pass to the end of the scene): FSR 1 0.28 ms, built-in temporal 0.31 to 0.33, DLSS transformer 1.9, DLSS convolutional 0.9, XeSS 1.95; FSR 3 1.1 (measured later, 50% of 1080p in the ray traced factory demo: FSR 1 0.27, built-in temporal 0.30, DLSS convolutional 0.89, FSR 3 1.08, XeSS 1.85, DLSS transformer 4.3). The laptop
   has a slow state (on battery, or hot) in which everything costs 2 to 3 times as much: compare within a run only. Pictures (the factory demo at 50%, still pose): DLSS and XeSS keep the
   belts' items and the spinning drills clean, FSR 3 and the built-in blend leave a short trail behind the items. Validated with the layers: DLSS and XeSS no message of their own, FSR 3 the one above.
 - **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Controls (the keys), Graphics, Ray tracing and Advanced. Display: the window mode
@@ -422,7 +422,7 @@ timings need an unfrozen pose.
   (`Texture::setAnisotropy()`, then the descriptors of every material and model part are written again) and the render scale (`Swapchain::setRenderScale()`: the scene is drawn into
   images of the scaled extent, resolved into `getSceneImage()` and blitted, bilinearly, into the swap chain image, over which the menus are drawn at the window's size; the
   uniforms, the occlusion pass and the reflections follow `getRenderExtent()`). The window reads what it shows from the engine every frame, so a menu or a key that changes a setting
-  shows in it. `GAME_SHOW_SETTINGS=Graphics` opens it on a tab at the start (for pictures: with `GAME_SCREENSHOT_UI`); `GAME_TEST_CHANGES=1` changes the live settings one after
+  shows in it. `GAME_SHOW_SETTINGS=Graphics` opens it on a tab at the start (for pictures: with `GAME_SCREENSHOT_UI`; `GAME_SHOW_WINDOWS=inventory,save` opens those windows); `GAME_TEST_CHANGES=1` changes the live settings one after
   the other, a second apart, which is how the remaking is checked with the validation layers (`build-debug`: run it with `display.presentMode = Fifo` in its `settings.ini`;
   with Mailbox, on an NVIDIA card, the newest layers report "semaphore may still be in use by the swapchain" for the render-finished semaphores, which are per swap chain image
   as the guide says: it is the present mode, not the frame, and the same run with Fifo is clean). A whole benchmark flight, a flight with every ray option on, and 64 live

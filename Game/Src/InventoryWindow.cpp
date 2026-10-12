@@ -28,7 +28,8 @@ void InventoryWindow::drawInventory() {
   }
   // Under the menu bar, at the left the first time; after that it is the player's to move.
   ImGuiViewport const *viewport = ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 10.0f), ImGuiCond_FirstUseEver);
+  // (The first frame has no menu bar yet in the work area: under it anyway.)
+  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 10.0f, std::max(viewport->WorkPos.y, ImGui::GetFrameHeight()) + 10.0f), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.8f);
   if (ImGui::Begin(trWindow("Inventory", "inventory").c_str(), &showInventory, ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::SeparatorText(tr("Carrying"));
@@ -66,7 +67,7 @@ void InventoryWindow::drawMachine() {
     return;
   }
   ImGuiViewport const *viewport = ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 200.0f), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 10.0f, std::max(viewport->WorkPos.y, ImGui::GetFrameHeight()) + 200.0f), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.8f);
   bool open = true;
   // (The title has an id of its own, so that it can follow the machine's name.)

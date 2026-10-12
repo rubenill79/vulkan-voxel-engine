@@ -538,6 +538,12 @@ int main(int argc, char **argv) {
     if (char const *tab = std::getenv("GAME_SHOW_SETTINGS")) {
       settingsWindow.showTab(tab);
     }
+    // (GAME_SHOW_WINDOWS=inventory,save: those windows are open at the start, for pictures of them.)
+    if (char const *shown = std::getenv("GAME_SHOW_WINDOWS")) {
+      std::string const list = shown;
+      inventoryWindow.visible() = list.find("inventory") != std::string::npos;
+      saveWindow.visible() = list.find("save") != std::string::npos;
+    }
     engine.setGuiFunction([&engine, &mainMenu, &saveWindow, &settingsWindow, &inventoryWindow, &settingsFile] {
       if (engine.getInput().wasActionPressed(Action::Settings)) {
         settingsWindow.visible() = !settingsWindow.visible();

@@ -1,5 +1,6 @@
 #include "SaveWindow.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -38,7 +39,7 @@ void SaveWindow::drawGui() {
   }
   // Under the menu bar, in the top right corner the first time; after that it is the user's to move.
   ImGuiViewport const *viewport = ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 10.0f, viewport->WorkPos.y + 10.0f),
+  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 10.0f, std::max(viewport->WorkPos.y, ImGui::GetFrameHeight()) + 10.0f),
                           ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
   ImGui::SetNextWindowBgAlpha(0.65f);
   if (ImGui::Begin(trWindow("Save / Load", "saveLoad").c_str(), &open)) {
