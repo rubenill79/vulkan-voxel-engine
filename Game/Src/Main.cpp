@@ -42,6 +42,7 @@
 #include "SaveWindow.hpp"
 #include "SettingsWindow.hpp"
 #include "SettingsFile.hpp"
+#include "Translations.hpp"
 #include "WorldGenerator.hpp"
 
 namespace {
@@ -112,6 +113,8 @@ int main(int argc, char **argv) {
     for (int size : {16, 24, 32, 48, 64, 128, 256}) {
       engineConfig.windowIcons.push_back("icons/icon-" + std::to_string(size) + ".png");
     }
+    // The text of the menus in Spanish (English is what the code itself says); the language is chosen from settings.ini or from the system by the engine.
+    registerTranslations();
     Engine engine(engineConfig);
 
     // Nearest magnification keeps the pixel art crisp when zoomed in; mipmaps smooth it when far away.

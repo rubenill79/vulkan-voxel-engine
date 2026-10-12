@@ -6,6 +6,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
 #include <imgui.h>
+#include "Engine/Localization.hpp"
 
 namespace {
 
@@ -220,6 +221,10 @@ void CameraController::update(float deltaTime) {
   } else {
     dragAnchor.reset();
   }
+  if (input.isMouseButtonDown(MouseButton::Middle)) {
+    // (Dragging the view: the arrows of the four directions, until the button is let go.)
+    engine.setCursorShape(CursorShape::Move);
+  }
   lastCursor = cursor;
 
   // Moving the focus over the ground from the keyboard (and the window's edges), relative to where the
@@ -233,8 +238,18 @@ void CameraController::update(float deltaTime) {
   if (edgeScrolling && !engine.isMouseOverGui()) {
     auto [width, height] = engine.getWindowSize();
     if (cursor.x >= 0.0 && cursor.y >= 0.0 && cursor.x <= width && cursor.y <= height) {
-      move += right * ((cursor.x >= width - EDGE_MARGIN ? 1.0f : 0.0f) - (cursor.x <= EDGE_MARGIN ? 1.0f : 0.0f));
-      move += forward * ((cursor.y <= EDGE_MARGIN ? 1.0f : 0.0f) - (cursor.y >= height - EDGE_MARGIN ? 1.0f : 0.0f));
+      float const edgeX = (cursor.x >= width - EDGE_MARGIN ? 1.0f : 0.0f) - (cursor.x <= EDGE_MARGIN ? 1.0f : 0.0f);
+      float const edgeY = (cursor.y <= EDGE_MARGIN ? 1.0f : 0.0f) - (cursor.y >= height - EDGE_MARGIN ? 1.0f : 0.0f);
+      move += right * edgeX;
+      move += forward * edgeY;
+      // The cursor says which way the view goes: arrows along the edge it is at (diagonal in a corner).
+      if (edgeX != 0.0f && edgeY != 0.0f) {
+        engine.setCursorShape(edgeX * edgeY > 0.0f ? CursorShape::ResizeDiagonalNESW : CursorShape::ResizeDiagonalNWSE);
+      } else if (edgeX != 0.0f) {
+        engine.setCursorShape(CursorShape::ResizeHorizontal);
+      } else if (edgeY != 0.0f) {
+        engine.setCursorShape(CursorShape::ResizeVertical);
+      }
     }
   }
   if (glm::length(move) > 1.0f) {
@@ -309,39 +324,40 @@ void CameraController::loadSettings(Settings const &in) {
 }
 
 void CameraController::drawMenu() {
-  ImGui::Checkbox("Smooth movement", &smoothing);
+  ImGui::Checkbox(tr("Smooth movement"), &smoothing);
   if (smoothing) {
-    ImGui::SliderFloat("Responsiveness", &responsiveness, 4.0f, 40.0f, "%.0f");
+    ImGui::SliderFloat(tr("Responsiveness"), &responsiveness, 4.0f, 40.0f, "%.0f");
   }
-  ImGui::Checkbox("Follow terrain height", &followTerrain);
-  ImGui::Checkbox("Edge scrolling", &edgeScrolling);
-  ImGui::Checkbox("Invert tilt drag", &invertTilt);
-  ImGui::SliderFloat("Field of view", &fieldOfView, 20.0f, 110.0f, "%.0f deg");
+  ImGui::Checkbox(tr("Follow terrain height"), &followTerrain);
+  ImGui::Checkbox(tr("Edge scrolling"), &edgeScrolling);
+  ImGui::Checkbox(tr("Invert tilt drag"), &invertTilt);
+  ImGui::Checkbox(tr("Hints near the cursor"), &engine.showCursorHints());
+  ImGui::SliderFloat(tr("Field of view"), &fieldOfView, 20.0f, 110.0f, tr("%.0f deg"));
   ImGui::Separator();
   // The game controller (see Gamepad for what the buttons do).
   GamepadSettings &pad = engine.getGamepadSettings();
-  ImGui::Checkbox("Use a game controller", &pad.enabled);
+  ImGui::Checkbox(tr("Use a game controller"), &pad.enabled);
   if (engine.getGamepadName().empty()) {
-    ImGui::TextDisabled("No controller found");
+    ImGui::TextDisabled("%s", tr("No controller found"));
   } else {
     ImGui::TextDisabled("%s", engine.getGamepadName().c_str());
   }
   if (pad.enabled) {
-    ImGui::SliderFloat("Cursor speed", &pad.cursorSpeed, 200.0f, 2000.0f, "%.0f px/s");
-    ImGui::SliderFloat("Stick dead zone", &pad.deadzone, 0.05f, 0.5f, "%.2f");
-    if (ImGui::TreeNode("Controller buttons")) {
-      ImGui::TextUnformatted("Left stick: move the camera (L3: faster)\n"
+    ImGui::SliderFloat(tr("Cursor speed"), &pad.cursorSpeed, 200.0f, 2000.0f, tr("%.0f px/s"));
+    ImGui::SliderFloat(tr("Stick dead zone"), &pad.deadzone, 0.05f, 0.5f, "%.2f");
+    if (ImGui::TreeNode(tr("Controller buttons"))) {
+      ImGui::TextUnformatted(tr("Left stick: move the camera (L3: faster)\n"
                              "Right stick: move the cursor\n"
                              "A: left click (break, choose)    X: right click (place)\n"
                              "B: Escape    Y: inventory    Start: settings    R3: brush shape\n"
                              "LB / RB: turn the view    LT / RT: zoom out / in\n"
                              "D-pad up / down: tilt    left / right: previous / next block\n"
                              "Back held: LB / RB turn the model, D-pad up / down the brush's\n"
-                             "depth, left / right its width");
+                             "depth, left / right its width"));
       ImGui::TreePop();
     }
   }
   ImGui::Separator();
-  ImGui::TextDisabled("Distance %.0f   Tilt %.0f deg (negative: looking up)", static_cast<double>(distance),
+  ImGui::TextDisabled(tr("Distance %.0f   Tilt %.0f deg (negative: looking up)"), static_cast<double>(distance),
                       static_cast<double>(glm::degrees(pitch)));
 }

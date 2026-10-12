@@ -90,6 +90,46 @@ void Gui::addMouseWheel(float notches) { ImGui::GetIO().AddMouseWheelEvent(0.0f,
 
 void Gui::setSoftwareCursor(bool on) { ImGui::GetIO().MouseDrawCursor = on; }
 
+void Gui::setCursorShape(CursorShape shape) {
+  switch (shape) {
+  case CursorShape::Hand:
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    break;
+  case CursorShape::Move:
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    break;
+  case CursorShape::NotAllowed:
+    ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
+    break;
+  case CursorShape::ResizeHorizontal:
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    break;
+  case CursorShape::ResizeVertical:
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    break;
+  case CursorShape::ResizeDiagonalNESW:
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNESW);
+    break;
+  case CursorShape::ResizeDiagonalNWSE:
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
+    break;
+  default:
+    break;
+  }
+}
+
+void Gui::showCursorHint(std::string const &text) {
+  if (text.empty()) {
+    return;
+  }
+  // A tooltip follows the cursor by itself; a little further from it than a menu's, so that the arrow and the hand stay in sight.
+  ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().MousePos.x + 22.0f, ImGui::GetIO().MousePos.y + 18.0f));
+  ImGui::SetNextWindowBgAlpha(0.8f);
+  ImGui::BeginTooltip();
+  ImGui::TextUnformatted(text.c_str());
+  ImGui::EndTooltip();
+}
+
 bool Gui::wantsMouse() const {
   return ImGui::GetIO().WantCaptureMouse;
 }

@@ -1,12 +1,31 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vulkan/vulkan_raii.hpp>
 
 #include "Engine/Context.hpp"
 #include "Engine/Device.hpp"
 #include "Engine/Renderer.hpp"
 #include "Engine/Window.hpp"
+
+/**
+ * @brief The shapes the mouse cursor can take over the game's own picture (not over a window of the GUI, which asks for its own: a text field's I-beam, the edge of a window).
+ */
+enum class CursorShape {
+  Default,
+  /** @brief A pointing hand: what is under the cursor can be used (a machine's window opens, a model is taken away). */
+  Hand,
+  /** @brief Arrows in four directions: the view is being dragged. */
+  Move,
+  /** @brief A slashed circle: a click would not do what it looks like (a model that costs more than there is). */
+  NotAllowed,
+  /** @brief The window's edge scrolls the view (left and right, up and down, and the corners). */
+  ResizeHorizontal,
+  ResizeVertical,
+  ResizeDiagonalNESW,
+  ResizeDiagonalNWSE,
+};
 
 /**
  * @brief Owns the Dear ImGui context and its GLFW / Vulkan backends.
@@ -79,6 +98,18 @@ public:
    * @param on True to draw it.
    */
   void setSoftwareCursor(bool on);
+
+  /**
+   * @brief Choose the shape of the cursor for this frame (ImGui asks again every frame, and a window of the GUI under the cursor sets its own after this).
+   * @param shape The shape.
+   */
+  void setCursorShape(CursorShape shape);
+
+  /**
+   * @brief Show a small note next to the cursor for this frame (what a click would do).
+   * @param text The text; lines are separated by newlines.
+   */
+  void showCursorHint(std::string const &text);
 
   /**
    * @brief Check whether ImGui wants the keyboard (e.g. a text field has focus).

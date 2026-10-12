@@ -2,13 +2,28 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <stdexcept>
 #include <utility>
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "Engine/Localization.hpp"
+
 namespace {
+
+// printf into a string (the formats are translated texts, with the English ones' specifiers in the same order).
+std::string formatText(char const *format, ...) __attribute__((format(printf, 1, 2)));
+std::string formatText(char const *format, ...) {
+  char buffer[512];
+  va_list arguments;
+  va_start(arguments, format);
+  std::vsnprintf(buffer, sizeof(buffer), format, arguments);
+  va_end(arguments);
+  return buffer;
+}
 
 // How well two ports have to face the same way to be joined: the cosine of the angle between the directions the items go in.
 constexpr float LINK_ALIGNMENT = 0.9f;
@@ -994,8 +1009,8 @@ std::string Factory::describe(uint32_t propId) {
   }
   Machine const &machine = found->second;
   auto const &kinds = props.getKinds();
-  std::string const name = kinds[props.all()[machine.propIndex].kind].name;
-  auto itemName = [&](uint32_t kind) { return kind < kinds.size() ? kinds[kind].name : std::string("?"); };
+  std::string const name = tr(kinds[props.all()[machine.propIndex].kind].name.c_str());
+  auto itemName = [&](uint32_t kind) { return kind < kinds.size() ? std::string(tr(kinds[kind].name.c_str())) : std::string("?"); };
   auto list = [&](std::map<uint32_t, uint32_t> const &counts) {
     std::string text;
     for (auto const &[kind, count] : counts) {
@@ -1005,35 +1020,35 @@ std::string Factory::describe(uint32_t propId) {
   };
   switch (machine.role) {
   case Role::Belt: {
-    std::string text = name + ": " + std::to_string(machine.items.size()) + (machine.items.size() == 1 ? " item" : " items");
+    std::string text = formatText(machine.items.size() == 1 ? tr("%s: %zu item") : tr("%s: %zu items"), name.c_str(), machine.items.size());
     if (machine.out.size() > 1) {
-      text += " (" + std::to_string(machine.out.size()) + " ways out)";
+      text += formatText(tr(" (%zu ways out)"), machine.out.size());
     }
     return text;
   }
   case Role::Pole: {
     if (machine.network < 0) {
-      return name + ": joins nothing";
+      return formatText(tr("%s: joins nothing"), name.c_str());
     }
     PowerNetwork const &network = networks[static_cast<std::size_t>(machine.network)];
-    return name + ": " + std::to_string(network.nodes) + (network.nodes == 1 ? " thing" : " things") + " joined, " + std::to_string(static_cast<int>(std::lround(network.demand))) +
-           " of " + std::to_string(static_cast<int>(std::lround(network.supply))) + " power used";
+    return formatText(network.nodes == 1 ? tr("%s: %zu thing joined, %d of %d power used") : tr("%s: %zu things joined, %d of %d power used"), name.c_str(),
+                      static_cast<std::size_t>(network.nodes), static_cast<int>(std::lround(network.demand)), static_cast<int>(std::lround(network.supply)));
   }
   case Role::Machine: {
     if (!machine.valid) {
-      return name + ": makes nothing";
+      return formatText(tr("%s: makes nothing"), name.c_str());
     }
     if (machine.generates > 0.0f) {
       PowerNetwork const &network = networks[static_cast<std::size_t>(std::max(machine.network, 0))];
       std::string text = name + ": ";
       if (!hasFuel(machine)) {
-        text += "no fuel (needs " + itemName(machine.fuelKind) + ")";
+        text += formatText(tr("no fuel (needs %s)"), itemName(machine.fuelKind).c_str());
       } else {
-        text += "gives " + std::to_string(static_cast<int>(std::lround(machine.generates * machine.load))) + " of " + std::to_string(static_cast<int>(std::lround(machine.generates))) + " power";
-        text += " (" + std::to_string(static_cast<int>(std::lround(network.demand))) + " asked for in its network)";
+        text += formatText(tr("gives %d of %d power"), static_cast<int>(std::lround(machine.generates * machine.load)), static_cast<int>(std::lround(machine.generates)));
+        text += formatText(tr(" (%d asked for in its network)"), static_cast<int>(std::lround(network.demand)));
       }
       if (!machine.stored.empty()) {
-        text += " (has " + list(machine.stored) + ")";
+        text += formatText(tr(" (has %s)"), list(machine.stored).c_str());
       }
       return text;
     }
@@ -1043,40 +1058,40 @@ std::string Factory::describe(uint32_t propId) {
       made += term.count;
     }
     if (machine.waiting.size() > made) {
-      text += "blocked";
+      text += tr("blocked");
     } else if (machine.working && !hasFuel(machine)) {
-      text += "out of fuel (needs " + itemName(machine.fuelKind) + ")";
+      text += formatText(tr("out of fuel (needs %s)"), itemName(machine.fuelKind).c_str());
     } else if (machine.working) {
-      text += "working " + std::to_string(static_cast<int>(100.0f * std::min(machine.timer / machine.time, 1.0f))) + "%";
+      text += formatText(tr("working %d%%"), static_cast<int>(100.0f * std::min(machine.timer / machine.time, 1.0f)));
     } else if (machine.burns && !hasFuel(machine)) {
-      text += "needs fuel (" + itemName(machine.fuelKind) + ")";
+      text += formatText(tr("needs fuel (%s)"), itemName(machine.fuelKind).c_str());
     } else {
       std::string needs;
       for (Term const &term : machine.needs) {
         needs += std::string(needs.empty() ? "" : ", ") + std::to_string(term.count) + " " + itemName(term.kind);
       }
-      text += needs.empty() ? (machine.mining && machine.noOre ? "no ore in reach" : "idle") : "waiting for " + needs;
+      text += needs.empty() ? std::string(machine.mining && machine.noOre ? tr("no ore in reach") : tr("idle")) : formatText(tr("waiting for %s"), needs.c_str());
     }
     if (!machine.stored.empty()) {
-      text += " (has " + list(machine.stored) + ")";
+      text += formatText(tr(" (has %s)"), list(machine.stored).c_str());
     }
     if ((machine.mining || !machine.makes.empty()) && !machine.waiting.empty()) {
-      text += " (" + std::to_string(machine.waiting.size()) + " to put out)";
+      text += formatText(tr(" (%zu to put out)"), machine.waiting.size());
     }
     if (machine.power > 0.0f && machine.satisfaction <= 0.0f) {
-      text += machine.wires.empty() ? " (no power: not joined to a generator)" : " (no power)";
+      text += machine.wires.empty() ? tr(" (no power: not joined to a generator)") : tr(" (no power)");
     } else if (machine.power > 0.0f && machine.working && machine.satisfaction < 0.999f) {
-      text += " (low power: " + std::to_string(static_cast<int>(std::lround(100.0f * machine.satisfaction))) + "%)";
+      text += formatText(tr(" (low power: %d%%)"), static_cast<int>(std::lround(100.0f * machine.satisfaction)));
     }
     if (!machine.out.empty() && std::ranges::none_of(machine.out, [](Port const &port) { return port.link != 0; })) {
-      text += " (nothing joined to its output)";
+      text += tr(" (nothing joined to its output)");
     }
     return text;
   }
   case Role::Chest: {
-    std::string text = machine.stored.empty() ? name + ": empty" : name + ": " + list(machine.stored);
+    std::string text = machine.stored.empty() ? formatText(tr("%s: empty"), name.c_str()) : name + ": " + list(machine.stored);
     if (!machine.out.empty() && std::ranges::none_of(machine.out, [](Port const &port) { return port.link != 0; })) {
-      text += " (nothing joined to its output)";
+      text += tr(" (nothing joined to its output)");
     }
     return text;
   }
@@ -1088,7 +1103,7 @@ std::string Factory::describe(uint32_t propId) {
 std::string Factory::getName(uint32_t propId) {
   sync();
   auto found = machines.find(propId);
-  return found == machines.end() ? std::string() : props.getKinds()[props.all()[found->second.propIndex].kind].name;
+  return found == machines.end() ? std::string() : std::string(tr(props.getKinds()[props.all()[found->second.propIndex].kind].name.c_str()));
 }
 
 bool Factory::holdsItems(uint32_t propId) {

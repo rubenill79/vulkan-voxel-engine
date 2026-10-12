@@ -4,6 +4,7 @@
 #include <string>
 
 #include <imgui.h>
+#include "Engine/Localization.hpp"
 
 namespace {
 
@@ -13,7 +14,7 @@ constexpr uint32_t GIVE_COUNT = 10;
 } // namespace
 
 std::string InventoryWindow::itemName(uint32_t kind) const {
-  return kind < props.getKinds().size() ? props.getKinds()[kind].name : std::string("?");
+  return kind < props.getKinds().size() ? std::string(tr(props.getKinds()[kind].name.c_str())) : std::string("?");
 }
 
 void InventoryWindow::drawGui() {
@@ -29,17 +30,17 @@ void InventoryWindow::drawInventory() {
   ImGuiViewport const *viewport = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 10.0f), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.8f);
-  if (ImGui::Begin("Inventory", &showInventory, ImGuiWindowFlags_AlwaysAutoResize)) {
-    ImGui::SeparatorText("Carrying");
+  if (ImGui::Begin(trWindow("Inventory", "inventory").c_str(), &showInventory, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::SeparatorText(tr("Carrying"));
     if (inventory.all().empty()) {
-      ImGui::TextDisabled("nothing");
+      ImGui::TextDisabled("%s", tr("nothing"));
     }
     for (auto const &[kind, count] : inventory.all()) {
       ImGui::Text("%u  %s", count, itemName(kind).c_str());
     }
-    ImGui::TextDisabled("Right click a chest or machine to take items out of it or put some in.");
+    ImGui::TextDisabled("%s", tr("Right click a chest or machine to take items out of it or put some in."));
     // Something to put in a machine to try it, without having to mine it first.
-    if (ImGui::CollapsingHeader("Give myself (for trying things)")) {
+    if (ImGui::CollapsingHeader(tr("Give myself (for trying things)"))) {
       for (std::size_t kind = 0; kind < props.getKinds().size(); ++kind) {
         if (props.getKinds()[kind].machine.role != Role::Item) {
           continue;
@@ -72,10 +73,10 @@ void InventoryWindow::drawMachine() {
   if (ImGui::Begin((factory.getName(*machine) + "###machine").c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::TextUnformatted(factory.describe(*machine).c_str());
 
-    ImGui::SeparatorText("Inside");
+    ImGui::SeparatorText(tr("Inside"));
     std::map<uint32_t, uint32_t> const held = factory.getHeld(*machine);
     if (held.empty()) {
-      ImGui::TextDisabled("nothing");
+      ImGui::TextDisabled("%s", tr("nothing"));
     }
     for (auto const &[kind, count] : held) {
       ImGui::PushID(static_cast<int>(kind));
@@ -83,17 +84,17 @@ void InventoryWindow::drawMachine() {
       // (Only as many as the inventory can hold.)
       uint32_t const fits = Inventory::MAX_COUNT - std::min(inventory.count(kind), Inventory::MAX_COUNT);
       ImGui::SameLine();
-      if (ImGui::SmallButton("Take 1")) {
+      if (ImGui::SmallButton(tr("Take 1"))) {
         inventory.add(kind, factory.take(*machine, kind, std::min(1u, fits)));
       }
       ImGui::SameLine();
-      if (ImGui::SmallButton("Take all")) {
+      if (ImGui::SmallButton(tr("Take all"))) {
         inventory.add(kind, factory.take(*machine, kind, std::min(count, fits)));
       }
       ImGui::PopID();
     }
 
-    ImGui::SeparatorText("Put in");
+    ImGui::SeparatorText(tr("Put in"));
     bool any = false;
     std::map<uint32_t, uint32_t> const carried = inventory.all();
     for (auto const &[kind, count] : carried) {
@@ -105,17 +106,17 @@ void InventoryWindow::drawMachine() {
       ImGui::PushID(static_cast<int>(kind));
       ImGui::Text("%u  %s", count, itemName(kind).c_str());
       ImGui::SameLine();
-      if (ImGui::SmallButton("Put 1")) {
+      if (ImGui::SmallButton(tr("Put 1"))) {
         inventory.remove(kind, factory.put(*machine, kind, 1));
       }
       ImGui::SameLine();
-      if (ImGui::SmallButton("Put all")) {
+      if (ImGui::SmallButton(tr("Put all"))) {
         inventory.remove(kind, factory.put(*machine, kind, std::min(count, room)));
       }
       ImGui::PopID();
     }
     if (!any) {
-      ImGui::TextDisabled("nothing you carry fits");
+      ImGui::TextDisabled("%s", tr("nothing you carry fits"));
     }
   }
   ImGui::End();

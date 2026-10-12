@@ -3,6 +3,8 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <utility>
 
 #include <glm/glm.hpp>
@@ -10,9 +12,21 @@
 #include <imgui.h>
 
 #include "Engine/Input.hpp"
+#include "Engine/Localization.hpp"
 #include "Engine/TransformComponent.hpp"
 
 namespace {
+
+// printf into a string (the formats are translated texts: their specifiers are the English ones', in the same order).
+std::string formatText(char const *format, ...) __attribute__((format(printf, 1, 2)));
+std::string formatText(char const *format, ...) {
+  char buffer[512];
+  va_list arguments;
+  va_start(arguments, format);
+  std::vsnprintf(buffer, sizeof(buffer), format, arguments);
+  va_end(arguments);
+  return buffer;
+}
 
 // The bottom layer of blocks is the floor of the world: the engine treats the ground under it as solid
 // and never draws faces looking down at it, so removing those blocks would leave holes to the void.
@@ -99,7 +113,7 @@ std::string BuildController::costText(uint32_t kind) const {
     return text;
   }
   for (auto const &[item, count] : props->costOf(kind)) {
-    text += std::string(text.empty() ? "" : ", ") + std::to_string(count) + " " + props->getKinds()[item].name;
+    text += std::string(text.empty() ? "" : ", ") + std::to_string(count) + " " + tr(props->getKinds()[item].name.c_str());
   }
   return text;
 }
@@ -216,6 +230,17 @@ void BuildController::update(float) {
   if (props && ray) {
     if (std::optional<Props::Hit> aimed = props->pick(*ray, target ? target->distance : reach)) {
       aimedProp = props->all()[aimed->index].id;
+      {
+        // What the cursor is over can be used: a hand, and a note of what the buttons do (a controller's, when one is in use).
+        bool const pad = input.getGamepad().connected;
+        std::string const name = tr(props->getKinds()[props->all()[aimed->index].kind].name.c_str());
+        std::string hint = formatText(tr("%s: take away %s"), pad ? "A" : tr("Left click"), name.c_str());
+        if (!placingProp && factory && inventoryWindow && factory->holdsItems(*aimedProp)) {
+          hint += "\n" + formatText(tr("%s: open %s"), pad ? "X" : tr("Right click"), name.c_str());
+        }
+        engine.setCursorHint(hint);
+        engine.setCursorShape(CursorShape::Hand);
+      }
       if (factory) {
         factory->drawPorts(engine.getRenderer(), *aimedProp);
       }
@@ -269,7 +294,8 @@ void BuildController::update(float) {
       factory->drawPorts(engine.getRenderer(), prop);
       // A machine that digs shows the blocks it would dig (the nearest ones), and says how many there are.
       if (std::optional<std::vector<glm::ivec3>> ore = factory->getOreInReach(prop)) {
-        placementHint = ore->empty() ? "no ore in reach" : std::to_string(ore->size()) + (ore->size() == 1 ? " ore block in reach" : " ore blocks in reach");
+        placementHint = ore->empty() ? tr("no ore in reach")
+                                     : formatText(ore->size() == 1 ? tr("%zu ore block in reach") : tr("%zu ore blocks in reach"), ore->size());
         for (std::size_t i = 0; i < ore->size() && i < MAX_ORE_OUTLINES; ++i) {
           glm::vec3 const low(ore->at(i));
           std::array<glm::vec3, 8> corners;
@@ -285,7 +311,19 @@ void BuildController::update(float) {
     ItemCounts const cost = props->costOf(prop.kind);
     bool const affordable = !paying || paying->has(cost);
     if (!cost.empty() && !freeBuilding) {
-      placementHint += std::string(placementHint.empty() ? "" : ", ") + (affordable ? "costs " : "needs ") + costText(prop.kind);
+      placementHint += std::string(placementHint.empty() ? "" : ", ") + (affordable ? tr("costs ") : tr("needs ")) + costText(prop.kind);
+    }
+    {
+      // A note by the cursor: what a click would do here, with what it costs and what it would dig; not allowed while it can't be paid for.
+      bool const pad = input.getGamepad().connected;
+      std::string hint = formatText(tr("%s: place %s"), pad ? "X" : tr("Right click"), tr(props->getKinds()[prop.kind].name.c_str()));
+      if (!placementHint.empty()) {
+        hint += "\n" + placementHint;
+      }
+      engine.setCursorHint(hint);
+      if (!affordable) {
+        engine.setCursorShape(CursorShape::NotAllowed);
+      }
     }
     if (input.wasMouseButtonPressed(MouseButton::Right) && affordable) {
       if (paying) {
@@ -322,6 +360,23 @@ void BuildController::update(float) {
     }
   }
 
+  if (!placingProp) {
+    // A note by the cursor: what the two buttons do to what is aimed at.
+    bool const pad = input.getGamepad().connected;
+    std::string blockName = tr("block");
+    for (Choice const &choice : choices) {
+      if (choice.block == target->id) {
+        blockName = tr(choice.name.c_str());
+        break;
+      }
+    }
+    std::string hint = formatText(tr("%s: break %s"), pad ? "A" : tr("Left click"), blockName.c_str());
+    if (canPlace) {
+      hint += "\n" + formatText(tr("%s: place %s"), pad ? "X" : tr("Right click"), tr(choices[chosen].name.c_str()));
+    }
+    engine.setCursorHint(hint);
+  }
+
   if (input.wasMouseButtonPressed(MouseButton::Left)) {
     for (glm::ivec3 const &cell : brushCells(target->block, target->normal, false)) {
       BlockId const id = world.getBlock(cell);
@@ -349,20 +404,20 @@ void BuildController::update(float) {
 }
 
 void BuildController::drawMenu() {
-  ImGui::TextDisabled("Left click: break    Right click: place");
+  ImGui::TextDisabled("%s", tr("Left click: break    Right click: place"));
   if (inventoryWindow) {
-    ImGui::MenuItem("Inventory", "I", &inventoryWindow->visible());
+    ImGui::MenuItem(tr("Inventory"), "I", &inventoryWindow->visible());
   }
-  ImGui::Checkbox("Free building (no cost)", &freeBuilding);
+  ImGui::Checkbox(tr("Free building (no cost)"), &freeBuilding);
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Off: placing a model takes what it costs from your inventory (I), and taking it away gives that back.");
+    ImGui::SetTooltip("%s", tr("Off: placing a model takes what it costs from your inventory (I), and taking it away gives that back."));
   }
   ImGui::Separator();
   // How much one click changes: a square or a disc of blocks across the face that is aimed at, and how deep.
-  ImGui::SliderInt("Width  ( [ and ] )", &brushWidth, 1, MAX_BRUSH, "%d blocks");
-  ImGui::SliderInt("Depth  ( - and = )", &brushDepth, 1, MAX_BRUSH, "%d blocks");
+  ImGui::SliderInt(tr("Width  ( [ and ] )"), &brushWidth, 1, MAX_BRUSH, tr("%d blocks"));
+  ImGui::SliderInt(tr("Depth  ( - and = )"), &brushDepth, 1, MAX_BRUSH, tr("%d blocks"));
   bool round = brushShape == BrushShape::Round;
-  if (ImGui::Checkbox("Round  ( Tab )", &round)) {
+  if (ImGui::Checkbox(tr("Round  ( Tab )"), &round)) {
     brushShape = round ? BrushShape::Round : BrushShape::Square;
   }
   ImGui::Separator();
@@ -370,14 +425,14 @@ void BuildController::drawMenu() {
   if (ImGui::IsWindowAppearing()) {
     ImGui::SetKeyboardFocusHere();
   }
-  ImGui::InputTextWithHint("##search", "Search...", search.data(), search.size());
+  ImGui::InputTextWithHint("##search", tr("Search..."), search.data(), search.size());
   std::string const wanted = lowerCase(search.data());
   auto const listed = [&](std::string const &name) { return wanted.empty() || lowerCase(name).find(wanted) != std::string::npos; };
   for (std::size_t i = 0; i < choices.size(); ++i) {
-    if (!listed(choices[i].name)) {
+    if (!listed(tr(choices[i].name.c_str()))) {
       continue;
     }
-    std::string label = std::to_string(i + 1) + "  " + choices[i].name;
+    std::string label = std::to_string(i + 1) + "  " + tr(choices[i].name.c_str());
     if (ImGui::MenuItem(label.c_str(), nullptr, !chosenProp && chosen == i)) {
       chosen = i;
       chosenProp.reset();
@@ -386,39 +441,39 @@ void BuildController::drawMenu() {
   if (props && !props->getKinds().empty()) {
     // Models go anywhere, not on the grid of blocks: turn them with , and . (shift: a quarter turn), take one away with a left click.
     ImGui::Separator();
-    ImGui::TextDisabled("Models   ( , and . turn them )");
+    ImGui::TextDisabled("%s", tr("Models   ( , and . turn them )"));
     for (std::size_t i = 0; i < props->getKinds().size(); ++i) {
-      if (!props->getKinds()[i].placeable || !listed(props->getKinds()[i].name)) {
+      if (!props->getKinds()[i].placeable || !listed(tr(props->getKinds()[i].name.c_str()))) {
         continue;
       }
-      if (ImGui::MenuItem(props->getKinds()[i].name.c_str(), nullptr, chosenProp && *chosenProp == i)) {
+      if (ImGui::MenuItem(tr(props->getKinds()[i].name.c_str()), nullptr, chosenProp && *chosenProp == i)) {
         chosenProp = static_cast<uint32_t>(i);
       }
       if (std::string const cost = costText(static_cast<uint32_t>(i)); !cost.empty() && ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Costs %s%s", cost.c_str(), freeBuilding ? " (building is free)" : "");
+        ImGui::SetTooltip(tr("Costs %s%s"), cost.c_str(), freeBuilding ? tr(" (building is free)") : "");
       }
     }
-    ImGui::SliderFloat("Size", &propScale, 0.25f, 4.0f, "x %.2f");
-    ImGui::SliderInt("Position", &propSnap, 0, static_cast<int>(SNAP_STEPS.size()) - 1, SNAP_NAMES[static_cast<std::size_t>(propSnap)]);
-    ImGui::TextDisabled("%zu placed", props->size());
+    ImGui::SliderFloat(tr("Size"), &propScale, 0.25f, 4.0f, "x %.2f");
+    ImGui::SliderInt(tr("Position"), &propSnap, 0, static_cast<int>(SNAP_STEPS.size()) - 1, tr(SNAP_NAMES[static_cast<std::size_t>(propSnap)]));
+    ImGui::TextDisabled(tr("%zu placed"), props->size());
   }
 }
 
 std::string BuildController::getStatus() const {
-  std::string status = choices.empty() ? "" : "Placing " + choices[chosen].name;
+  std::string status = choices.empty() ? "" : formatText(tr("Placing %s"), tr(choices[chosen].name.c_str()));
   if (props && chosenProp && *chosenProp < props->getKinds().size()) {
-    status = "Placing " + props->getKinds()[*chosenProp].name + " (turned " + std::to_string(static_cast<int>(std::lround(glm::degrees(propYaw)))) + " degrees)" +
+    status = formatText(tr("Placing %s (turned %d degrees)"), tr(props->getKinds()[*chosenProp].name.c_str()), static_cast<int>(std::lround(glm::degrees(propYaw)))) +
              (placementHint.empty() ? "" : ", " + placementHint);
   } else if (brushWidth > 1 || brushDepth > 1) {
-    status += " (" + std::to_string(brushWidth) + (brushShape == BrushShape::Round ? " round" : "") + " x " + std::to_string(brushDepth) + ")";
+    status += " (" + std::to_string(brushWidth) + (brushShape == BrushShape::Round ? tr(" round") : "") + " x " + std::to_string(brushDepth) + ")";
   }
   if (aimedProp && factory) {
     if (std::string const machine = factory->describe(*aimedProp); !machine.empty()) {
-      status += std::string(status.empty() ? "" : "   |   ") + machine + (factory->holdsItems(*aimedProp) ? "  (right click: open)" : "");
+      status += std::string(status.empty() ? "" : "   |   ") + machine + (factory->holdsItems(*aimedProp) ? tr("  (right click: open)") : "");
     }
   }
   if (target) {
-    status += std::string(status.empty() ? "" : "   |   ") + "Pointing at " + std::to_string(target->block.x) + ", " +
+    status += std::string(status.empty() ? "" : "   |   ") + tr("Pointing at ") + std::to_string(target->block.x) + ", " +
               std::to_string(target->block.y) + ", " + std::to_string(target->block.z);
     if (placeNamer) {
       if (std::string place = placeNamer(target->block); !place.empty()) {

@@ -7,6 +7,7 @@
 #include <imgui.h>
 
 #include "LightingController.hpp"
+#include "Engine/Localization.hpp"
 
 namespace {
 
@@ -286,7 +287,7 @@ void WeatherController::update(float deltaTime) {
 void WeatherController::drawMenu() {
   glm::vec2 const focus(camera.getTarget());
   int current = static_cast<int>(mode);
-  if (ImGui::Combo("Weather", &current, "Changes with the place and the time\0Clear\0Cloudy\0Rain\0Snow\0Storm\0")) {
+  if (ImGui::Combo(tr("Weather"), &current, Localization::translateItems("Changes with the place and the time\0Clear\0Cloudy\0Rain\0Snow\0Storm\0").c_str())) {
     // Choosing a weather sets it in the area the camera looks at now; it stays there.
     if (static_cast<Mode>(current) != Mode::Automatic && (mode == Mode::Automatic || current != static_cast<int>(mode))) {
       handCenter = focus;
@@ -296,37 +297,37 @@ void WeatherController::drawMenu() {
   static constexpr char const *INTENSITY_HELP[] = {
       "Wetter or drier everywhere: more or fewer clouds and fronts, and more or less rain.", "How many clouds there are.",
       "How overcast it is.", "From a drizzle to a downpour.", "From a few flakes to a blizzard.", "How hard it pours."};
-  ImGui::SliderFloat("Intensity", &intensity, 0.0f, 1.0f, "%.2f");
-  ImGui::TextDisabled("%s", INTENSITY_HELP[static_cast<int>(mode)]);
+  ImGui::SliderFloat(tr("Intensity"), &intensity, 0.0f, 1.0f, "%.2f");
+  ImGui::TextDisabled("%s", tr(INTENSITY_HELP[static_cast<int>(mode)]));
   if (mode == Mode::Automatic) {
-    ImGui::TextDisabled("Fronts drift with the wind: thick clouds, and rain or snow under them. Wet lands");
-    ImGui::TextDisabled("get them often, deserts seldom; cold lands and high mountains get snow.");
+    ImGui::TextDisabled("%s", tr("Fronts drift with the wind: thick clouds, and rain or snow under them. Wet lands"));
+    ImGui::TextDisabled("%s", tr("get them often, deserts seldom; cold lands and high mountains get snow."));
   } else {
-    ImGui::Text("In the area around %.0f, %.0f (%.0f blocks from where the camera looks)", handCenter.x, handCenter.y,
+    ImGui::Text(tr("In the area around %.0f, %.0f (%.0f blocks from where the camera looks)"), handCenter.x, handCenter.y,
                 glm::distance(focus, handCenter));
-    ImGui::TextDisabled("Out to about a kilometre from there; beyond, the weather is its own.");
-    if (ImGui::Button("Move it to where the camera looks")) {
+    ImGui::TextDisabled("%s", tr("Out to about a kilometre from there; beyond, the weather is its own."));
+    if (ImGui::Button(tr("Move it to where the camera looks"))) {
       handCenter = focus;
     }
   }
-  ImGui::SliderFloat("Rain amount", &rainAmount, 0.0f, 2.0f, "%.2f x");
-  ImGui::SliderFloat("Snow amount", &snowAmount, 0.0f, 2.0f, "%.2f x");
-  ImGui::TextDisabled("How many drops and flakes there are, and how much they show, wherever it rains or snows.");
-  ImGui::Checkbox("Snow settles on the ground", &snowSettles);
-  ImGui::Checkbox("Rain wets the ground", &rainWets);
-  ImGui::Checkbox("Lightning in storms", &lightning);
-  if (ImGui::Button("Reset to default")) {
+  ImGui::SliderFloat(tr("Rain amount"), &rainAmount, 0.0f, 2.0f, "%.2f x");
+  ImGui::SliderFloat(tr("Snow amount"), &snowAmount, 0.0f, 2.0f, "%.2f x");
+  ImGui::TextDisabled("%s", tr("How many drops and flakes there are, and how much they show, wherever it rains or snows."));
+  ImGui::Checkbox(tr("Snow settles on the ground"), &snowSettles);
+  ImGui::Checkbox(tr("Rain wets the ground"), &rainWets);
+  ImGui::Checkbox(tr("Lightning in storms"), &lightning);
+  if (ImGui::Button(tr("Reset to default"))) {
     mode = Mode::Automatic;
     intensity = DEFAULT_INTENSITY;
     rainAmount = 1.0f;
     snowAmount = 1.0f;
   }
-  char const *now = overcast < 0.3f ? "clear"
-                    : precipitation < 0.05f ? (overcast < 0.7f ? "some clouds" : "overcast")
-                    : snow > 0.5f   ? (precipitation < 0.4f ? "light snow" : "snow")
-                    : storm > 0.3f  ? "thunderstorm"
-                                    : (precipitation < 0.4f ? "light rain" : precipitation < 0.8f ? "rain" : "heavy rain");
-  ImGui::Text("Where the camera looks: %s", now);
+  char const *now = overcast < 0.3f ? tr("clear")
+                    : precipitation < 0.05f ? (overcast < 0.7f ? tr("some clouds") : tr("overcast"))
+                    : snow > 0.5f   ? (precipitation < 0.4f ? tr("light snow") : tr("snow"))
+                    : storm > 0.3f  ? tr("thunderstorm")
+                                    : (precipitation < 0.4f ? tr("light rain") : precipitation < 0.8f ? tr("rain") : tr("heavy rain"));
+  ImGui::Text(tr("Where the camera looks: %s"), now);
 }
 
 void WeatherController::saveSettings(Settings &out) const {

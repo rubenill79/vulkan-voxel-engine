@@ -5,6 +5,7 @@
 #include <ctime>
 
 #include <imgui.h>
+#include "Engine/Localization.hpp"
 
 namespace {
 
@@ -40,15 +41,15 @@ void SaveWindow::drawGui() {
   ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 10.0f, viewport->WorkPos.y + 10.0f),
                           ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
   ImGui::SetNextWindowBgAlpha(0.65f);
-  if (ImGui::Begin("Save / Load", &open)) {
+  if (ImGui::Begin(trWindow("Save / Load", "saveLoad").c_str(), &open)) {
     // The list of saves is read from disk once a second, not every frame.
     if (ImGui::GetTime() - lastRefresh > 1.0) {
       refresh();
     }
 
-    ImGui::TextUnformatted("F9 quick save, F11 quick load");
-    ImGui::InputText("Name", name.data(), name.size());
-    if (ImGui::Button("Save")) {
+    ImGui::TextUnformatted(tr("F9 quick save, F11 quick load"));
+    ImGui::InputText(tr("Name"), name.data(), name.size());
+    if (ImGui::Button(tr("Save"))) {
       engine.requestSave(name.data());
       lastRefresh = -1.0e9; // show the new save in the list
     }
@@ -57,18 +58,18 @@ void SaveWindow::drawGui() {
       ImGui::TextWrapped("%s", engine.getSaveStatus().c_str());
     }
 
-    ImGui::SeparatorText("Saves");
+    ImGui::SeparatorText(tr("Saves"));
     if (saves.empty()) {
-      ImGui::TextDisabled("none yet");
+      ImGui::TextDisabled("%s", tr("none yet"));
     }
     for (std::size_t i = 0; i < saves.size(); ++i) {
       ImGui::PushID(static_cast<int>(i));
-      if (ImGui::Button("Load")) {
+      if (ImGui::Button(tr("Load"))) {
         engine.requestLoad(saves[i].name);
       }
       ImGui::SameLine();
       bool confirming = confirmingDelete == saves[i].name;
-      if (ImGui::Button(confirming ? "Really?" : "Delete")) {
+      if (ImGui::Button(confirming ? tr("Really?") : tr("Delete"))) {
         if (confirming) {
           engine.deleteSave(saves[i].name);
           confirmingDelete.clear();

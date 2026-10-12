@@ -241,6 +241,22 @@ public:
   bool isMouseOverGui() const { return gui.wantsMouse(); }
 
   /**
+   * @brief Ask for a shape of the cursor over the game's picture, for this frame only (call it every frame it is wanted): the game's controllers say what is under the
+   * cursor. It does nothing while the cursor is over a window of the GUI.
+   * @param shape The shape.
+   */
+  void setCursorShape(CursorShape shape) { cursorShape = shape; }
+
+  /**
+   * @brief Ask for a note next to the cursor, for this frame only: what a click would do. Shown only while "hints near the cursor" is on.
+   * @param text The text, lines separated by newlines.
+   */
+  void setCursorHint(std::string text) { cursorHint = std::move(text); }
+
+  /** @brief Whether the notes next to the cursor are shown (the Camera menu's switch). */
+  bool &showCursorHints() { return cursorHintsShown; }
+
+  /**
    * @brief Get what the player set about the game controller (see Gamepad: it plays the whole game with the sticks and buttons).
    * @return The settings, which the caller may change.
    */
@@ -712,6 +728,9 @@ private:
   int gamepadId = -1;       // the joystick that is in use (GLFW's id), or -1
   std::string gamepadName;  // its name
   float gamepadSearchTimer = 0.0f;
+  CursorShape cursorShape = CursorShape::Default; // asked for this frame (by the game's controllers), applied once the GUI's frame has begun
+  std::string cursorHint;
+  bool cursorHintsShown = true;
   bool softwareCursor = false; // whether the game draws the cursor (a controller is connected) and the system's is hidden
   Gui gui;
   DebugOverlay debugOverlay;

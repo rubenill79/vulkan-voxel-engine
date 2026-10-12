@@ -20,6 +20,7 @@
 #include <glm/glm.hpp>
 
 #include "Engine/FaceDirections.hpp"
+#include "Engine/Localization.hpp"
 #include "Engine/MeshComponent.hpp"
 #include "Engine/SaveFile.hpp"
 #include "Engine/ShadowFit.hpp"
@@ -41,6 +42,8 @@ Engine::Engine(EngineConfig const &config)
   shadowMapSize = config.shadowMapSize;
   requestedMsaaSamples = config.msaaSamples;
   renderer.setInitialMsaaSamples(config.msaaSamples);
+  // The language of the text: the system's, until the settings say another.
+  Localization::setLanguage(Localization::systemLanguage());
   requestedGpu = config.gpu;
   gpuOverride = config.gpuOverride;
   setShadowDistance(config.shadowDistance);
@@ -333,6 +336,15 @@ void Engine::run() {
     };
     auto guiStart = Clock::now();
     gui.beginFrame();
+    // What the game's controllers asked of the cursor while they updated: the shape, and a note next to it. Over a window of the GUI the GUI's own cursor is the right one.
+    if (!gui.wantsMouse()) {
+      gui.setCursorShape(cursorShape);
+      if (cursorHintsShown) {
+        gui.showCursorHint(cursorHint);
+      }
+    }
+    cursorShape = CursorShape::Default;
+    cursorHint.clear();
     auto beginDone = Clock::now();
     FrameTimings frameTimings{.frameMs = deltaTime * 1000.0f,
                               .updateMs = updateMs,
@@ -549,10 +561,11 @@ void Engine::handleSaveRequests() {
       std::filesystem::path path = getSavePath(name);
       writer.writeToFile(path);
       float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
-      saveStatus = "Saved \"" + name + "\" (" + formatMegabytes(std::filesystem::file_size(path)) + ", " +
-                   std::to_string(static_cast<int>(ms)) + " ms)";
+      char text[512];
+      std::snprintf(text, sizeof(text), tr("Saved \"%s\" (%s, %d ms)"), name.c_str(), formatMegabytes(std::filesystem::file_size(path)).c_str(), static_cast<int>(ms));
+      saveStatus = text;
     } catch (std::exception const &e) {
-      saveStatus = std::string("Saving failed: ") + e.what();
+      saveStatus = std::string(tr("Saving failed: ")) + e.what();
     }
   }
 
@@ -569,10 +582,11 @@ void Engine::handleSaveRequests() {
         }
       }
       float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
-      saveStatus = "Loaded \"" + name + "\" (" + formatMegabytes(reader.getSize()) + ", " +
-                   std::to_string(static_cast<int>(ms)) + " ms)";
+      char text[512];
+      std::snprintf(text, sizeof(text), tr("Loaded \"%s\" (%s, %d ms)"), name.c_str(), formatMegabytes(reader.getSize()).c_str(), static_cast<int>(ms));
+      saveStatus = text;
     } catch (std::exception const &e) {
-      saveStatus = std::string("Loading failed: ") + e.what();
+      saveStatus = std::string(tr("Loading failed: ")) + e.what();
     }
   }
 }
@@ -659,6 +673,8 @@ void Engine::saveSettings(Settings &out) const {
                                        : mode == UpscaleMode::Fsr1 ? "fsr1"
                                                                    : "bilinear");
   }
+  out.setString("ui.language", Localization::languageCode(Localization::getLanguage()));
+  out.setBool("ui.cursorHints", cursorHintsShown);
   out.setBool("controller.enabled", gamepadSettings.enabled);
   out.setFloat("controller.cursorSpeed", gamepadSettings.cursorSpeed);
   out.setFloat("controller.deadzone", gamepadSettings.deadzone);
@@ -777,6 +793,8 @@ void Engine::loadSettings(Settings const &in) {
                    : upscaler == "fsr1" ? UpscaleMode::Fsr1
                                         : UpscaleMode::Bilinear);
   }
+  Localization::setLanguage(Localization::languageFromCode(in.getString("ui.language", ""), Localization::systemLanguage()));
+  cursorHintsShown = in.getBool("ui.cursorHints", cursorHintsShown);
   gamepadSettings.enabled = in.getBool("controller.enabled", gamepadSettings.enabled);
   gamepadSettings.cursorSpeed = std::clamp(in.getFloat("controller.cursorSpeed", gamepadSettings.cursorSpeed), 100.0f, 3000.0f);
   gamepadSettings.deadzone = std::clamp(in.getFloat("controller.deadzone", gamepadSettings.deadzone), 0.05f, 0.6f);

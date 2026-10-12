@@ -9,6 +9,7 @@
 #include <imgui.h>
 
 #include "Engine/Lighting.hpp"
+#include "Engine/Localization.hpp"
 
 LightingController::LightingController(Renderer &renderer) : renderer(renderer) {}
 
@@ -330,96 +331,96 @@ void LightingController::lookAtMoon() {
 }
 
 void LightingController::drawMenu() {
-  ImGui::SliderFloat("Time of day", &timeOfDay, 0.0f, 24.0f, "%.1f h");
-  ImGui::Checkbox("Day/night cycle", &cycle);
+  ImGui::SliderFloat(tr("Time of day"), &timeOfDay, 0.0f, 24.0f, "%.1f h");
+  ImGui::Checkbox(tr("Day/night cycle"), &cycle);
   if (cycle) {
-    ImGui::SliderFloat("Day length", &dayLength, 10.0f, 600.0f, "%.0f s");
+    ImGui::SliderFloat(tr("Day length"), &dayLength, 10.0f, 600.0f, "%.0f s");
   }
   ImGui::Separator();
 
-  if (ImGui::BeginMenu("Sun")) {
-    ImGui::SliderFloat("Height at noon", &maxElevation, 10.0f, 90.0f, "%.0f deg");
-    ImGui::SliderFloat("Direction", &azimuth, -180.0f, 180.0f, "%.0f deg");
-    ImGui::ColorEdit3("Color (high up)", &sunColor.x);
-    ImGui::SliderFloat("Intensity", &sunIntensity, 0.0f, 2.0f);
-    ImGui::SliderFloat("Size", &sky.sunSize, 2.0f, 30.0f, "%.0f deg");
+  if (ImGui::BeginMenu(tr("Sun"))) {
+    ImGui::SliderFloat(tr("Height at noon"), &maxElevation, 10.0f, 90.0f, tr("%.0f deg"));
+    ImGui::SliderFloat(tr("Direction"), &azimuth, -180.0f, 180.0f, tr("%.0f deg"));
+    ImGui::ColorEdit3(tr("Color (high up)"), &sunColor.x);
+    ImGui::SliderFloat(tr("Intensity"), &sunIntensity, 0.0f, 2.0f);
+    ImGui::SliderFloat(tr("Size"), &sky.sunSize, 2.0f, 30.0f, tr("%.0f deg"));
     ImGui::EndMenu();
   }
 
-  if (ImGui::BeginMenu("Moon")) {
-    ImGui::SliderFloat("Phase", &moonPhase, 0.0f, 1.0f, "%.2f (0 new, 0.5 full)");
-    ImGui::ColorEdit3("Color (high up)", &sky.moonColor.x);
-    ImGui::SliderFloat("Size", &sky.moonSize, 2.0f, 30.0f, "%.0f deg");
-    ImGui::SliderFloat("Stars", &starLevel, 0.0f, 1.0f);
+  if (ImGui::BeginMenu(tr("Moon"))) {
+    ImGui::SliderFloat(tr("Phase"), &moonPhase, 0.0f, 1.0f, tr("%.2f (0 new, 0.5 full)"));
+    ImGui::ColorEdit3(tr("Color (high up)"), &sky.moonColor.x);
+    ImGui::SliderFloat(tr("Size"), &sky.moonSize, 2.0f, 30.0f, tr("%.0f deg"));
+    ImGui::SliderFloat(tr("Stars"), &starLevel, 0.0f, 1.0f);
     ImGui::EndMenu();
   }
 
-  if (ImGui::BeginMenu("Sky")) {
-    ImGui::Checkbox("Draw sky", &sky.enabled);
-    ImGui::Checkbox("Square sun, moon and stars", &sky.blocky);
-    ImGui::ColorEdit3("Day sky (overhead)", &skyColor.x);
-    ImGui::ColorEdit3("Night sky (overhead)", &nightSkyColor.x);
-    ImGui::ColorEdit3("Day horizon", &horizonColor.x);
-    ImGui::ColorEdit3("Night horizon", &nightHorizonColor.x);
-    ImGui::SliderFloat("Sunrise and sunset glow", &sky.twilightGlow, 0.0f, 2.0f);
+  if (ImGui::BeginMenu(tr("Sky"))) {
+    ImGui::Checkbox(tr("Draw sky"), &sky.enabled);
+    ImGui::Checkbox(tr("Square sun, moon and stars"), &sky.blocky);
+    ImGui::ColorEdit3(tr("Day sky (overhead)"), &skyColor.x);
+    ImGui::ColorEdit3(tr("Night sky (overhead)"), &nightSkyColor.x);
+    ImGui::ColorEdit3(tr("Day horizon"), &horizonColor.x);
+    ImGui::ColorEdit3(tr("Night horizon"), &nightHorizonColor.x);
+    ImGui::SliderFloat(tr("Sunrise and sunset glow"), &sky.twilightGlow, 0.0f, 2.0f);
     ImGui::EndMenu();
   }
 
-  if (ImGui::BeginMenu("Ambient light")) {
-    ImGui::ColorEdit3("Day color", &ambientColor.x);
-    ImGui::SliderFloat("Day intensity", &ambientIntensity, 0.0f, 1.5f);
-    ImGui::ColorEdit3("Night color", &nightAmbientColor.x);
-    ImGui::SliderFloat("Night intensity", &nightAmbientIntensity, 0.0f, 1.0f);
+  if (ImGui::BeginMenu(tr("Ambient light"))) {
+    ImGui::ColorEdit3(tr("Day color"), &ambientColor.x);
+    ImGui::SliderFloat(tr("Day intensity"), &ambientIntensity, 0.0f, 1.5f);
+    ImGui::ColorEdit3(tr("Night color"), &nightAmbientColor.x);
+    ImGui::SliderFloat(tr("Night intensity"), &nightAmbientIntensity, 0.0f, 1.0f);
     ImGui::EndMenu();
   }
 
-  if (ImGui::BeginMenu("Clouds")) {
-    ImGui::Checkbox("Clouds", &clouds.enabled);
+  if (ImGui::BeginMenu(tr("Clouds"))) {
+    ImGui::Checkbox(tr("Clouds"), &clouds.enabled);
     if (clouds.enabled) {
       int style = clouds.blocky ? 1 : 0;
-      if (ImGui::Combo("Style", &style, "Soft\0Blocky\0")) {
+      if (ImGui::Combo(tr("Style"), &style, Localization::translateItems("Soft\0Blocky\0").c_str())) {
         clouds.blocky = style == 1;
       }
       if (clouds.blocky) {
-        ImGui::SliderFloat("Thickness", &clouds.thickness, 2.0f, 40.0f, "%.0f blocks");
-        ImGui::SliderFloat("Height variation", &clouds.variation, 0.0f, 0.9f);
+        ImGui::SliderFloat(tr("Thickness"), &clouds.thickness, 2.0f, 40.0f, tr("%.0f blocks"));
+        ImGui::SliderFloat(tr("Height variation"), &clouds.variation, 0.0f, 0.9f);
       }
-      ImGui::SliderFloat("Opacity", &clouds.opacity, 0.0f, 1.0f);
-      ImGui::SliderFloat("Shadow strength", &clouds.shadowStrength, 0.0f, 1.0f);
-      ImGui::SliderFloat("Height", &clouds.altitude, 40.0f, 800.0f, "%.0f blocks");
-      ImGui::SliderFloat("Layer spacing", &clouds.layerSpacing, 10.0f, 200.0f, "%.0f blocks");
-      ImGui::SliderFloat("Size", &clouds.scale, 100.0f, 2000.0f, "%.0f blocks");
-      ImGui::SliderFloat("Wind speed", &windSpeed, 0.0f, 80.0f, "%.0f blocks/s");
-      ImGui::SliderFloat("Wind direction", &windAngle, -180.0f, 180.0f, "%.0f deg");
+      ImGui::SliderFloat(tr("Opacity"), &clouds.opacity, 0.0f, 1.0f);
+      ImGui::SliderFloat(tr("Shadow strength"), &clouds.shadowStrength, 0.0f, 1.0f);
+      ImGui::SliderFloat(tr("Height"), &clouds.altitude, 40.0f, 800.0f, tr("%.0f blocks"));
+      ImGui::SliderFloat(tr("Layer spacing"), &clouds.layerSpacing, 10.0f, 200.0f, tr("%.0f blocks"));
+      ImGui::SliderFloat(tr("Size"), &clouds.scale, 100.0f, 2000.0f, tr("%.0f blocks"));
+      ImGui::SliderFloat(tr("Wind speed"), &windSpeed, 0.0f, 80.0f, tr("%.0f blocks/s"));
+      ImGui::SliderFloat(tr("Wind direction"), &windAngle, -180.0f, 180.0f, tr("%.0f deg"));
     }
     ImGui::EndMenu();
   }
 
-  if (ImGui::BeginMenu("Atmosphere")) {
-    ImGui::Checkbox("Haze and mist", &atmosphere.enabled);
+  if (ImGui::BeginMenu(tr("Atmosphere"))) {
+    ImGui::Checkbox(tr("Haze and mist"), &atmosphere.enabled);
     if (atmosphere.enabled) {
       // What is far away fades into the color of the sky; the air is thicker near the ground, and at sunrise and sunset a mist
       // lies low over the land.
-      ImGui::SliderFloat("Visibility", &atmosphere.visibility, 500.0f, 8000.0f, "%.0f blocks", ImGuiSliderFlags_Logarithmic);
-      ImGui::SliderFloat("Haze height", &atmosphere.height, 30.0f, 400.0f, "%.0f blocks");
-      ImGui::SliderFloat("Morning mist", &atmosphere.mist, 0.0f, 1.0f);
+      ImGui::SliderFloat(tr("Visibility"), &atmosphere.visibility, 500.0f, 8000.0f, tr("%.0f blocks"), ImGuiSliderFlags_Logarithmic);
+      ImGui::SliderFloat(tr("Haze height"), &atmosphere.height, 30.0f, 400.0f, tr("%.0f blocks"));
+      ImGui::SliderFloat(tr("Morning mist"), &atmosphere.mist, 0.0f, 1.0f);
       // The sun's light in the air is followed along each ray, asking at every step whether the clouds and the mountains' shadows let
       // it through: the air it doesn't reach is dark, and the air it does is bright, which shows as shafts of light.
-      ImGui::Checkbox("Shafts of light", &atmosphere.shafts);
+      ImGui::Checkbox(tr("Shafts of light"), &atmosphere.shafts);
       if (atmosphere.shafts) {
-        ImGui::SliderFloat("Shaft strength", &atmosphere.shaftStrength, 0.0f, 3.0f);
-        ImGui::TextDisabled("Best seen looking toward the sun, low over clouds or mountains.");
+        ImGui::SliderFloat(tr("Shaft strength"), &atmosphere.shaftStrength, 0.0f, 3.0f);
+        ImGui::TextDisabled("%s", tr("Best seen looking toward the sun, low over clouds or mountains."));
       }
     }
     ImGui::EndMenu();
   }
 
-  if (ImGui::BeginMenu("Water")) {
-    ImGui::Checkbox("Reflections", &water.reflections);
+  if (ImGui::BeginMenu(tr("Water"))) {
+    ImGui::Checkbox(tr("Reflections"), &water.reflections);
     if (water.reflections) {
-      ImGui::SliderFloat("Reflectivity", &water.reflectivity, 0.0f, 1.0f);
+      ImGui::SliderFloat(tr("Reflectivity"), &water.reflectivity, 0.0f, 1.0f);
       // The world drawn again as the water mirrors it: mountains, trees and buildings, with the sky and the clouds behind.
-      ImGui::Checkbox("Reflect the terrain", &water.terrain);
+      ImGui::Checkbox(tr("Reflect the terrain"), &water.terrain);
       if (water.terrain) {
         int size = 0;
         for (int i = 0; i < static_cast<int>(REFLECTION_SIZES.size()); ++i) {
@@ -428,16 +429,16 @@ void LightingController::drawMenu() {
             size = i;
           }
         }
-        if (ImGui::Combo("Reflection size", &size, "A quarter of the screen\0Half\0Three quarters\0As big as the screen\0")) {
+        if (ImGui::Combo(tr("Reflection size"), &size, Localization::translateItems("A quarter of the screen\0Half\0Three quarters\0As big as the screen\0").c_str())) {
           water.resolution = REFLECTION_SIZES[static_cast<std::size_t>(size)];
         }
-        ImGui::SliderFloat("Reflection detail distance", &water.distance, 0.0f, 640.0f, "%.0f blocks");
-        ImGui::SliderInt("Water heights reflected", &water.planes, 1, MAX_MIRRORS);
-        ImGui::TextDisabled("Each height of water in view costs a pass. Beyond the detail distance only the far");
-        ImGui::TextDisabled("terrain is reflected. Other water shows only the sky, the sun, the moon and the clouds.");
+        ImGui::SliderFloat(tr("Reflection detail distance"), &water.distance, 0.0f, 640.0f, tr("%.0f blocks"));
+        ImGui::SliderInt(tr("Water heights reflected"), &water.planes, 1, MAX_MIRRORS);
+        ImGui::TextDisabled("%s", tr("Each height of water in view costs a pass. Beyond the detail distance only the far"));
+        ImGui::TextDisabled("%s", tr("terrain is reflected. Other water shows only the sky, the sun, the moon and the clouds."));
       }
     }
-    ImGui::SliderFloat("Ripples", &water.ripples, 0.0f, 1.0f);
+    ImGui::SliderFloat(tr("Ripples"), &water.ripples, 0.0f, 1.0f);
     ImGui::EndMenu();
   }
 }

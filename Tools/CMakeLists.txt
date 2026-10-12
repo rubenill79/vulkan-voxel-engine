@@ -27,3 +27,9 @@ target_link_libraries(visibility_check PRIVATE Core)
 # the Back button's second layer. No window, no GPU, no controller (see gamepad_check.cpp).
 add_executable(gamepad_check EXCLUDE_FROM_ALL gamepad_check.cpp)
 target_link_libraries(gamepad_check PRIVATE Core)
+
+# localization_check: the translating of the game's text (Localization and the Spanish table) on a few texts: the lookup, "Label##id", the combo boxes' lists. No window, no GPU
+# (see localization_check.cpp). `Tools/check_translations.py` is the other half: it compares the table with the text the code asks for.
+add_executable(localization_check EXCLUDE_FROM_ALL localization_check.cpp "${CMAKE_SOURCE_DIR}/Game/Src/Translations.cpp")
+target_include_directories(localization_check PRIVATE "${CMAKE_SOURCE_DIR}/Game/Src")
+target_link_libraries(localization_check PRIVATE Core)

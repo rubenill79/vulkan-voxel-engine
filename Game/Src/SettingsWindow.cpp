@@ -12,6 +12,7 @@
 #include "Engine/Chunk.hpp"
 #include "Engine/Engine.hpp"
 #include "LightingController.hpp"
+#include "Engine/Localization.hpp"
 
 namespace {
 
@@ -80,9 +81,9 @@ void hint(char const *text) {
 bool combo(char const *id, int &index, char const *const *labels, int count) {
   bool changed = false;
   index = std::clamp(index, 0, count - 1);
-  if (ImGui::BeginCombo(id, labels[index])) {
+  if (ImGui::BeginCombo(id, tr(labels[index]))) {
     for (int i = 0; i < count; ++i) {
-      if (ImGui::Selectable(labels[i], i == index)) {
+      if (ImGui::Selectable(tr(labels[i]), i == index)) {
         index = i;
         changed = true;
       }
@@ -186,10 +187,10 @@ void SettingsWindow::drawGui() {
     return;
   }
   ImGui::SetNextWindowSize(ImVec2(640.0f, 600.0f), ImGuiCond_FirstUseEver);
-  if (ImGui::Begin("Settings", &shown)) {
+  if (ImGui::Begin(trWindow("Settings", "settings").c_str(), &shown)) {
     if (ImGui::BeginTabBar("settingsTabs")) {
       auto tab = [this](char const *name) {
-        return ImGui::BeginTabItem(name, nullptr, pendingTab == name ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None);
+        return ImGui::BeginTabItem(tr(name), nullptr, pendingTab == name ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None);
       };
       if (tab("Display")) {
         drawDisplayTab();
@@ -236,18 +237,18 @@ void SettingsWindow::drawDisplayTab() {
   if (!staged) {
     syncStaged();
   }
-  ImGui::SeparatorText("Window");
+  ImGui::SeparatorText(tr("Window"));
 
   static constexpr std::array<char const *, 3> MODES = {"Windowed", "Borderless window", "Fullscreen"};
   int mode = static_cast<int>(stagedMode);
-  row("Window mode", "Borderless covers the monitor without changing its resolution (quick to leave, other windows can sit over it); Fullscreen takes the monitor over at\n"
-                     "the resolution below.");
+  row(tr("Window mode"), tr("Borderless covers the monitor without changing its resolution (quick to leave, other windows can sit over it); Fullscreen takes the monitor over at\n"
+                     "the resolution below."));
   if (combo("##windowMode", mode, MODES.data(), static_cast<int>(MODES.size()))) {
     stagedMode = static_cast<WindowMode>(mode);
   }
 
   if (stagedMode == WindowMode::Fullscreen && !videoModes.empty()) {
-    row("Resolution");
+    row(tr("Resolution"));
     DisplayMode const &selected = videoModes[static_cast<std::size_t>(stagedModeIndex)];
     char text[64];
     std::snprintf(text, sizeof(text), "%d x %d  (%d Hz)", selected.width, selected.height, selected.refreshRate);
@@ -261,14 +262,14 @@ void SettingsWindow::drawDisplayTab() {
       ImGui::EndCombo();
     }
   } else if (stagedMode == WindowMode::Windowed) {
-    row("Window size");
+    row(tr("Window size"));
     int size[2] = {stagedWidth, stagedHeight};
     if (ImGui::InputInt2("##windowSize", size)) {
       stagedWidth = std::clamp(size[0], 320, 16384);
       stagedHeight = std::clamp(size[1], 240, 16384);
     }
     row("");
-    if (ImGui::BeginCombo("##commonSizes", "Pick a common size...")) {
+    if (ImGui::BeginCombo("##commonSizes", tr("Pick a common size..."))) {
       for (DisplayMode const &candidate : videoModes) {
         if (candidate.width < 640 || candidate.height < 360) {
           continue;
@@ -284,9 +285,9 @@ void SettingsWindow::drawDisplayTab() {
     }
   } else {
     DisplayMode const desktop = engine.getDesktopMode();
-    row("Resolution");
+    row(tr("Resolution"));
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%d x %d (the desktop's)", desktop.width, desktop.height);
+    ImGui::TextDisabled(tr("%d x %d (the desktop's)"), desktop.width, desktop.height);
   }
 
   bool differs = stagedMode != engine.getWindowMode();
@@ -297,7 +298,7 @@ void SettingsWindow::drawDisplayTab() {
     differs = std::pair<int, int>(stagedWidth, stagedHeight) != engine.getWindowedSize();
   }
   ImGui::BeginDisabled(!differs || askKeep);
-  if (ImGui::Button("Apply window changes")) {
+  if (ImGui::Button(tr("Apply window changes"))) {
     previous = Previous{engine.getWindowMode(), engine.getWindowMode() == WindowMode::Fullscreen ? engine.getDisplayMode() : DisplayMode{}, engine.getWindowedSize()};
     DisplayMode request = stagedMode == WindowMode::Fullscreen && !videoModes.empty() ? videoModes[static_cast<std::size_t>(stagedModeIndex)] : DisplayMode{stagedWidth, stagedHeight, 0};
     engine.requestWindowMode(stagedMode, request);
@@ -305,42 +306,54 @@ void SettingsWindow::drawDisplayTab() {
     keepDeadline = ImGui::GetTime() + KEEP_SECONDS;
   }
   ImGui::EndDisabled();
-  hint("The picture asks whether to keep the new mode, and goes back after a few seconds if nobody answers.");
+  hint(tr("The picture asks whether to keep the new mode, and goes back after a few seconds if nobody answers."));
 
-  ImGui::SeparatorText("Frame rate");
+  ImGui::SeparatorText(tr("Frame rate"));
   Renderer &renderer = engine.getRenderer();
   std::vector<vk::PresentModeKHR> const modes = renderer.getSupportedPresentModes();
   vk::PresentModeKHR const present = renderer.getPresentMode();
-  row("VSync", "Off shows the real speed (the picture may tear); On waits for the display, which keeps the frames even; triple buffered shows the newest finished frame at\n"
-               "each refresh.");
-  if (ImGui::BeginCombo("##vsync", presentModeLabel(present))) {
+  row(tr("VSync"), tr("Off shows the real speed (the picture may tear); On waits for the display, which keeps the frames even; triple buffered shows the newest finished frame at\n"
+               "each refresh."));
+  if (ImGui::BeginCombo("##vsync", tr(presentModeLabel(present)))) {
     for (vk::PresentModeKHR candidate : modes) {
-      if (ImGui::Selectable(presentModeLabel(candidate), candidate == present)) {
+      if (ImGui::Selectable(tr(presentModeLabel(candidate)), candidate == present)) {
         renderer.setPresentMode(candidate);
       }
     }
     ImGui::EndCombo();
   }
   int limit = engine.getFrameRateLimit();
-  row("Frame rate limit", "The game waits at the end of a frame to keep to it: the GPU and the CPU idle meanwhile (a cooler, quieter machine). 0 is no limit.");
-  if (ImGui::SliderInt("##frameLimit", &limit, 0, 360, limit > 0 ? "%d FPS" : "Unlimited")) {
+  row(tr("Frame rate limit"), tr("The game waits at the end of a frame to keep to it: the GPU and the CPU idle meanwhile (a cooler, quieter machine). 0 is no limit."));
+  if (ImGui::SliderInt("##frameLimit", &limit, 0, 360, limit > 0 ? "%d FPS" : tr("Unlimited"))) {
     engine.setFrameRateLimit(limit);
   }
   DisplayMode const desktop = engine.getDesktopMode();
   if (desktop.refreshRate > 0) {
     row("");
-    if (ImGui::SmallButton("Match the display's refresh rate")) {
+    if (ImGui::SmallButton(tr("Match the display's refresh rate"))) {
       engine.setFrameRateLimit(desktop.refreshRate);
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("%d Hz", desktop.refreshRate);
+    ImGui::TextDisabled(tr("%d Hz"), desktop.refreshRate);
   }
 
-  ImGui::SeparatorText("Camera");
+  ImGui::SeparatorText(tr("Camera"));
   float fieldOfView = camera.getFieldOfView();
-  row("Field of view");
-  if (ImGui::SliderFloat("##fov", &fieldOfView, 30.0f, 110.0f, "%.0f deg")) {
+  row(tr("Field of view"));
+  if (ImGui::SliderFloat("##fov", &fieldOfView, 30.0f, 110.0f, tr("%.0f deg"))) {
     camera.setFieldOfView(fieldOfView);
+  }
+
+  ImGui::SeparatorText(tr("Interface"));
+  row(tr("Language"), tr("The language of the menus and the messages. It changes at once and is kept in settings.ini; the first time, it is the one the system uses."));
+  Language const language = Localization::getLanguage();
+  if (ImGui::BeginCombo("##language", Localization::languageName(language))) {
+    for (Language const candidate : {Language::English, Language::Spanish}) {
+      if (ImGui::Selectable(Localization::languageName(candidate), candidate == language)) {
+        Localization::setLanguage(candidate);
+      }
+    }
+    ImGui::EndCombo();
   }
 }
 
@@ -351,16 +364,16 @@ void SettingsWindow::drawKeepDisplayBox() {
   double const left = keepDeadline - ImGui::GetTime();
   bool keep = false;
   bool revert = left <= 0.0;
-  ImGui::OpenPopup("Keep these display settings?");
+  ImGui::OpenPopup(tr("Keep these display settings?"));
   ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-  if (ImGui::BeginPopupModal("Keep these display settings?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-    ImGui::Text("Going back to the old settings in %d seconds.", static_cast<int>(std::ceil(std::max(left, 0.0))));
+  if (ImGui::BeginPopupModal(tr("Keep these display settings?"), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::Text(tr("Going back to the old settings in %d seconds."), static_cast<int>(std::ceil(std::max(left, 0.0))));
     ImGui::Spacing();
-    if (ImGui::Button("Keep")) {
+    if (ImGui::Button(tr("Keep"))) {
       keep = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Go back")) {
+    if (ImGui::Button(tr("Go back"))) {
       revert = true;
     }
     ImGui::EndPopup();
@@ -383,7 +396,7 @@ void SettingsWindow::drawGpuControls() {
   if (gpus.empty()) {
     return;
   }
-  auto describe = [&gpus](std::size_t index) { return gpus[index].name + " (" + gpuKindName(gpus[index].type) + ")"; };
+  auto describe = [&gpus](std::size_t index) { return gpus[index].name + " (" + tr(gpuKindName(gpus[index].type)) + ")"; };
 
   // Which one the choice means: the named one if this machine has it and it can run the game, else the best.
   std::string const &requested = engine.getRequestedGpu();
@@ -397,17 +410,17 @@ void SettingsWindow::drawGpuControls() {
     }
   }
   // (without the kind, which "In use" below gives: the name alone fits the combo at the window's usual width)
-  std::string const automatic = "Automatic: " + gpus[device.getAutomaticGpuIndex()].name;
+  std::string const automatic = std::string(tr("Automatic: ")) + gpus[device.getAutomaticGpuIndex()].name;
 
-  ImGui::SeparatorText("Graphics card");
-  row("GPU", "The graphics card the game draws with. Automatic takes a discrete GPU over an integrated one (a laptop with two lists the integrated one first).\n"
-             "The choice is used from the next start of the game: the window and everything drawn on it are made on one card.");
+  ImGui::SeparatorText(tr("Graphics card"));
+  row(tr("GPU"), tr("The graphics card the game draws with. Automatic takes a discrete GPU over an integrated one (a laptop with two lists the integrated one first).\n"
+             "The choice is used from the next start of the game: the window and everything drawn on it are made on one card."));
   if (ImGui::BeginCombo("##gpu", (named ? describe(target) : automatic).c_str())) {
     if (ImGui::Selectable((automatic + "##gpuAutomatic").c_str(), !named)) {
       engine.setRequestedGpu("");
     }
     for (std::size_t i = 0; i < gpus.size(); ++i) {
-      std::string text = describe(i) + (gpus[i].suitable ? "" : " - can't run the game") + "##gpu" + std::to_string(i);
+      std::string text = describe(i) + (gpus[i].suitable ? "" : tr(" - can't run the game")) + "##gpu" + std::to_string(i);
       ImGui::BeginDisabled(!gpus[i].suitable);
       if (ImGui::Selectable(text.c_str(), named && i == target)) {
         engine.setRequestedGpu(gpus[i].name);
@@ -417,11 +430,11 @@ void SettingsWindow::drawGpuControls() {
     ImGui::EndCombo();
   }
   row("");
-  ImGui::TextDisabled("In use: %s", describe(device.getGpuIndex()).c_str());
+  ImGui::TextDisabled(tr("In use: %s"), describe(device.getGpuIndex()).c_str());
   if (!engine.getGpuOverride().empty()) {
-    hint("This run was started with GAME_GPU, which wins over the choice above (it is kept for the runs without it).");
+    hint(tr("This run was started with GAME_GPU, which wins over the choice above (it is kept for the runs without it)."));
   } else if (target != device.getGpuIndex()) {
-    hint("The game has to be started again to draw with the card chosen.");
+    hint(tr("The game has to be started again to draw with the card chosen."));
   }
 }
 
@@ -429,30 +442,30 @@ void SettingsWindow::drawGraphicsTab() {
   drawGpuControls();
 
   // The quality preset: the settings below, all at once. What is set that is none of them is "Custom".
-  ImGui::SeparatorText("Quality");
+  ImGui::SeparatorText(tr("Quality"));
   int const preset = currentPreset();
-  row("Quality preset", "Sets the anti-aliasing, the texture filtering, the shadows, the view distance, the plants, the materials, the water and the shafts of light\n"
-                        "together. The settings below can still be changed one by one.");
-  if (ImGui::BeginCombo("##preset", preset >= 0 ? presetName(preset) : "Custom")) {
+  row(tr("Quality preset"), tr("Sets the anti-aliasing, the texture filtering, the shadows, the view distance, the plants, the materials, the water and the shafts of light\n"
+                        "together. The settings below can still be changed one by one."));
+  if (ImGui::BeginCombo("##preset", preset >= 0 ? tr(presetName(preset)) : tr("Custom"))) {
     for (int i = 0; i < presetCount(); ++i) {
-      if (ImGui::Selectable(presetName(i), i == preset)) {
+      if (ImGui::Selectable(tr(presetName(i)), i == preset)) {
         applyPreset(i);
       }
     }
     if (preset < 0) {
-      ImGui::Selectable("Custom", true);
+      ImGui::Selectable(tr("Custom"), true);
     }
     ImGui::EndCombo();
   }
 
-  ImGui::SeparatorText("Image");
+  ImGui::SeparatorText(tr("Image"));
   // Anti-aliasing: the counts the GPU can draw the scene with (it is always drawn into multisampled pictures, so there is no "off").
   std::vector<uint32_t> const counts = engine.getDevice().getSupportedSampleCounts();
   if (!counts.empty()) {
     uint32_t const inUse = static_cast<uint32_t>(engine.getDevice().getMsaaSamples());
     char label[16];
     std::snprintf(label, sizeof(label), "MSAA %ux", inUse);
-    row("Anti-aliasing", "Samples per pixel at the edges of surfaces. More is smoother and costs the GPU more time and memory (the changes takes a moment: the pictures are made again).");
+    row(tr("Anti-aliasing"), tr("Samples per pixel at the edges of surfaces. More is smoother and costs the GPU more time and memory (the changes takes a moment: the pictures are made again)."));
     if (ImGui::BeginCombo("##msaa", label)) {
       for (uint32_t count : counts) {
         std::snprintf(label, sizeof(label), "MSAA %ux", count);
@@ -464,58 +477,58 @@ void SettingsWindow::drawGraphicsTab() {
     }
     UpscaleMode const active = engine.getUpscaleMode();
     if (usesTemporalHistory(active) && engine.getRequestedMsaaSamples() != 2) {
-      ImGui::TextDisabled("(The temporal upscaler anti-aliases by itself: the scene is drawn with 2 samples while it is on.)");
+      ImGui::TextDisabled("%s", tr("(The temporal upscaler anti-aliases by itself: the scene is drawn with 2 samples while it is on.)"));
     }
   }
   if (engine.getRenderer().isRenderScaleSupported()) {
     float scale = engine.getRenderScale() * 100.0f;
-    row("Render scale", "The size of the picture the scene is drawn in, compared with the window's. Less is a lot cheaper for the GPU (its work goes with the picture's area) and\n"
-                        "blurrier, since the picture is stretched to the window's size; the menus stay sharp.");
+    row(tr("Render scale"), tr("The size of the picture the scene is drawn in, compared with the window's. Less is a lot cheaper for the GPU (its work goes with the picture's area) and\n"
+                        "blurrier, since the picture is stretched to the window's size; the menus stay sharp."));
     if (ImGui::SliderFloat("##renderScale", &scale, 33.0f, 100.0f, "%.0f %%")) {
       engine.setRenderScale(scale / 100.0f);
     }
     vk::Extent2D const drawn = engine.getRenderer().getRenderExtent();
     row("");
-    ImGui::TextDisabled("Drawn at %u x %u", drawn.width, drawn.height);
+    ImGui::TextDisabled(tr("Drawn at %u x %u"), drawn.width, drawn.height);
 
     // How the smaller picture is stretched, and the usual steps of the scale (what FidelityFX calls its quality modes).
-    row("Upscaler", "How the picture is stretched to the window's size when the render scale is below 100%.\n"
+    row(tr("Upscaler"), tr("How the picture is stretched to the window's size when the render scale is below 100%.\n"
                     "Bilinear is the hardware's filter. FSR 1.0 is AMD's FidelityFX Super Resolution 1 (works on any GPU): an edge adaptive upsampling and a sharpening, a lot\n"
                     "crisper than bilinear at 50 to 77%. The temporal ones draw the picture with a jitter and keep the last frames: the built in one, DLSS\n"
-                    "(NVIDIA RTX GPUs only), XeSS (Intel's) and FSR 3 (AMD's; both for any GPU).");
+                    "(NVIDIA RTX GPUs only), XeSS (Intel's) and FSR 3 (AMD's; both for any GPU)."));
     UpscaleMode const mode = engine.getRenderer().getRequestedUpscaleMode();
-    char const *modeLabel = mode == UpscaleMode::Dlss   ? "DLSS (NVIDIA)"
-                            : mode == UpscaleMode::Xess ? "XeSS (Intel)"
-                            : mode == UpscaleMode::Fsr3 ? "FSR 3 (AMD)"
-                            : mode == UpscaleMode::Taau ? "Temporal (built in)"
-                            : mode == UpscaleMode::Fsr1 ? "FSR 1.0 (AMD, spatial)"
-                                                        : "Bilinear";
+    char const *modeLabel = mode == UpscaleMode::Dlss   ? tr("DLSS (NVIDIA)")
+                            : mode == UpscaleMode::Xess ? tr("XeSS (Intel)")
+                            : mode == UpscaleMode::Fsr3 ? tr("FSR 3 (AMD)")
+                            : mode == UpscaleMode::Taau ? tr("Temporal (built in)")
+                            : mode == UpscaleMode::Fsr1 ? tr("FSR 1.0 (AMD, spatial)")
+                                                        : tr("Bilinear");
     if (ImGui::BeginCombo("##upscaler", modeLabel)) {
-      if (ImGui::Selectable("Bilinear", mode == UpscaleMode::Bilinear)) {
+      if (ImGui::Selectable(tr("Bilinear"), mode == UpscaleMode::Bilinear)) {
         engine.setUpscaleMode(UpscaleMode::Bilinear);
       }
       ImGui::BeginDisabled(!engine.getRenderer().isFsrSupported());
-      if (ImGui::Selectable("FSR 1.0 (AMD, spatial)", mode == UpscaleMode::Fsr1)) {
+      if (ImGui::Selectable(tr("FSR 1.0 (AMD, spatial)"), mode == UpscaleMode::Fsr1)) {
         engine.setUpscaleMode(UpscaleMode::Fsr1);
       }
       ImGui::EndDisabled();
       ImGui::BeginDisabled(!engine.getRenderer().isTemporalSupported());
-      if (ImGui::Selectable("Temporal (built in)", mode == UpscaleMode::Taau)) {
+      if (ImGui::Selectable(tr("Temporal (built in)"), mode == UpscaleMode::Taau)) {
         engine.setUpscaleMode(UpscaleMode::Taau);
       }
       ImGui::EndDisabled();
       ImGui::BeginDisabled(!engine.getRenderer().isDlssSupported());
-      if (ImGui::Selectable("DLSS (NVIDIA)", mode == UpscaleMode::Dlss)) {
+      if (ImGui::Selectable(tr("DLSS (NVIDIA)"), mode == UpscaleMode::Dlss)) {
         engine.setUpscaleMode(UpscaleMode::Dlss);
       }
       ImGui::EndDisabled();
       ImGui::BeginDisabled(!engine.getRenderer().isXessSupported());
-      if (ImGui::Selectable("XeSS (Intel)", mode == UpscaleMode::Xess)) {
+      if (ImGui::Selectable(tr("XeSS (Intel)"), mode == UpscaleMode::Xess)) {
         engine.setUpscaleMode(UpscaleMode::Xess);
       }
       ImGui::EndDisabled();
       ImGui::BeginDisabled(!engine.getRenderer().isFsr3Supported());
-      if (ImGui::Selectable("FSR 3 (AMD)", mode == UpscaleMode::Fsr3)) {
+      if (ImGui::Selectable(tr("FSR 3 (AMD)"), mode == UpscaleMode::Fsr3)) {
         engine.setUpscaleMode(UpscaleMode::Fsr3);
       }
       ImGui::EndDisabled();
@@ -523,41 +536,41 @@ void SettingsWindow::drawGraphicsTab() {
     }
     if (mode == UpscaleMode::Dlss) {
       // The network DLSS runs: NVIDIA's default is a transformer one, the best picture and a good deal dearer than the older convolutional one.
-      row("DLSS model", "Transformer is NVIDIA's current network: the best picture, and it costs the GPU several times what the older convolutional one does (on a\n"
-                        "laptop RTX 3050 Ti at 1080p: about 6 ms against 2 ms). Convolutional is the lighter choice for a weaker card.");
+      row(tr("DLSS model"), tr("Transformer is NVIDIA's current network: the best picture, and it costs the GPU about twice what the older convolutional one does (on a\n"
+                        "laptop RTX 3050 Ti at 1080p: about 1.9 ms against 0.9 ms). Convolutional is the lighter choice for a weaker card."));
       int const preset = engine.getRenderer().getDlssPreset();
-      char const *presetLabel = preset == 0 ? "Transformer (best picture)" : "Convolutional (lighter)";
+      char const *presetLabel = preset == 0 ? tr("Transformer (best picture)") : tr("Convolutional (lighter)");
       if (ImGui::BeginCombo("##dlssModel", presetLabel)) {
-        if (ImGui::Selectable("Transformer (best picture)", preset == 0)) {
+        if (ImGui::Selectable(tr("Transformer (best picture)"), preset == 0)) {
           engine.getRenderer().setDlssPreset(0);
         }
-        if (ImGui::Selectable("Convolutional (lighter)", preset != 0)) {
+        if (ImGui::Selectable(tr("Convolutional (lighter)"), preset != 0)) {
           engine.getRenderer().setDlssPreset(5);
         }
         ImGui::EndCombo();
       }
     }
     if (mode == UpscaleMode::Dlss && !engine.getRenderer().getDlssProblem().empty()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "DLSS is not running: %s (the built in temporal upscaler is used)", engine.getRenderer().getDlssProblem().c_str());
+      ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), tr("DLSS is not running: %s (the built in temporal upscaler is used)"), engine.getRenderer().getDlssProblem().c_str());
     }
     if (mode == UpscaleMode::Taau) {
-      ImGui::TextDisabled("Jittered picture + motion vectors + history: sharper than FSR 1 once it has settled, and it anti-aliases. Things that move by themselves\n"
-                          "(machines, items) leave a trail for now: only the camera's motion is known.");
+      ImGui::TextDisabled("%s", tr("Jittered picture + motion vectors + history: sharper than FSR 1 once it has settled, and it anti-aliases. Things that move by themselves\n"
+                          "(machines, items) can leave a short trail."));
     }
     if (mode == UpscaleMode::Xess && !engine.getRenderer().getXessProblem().empty()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "XeSS is not running: %s (the built in temporal upscaler is used)", engine.getRenderer().getXessProblem().c_str());
+      ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), tr("XeSS is not running: %s (the built in temporal upscaler is used)"), engine.getRenderer().getXessProblem().c_str());
     }
     if (mode == UpscaleMode::Fsr3 && !engine.getRenderer().getFsr3Problem().empty()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "FSR 3 is not running: %s (the built in temporal upscaler is used)", engine.getRenderer().getFsr3Problem().c_str());
+      ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), tr("FSR 3 is not running: %s (the built in temporal upscaler is used)"), engine.getRenderer().getFsr3Problem().c_str());
     }
     if (mode == UpscaleMode::Fsr1 || usesTemporalHistory(mode)) {
       float sharpness = engine.getUpscaleSharpness() * 100.0f;
-      row("Sharpness", "How much FSR's sharpening pass (RCAS) brings back of what the upsampling softened. AMD's default is high.");
+      row(tr("Sharpness"), tr("How much FSR's sharpening pass (RCAS) brings back of what the upsampling softened. AMD's default is high."));
       if (ImGui::SliderFloat("##upscaleSharpness", &sharpness, 0.0f, 100.0f, "%.0f %%")) {
         engine.setUpscaleSharpness(sharpness / 100.0f);
       }
     }
-    row("Quality mode", "Sets the render scale to one of FSR's steps: Ultra quality 77%, Quality 67%, Balanced 59%, Performance 50%, Ultra performance 33%.");
+    row(tr("Quality mode"), tr("Sets the render scale to one of FSR's steps: Ultra quality 77%, Quality 67%, Balanced 59%, Performance 50%, Ultra performance 33%."));
     struct Step {
       char const *label;
       float scale;
@@ -567,45 +580,45 @@ void SettingsWindow::drawGraphicsTab() {
       if (i > 0) {
         ImGui::SameLine();
       }
-      if (ImGui::Button(STEPS[i].label)) {
+      if (ImGui::Button(tr(STEPS[i].label))) {
         engine.setRenderScale(STEPS[i].scale);
       }
     }
     bool dynamic = engine.isDynamicResolution();
-    row("Dynamic resolution", "The render scale follows the GPU's time: it goes down when a frame takes longer than the frame rate below asks for, and back up when there is room.\n"
-                              "Each change makes the pictures of the scene again, which takes a moment, so it is made in steps, a second or more apart.");
-    if (ImGui::Checkbox("On##dynamicResolution", &dynamic)) {
+    row(tr("Dynamic resolution"), tr("The render scale follows the GPU's time: it goes down when a frame takes longer than the frame rate below asks for, and back up when there is room.\n"
+                              "Each change makes the pictures of the scene again, which takes a moment, so it is made in steps, a second or more apart."));
+    if (ImGui::Checkbox(tr("On##dynamicResolution"), &dynamic)) {
       engine.setDynamicResolution(dynamic);
     }
     if (dynamic) {
       int target = engine.getDynamicTargetFps();
-      row("Target frame rate", "The frame rate the GPU's time is kept to.");
-      if (ImGui::SliderInt("##dynamicTarget", &target, 30, 240, "%d fps")) {
+      row(tr("Target frame rate"), tr("The frame rate the GPU's time is kept to."));
+      if (ImGui::SliderInt("##dynamicTarget", &target, 30, 240, tr("%d fps"))) {
         engine.setDynamicTargetFps(target);
       }
       float minimum = engine.getDynamicMinScale() * 100.0f;
-      row("Lowest scale", "How far the render scale may go down.");
+      row(tr("Lowest scale"), tr("How far the render scale may go down."));
       if (ImGui::SliderFloat("##dynamicMinimum", &minimum, 33.0f, 100.0f, "%.0f %%")) {
         engine.setDynamicMinScale(minimum / 100.0f);
       }
     }
   }
   int filtering = nearestIndex(engine.getAnisotropy(), ANISOTROPY_LEVELS.data(), static_cast<int>(ANISOTROPY_LEVELS.size()));
-  row("Texture filtering", "Keeps surfaces seen at a low angle (the ground ahead) sharp.");
+  row(tr("Texture filtering"), tr("Keeps surfaces seen at a low angle (the ground ahead) sharp."));
   if (combo("##aniso", filtering, ANISOTROPY_LABELS.data(), static_cast<int>(ANISOTROPY_LABELS.size()))) {
     engine.setAnisotropy(ANISOTROPY_LEVELS[static_cast<std::size_t>(filtering)]);
   }
   bool materials = engine.getRenderer().isTerrainPbr();
-  row("Materials", "Each tile has a roughness, a metalness and a relief of its own: the sun shines on them and the sky is mirrored in them (wet ground most). Off is flat colors\n"
-                   "lit by diffuse light alone, a little faster.");
-  if (ImGui::Checkbox("PBR materials##materials", &materials)) {
+  row(tr("Materials"), tr("Each tile has a roughness, a metalness and a relief of its own: the sun shines on them and the sky is mirrored in them (wet ground most). Off is flat colors\n"
+                   "lit by diffuse light alone, a little faster."));
+  if (ImGui::Checkbox(tr("PBR materials##materials"), &materials)) {
     engine.getRenderer().setTerrainPbr(materials);
   }
 
-  ImGui::SeparatorText("Shadows");
+  ImGui::SeparatorText(tr("Shadows"));
   bool shadows = engine.isShadowsEnabled();
-  row("Sun shadows");
-  if (ImGui::Checkbox("On (F5)##shadows", &shadows)) {
+  row(tr("Sun shadows"));
+  if (ImGui::Checkbox(tr("On (F5)##shadows"), &shadows)) {
     engine.setShadowsEnabled(shadows);
   }
   bool const traced = engine.getRenderer().getRayTracing().shadows;
@@ -616,79 +629,79 @@ void SettingsWindow::drawGraphicsTab() {
       mapSize = static_cast<int>(i);
     }
   }
-  row("Shadow quality", "The size of the sun's shadow map: sharper shadows with a bigger one, at the cost of GPU memory (a map for each frame in flight).");
+  row(tr("Shadow quality"), tr("The size of the sun's shadow map: sharper shadows with a bigger one, at the cost of GPU memory (a map for each frame in flight)."));
   if (combo("##shadowSize", mapSize, SHADOW_MAP_LABELS.data(), static_cast<int>(SHADOW_MAP_LABELS.size()))) {
     engine.setShadowMapSize(SHADOW_MAP_SIZES[static_cast<std::size_t>(mapSize)]);
   }
   ImGui::EndDisabled();
   ImGui::BeginDisabled(!shadows);
   float shadowDistance = engine.getShadowDistance();
-  row("Shadow distance", "The sun only casts shadows this far from what the camera looks at: closer is sharper and much less GPU work when a lot of world is loaded.");
-  if (ImGui::SliderFloat("##shadowDistance", &shadowDistance, 0.0f, 2048.0f, shadowDistance > 0.0f ? "%.0f blocks" : "Unlimited")) {
+  row(tr("Shadow distance"), tr("The sun only casts shadows this far from what the camera looks at: closer is sharper and much less GPU work when a lot of world is loaded."));
+  if (ImGui::SliderFloat("##shadowDistance", &shadowDistance, 0.0f, 2048.0f, shadowDistance > 0.0f ? tr("%.0f blocks") : tr("Unlimited"))) {
     engine.setShadowDistance(shadowDistance);
   }
   ImGui::EndDisabled();
   if (traced) {
-    hint("The shadows are ray traced (Ray tracing tab): the map is not drawn.");
+    hint(tr("The shadows are ray traced (Ray tracing tab): the map is not drawn."));
   }
 
-  ImGui::SeparatorText("World");
+  ImGui::SeparatorText(tr("World"));
   ChunkStreamer &streamer = engine.getStreamer();
   int radius = streamer.getViewRadius();
-  row("View distance", "How far around the camera the world is loaded and drawn; it also decides how far the camera can zoom out and see.");
-  if (ImGui::SliderInt("##viewDistance", &radius, 4, ChunkStreamer::MAX_VIEW_RADIUS, "%d chunks")) {
+  row(tr("View distance"), tr("How far around the camera the world is loaded and drawn; it also decides how far the camera can zoom out and see."));
+  if (ImGui::SliderInt("##viewDistance", &radius, 4, ChunkStreamer::MAX_VIEW_RADIUS, tr("%d chunks"))) {
     onViewDistanceChanged(radius);
   }
   FarTerrain &farTerrain = engine.getFarTerrain();
   bool farEnabled = farTerrain.isEnabled();
-  row("Far terrain", "Coarse tiles that cover the land beyond the chunks, out to about 4 km.");
-  if (ImGui::Checkbox("Show the land beyond the chunks##far", &farEnabled)) {
+  row(tr("Far terrain"), tr("Coarse tiles that cover the land beyond the chunks, out to about 4 km."));
+  if (ImGui::Checkbox(tr("Show the land beyond the chunks##far"), &farEnabled)) {
     farTerrain.setEnabled(farEnabled);
   }
   if (farEnabled) {
     bool blend = engine.isChunkFadeEnabled();
     row("");
-    if (ImGui::Checkbox("Blend the chunks into it at their edge##blend", &blend)) {
+    if (ImGui::Checkbox(tr("Blend the chunks into it at their edge##blend"), &blend)) {
       engine.setChunkFadeEnabled(blend);
     }
   }
   float plantDistance = engine.getWorld().getPlantDistance();
-  row("Plants drawn out to", "The plants (grass, ferns, flowers) are many and small: past this distance they are left out.");
-  if (ImGui::SliderFloat("##plants", &plantDistance, 0.0f, 1024.0f, plantDistance > 0.0f ? "%.0f blocks" : "None")) {
+  row(tr("Plants drawn out to"), tr("The plants (grass, ferns, flowers) are many and small: past this distance they are left out."));
+  if (ImGui::SliderFloat("##plants", &plantDistance, 0.0f, 1024.0f, plantDistance > 0.0f ? tr("%.0f blocks") : tr("None"))) {
     engine.getWorld().setPlantDistance(plantDistance);
   }
 
-  ImGui::SeparatorText("Water and sky");
+  ImGui::SeparatorText(tr("Water and sky"));
   Water &water = lighting.getWater();
   static constexpr std::array<char const *, 3> WATER_MODES = {"Off", "Sky only", "Sky and terrain"};
   int waterMode = !water.reflections ? 0 : (water.terrain ? 2 : 1);
-  row("Water reflections", "Sky only: the water mirrors the sky, the sun, the moon and the clouds. Sky and terrain: it also mirrors the land, by drawing the world again as the water\n"
-                           "sees it (a pass for each height of water in view), or by rays (Ray tracing tab).");
+  row(tr("Water reflections"), tr("Sky only: the water mirrors the sky, the sun, the moon and the clouds. Sky and terrain: it also mirrors the land, by drawing the world again as the water\n"
+                           "sees it (a pass for each height of water in view), or by rays (Ray tracing tab)."));
   if (combo("##waterMode", waterMode, WATER_MODES.data(), static_cast<int>(WATER_MODES.size()))) {
     water.reflections = waterMode > 0;
     water.terrain = waterMode == 2;
   }
   if (water.reflections && water.terrain) {
     int size = nearestIndex(water.resolution, REFLECTION_SIZES.data(), static_cast<int>(REFLECTION_SIZES.size()));
-    row("Reflection quality");
+    row(tr("Reflection quality"));
     if (combo("##reflectionSize", size, REFLECTION_LABELS.data(), static_cast<int>(REFLECTION_LABELS.size()))) {
       water.resolution = REFLECTION_SIZES[static_cast<std::size_t>(size)];
     }
-    row("Water levels reflected", "Each height of water in view costs a pass.");
+    row(tr("Water levels reflected"), tr("Each height of water in view costs a pass."));
     ImGui::SliderInt("##waterLevels", &water.planes, 1, MAX_MIRRORS);
-    row("Reflection detail distance", "Beyond this distance only the far terrain is reflected.");
-    ImGui::SliderFloat("##reflectionDistance", &water.distance, 0.0f, 640.0f, "%.0f blocks");
+    row(tr("Reflection detail distance"), tr("Beyond this distance only the far terrain is reflected."));
+    ImGui::SliderFloat("##reflectionDistance", &water.distance, 0.0f, 640.0f, tr("%.0f blocks"));
   }
   Atmosphere &air = lighting.getAtmosphere();
-  row("Haze");
-  ImGui::Checkbox("Haze and mist##haze", &air.enabled);
-  row("Light shafts", "The sun's light in the air between the clouds and the mountains' shadows.");
+  row(tr("Haze"));
+  ImGui::Checkbox(tr("Haze and mist##haze"), &air.enabled);
+  row(tr("Light shafts"), tr("The sun's light in the air between the clouds and the mountains' shadows."));
   ImGui::BeginDisabled(!air.enabled);
-  ImGui::Checkbox("Shafts of light##shafts", &air.shafts);
+  ImGui::Checkbox(tr("Shafts of light##shafts"), &air.shafts);
   ImGui::EndDisabled();
   Clouds &clouds = lighting.getClouds();
-  row("Clouds");
-  ImGui::Checkbox("Clouds##clouds", &clouds.enabled);
+  row(tr("Clouds"));
+  ImGui::Checkbox(tr("Clouds##clouds"), &clouds.enabled);
 }
 
 void SettingsWindow::drawRayTracingTab() {
@@ -697,56 +710,56 @@ void SettingsWindow::drawRayTracingTab() {
   ImGui::TextWrapped("%s", device.getDeviceName().c_str());
   if (!renderer.isRayTracingAvailable()) {
     ImGui::Spacing();
-    ImGui::TextWrapped("This GPU (or its driver) cannot trace rays in a shader (VK_KHR_ray_query with VK_KHR_acceleration_structure), or the game was started with "
-                       "GAME_NO_RT set. The shadows are drawn into a shadow map and the water mirrors the world by drawing it again; the game looks nearly the same.");
+    ImGui::TextWrapped("%s", tr("This GPU (or its driver) cannot trace rays in a shader (VK_KHR_ray_query with VK_KHR_acceleration_structure), or the game was started with "
+                       "GAME_NO_RT set. The shadows are drawn into a shadow map and the water mirrors the world by drawing it again; the game looks nearly the same."));
     return;
   }
-  hint("Ray queries are available.");
+  hint(tr("Ray queries are available."));
   ImGui::Spacing();
-  ImGui::TextWrapped("The chunks and the models around the camera are kept in an acceleration structure, and a pixel finds out whether the sun reaches it by following a ray "
-                     "to the sun through it (inside the same shaders that draw the scene).");
+  ImGui::TextWrapped("%s", tr("The chunks and the models around the camera are kept in an acceleration structure, and a pixel finds out whether the sun reaches it by following a ray "
+                     "to the sun through it (inside the same shaders that draw the scene)."));
 
   RayTracingOptions options = renderer.getRayTracing();
   bool changed = false;
-  ImGui::SeparatorText("Shadows");
-  row("Ray traced shadows", "Exact shadows with no map to run out of resolution, soft at the edge by the size of the sun. The shadow pass is not drawn.");
-  changed |= ImGui::Checkbox("On##rtShadows", &options.shadows);
+  ImGui::SeparatorText(tr("Shadows"));
+  row(tr("Ray traced shadows"), tr("Exact shadows with no map to run out of resolution, soft at the edge by the size of the sun. The shadow pass is not drawn."));
+  changed |= ImGui::Checkbox(tr("On##rtShadows"), &options.shadows);
   ImGui::BeginDisabled(!options.shadows);
   static constexpr std::array<char const *, 3> QUALITY = {"Fast (1 ray, dithered edge)", "Smooth (2 rays)", "Best (rays only where a shadow's edge is)"};
   int quality = options.shadowRays <= 1 ? 0 : (options.shadowRays == 2 ? 1 : 2);
-  row("Soft edge quality", "Fast costs about as much as a shadow map. The best takes 8 rays at the edges of shadows, which costs more where there are many of them.");
+  row(tr("Soft edge quality"), tr("Fast costs about as much as a shadow map. The best takes 8 rays at the edges of shadows, which costs more where there are many of them."));
   if (combo("##rtQuality", quality, QUALITY.data(), static_cast<int>(QUALITY.size()))) {
     options.shadowRays = quality == 0 ? 1 : (quality == 1 ? 2 : 8);
     changed = true;
   }
-  row("Sun size", "How big the sun looks, in degrees across: it makes the edge of a shadow as wide as the distance from what casts it, times this. The real sun is half a degree.");
-  changed |= ImGui::SliderFloat("##rtSunSize", &options.sunSize, 0.0f, 5.0f, options.sunSize > 0.0f ? "%.1f deg" : "Hard");
-  row("Range", "What is farther than this from the camera does not cast shadows.");
-  changed |= ImGui::SliderFloat("##rtRange", &options.distance, 64.0f, 1024.0f, "%.0f blocks");
+  row(tr("Sun size"), tr("How big the sun looks, in degrees across: it makes the edge of a shadow as wide as the distance from what casts it, times this. The real sun is half a degree."));
+  changed |= ImGui::SliderFloat("##rtSunSize", &options.sunSize, 0.0f, 5.0f, options.sunSize > 0.0f ? tr("%.1f deg") : tr("Hard"));
+  row(tr("Range"), tr("What is farther than this from the camera does not cast shadows."));
+  changed |= ImGui::SliderFloat("##rtRange", &options.distance, 64.0f, 1024.0f, tr("%.0f blocks"));
   ImGui::EndDisabled();
 
-  ImGui::SeparatorText("Reflections");
-  row("Ray traced water", "The water and the ice mirror what is around them by rays: the world is not drawn again for each height of water (a pass each, at the reflection quality),\n"
-                          "what is behind the camera and the ripples are exact. They only reach as far as the range below; farther the sky is mirrored, not the far terrain.");
-  changed |= ImGui::Checkbox("On##rtReflections", &options.reflections);
+  ImGui::SeparatorText(tr("Reflections"));
+  row(tr("Ray traced water"), tr("The water and the ice mirror what is around them by rays: the world is not drawn again for each height of water (a pass each, at the reflection quality),\n"
+                          "what is behind the camera and the ripples are exact. They only reach as far as the range below; farther the sky is mirrored, not the far terrain."));
+  changed |= ImGui::Checkbox(tr("On##rtReflections"), &options.reflections);
   ImGui::BeginDisabled(!options.reflections);
-  row("Reflection range", "How far a reflection ray goes, and from how far the world is kept in the structure for it (it costs GPU memory): the far end fades into the sky.");
-  changed |= ImGui::SliderFloat("##rtReflectionRange", &options.reflectionDistance, 64.0f, 1024.0f, "%.0f blocks");
+  row(tr("Reflection range"), tr("How far a reflection ray goes, and from how far the world is kept in the structure for it (it costs GPU memory): the far end fades into the sky."));
+  changed |= ImGui::SliderFloat("##rtReflectionRange", &options.reflectionDistance, 64.0f, 1024.0f, tr("%.0f blocks"));
   ImGui::EndDisabled();
 
-  ImGui::SeparatorText("Structures");
-  row("Build time per frame", "How much CPU time a frame may spend making the structures that rays are traced against (one for each piece of land in range, made when it comes into\n"
+  ImGui::SeparatorText(tr("Structures"));
+  row(tr("Build time per frame"), tr("How much CPU time a frame may spend making the structures that rays are traced against (one for each piece of land in range, made when it comes into\n"
                               "range). New land is waited for, nearest first, when it does not fit: less is a steadier frame (the recording of the scene) and shadows and reflections\n"
-                              "that take longer to appear on land that has just come into range. 0 is no limit.");
-  changed |= ImGui::SliderFloat("##rtBuildBudget", &options.buildBudgetMs, 0.0f, 8.0f, options.buildBudgetMs > 0.0f ? "%.1f ms" : "No limit");
-  row("Memory for structures", "How much of the card's memory the structures may take. When they are at it, the land farthest from the camera waits (its shadows and reflections are not\n"
-                               "there) instead of the game running out of memory. Automatic is an eighth of the card's memory.");
-  changed |= ImGui::SliderInt("##rtMemory", &options.memoryMegabytes, 0, 4096, options.memoryMegabytes > 0 ? "%d MB" : "Automatic");
+                              "that take longer to appear on land that has just come into range. 0 is no limit."));
+  changed |= ImGui::SliderFloat("##rtBuildBudget", &options.buildBudgetMs, 0.0f, 8.0f, options.buildBudgetMs > 0.0f ? tr("%.1f ms") : tr("No limit"));
+  row(tr("Memory for structures"), tr("How much of the card's memory the structures may take. When they are at it, the land farthest from the camera waits (its shadows and reflections are not\n"
+                               "there) instead of the game running out of memory. Automatic is an eighth of the card's memory."));
+  changed |= ImGui::SliderInt("##rtMemory", &options.memoryMegabytes, 0, 4096, options.memoryMegabytes > 0 ? tr("%d MB") : tr("Automatic"));
 
-  ImGui::SeparatorText("Lamps");
-  row("Ray traced lamp shadows", "The nearest lamps (models with a light, like the Lamp) cast shadows, found by a ray from every lit pixel to each of them, against what is within 96 blocks of the\n"
-                                 "camera. Without it the light of a lamp goes through walls and under machines.");
-  changed |= ImGui::Checkbox("On##rtLamps", &options.lightShadows);
+  ImGui::SeparatorText(tr("Lamps"));
+  row(tr("Ray traced lamp shadows"), tr("The nearest lamps (models with a light, like the Lamp) cast shadows, found by a ray from every lit pixel to each of them, against what is within 96 blocks of the\n"
+                                 "camera. Without it the light of a lamp goes through walls and under machines."));
+  changed |= ImGui::Checkbox(tr("On##rtLamps"), &options.lightShadows);
   if (changed) {
     renderer.setRayTracing(options);
   }
@@ -754,24 +767,24 @@ void SettingsWindow::drawRayTracingTab() {
   if (renderer.getRayTracing().shadows || renderer.getRayTracing().reflections || renderer.isTracingLightShadows()) {
     RenderStats const &stats = renderer.getStats();
     ImGui::Spacing();
-    ImGui::TextDisabled("%u instances in %u structures (%.1f MB); %u built in the last frame, %u waiting", stats.rayTracing.instances, stats.rayTracing.geometries,
+    ImGui::TextDisabled(tr("%u instances in %u structures (%.1f MB); %u built in the last frame, %u waiting"), stats.rayTracing.instances, stats.rayTracing.geometries,
                         static_cast<double>(stats.rayTracing.bytes) / 1.0e6, stats.rayTracing.built, stats.rayTracing.waiting);
-    ImGui::TextDisabled("%.2f ms of the GPU's frame goes to building them", static_cast<double>(stats.gpuShadowMs));
+    ImGui::TextDisabled(tr("%.2f ms of the GPU's frame goes to building them"), static_cast<double>(stats.gpuShadowMs));
   }
 }
 
 void SettingsWindow::drawAdvancedTab() {
-  ImGui::SeparatorText("What is skipped when drawing");
-  hint("What can't be seen is not drawn. The picture is the same; these are for finding out what each saves.");
+  ImGui::SeparatorText(tr("What is skipped when drawing"));
+  hint(tr("What can't be seen is not drawn. The picture is the same; these are for finding out what each saves."));
   drawCullingControls(engine);
-  ImGui::SeparatorText("Loading the world");
+  ImGui::SeparatorText(tr("Loading the world"));
   float budget = engine.getStreamingBudget();
-  row("Streaming budget", "How much of each frame may go to adding what the worker threads made: less is smoother while moving, more loads faster.");
-  if (ImGui::SliderFloat("##streamingBudget", &budget, 0.5f, 10.0f, "%.1f ms/frame")) {
+  row(tr("Streaming budget"), tr("How much of each frame may go to adding what the worker threads made: less is smoother while moving, more loads faster."));
+  if (ImGui::SliderFloat("##streamingBudget", &budget, 0.5f, 10.0f, tr("%.1f ms/frame"))) {
     engine.setStreamingBudget(budget);
   }
   Renderer &renderer = engine.getRenderer();
-  ImGui::SeparatorText("Shadow pass");
+  ImGui::SeparatorText(tr("Shadow pass"));
   static constexpr std::array<vk::CullModeFlagBits, 3> CULLS = {vk::CullModeFlagBits::eFront, vk::CullModeFlagBits::eBack, vk::CullModeFlagBits::eNone};
   static constexpr std::array<char const *, 3> CULL_LABELS = {"Skip faces turned away from the sun", "Skip faces turned toward the sun", "Draw every face"};
   int cull = 0;
@@ -780,7 +793,7 @@ void SettingsWindow::drawAdvancedTab() {
       cull = static_cast<int>(i);
     }
   }
-  row("Shadow pass culling", "Skipping the faces turned away from the sun halves the shadow pass's triangles without changing the shadow. If the shadows look wrong with one mode, try another.");
+  row(tr("Shadow pass culling"), tr("Skipping the faces turned away from the sun halves the shadow pass's triangles without changing the shadow. If the shadows look wrong with one mode, try another."));
   if (combo("##shadowCull", cull, CULL_LABELS.data(), static_cast<int>(CULL_LABELS.size()))) {
     renderer.setShadowCullMode(CULLS[static_cast<std::size_t>(cull)]);
   }
@@ -788,63 +801,63 @@ void SettingsWindow::drawAdvancedTab() {
 
 void SettingsWindow::drawCullingControls(Engine &engine) {
   bool frustum = engine.isCullingEnabled();
-  if (ImGui::Checkbox("Skip what is outside the view (F4)", &frustum)) {
+  if (ImGui::Checkbox(tr("Skip what is outside the view (F4)"), &frustum)) {
     engine.setCullingEnabled(frustum);
   }
   World &world = engine.getWorld();
   // Chunks nothing can be seen into from the camera (closed-off caves, the rock under a hill) are not drawn.
   bool caveCulling = world.isCaveCullingEnabled();
-  if (ImGui::Checkbox("Skip chunks that can't be seen (caves)", &caveCulling)) {
+  if (ImGui::Checkbox(tr("Skip chunks that can't be seen (caves)"), &caveCulling)) {
     world.setCaveCulling(caveCulling);
   }
   // A reflection of the water is a picture of the world as the water's plane mirrors it, and the water reads only the part of it that is its own place on the screen:
   // the rest is not drawn (and the chunks that are only in that rest are not culled in).
   bool mirrorCropping = engine.isMirrorCropping();
-  if (ImGui::Checkbox("Draw the reflections only where there is water", &mirrorCropping)) {
+  if (ImGui::Checkbox(tr("Draw the reflections only where there is water"), &mirrorCropping)) {
     engine.setMirrorCropping(mirrorCropping);
   }
   // The GPU does the culling of the chunks' opaque meshes and makes their draw commands (the CPU then only does what is see-through, the plants and the far terrain).
   bool gpuCulling = world.isGpuCullingEnabled();
-  if (ImGui::Checkbox("Cull and draw the chunks on the GPU", &gpuCulling)) {
+  if (ImGui::Checkbox(tr("Cull and draw the chunks on the GPU"), &gpuCulling)) {
     world.setGpuCulling(gpuCulling);
   }
   // Chunks that a recent frame showed hidden behind nearer ground are not drawn either (a chunk that comes out from behind something can take a few frames to appear).
   bool occlusionCulling = world.isOcclusionCullingEnabled();
-  if (ImGui::Checkbox("Skip chunks hidden behind the ground", &occlusionCulling)) {
+  if (ImGui::Checkbox(tr("Skip chunks hidden behind the ground"), &occlusionCulling)) {
     world.setOcclusionCulling(occlusionCulling);
   }
   // The far terrain is drawn under the chunks too (it is what shows where chunks aren't ready yet): where the chunks are all there, none of it can be seen, so it is not drawn.
   FarTerrain &farUnderChunks = engine.getFarTerrain();
   bool skipCovered = farUnderChunks.isSkippingCovered();
-  if (ImGui::Checkbox("Skip the far terrain under the chunks", &skipCovered)) {
+  if (ImGui::Checkbox(tr("Skip the far terrain under the chunks"), &skipCovered)) {
     farUnderChunks.setSkipCovered(skipCovered);
   }
   // The same for the sun's shadow map: what the sun sees behind nearer ground changes no shadow.
   bool shadowOcclusionCulling = world.isShadowOcclusionCullingEnabled();
-  if (ImGui::Checkbox("Leave chunks hidden from the sun out of the shadows", &shadowOcclusionCulling)) {
+  if (ImGui::Checkbox(tr("Leave chunks hidden from the sun out of the shadows"), &shadowOcclusionCulling)) {
     world.setShadowOcclusionCulling(shadowOcclusionCulling);
   }
   // The sun's shadow map is fitted around a bigger area than what is seen: what lies outside the outline of what is seen (along the sun's rays) shadows nothing that is
   // seen, so it is left out of the map.
   bool shadowOutline = world.isShadowOutlineCullingEnabled();
-  if (ImGui::Checkbox("Leave out what can't shadow anything seen", &shadowOutline)) {
+  if (ImGui::Checkbox(tr("Leave out what can't shadow anything seen"), &shadowOutline)) {
     world.setShadowOutlineCulling(shadowOutline);
   }
   // Drawing the nearest chunks first lets the depth test stop what is behind them before it is shaded: same picture, less shading.
   bool nearestFirst = world.isNearestFirstEnabled();
-  if (ImGui::Checkbox("Draw the nearest chunks first", &nearestFirst)) {
+  if (ImGui::Checkbox(tr("Draw the nearest chunks first"), &nearestFirst)) {
     world.setNearestFirst(nearestFirst);
   }
   // The faces of a chunk that look away from the camera (or the sun, or a reflection) are culled after the vertex shader anyway: not sending them saves the GPU about half
   // its triangles, and changes nothing on the screen.
   bool directionCulling = world.isDirectionCullingEnabled();
-  if (ImGui::Checkbox("Leave out the faces that look away", &directionCulling)) {
+  if (ImGui::Checkbox(tr("Leave out the faces that look away"), &directionCulling)) {
     world.setDirectionCulling(directionCulling);
   }
   if (directionCulling) {
     // Each stretch of a chunk's faces that is drawn is a draw command; a small group between two that are drawn is drawn too.
     int gap = static_cast<int>(world.getDirectionRunGap());
-    if (ImGui::SliderInt("Join runs across gaps under", &gap, 0, 4096, "%d indices")) {
+    if (ImGui::SliderInt(tr("Join runs across gaps under"), &gap, 0, 4096, tr("%d indices"))) {
       world.setDirectionRunGap(static_cast<uint32_t>(gap));
     }
   }
