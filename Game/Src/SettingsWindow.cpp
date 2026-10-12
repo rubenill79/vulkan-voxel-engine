@@ -533,6 +533,12 @@ void SettingsWindow::drawDisplayTab() {
     ImGui::SameLine();
     ImGui::TextDisabled(tr("%d Hz"), desktop.refreshRate);
   }
+  bool background = engine.isBackgroundThrottle();
+  row(tr("In the background"), tr("While the game's window is not the one in front (another window is, or it is minimized) nobody is looking at it: it draws 20 frames a second at most, "
+                                  "and the machine stays cooler and quieter. The simulation goes on."));
+  if (ImGui::Checkbox(tr("Slow down (20 FPS at most)##background"), &background)) {
+    engine.setBackgroundThrottle(background);
+  }
 
   ImGui::SeparatorText(tr("Camera"));
   float fieldOfView = camera.getFieldOfView();

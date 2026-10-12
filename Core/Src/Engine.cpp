@@ -427,7 +427,12 @@ void Engine::run() {
 
     updateDynamicResolution(deltaTime);
     render();
-    frameLimiter.wait();
+    // A game in the background is not looked at: it draws few frames (the machine stays cooler and quieter), whatever the limit says.
+    int frameLimit = frameLimiter.getLimit();
+    if (backgroundThrottle && backgroundThrottleAllowed && !window.isFocused()) {
+      frameLimit = frameLimit > 0 ? std::min(frameLimit, BACKGROUND_FRAME_RATE) : BACKGROUND_FRAME_RATE;
+    }
+    frameLimiter.wait(frameLimit);
   }
 
   device.waitIdle();
@@ -689,6 +694,7 @@ void Engine::saveSettings(Settings &out) const {
     out.setInt("display.height", windowHeight);
   }
   out.setInt("display.frameLimit", frameLimiter.getLimit());
+  out.setBool("display.backgroundThrottle", backgroundThrottle);
   out.setInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize));
   out.setFloat("graphics.anisotropy", renderer.getAnisotropy());
   out.setFloat("graphics.renderScale", renderer.getRenderScale());
@@ -811,6 +817,7 @@ void Engine::loadSettings(Settings const &in) {
   }
 
   frameLimiter.setLimit(std::clamp(in.getInt("display.frameLimit", frameLimiter.getLimit()), 0, 1000));
+  backgroundThrottle = in.getBool("display.backgroundThrottle", backgroundThrottle);
   setShadowMapSize(static_cast<uint32_t>(std::clamp(in.getInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize)), 512, 8192)));
   setAnisotropy(std::clamp(in.getFloat("graphics.anisotropy", renderer.getAnisotropy()), 1.0f, 16.0f));
   setRenderScale(std::clamp(in.getFloat("graphics.renderScale", renderer.getRenderScale()), 0.25f, 1.0f));

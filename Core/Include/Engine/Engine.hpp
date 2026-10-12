@@ -344,6 +344,25 @@ public:
   int getFrameRateLimit() const { return frameLimiter.getLimit(); }
 
   /**
+   * @brief Say whether the game draws few frames (BACKGROUND_FRAME_RATE at most) while its window is not the one in front (another window is, or it is minimized): nobody
+   * is looking at it, and a machine that draws a game flat out behind the window being worked in is hot and loud for nothing. The simulation goes on. It starts on.
+   * @param on True to slow down.
+   */
+  void setBackgroundThrottle(bool on) { backgroundThrottle = on; }
+
+  /** @brief Get whether the game slows down in the background. */
+  bool isBackgroundThrottle() const { return backgroundThrottle; }
+
+  /**
+   * @brief Allow the slowing down in the background at all (not saved): a scripted run that is measured or photographed has to run flat out whichever window is in front.
+   * @param allowed False to never slow down.
+   */
+  void setBackgroundThrottleAllowed(bool allowed) { backgroundThrottleAllowed = allowed; }
+
+  /** @brief How many frames a second the game draws at most in the background. */
+  static constexpr int BACKGROUND_FRAME_RATE = 20;
+
+  /**
    * @brief Choose the size of the sun's shadow maps (see Renderer::setShadowMapSize()); the new one is made at the start of the next frame.
    * @param size The width and height, in texels.
    */
@@ -801,6 +820,8 @@ private:
     DisplayMode mode;
   };
   FrameLimiter frameLimiter;
+  bool backgroundThrottle = true;
+  bool backgroundThrottleAllowed = true;
   std::optional<DisplayRequest> pendingDisplay;
   std::string saveStatus;
   // Debug chunk borders (F6): 0 off, 1 hidden by the terrain, 2 shown through it.

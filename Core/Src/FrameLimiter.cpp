@@ -1,5 +1,6 @@
 #include "Engine/FrameLimiter.hpp"
 
+#include <algorithm>
 #include <thread>
 
 #ifdef _WIN32
@@ -17,8 +18,12 @@
 
 namespace {
 
-// The last stretch of a wait is spent looking at the clock instead of asleep: a sleep can wake up this much late.
-constexpr std::chrono::microseconds SPIN{1500};
+// The last stretch of a wait is spent looking at the clock instead of asleep: a sleep can wake up late. Never longer than this, never shorter than the other.
+constexpr float MAX_SPIN_US = 1500.0f;
+constexpr float MIN_SPIN_US = 250.0f;
+// (What a high resolution timer is late by: about 200 to 300 microseconds half of the time, 500 in nine of ten, 800 or 900 in ninety-nine of a hundred: measured on
+// the development machine, a Windows 11 laptop.)
+constexpr float SPIN_MARGIN_US = 150.0f;
 
 } // namespace
 
@@ -56,20 +61,27 @@ void FrameLimiter::sleepUntil(Clock::time_point when) {
   std::this_thread::sleep_until(when);
 }
 
-void FrameLimiter::wait() {
+void FrameLimiter::wait(int framesPerSecond) {
   auto const now = Clock::now();
-  if (limit <= 0) {
+  if (framesPerSecond <= 0) {
     target = now;
     return;
   }
-  auto const period = std::chrono::nanoseconds(1'000'000'000LL / limit);
+  auto const period = std::chrono::nanoseconds(1'000'000'000LL / framesPerSecond);
   target += period;
   if (target < now) {
     target = now; // late: the frame is not made up for
   } else if (target > now + period) {
     target = now + period; // (the limit was lowered, or the clock jumped)
   }
-  sleepUntil(target - SPIN);
+  float const spinUs = std::clamp(lateness + SPIN_MARGIN_US, MIN_SPIN_US, MAX_SPIN_US);
+  auto const wakeAt = target - std::chrono::microseconds(static_cast<long long>(spinUs));
+  if (wakeAt > now) {
+    sleepUntil(wakeAt);
+    // How late it woke up: up to the longest stretch that is spent looking at the clock at once, and let go of slowly.
+    float const late = std::chrono::duration<float, std::micro>(Clock::now() - wakeAt).count();
+    lateness = std::max(std::min(late, MAX_SPIN_US), lateness * 0.97f);
+  }
   while (Clock::now() < target) {
     std::this_thread::yield();
   }

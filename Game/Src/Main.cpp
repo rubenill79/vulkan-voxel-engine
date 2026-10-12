@@ -480,6 +480,11 @@ int main(int argc, char **argv) {
     // The settings kept from the last run are put back now that everything they are about exists; from here on the file is
     // kept up to date as they change (checked once a second, from the GUI function, which runs every frame).
     engine.loadSettings(settingsFile.get());
+    // (A run that is measured, photographed or played by a script goes flat out whichever window is in front.)
+    if (std::getenv("GAME_BENCHMARK") != nullptr || std::getenv("GAME_SCREENSHOT") != nullptr || std::getenv("GAME_HIDDEN") != nullptr ||
+        std::getenv("GAME_TEST_CHANGES") != nullptr) {
+      engine.setBackgroundThrottleAllowed(false);
+    }
     lightingController->loadSettings(settingsFile.get());
     weatherController->loadSettings(settingsFile.get());
     cameraController->loadSettings(settingsFile.get());

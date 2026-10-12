@@ -606,5 +606,8 @@ void registerTranslations() {
       {"key.Right Alt", "Alt der."},
       {"key.Right Super", "Win der."},
       {"key.Menu", "Menú"},
+      {"In the background", "En segundo plano"},
+      {"While the game's window is not the one in front (another window is, or it is minimized) nobody is looking at it: it draws 20 frames a second at most, and the machine stays cooler and quieter. The simulation goes on.", "Mientras la ventana del juego no es la que está delante (hay otra, o está minimizada) nadie la mira: dibuja 20 fotogramas por segundo como máximo y el equipo se mantiene más fresco y silencioso. La simulación sigue."},
+      {"Slow down (20 FPS at most)", "Ir más despacio (20 FPS como máximo)"},
   });
 }
