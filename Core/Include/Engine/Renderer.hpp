@@ -141,6 +141,23 @@ struct DrawItem {
   bool rayOnly = false;
 };
 
+/** @brief RayItem::flags: reflection rays and the lamps' shadow rays hit the mesh (DrawItem::traced). */
+constexpr uint8_t RAY_ITEM_TRACED = 1;
+/** @brief RayItem::flags: the mesh casts a shadow into the sun's rays (a DrawItem with DRAW_SHADOW). */
+constexpr uint8_t RAY_ITEM_CASTS = 2;
+
+/**
+ * @brief A mesh of a chunk that the structures rays are traced against take, and that is not drawn (the GPU draws the chunk on its own, see GpuDraws): where it is and what the
+ * rays do with it, as a DrawItem with `rayOnly` says, in a fraction of the size. With rays traced over a long view a frame has tens of thousands of these, and the draw
+ * items (a matrix, a material, a dozen fields for the passes) are big enough for their copies to cost a part of the frame.
+ */
+struct RayItem {
+  MeshRange mesh;
+  /** @brief Where the mesh is: its chunk's origin, the translation of its place. */
+  glm::vec3 position{0.0f};
+  uint8_t flags = 0;
+};
+
 /**
  * @brief What the renderer measured about its most recent frame.
  */
@@ -540,6 +557,12 @@ public:
    * @param kept True to keep.
    */
   void setTracedSetKept(bool kept) { tracedSetKept = kept; }
+
+  /**
+   * @brief Give the meshes of the next frame that rays are traced against and that are not in the draw list (the chunks the GPU draws on its own: World::appendDrawItems()).
+   * @param items The list; it has to stay as it is until render() has returned.
+   */
+  void setRayItems(std::vector<RayItem> const *items) { rayItems = items; }
 
   /** @brief Whether the last frame's structures were made from a list of meshes the world gave in that frame (so that a world that kept it can say it is held). */
   bool wasTracedSetBuilt() const { return tracedSetBuilt; }
@@ -1056,6 +1079,7 @@ private:
   bool tracedReflections = false;      // and the reflections of the water
   bool tracedLightShadows = false;     // and the shadows of the lamps
   bool tracedSetKept = false;          // the world gives no meshes for the structures in the frame being drawn: they are the last frame's (see setTracedSetKept())
+  std::vector<RayItem> const *rayItems = nullptr; // the meshes of the frame that are only for the structures (see setRayItems())
   bool tracedSetBuilt = false;
   bool tracedSetLacking = false;
   bool lampsActive = false;            // whether the frame has lamps: the pipelines with the lamps' code in are the ones drawn with (see Pipeline::getPipeline())

@@ -18,7 +18,11 @@ target_sources(imgui PRIVATE
     # their .cpp here.
     "${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends/imgui_impl_glfw.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends/imgui_impl_vulkan.cpp"
+    # Ours: the GLFW backend's per frame calls that change nothing are not passed on (glfw_attrib_cache.h says which).
+    "${CMAKE_CURRENT_SOURCE_DIR}/glfw_attrib_cache.cpp"
 )
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends/imgui_impl_glfw.cpp" PROPERTIES
+    COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/glfw_attrib_cache.h")
 
 # PUBLIC: consumers linking imgui get "imgui.h" etc. on their include path automatically.
 target_include_directories(imgui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/imgui")

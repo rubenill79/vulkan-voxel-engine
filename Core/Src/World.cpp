@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <bit>
 #include <cstdlib>
+#include <iostream>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -898,11 +900,16 @@ struct World::CullContext {
   bool rayItems = false;
   bool rayShadows = false;
   float rayReach = 0.0f;
+  // The meshes only for the rays' structures go in a list of their own (RayItem) rather than the draw list (as DrawItems with `rayOnly`).
+  bool rayList = false;
+  // A chunk the GPU draws that has nothing else to draw is only asked what the rays' structures need of it (see cullRange()); false goes through all of the work.
+  bool fastRays = std::getenv("GAME_NO_CULL_FAST") == nullptr;
 };
 
 // What culling one range of renderables made: their draw items, and what it counted along the way.
 struct World::CullSlice {
   std::vector<DrawItem> items;
+  std::vector<RayItem> rays;
   ChunkDrawCounts counts;
   WaterLevels waterLevels;
   // For the check of the GPU's culling: the commands each pass of a chunk in the GPU's table comes to (see GpuDraws::expect()).
@@ -915,7 +922,8 @@ struct World::CullSlice {
 struct World::CullJob {
   World const *world = nullptr;
   CullContext const *context = nullptr; // only used to work on a range that was taken, which the caller waits for
-  std::vector<CullSlice> slices;
+  CullSlice *slices = nullptr; // the caller's, which it keeps from frame to frame (the lists keep their room); only used for a range that was taken
+  std::size_t sliceCount = 0;
   std::size_t rangeSize = 0;
   std::size_t total = 0;
   std::atomic<std::size_t> next{0};
@@ -924,7 +932,7 @@ struct World::CullJob {
   void work() {
     while (true) {
       std::size_t range = next.fetch_add(1, std::memory_order_relaxed);
-      if (range >= slices.size()) {
+      if (range >= sliceCount) {
         return;
       }
       std::size_t first = range * rangeSize;
@@ -963,6 +971,19 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
   ChunkDrawCounts &cpuCounts = out.counts;
   ChunkDrawCounts gpuCounts; // (what the GPU culls it counts itself)
   out.items.reserve((last - first) / 2);
+  // A mesh that only the rays' structures take: a record of its own in the list for them, or (without one) a draw item that is not drawn.
+  auto addRayMesh = [&](MeshRange const &range, glm::vec3 const &origin, bool traced, bool casts) {
+    if (context.rayList) {
+      out.rays.push_back(RayItem{range, origin, static_cast<uint8_t>((traced ? RAY_ITEM_TRACED : 0) | (casts ? RAY_ITEM_CASTS : 0))});
+      return;
+    }
+    glm::mat4 model(1.0f);
+    model[3] = glm::vec4(origin, 1.0f);
+    DrawItem item{model, context.drawMaterial, range, static_cast<uint8_t>(casts ? DRAW_SHADOW : 0)};
+    item.traced = traced;
+    item.rayOnly = true;
+    out.items.push_back(item);
+  };
   for (std::size_t index = first; index < last; ++index) {
     Renderable const &renderable = renderables[index];
     // What the GPU makes of the opaque meshes (see setGpuDraws()) is left out of the draw list; a chunk with nothing else to draw is left alone.
@@ -985,6 +1006,42 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
         }
       }
       if (!wanted) {
+        continue;
+      }
+      if (context.fastRays) { // (the full path below makes the same items: GAME_CHECK_ITEMS=1 compares them)
+        // What is left of such a chunk is what the rays' structures take of it, and that needs two answers only: whether it casts a shadow into them, and whether
+        // other rays hit it. Nothing about what the camera sees of it matters (the GPU draws it): the rest of the work of a chunk (the camera's frustum, the caves'
+        // search, the occlusion picture, the mirrors, the fading, the water) is not done, and the items are the ones the full path below makes.
+        bool casts = context.rayShadows && context.sunFrustum && context.sunFrustum->intersectsBox(boxMin, boxMax);
+        if (casts && context.sunShadow && !insideShadowHull(*context.sunShadow, boxMin, boxMax)) {
+          casts = false; // nothing that is seen can be under it, seen from the sun
+        }
+        if (casts && context.testShadowOcclusion && context.shadowOcclusion->isOccluded(boxMin, boxMax, context.shadowOcclusionMargin)) {
+          casts = false; // the sun sees something nearer wherever this is: it can't change the shadow map
+        }
+        bool const tracedByRays =
+            context.traceDistance > 0.0f && context.traceEye && glm::distance(*context.traceEye, glm::clamp(*context.traceEye, boxMin, boxMax)) <= context.traceDistance;
+        if (!casts && !tracedByRays) {
+          continue;
+        }
+        RenderableMeshes const &rayMeshes = renderableMeshes[index];
+        bool const hasShadowRange = rayMeshes.shadowRange.indexCount > 0;
+        auto addForRays = [&](MeshRange const &range) {
+          if (range.indexCount == 0) {
+            return;
+          }
+          bool const castsIntoRays = casts && !hasShadowRange;
+          if (castsIntoRays || tracedByRays) {
+            addRayMesh(range, origin, tracedByRays, castsIntoRays);
+          }
+        };
+        addForRays(rayMeshes.opaqueRange);
+        for (std::size_t region = 0; region < rayMeshes.parts.size(); ++region) {
+          addForRays(rayMeshes.parts[region].range);
+        }
+        if (casts && hasShadowRange) {
+          addRayMesh(rayMeshes.shadowRange, origin, false, true);
+        }
         continue;
       }
     }
@@ -1086,10 +1143,7 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
         // The GPU draws this mesh; what is left is what the rays' structures take of it.
         bool const castsIntoRays = context.rayShadows && casts && !hasShadowMesh;
         if (castsIntoRays || traced) {
-          DrawItem item{model, context.drawMaterial, opaqueRange, static_cast<uint8_t>(castsIntoRays ? DRAW_SHADOW : 0)};
-          item.traced = traced;
-          item.rayOnly = true;
-          out.items.push_back(item);
+          addRayMesh(opaqueRange, origin, traced, castsIntoRays);
         }
         return;
       }
@@ -1175,9 +1229,7 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
     // The sun's shadow map draws the merged faces of the chunk, whole chunks of them at once.
     if (casts && hasShadowMesh && gpuMade) {
       if (context.rayShadows) {
-        DrawItem item{model, context.drawMaterial, meshes.shadowRange, DRAW_SHADOW};
-        item.rayOnly = true;
-        out.items.push_back(item);
+        addRayMesh(meshes.shadowRange, origin, false, true);
       }
     } else if (casts && hasShadowMesh) {
       MeshRange const &shadowRange = meshes.shadowRange;
@@ -1240,7 +1292,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
                                        OcclusionBuffer const *occlusion, int occlusionMargin,
                                        OcclusionBuffer const *shadowOcclusion, int shadowOcclusionMargin,
                                        MirrorCulling const *mirror, WaterLevels *waterLevels, uint8_t shadowDirections,
-                                       SunShadow const *sunShadow, float traceDistance) const {
+                                       SunShadow const *sunShadow, float traceDistance, std::vector<RayItem> *rayItems) const {
   if (!material) {
     return {};
   }
@@ -1391,6 +1443,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
     context.rayShadows = rayShadowReach > 0.0f && sunFrustum != nullptr;
     context.rayItems = context.gpuOpaque && eye && (context.rayShadows || context.traceDistance > 0.0f);
     context.rayReach = context.rayShadows ? rayShadowReach : 0.0f;
+    context.rayList = rayItems != nullptr;
   }
 
   // The chunks are culled in ranges that the calling thread and the workers take one after another (an atomic counter hands them
@@ -1399,10 +1452,27 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   constexpr std::size_t RANGE_SIZE = 2048;
   std::size_t const total = renderables.size();
   std::size_t const rangeCount = (total + RANGE_SIZE - 1) / RANGE_SIZE;
+  // The slices are kept from frame to frame, with the room their lists grew to: a frame makes tens of thousands of items, and getting memory for them anew every time
+  // (and giving it back, a page at a time) was a part of the frame.
+  static std::vector<CullSlice> slicePool;
+  if (slicePool.size() < rangeCount) {
+    slicePool.resize(rangeCount);
+  }
+  for (std::size_t i = 0; i < rangeCount; ++i) {
+    CullSlice &slice = slicePool[i];
+    slice.items.clear();
+    slice.rays.clear();
+    slice.counts = ChunkDrawCounts{};
+    slice.waterLevels = WaterLevels{};
+    for (auto &list : slice.expected) {
+      list.clear();
+    }
+  }
   auto job = std::make_shared<CullJob>();
   job->world = this;
   job->context = &context;
-  job->slices.resize(rangeCount);
+  job->slices = slicePool.data();
+  job->sliceCount = rangeCount;
   job->rangeSize = RANGE_SIZE;
   job->total = total;
   if (rangeCount > 1) {
@@ -1417,13 +1487,23 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   }
 
   ChunkDrawCounts counts;
+  std::size_t const listStart = drawList.size();
   std::size_t itemCount = drawList.size();
-  for (CullSlice const &slice : job->slices) {
-    itemCount += slice.items.size();
+  std::size_t rayCount = rayItems ? rayItems->size() : 0;
+  for (std::size_t i = 0; i < rangeCount; ++i) {
+    itemCount += slicePool[i].items.size();
+    rayCount += slicePool[i].rays.size();
   }
   drawList.reserve(itemCount);
-  for (CullSlice &slice : job->slices) {
+  if (rayItems) {
+    rayItems->reserve(rayCount);
+  }
+  for (std::size_t i = 0; i < rangeCount; ++i) {
+    CullSlice &slice = slicePool[i];
     drawList.insert(drawList.end(), slice.items.begin(), slice.items.end());
+    if (rayItems) {
+      rayItems->insert(rayItems->end(), slice.rays.begin(), slice.rays.end());
+    }
     counts.seen += slice.counts.seen;
     counts.shadowCasters += slice.counts.shadowCasters;
     counts.hidden += slice.counts.hidden;
@@ -1438,6 +1518,73 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
       for (int i = 0; i < slice.waterLevels.size(); ++i) {
         waterLevels->add(slice.waterLevels[i].height, slice.waterLevels[i].weight);
       }
+    }
+  }
+  // GAME_CHECK_ITEMS=1: the chunks are gone through again by the full path and the items are compared with the ones just made (the same, field by field and in
+  // order); what the list came to is printed now and then.
+  static bool const checkItems = std::getenv("GAME_CHECK_ITEMS") != nullptr;
+  if (checkItems) {
+    static uint32_t calls = 0;
+    if (++calls % 120 == 0) {
+      CullContext reference = context;
+      reference.fastRays = false;
+      std::size_t differing = 0;
+      std::size_t compared = 0;
+      for (std::size_t range = 0; range < rangeCount; ++range) {
+        CullSlice other;
+        std::size_t const first = range * RANGE_SIZE;
+        cullRange(reference, first, std::min(total, first + RANGE_SIZE), other);
+        std::vector<DrawItem> const &mine = slicePool[range].items;
+        std::vector<RayItem> const &mineRays = slicePool[range].rays;
+        if (mineRays.size() != other.rays.size()) {
+          ++differing;
+        } else {
+          for (std::size_t i = 0; i < mineRays.size(); ++i) {
+            RayItem const &a = mineRays[i];
+            RayItem const &b = other.rays[i];
+            ++compared;
+            bool const same = a.position == b.position && a.flags == b.flags && a.mesh.serial == b.mesh.serial && a.mesh.indexCount == b.mesh.indexCount &&
+                              a.mesh.firstIndex == b.mesh.firstIndex && a.mesh.scale == b.mesh.scale;
+            differing += same ? 0 : 1;
+          }
+        }
+        if (mine.size() != other.items.size()) {
+          ++differing;
+          continue;
+        }
+        for (std::size_t i = 0; i < mine.size(); ++i) {
+          DrawItem const &a = mine[i];
+          DrawItem const &b = other.items[i];
+          ++compared;
+          bool const same = a.model == b.model && a.material == b.material && a.mesh.serial == b.mesh.serial && a.mesh.indexCount == b.mesh.indexCount &&
+                            a.mesh.firstIndex == b.mesh.firstIndex && a.passes == b.passes && a.traced == b.traced && a.rayOnly == b.rayOnly &&
+                            a.mainDirections == b.mainDirections && a.shadowDirections == b.shadowDirections && a.mirrors == b.mirrors &&
+                            a.depthBucket == b.depthBucket;
+          differing += same ? 0 : 1;
+        }
+      }
+      std::cerr << "ITEMS check call " << calls << ": " << compared << " items compared, " << differing << " differ" << std::endl;
+    }
+    if (calls % 240 == 0) {
+      uint64_t sum = 0;
+      std::size_t rayOnly = 0;
+      for (std::size_t i = listStart; i < drawList.size(); ++i) {
+        DrawItem const &item = drawList[i];
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&h](uint64_t value) { h = (h ^ value) * 1099511628211ull; };
+        mix(std::bit_cast<uint32_t>(item.model[3].x));
+        mix(std::bit_cast<uint32_t>(item.model[3].y));
+        mix(std::bit_cast<uint32_t>(item.model[3].z));
+        mix(item.mesh.indexCount); // (where a mesh is in the pool depends on the order the chunks were meshed in: not part of what is compared)
+        mix(item.passes);
+        mix(item.traced ? 1 : 0);
+        mix(item.rayOnly ? 1 : 0);
+        mix(item.mainDirections);
+        mix(item.shadowDirections);
+        sum += h;
+        rayOnly += item.rayOnly ? 1 : 0;
+      }
+      std::cerr << "ITEMS call " << calls << ": " << (drawList.size() - listStart) << " items (" << rayOnly << " for rays), hash " << sum << std::endl;
     }
   }
   return counts;

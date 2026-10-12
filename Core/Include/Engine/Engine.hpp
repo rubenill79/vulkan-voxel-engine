@@ -811,6 +811,7 @@ private:
   float streamingBudgetMs = 2.0f;
   // Rebuilt every frame; kept as a member so its memory is reused.
   std::vector<DrawItem> drawList;
+  std::vector<RayItem> rayItems; // the meshes only the rays' structures take (see World::appendDrawItems()), made again every frame
   float lastMeshMs = 0.0f;
   float lastStreamMs = 0.0f;
   // The parts of lastGuiMs: starting the ImGui frame, the thread report, the log's line, the overlay's windows, the

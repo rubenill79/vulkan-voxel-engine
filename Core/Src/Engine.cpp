@@ -1120,13 +1120,14 @@ void Engine::render() {
   }
   world.setGpuDrawing(renderer.canDrawOnGpu());
   world.setRayReach(renderer.getRayShadowReach(), renderer.isShadowMapUnused(), renderer.getTracedSetConfig());
+  rayItems.clear();
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
                                                       sunFrustum ? &*sunFrustum : nullptr, eye,
                                                       occlusionMargin >= 0 ? &occlusionPicture : nullptr, occlusionMargin,
                                                       shadowMargin >= 0 ? &shadowPicture : nullptr, shadowMargin,
                                                       mirrors.count > 0 ? &mirrors : nullptr, &seenWater, shadowDirections,
                                                       sunFrustum ? &shadow : nullptr,
-                                                      renderer.getTracedSurfaceDistance());
+                                                      renderer.getTracedSurfaceDistance(), &rayItems);
   {
     // What the GPU culled (it counts as the frame is drawn: these are a frame or two old).
     GpuDrawStats const &gpuStats = renderer.getGpuDrawStats();
@@ -1185,6 +1186,7 @@ void Engine::render() {
     addChunkBorders();
   }
 
+  renderer.setRayItems(&rayItems);
   renderer.render(drawList, view, projection, shadow, mirrors);
   if (renderer.wasTracedSetLacking() || giveTracedSetAlways) {
     world.forgetTracedSet();

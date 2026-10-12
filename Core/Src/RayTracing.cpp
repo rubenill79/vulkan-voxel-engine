@@ -121,6 +121,25 @@ void RayTracing::addMesh(MeshRange const &mesh, glm::mat4 const &model, uint8_t 
   candidate.mask = mask;
 }
 
+void RayTracing::addMeshAt(MeshRange const &mesh, glm::vec3 const &position, uint8_t mask) {
+  if (mesh.indexCount < 3 || mesh.vertexCount == 0 || mesh.serial == 0) {
+    return;
+  }
+  if (!candidates.empty() && !candidates.back().model && candidates.back().mesh.serial == mesh.serial) {
+    candidates.back().mask |= mask;
+    return;
+  }
+  // (As addMesh() makes it from a matrix that only moves: the range's scale and the factor of the snorm positions on the diagonal, the place in the last column.)
+  float const factor = mesh.scale * 32767.0f;
+  Candidate &candidate = candidates.emplace_back();
+  candidate.mesh = mesh;
+  candidate.model = nullptr;
+  candidate.transform = VkTransformMatrixKHR{{{factor, 0.0f, 0.0f, position.x}, {0.0f, factor, 0.0f, position.y}, {0.0f, 0.0f, factor, position.z}}};
+  glm::vec3 const offset = position - eye;
+  candidate.distance2 = glm::dot(offset, offset);
+  candidate.mask = mask;
+}
+
 void RayTracing::addModel(Model const &model, glm::mat4 const &transform, uint8_t mask) {
   if (model.getTriangleCount() == 0) {
     return;

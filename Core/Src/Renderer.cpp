@@ -961,6 +961,28 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     placements.push_back(placement);
   }
 
+  // The meshes that are only for the rays' structures (the chunks the GPU draws on its own): the same two things the draw items above do for one with `traced` or
+  // DRAW_SHADOW, from a smaller record.
+  if (rayItems && (tracedShadows || tracedReflections || tracedLightShadows)) {
+    float const shadowReach = rayOptions.distance + RAY_RANGE_MARGIN;
+    float const shadowReach2 = shadowReach * shadowReach;
+    uint8_t tracedMask = tracedReflections ? RT_MASK_REFLECTION : 0;
+    if (!tracedShadows || tracedLightShadows) {
+      tracedMask |= RT_MASK_SHADOW;
+    }
+    for (RayItem const &item : *rayItems) {
+      if ((item.flags & RAY_ITEM_TRACED) && (tracedReflections || tracedLightShadows)) {
+        rayTracing->addMeshAt(item.mesh, item.position, tracedMask);
+      }
+      if ((item.flags & RAY_ITEM_CASTS) && tracedShadows) {
+        glm::vec3 const away = item.position - eyePosition;
+        if (glm::dot(away, away) <= shadowReach2) {
+          rayTracing->addMeshAt(item.mesh, item.position, RT_MASK_SHADOW);
+        }
+      }
+    }
+  }
+
   // The main pass draws the nearest batches first: what they cover is not shaded again for what lies behind. (A stable sort by
   // depth bucket; the items' batch indices are put right.)
   if (batches.size() > 1) {

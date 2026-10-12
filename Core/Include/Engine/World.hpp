@@ -350,7 +350,7 @@ public:
                                   OcclusionBuffer const *shadowOcclusion = nullptr, int shadowOcclusionMargin = 1,
                                   MirrorCulling const *mirror = nullptr, WaterLevels *waterLevels = nullptr,
                                   uint8_t shadowDirections = ALL_FACE_DIRECTIONS,
-                                  SunShadow const *sunShadow = nullptr, float traceDistance = 0.0f) const;
+                                  SunShadow const *sunShadow = nullptr, float traceDistance = 0.0f, std::vector<RayItem> *rayItems = nullptr) const;
 
   /**
    * @brief Switch occlusion culling on or off (it starts on). appendDrawItems() skips the chunks that a picture of a recent

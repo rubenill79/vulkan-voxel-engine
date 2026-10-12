@@ -98,7 +98,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     ImGui::SetNextWindowSize(ImVec2(0.0f, 0.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(0.65f);
   }
-  if (performanceDrawn && ImGui::Begin(("Performance (" + key(Action::PerformanceWindows) + " hides)###performance").c_str(), &showPerformance)) {
+  if (performanceDrawn && ImGui::Begin(("Performance (" + key(Action::PerformanceWindows) + " hides)").c_str(), &showPerformance)) {
     float frame = frameMs.value;
     float fps = frame > 0.0f ? 1000.0f / frame : 0.0f;
     ImGui::Text("%.0f FPS  (%.2f ms)", fps, frame);
@@ -397,7 +397,7 @@ void DebugOverlay::drawThreadsWindow(SystemReport const &system, float frameMs, 
   ImGui::SetNextWindowPos(ImVec2(10.0f, 720.0f), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowSize(ImVec2(0.0f, 0.0f), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.65f);
-  if (!ImGui::Begin(("Threads (" + key(Action::PerformanceWindows) + " hides)###threads").c_str(), &show)) {
+  if (!ImGui::Begin(("Threads (" + key(Action::PerformanceWindows) + " hides)").c_str(), &show)) {
     ImGui::End();
     return;
   }

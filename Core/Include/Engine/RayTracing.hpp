@@ -82,6 +82,14 @@ public:
   void beginFrame(uint64_t frameNumber, glm::vec3 const &eye, bool keepMeshes = false);
 
   /**
+   * @brief addMesh() for a mesh whose place is a translation (a chunk's): the same instance, without a matrix to take it from.
+   * @param mesh The mesh.
+   * @param position Where its origin is.
+   * @param mask Which rays hit it.
+   */
+  void addMeshAt(MeshRange const &mesh, glm::vec3 const &position, uint8_t mask);
+
+  /**
    * @brief Say that a mesh of the pool is to be hit by rays in this frame (and, with keepMeshes, in the frames after it, until a frame that is not kept).
    * @param mesh Where it is (MeshRange::vertexCount and serial must be set: they are, for a range from Mesh::getRange()).
    * @param model Where it is: the matrix of its draw item (the range's scale is applied here).
