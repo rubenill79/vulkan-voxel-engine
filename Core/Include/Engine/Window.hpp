@@ -10,6 +10,7 @@
 // GLFW_INCLUDE_VULKAN is defined for the whole project (see Core/CMakeLists.txt), so this also brings
 // in the Vulkan C header GLFW's surface functions need.
 #include <GLFW/glfw3.h>
+#include <glm/glm.hpp>
 
 /**
  * @brief How the game's window sits on the screen.
@@ -222,6 +223,62 @@ public:
    * @param callback Receives the horizontal and vertical scroll offsets.
    */
   void setScrollCallback(std::function<void(double, double)> callback);
+
+  /**
+   * @brief Whether the window has the keyboard focus (it is the one in front, the one a game controller should play).
+   * @return True if it does.
+   */
+  bool isFocused() const { return glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE; }
+
+  /**
+   * @brief Get the size of the window's client area, in screen coordinates (the cursor's units).
+   * @return The width and the height.
+   */
+  glm::ivec2 getClientSize() const {
+    int width = 0;
+    int height = 0;
+    glfwGetWindowSize(window, &width, &height);
+    return {width, height};
+  }
+
+  /**
+   * @brief Move the cursor, as a mouse would (the window and the system see it move).
+   * @param x The new position, in screen coordinates relative to the window's top-left corner.
+   * @param y The new position.
+   */
+  void setCursorPosition(double x, double y) { glfwSetCursorPos(window, x, y); }
+
+  /**
+   * @brief Give the window's callbacks a key press or release that did not come from the keyboard (a game controller's button), as if it had.
+   * @param key The GLFW key code.
+   * @param pressed True on press.
+   */
+  void injectKey(int key, bool pressed) {
+    if (keyCallback) {
+      keyCallback(key, pressed);
+    }
+  }
+
+  /**
+   * @brief Give the callbacks a mouse button press or release that did not come from a mouse.
+   * @param button The GLFW mouse button code.
+   * @param pressed True on press.
+   */
+  void injectMouseButton(int button, bool pressed) {
+    if (mouseButtonCallback) {
+      mouseButtonCallback(button, pressed);
+    }
+  }
+
+  /**
+   * @brief Give the callbacks a turn of the wheel that did not come from one.
+   * @param yOffset The notches (positive: away from the user, scrolling up).
+   */
+  void injectScroll(double yOffset) {
+    if (scrollCallback) {
+      scrollCallback(0.0, yOffset);
+    }
+  }
 
 private:
   GLFWwindow *window = nullptr;

@@ -111,6 +111,39 @@ std::vector<glm::ivec3> BuildController::brushCells(glm::ivec3 const &first, glm
   return ::brushCells(first, normal, outward, brushWidth, brushDepth, brushShape);
 }
 
+void BuildController::cycleChoice(int step) {
+  // The list: every block, then every model that can be placed (the order of the menu).
+  std::vector<std::pair<bool, std::size_t>> items;
+  for (std::size_t i = 0; i < choices.size(); ++i) {
+    items.emplace_back(false, i);
+  }
+  if (props) {
+    for (std::size_t i = 0; i < props->getKinds().size(); ++i) {
+      if (props->getKinds()[i].placeable) {
+        items.emplace_back(true, i);
+      }
+    }
+  }
+  if (items.empty()) {
+    return;
+  }
+  std::size_t current = 0;
+  for (std::size_t k = 0; k < items.size(); ++k) {
+    bool const here = chosenProp ? items[k].first && items[k].second == *chosenProp : !items[k].first && items[k].second == chosen;
+    if (here) {
+      current = k;
+    }
+  }
+  std::size_t const count = items.size();
+  std::size_t const next = (current + count + static_cast<std::size_t>(step < 0 ? count - 1 : 1)) % count;
+  if (items[next].first) {
+    chosenProp = static_cast<uint32_t>(items[next].second);
+  } else {
+    chosen = items[next].second;
+    chosenProp.reset();
+  }
+}
+
 void BuildController::update(float) {
   Input const &input = engine.getInput();
   World &world = engine.getWorld();
@@ -134,6 +167,11 @@ void BuildController::update(float) {
       chosen = i;
       chosenProp.reset();
     }
+  }
+
+  // A controller's D-pad left and right go through the blocks and then the models to place (with Back held they are the brush's width: the keys above).
+  if (!input.isPadDown(PadButton::Back) && (input.wasPadPressed(PadButton::DpadLeft) || input.wasPadPressed(PadButton::DpadRight))) {
+    cycleChoice(input.wasPadPressed(PadButton::DpadRight) ? 1 : -1);
   }
 
   if (input.wasKeyPressed(Key::LeftBracket)) {

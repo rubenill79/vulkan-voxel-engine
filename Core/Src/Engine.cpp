@@ -143,6 +143,71 @@ Engine::Engine(EngineConfig const &config)
   });
 }
 
+// A game controller plays the game by making what a mouse and a keyboard would (see Gamepad). It is looked for twice a second until one is found; GLFW lists the ones it has
+// a mapping for as gamepads, with the buttons and axes of an Xbox controller whatever they are.
+void Engine::pollGamepad(float deltaTime) {
+  GamepadState raw;
+  if (gamepadId >= 0 && !glfwJoystickIsGamepad(gamepadId)) {
+    gamepadId = -1;
+    gamepadName.clear();
+  }
+  if (gamepadId < 0) {
+    gamepadSearchTimer -= deltaTime;
+    if (gamepadSearchTimer <= 0.0f) {
+      gamepadSearchTimer = 0.5f;
+      for (int id = GLFW_JOYSTICK_1; id <= GLFW_JOYSTICK_LAST; ++id) {
+        if (glfwJoystickIsGamepad(id)) {
+          gamepadId = id;
+          char const *name = glfwGetGamepadName(id);
+          gamepadName = name ? name : "Game controller";
+          std::cout << "Game controller: " << gamepadName << std::endl;
+          break;
+        }
+      }
+    }
+  }
+  // (A window that is not in front does not play: the controller may be somebody else's, in another program.)
+  if (gamepadId >= 0 && window.isFocused()) {
+    GLFWgamepadstate state;
+    if (glfwGetGamepadState(gamepadId, &state)) {
+      raw.connected = true;
+      for (size_t i = 0; i < PAD_BUTTON_COUNT; ++i) {
+        raw.buttons[i] = state.buttons[i] == GLFW_PRESS;
+      }
+      raw.leftStick = {state.axes[GLFW_GAMEPAD_AXIS_LEFT_X], -state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y]};
+      raw.rightStick = {state.axes[GLFW_GAMEPAD_AXIS_RIGHT_X], -state.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y]};
+      // (GLFW gives the triggers from -1, at rest, to 1.)
+      raw.leftTrigger = std::clamp(0.5f * (state.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] + 1.0f), 0.0f, 1.0f);
+      raw.rightTrigger = std::clamp(0.5f * (state.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] + 1.0f), 0.0f, 1.0f);
+    }
+  }
+
+  // With a controller connected the cursor is drawn by the game: a machine whose mouse is gone shows none of its own.
+  gui.setSoftwareCursor(gamepadId >= 0 && gamepadSettings.enabled);
+  GamepadFrame const frame = gamepad.update(raw, gamepadSettings, deltaTime, input.getCursorPosition(), window.getClientSize());
+  input.onGamepad(frame.state);
+  if (frame.cursorMoved) {
+    // The window's cursor moves (the GUI follows it by its own callbacks, as it would a mouse); the game's copy is brought up to date at once.
+    window.setCursorPosition(frame.cursor.x, frame.cursor.y);
+    input.onCursorPos(frame.cursor.x, frame.cursor.y);
+  }
+  for (auto const &[button, pressed] : frame.mouseEvents) {
+    // (Presses over a window of the GUI are the GUI's, as for a mouse; the GUI is told too.)
+    gui.addMouseButton(button, pressed);
+    window.injectMouseButton(button, pressed);
+  }
+  for (auto const &[key, pressed] : frame.keyEvents) {
+    window.injectKey(key, pressed);
+  }
+  if (frame.wheel != 0.0f) {
+    if (gui.wantsMouse()) {
+      gui.addMouseWheel(frame.wheel);
+    } else {
+      window.injectScroll(frame.wheel);
+    }
+  }
+}
+
 void Engine::refreshSystemReport() {
   using Clock = std::chrono::steady_clock;
   auto now = Clock::now();
@@ -237,6 +302,7 @@ void Engine::run() {
     auto currentFrameTime = std::chrono::steady_clock::now();
     float deltaTime = std::chrono::duration<float>(currentFrameTime - lastFrameTime).count();
     lastFrameTime = currentFrameTime;
+    pollGamepad(deltaTime);
 
     processPendingRemovals();
     handleSaveRequests();
@@ -585,6 +651,9 @@ void Engine::saveSettings(Settings &out) const {
                                        : mode == UpscaleMode::Fsr1 ? "fsr1"
                                                                    : "bilinear");
   }
+  out.setBool("controller.enabled", gamepadSettings.enabled);
+  out.setFloat("controller.cursorSpeed", gamepadSettings.cursorSpeed);
+  out.setFloat("controller.deadzone", gamepadSettings.deadzone);
   out.setFloat("graphics.upscaleSharpness", renderer.getUpscaleSharpness());
   out.setInt("graphics.dlssPreset", renderer.getDlssPreset());
   out.setBool("graphics.dynamicResolution", dynamicResolution);
@@ -700,6 +769,9 @@ void Engine::loadSettings(Settings const &in) {
                    : upscaler == "fsr1" ? UpscaleMode::Fsr1
                                         : UpscaleMode::Bilinear);
   }
+  gamepadSettings.enabled = in.getBool("controller.enabled", gamepadSettings.enabled);
+  gamepadSettings.cursorSpeed = std::clamp(in.getFloat("controller.cursorSpeed", gamepadSettings.cursorSpeed), 100.0f, 3000.0f);
+  gamepadSettings.deadzone = std::clamp(in.getFloat("controller.deadzone", gamepadSettings.deadzone), 0.05f, 0.6f);
   setUpscaleSharpness(in.getFloat("graphics.upscaleSharpness", renderer.getUpscaleSharpness()));
   renderer.setDlssPreset(std::clamp(in.getInt("graphics.dlssPreset", renderer.getDlssPreset()), 0, 15));
   setDynamicTargetFps(in.getInt("graphics.dynamicTargetFps", dynamicTargetFps));

@@ -66,7 +66,49 @@ enum class MouseButton : int {
 };
 
 /**
- * @brief The current keyboard and mouse state, updated by the engine from the window's callbacks.
+ * @brief The buttons of a game controller, in the layout of an Xbox one (GLFW's gamepad mapping: the values are GLFW_GAMEPAD_BUTTON_*; a PlayStation controller's cross is A,
+ * its circle B, its square X and its triangle Y).
+ */
+enum class PadButton : int {
+  A = GLFW_GAMEPAD_BUTTON_A,
+  B = GLFW_GAMEPAD_BUTTON_B,
+  X = GLFW_GAMEPAD_BUTTON_X,
+  Y = GLFW_GAMEPAD_BUTTON_Y,
+  LeftBumper = GLFW_GAMEPAD_BUTTON_LEFT_BUMPER,
+  RightBumper = GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER,
+  Back = GLFW_GAMEPAD_BUTTON_BACK,
+  Start = GLFW_GAMEPAD_BUTTON_START,
+  Guide = GLFW_GAMEPAD_BUTTON_GUIDE,
+  LeftThumb = GLFW_GAMEPAD_BUTTON_LEFT_THUMB,
+  RightThumb = GLFW_GAMEPAD_BUTTON_RIGHT_THUMB,
+  DpadUp = GLFW_GAMEPAD_BUTTON_DPAD_UP,
+  DpadRight = GLFW_GAMEPAD_BUTTON_DPAD_RIGHT,
+  DpadDown = GLFW_GAMEPAD_BUTTON_DPAD_DOWN,
+  DpadLeft = GLFW_GAMEPAD_BUTTON_DPAD_LEFT,
+};
+
+/** @brief How many buttons a PadButton can be (GLFW's count). */
+constexpr size_t PAD_BUTTON_COUNT = GLFW_GAMEPAD_BUTTON_LAST + 1;
+
+/**
+ * @brief What a game controller is doing at one moment: the buttons, and the sticks and triggers as numbers (see Gamepad, which makes the mouse and keyboard of it).
+ */
+struct GamepadState {
+  /** @brief Whether a controller is connected (and the game's window is the one in front: otherwise the state is empty). */
+  bool connected = false;
+  /** @brief Which buttons are down. */
+  std::array<bool, PAD_BUTTON_COUNT> buttons{};
+  /** @brief The left stick, x to the right and y up (forward), each from -1 to 1, before any dead zone. */
+  glm::vec2 leftStick{0.0f};
+  /** @brief The right stick, the same. */
+  glm::vec2 rightStick{0.0f};
+  /** @brief The triggers, from 0 (let go) to 1 (all the way). */
+  float leftTrigger = 0.0f;
+  float rightTrigger = 0.0f;
+};
+
+/**
+ * @brief The current keyboard and mouse state, updated by the engine from the window's callbacks (and a game controller's, see Gamepad).
  *
  * Game code only reads it; the on*() methods are for the engine to feed it.
  */
@@ -105,6 +147,26 @@ public:
    * @return The position in screen coordinates, relative to the window's top-left corner.
    */
   glm::dvec2 const &getCursorPosition() const { return cursorPosition; }
+
+  /**
+   * @brief Get the game controller, if one is connected (the stick values are what the player did, after the dead zone: Gamepad::update() makes them).
+   * @return Its state; `connected` is false without one.
+   */
+  GamepadState const &getGamepad() const { return pad; }
+
+  /**
+   * @brief Check whether a controller's button is held down.
+   * @param button The button.
+   * @return True while it is down.
+   */
+  bool isPadDown(PadButton button) const { return pad.buttons[static_cast<size_t>(button)]; }
+
+  /**
+   * @brief Check whether a controller's button went down during the current frame.
+   * @param button The button.
+   * @return True for the one frame in which it was pressed.
+   */
+  bool wasPadPressed(PadButton button) const { return padPressed[static_cast<size_t>(button)]; }
 
   /**
    * @brief Get how far the scroll wheel turned during the current frame.
@@ -155,6 +217,19 @@ public:
   void onScroll(double xOffset, double yOffset) { scrollDelta += yOffset; }
 
   /**
+   * @brief Record the game controller's state for this frame. Called by the engine.
+   * @param state The state (the sticks after the dead zone).
+   */
+  void onGamepad(GamepadState const &state) {
+    for (size_t i = 0; i < PAD_BUTTON_COUNT; ++i) {
+      if (state.buttons[i] && !pad.buttons[i]) {
+        padPressed[i] = true;
+      }
+    }
+    pad = state;
+  }
+
+  /**
    * @brief Clear the per-frame state (scroll, "pressed this frame"). Called by the engine once a frame's
    * update is done.
    */
@@ -162,6 +237,7 @@ public:
     scrollDelta = 0.0;
     keysPressed.fill(false);
     mouseButtonsPressed.fill(false);
+    padPressed.fill(false);
   }
 
 private:
@@ -171,4 +247,6 @@ private:
   std::array<bool, GLFW_MOUSE_BUTTON_LAST + 1> mouseButtonsPressed{};
   glm::dvec2 cursorPosition{0.0};
   double scrollDelta = 0.0;
+  GamepadState pad;
+  std::array<bool, PAD_BUTTON_COUNT> padPressed{};
 };

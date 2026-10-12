@@ -61,6 +61,26 @@ public:
   bool wantsMouse() const;
 
   /**
+   * @brief Tell ImGui that a mouse button went down or up that no mouse pressed (a game controller's A button: see Gamepad).
+   * @param button The GLFW mouse button code.
+   * @param pressed True on press.
+   */
+  void addMouseButton(int button, bool pressed);
+
+  /**
+   * @brief Tell ImGui the wheel turned (a controller's triggers), for the list of the window under the cursor.
+   * @param notches The turn; positive scrolls up.
+   */
+  void addMouseWheel(float notches);
+
+  /**
+   * @brief Draw the mouse cursor in the picture (ImGui's own arrow), and hide the system's. A game controller moves the cursor, and on a machine without a mouse the system
+   * shows none.
+   * @param on True to draw it.
+   */
+  void setSoftwareCursor(bool on);
+
+  /**
    * @brief Check whether ImGui wants the keyboard (e.g. a text field has focus).
    * @return True if keyboard input should not reach the game.
    */

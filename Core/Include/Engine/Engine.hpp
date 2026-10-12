@@ -21,6 +21,7 @@
 #include "Engine/DebugOverlay.hpp"
 #include "Engine/FrameLimiter.hpp"
 #include "Engine/FarTerrain.hpp"
+#include "Engine/Gamepad.hpp"
 #include "Engine/Device.hpp"
 #include "Engine/Entity.hpp"
 #include "Engine/Gui.hpp"
@@ -238,6 +239,18 @@ public:
    * @return True if the GUI has the mouse.
    */
   bool isMouseOverGui() const { return gui.wantsMouse(); }
+
+  /**
+   * @brief Get what the player set about the game controller (see Gamepad: it plays the whole game with the sticks and buttons).
+   * @return The settings, which the caller may change.
+   */
+  GamepadSettings &getGamepadSettings() { return gamepadSettings; }
+
+  /**
+   * @brief Get the name of the game controller that is in use.
+   * @return Its name as the system gives it, or an empty string when none is connected.
+   */
+  std::string const &getGamepadName() const { return gamepadName; }
 
   /**
    * @brief Get the window's size in the units the cursor position is given in.
@@ -694,6 +707,11 @@ private:
   ChunkStreamer streamer;
   FarTerrain farTerrain;
   Input input;
+  Gamepad gamepad;
+  GamepadSettings gamepadSettings;
+  int gamepadId = -1;       // the joystick that is in use (GLFW's id), or -1
+  std::string gamepadName;  // its name
+  float gamepadSearchTimer = 0.0f;
   Gui gui;
   DebugOverlay debugOverlay;
   ThreadMonitor threadMonitor;
@@ -798,6 +816,7 @@ private:
   uint32_t runTicks(float deltaTime);
   void fixedUpdate(float fixedDeltaTime);
   void update(float deltaTime);
+  void pollGamepad(float deltaTime);
   void handleSaveRequests();
   void handleNewWorldRequest();
   void handleDisplayRequest();

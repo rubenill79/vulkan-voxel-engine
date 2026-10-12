@@ -226,8 +226,10 @@ void CameraController::update(float deltaTime) {
   // camera looks right now. Faster when far away, so it feels the same at any zoom.
   glm::vec2 forward{-std::sin(yaw), std::cos(yaw)};
   glm::vec2 right{std::cos(yaw), std::sin(yaw)};
-  glm::vec2 move = forward * (axis(Key::W, Key::S) + axis(Key::Up, Key::Down)) +
-                   right * (axis(Key::D, Key::A) + axis(Key::Right, Key::Left));
+  // (A controller's left stick moves it too, by as much as it is pushed.)
+  glm::vec2 const stick = input.getGamepad().leftStick;
+  glm::vec2 move = forward * (axis(Key::W, Key::S) + axis(Key::Up, Key::Down) + stick.y) +
+                   right * (axis(Key::D, Key::A) + axis(Key::Right, Key::Left) + stick.x);
   if (edgeScrolling && !engine.isMouseOverGui()) {
     auto [width, height] = engine.getWindowSize();
     if (cursor.x >= 0.0 && cursor.y >= 0.0 && cursor.x <= width && cursor.y <= height) {
@@ -315,6 +317,30 @@ void CameraController::drawMenu() {
   ImGui::Checkbox("Edge scrolling", &edgeScrolling);
   ImGui::Checkbox("Invert tilt drag", &invertTilt);
   ImGui::SliderFloat("Field of view", &fieldOfView, 20.0f, 110.0f, "%.0f deg");
+  ImGui::Separator();
+  // The game controller (see Gamepad for what the buttons do).
+  GamepadSettings &pad = engine.getGamepadSettings();
+  ImGui::Checkbox("Use a game controller", &pad.enabled);
+  if (engine.getGamepadName().empty()) {
+    ImGui::TextDisabled("No controller found");
+  } else {
+    ImGui::TextDisabled("%s", engine.getGamepadName().c_str());
+  }
+  if (pad.enabled) {
+    ImGui::SliderFloat("Cursor speed", &pad.cursorSpeed, 200.0f, 2000.0f, "%.0f px/s");
+    ImGui::SliderFloat("Stick dead zone", &pad.deadzone, 0.05f, 0.5f, "%.2f");
+    if (ImGui::TreeNode("Controller buttons")) {
+      ImGui::TextUnformatted("Left stick: move the camera (L3: faster)\n"
+                             "Right stick: move the cursor\n"
+                             "A: left click (break, choose)    X: right click (place)\n"
+                             "B: Escape    Y: inventory    Start: settings    R3: brush shape\n"
+                             "LB / RB: turn the view    LT / RT: zoom out / in\n"
+                             "D-pad up / down: tilt    left / right: previous / next block\n"
+                             "Back held: LB / RB turn the model, D-pad up / down the brush's\n"
+                             "depth, left / right its width");
+      ImGui::TreePop();
+    }
+  }
   ImGui::Separator();
   ImGui::TextDisabled("Distance %.0f   Tilt %.0f deg (negative: looking up)", static_cast<double>(distance),
                       static_cast<double>(glm::degrees(pitch)));

@@ -22,3 +22,8 @@ add_executable(visibility_check EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/Game/Src/WorldGenerator.cpp")
 target_include_directories(visibility_check PRIVATE "${CMAKE_SOURCE_DIR}/Game/Src")
 target_link_libraries(visibility_check PRIVATE Core)
+
+# gamepad_check: runs the game controller's mapping (Gamepad) on made-up states and checks what it makes: the dead zone, the cursor, the keys and mouse buttons, and
+# the Back button's second layer. No window, no GPU, no controller (see gamepad_check.cpp).
+add_executable(gamepad_check EXCLUDE_FROM_ALL gamepad_check.cpp)
+target_link_libraries(gamepad_check PRIVATE Core)

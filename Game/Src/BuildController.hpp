@@ -187,6 +187,8 @@ private:
   // What a model costs, as the text of the status line and the menu ("6 Iron ingot, 2 Copper ingot"); empty if it is free.
   std::string costText(uint32_t kind) const;
   std::size_t chosen = 0;
+  // Chooses the next (1) or the previous (-1) of the blocks and then the models that can be placed, round the end.
+  void cycleChoice(int step);
   int brushWidth = 1;
   int brushDepth = 1;
   BrushShape brushShape = BrushShape::Square;

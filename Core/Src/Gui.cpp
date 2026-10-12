@@ -84,6 +84,12 @@ void Gui::render(vk::CommandBuffer commandBuffer) const {
   }
 }
 
+void Gui::addMouseButton(int button, bool pressed) { ImGui::GetIO().AddMouseButtonEvent(button, pressed); }
+
+void Gui::addMouseWheel(float notches) { ImGui::GetIO().AddMouseWheelEvent(0.0f, notches); }
+
+void Gui::setSoftwareCursor(bool on) { ImGui::GetIO().MouseDrawCursor = on; }
+
 bool Gui::wantsMouse() const {
   return ImGui::GetIO().WantCaptureMouse;
 }
