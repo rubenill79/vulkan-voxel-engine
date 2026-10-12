@@ -180,6 +180,7 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
   if (device.supportsRayTracing()) {
     rayTracing = std::make_unique<RayTracing>(device, meshPool, MAX_FRAMES_IN_FLIGHT);
   }
+  upscaler = std::make_unique<Upscaler>(device, shaderDirectory, swapchain.getSurfaceFormat().format, MAX_FRAMES_IN_FLIGHT);
   createDescriptorPool();
   mirrorScale = std::clamp(water.resolution, 0.25f, 1.0f);
   mirrorMap.create(swapchain.getRenderExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
@@ -1861,7 +1862,13 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     occlusionReducer.record(commandBuffer, frameIndex, swapchain.getResolvedDepthImage().getImageView(),
                             renderExtent, frameViewProjection, frameProjection);
   }
-  if (scaled) {
+  if (scaled && getUpscaleMode() == UpscaleMode::Fsr1) {
+    // The scene was drawn smaller than the window: FSR 1 makes the window's picture of it (EASU) and sharpens that into the swap chain image (RCAS).
+    vk::Format const format = swapchain.getSurfaceFormat().format;
+    bool const srgb = format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eR8G8B8A8Srgb;
+    upscaler->record(commandBuffer, frameIndex, swapchain.getSceneGammaView(), swapchain.getSceneImage().getImage(), renderExtent,
+                     *swapchain.getImageViews()[imageIndex], swapchain.getExtent(), upscaleSharpness, srgb);
+  } else if (scaled) {
     // The scene was drawn smaller than the window: stretch it into the swap chain image (the menus are drawn over it, at the window's size).
     vk::Image const target = swapchain.getImages()[imageIndex];
     transitionImageLayout(commandBuffer, swapchain.getSceneImage().getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eTransferSrcOptimal,

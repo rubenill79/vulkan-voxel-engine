@@ -62,7 +62,7 @@ function(add_slang_shader NAME)
                 -target spirv -profile spirv_1_4+spvRayQueryKHR+spvImageQuery -emit-spirv-directly
                 -fvk-use-entrypoint-name ${ENTRY_ARGUMENTS}
                 -o ${SHADER_OUTPUT}
-        DEPENDS ${SHADER_SOURCE} ${SHADER_COMMON}
+        DEPENDS ${SHADER_SOURCE} ${SHADER_COMMON} ${SHADER_DIR}/fsr/ffx_a.h ${SHADER_DIR}/fsr/ffx_fsr1.h
         COMMENT "Compiling Slang shader ${NAME}"
         VERBATIM
     )
@@ -106,6 +106,7 @@ add_slang_shader(cloudmap cloudMapBakeMain)            # bakes the blocky clouds
 add_slang_shader(airmap airMapBakeMain)                # works out how much of the air the sun lights, for the shafts of light (compute)
 add_slang_shader_rt(airmap airMapBakeMain)
 add_slang_shader(cull cellUpdateMain drawableUpdateMain cullMain) # culls the chunks' meshes and makes their draw commands (compute)
+add_slang_shader(upscale upscaleVertMain easuFragMain rcasFragMain) # FSR 1: edge adaptive upsampling and sharpening of the scene's picture (fragment; fsr/ has AMD's headers)
 add_slang_shader(skymap skyBakeMain skyFilterMain)                # bakes the sky into two small cube maps, for the surfaces that mirror it and are lit by it (compute)
 
 add_custom_target(GameShaders DEPENDS ${GAME_SHADER_OUTPUTS})

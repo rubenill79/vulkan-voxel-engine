@@ -309,11 +309,48 @@ void Engine::run() {
     lastGuiEndMs = millisecondsBetween(guiEndStart, guiDone);
     lastGuiMs = millisecondsBetween(guiStart, guiDone);
 
+    updateDynamicResolution(deltaTime);
     render();
     frameLimiter.wait();
   }
 
   device.waitIdle();
+}
+
+void Engine::updateDynamicResolution(float deltaTime) {
+  if (!dynamicResolution || !renderer.isRenderScaleSupported()) {
+    return;
+  }
+  // What the GPU worked for in the frames just drawn, without the time it waited for the picture to show: the work is what the scale changes.
+  RenderStats const &stats = renderer.getStats();
+  if (stats.gpuMs < 0.0f) {
+    return;
+  }
+  float const busy = std::max(0.0f, stats.gpuMs - stats.gpuImageWaitMs);
+  dynamicSmoothedMs = dynamicSmoothedMs > 0.0f ? 0.97f * dynamicSmoothedMs + 0.03f * busy : busy;
+  dynamicCooldown -= deltaTime;
+  if (dynamicCooldown > 0.0f) {
+    return;
+  }
+  float const budget = 1000.0f / static_cast<float>(dynamicTargetFps);
+  float const scale = renderer.getRenderScale();
+  // The GPU's work goes with the picture's area, which is the scale squared: the scale that would bring the time to a little under the budget.
+  float wanted = scale * std::sqrt(0.92f * budget / std::max(dynamicSmoothedMs, 0.1f));
+  bool const tooSlow = dynamicSmoothedMs > 1.03f * budget && scale > dynamicMinScale + 1e-3f;
+  bool const roomToSpare = dynamicSmoothedMs < 0.78f * budget && scale < 1.0f - 1e-3f;
+  if (!tooSlow && !roomToSpare) {
+    return;
+  }
+  // (Steps of a twentieth, and at most three at a time.)
+  wanted = std::clamp(wanted, scale - 0.15f, scale + 0.10f);
+  float next = std::round(wanted / 0.05f) * 0.05f;
+  next = std::clamp(next, dynamicMinScale, 1.0f);
+  if (std::abs(next - scale) < 0.025f) {
+    return;
+  }
+  renderer.setRenderScale(next);
+  dynamicSmoothedMs = 0.0f;
+  dynamicCooldown = 1.5f;
 }
 
 std::optional<Ray> Engine::getCursorRay() const {
@@ -537,6 +574,11 @@ void Engine::saveSettings(Settings &out) const {
   out.setInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize));
   out.setFloat("graphics.anisotropy", renderer.getAnisotropy());
   out.setFloat("graphics.renderScale", renderer.getRenderScale());
+  out.setString("graphics.upscaler", renderer.getUpscaleMode() == UpscaleMode::Fsr1 ? "fsr1" : "bilinear");
+  out.setFloat("graphics.upscaleSharpness", renderer.getUpscaleSharpness());
+  out.setBool("graphics.dynamicResolution", dynamicResolution);
+  out.setInt("graphics.dynamicTargetFps", dynamicTargetFps);
+  out.setFloat("graphics.dynamicMinScale", dynamicMinScale);
   out.setString("display.presentMode", vk::to_string(renderer.getPresentMode()));
 
   out.setInt("graphics.msaa", static_cast<int>(requestedMsaaSamples));
@@ -638,6 +680,11 @@ void Engine::loadSettings(Settings const &in) {
   setShadowMapSize(static_cast<uint32_t>(std::clamp(in.getInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize)), 512, 8192)));
   setAnisotropy(std::clamp(in.getFloat("graphics.anisotropy", renderer.getAnisotropy()), 1.0f, 16.0f));
   setRenderScale(std::clamp(in.getFloat("graphics.renderScale", renderer.getRenderScale()), 0.25f, 1.0f));
+  setUpscaleMode(in.getString("graphics.upscaler", "bilinear") == "fsr1" ? UpscaleMode::Fsr1 : UpscaleMode::Bilinear);
+  setUpscaleSharpness(in.getFloat("graphics.upscaleSharpness", renderer.getUpscaleSharpness()));
+  setDynamicTargetFps(in.getInt("graphics.dynamicTargetFps", dynamicTargetFps));
+  setDynamicMinScale(in.getFloat("graphics.dynamicMinScale", dynamicMinScale));
+  setDynamicResolution(in.getBool("graphics.dynamicResolution", dynamicResolution));
 
   // How the window sits (an older file has only whether it is fullscreen).
   std::string const savedMode = in.getString("display.windowMode", in.getBool("display.fullscreen", false) ? "fullscreen" : "windowed");

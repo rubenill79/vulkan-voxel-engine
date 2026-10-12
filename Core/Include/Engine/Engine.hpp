@@ -330,6 +330,48 @@ public:
   float getRenderScale() const { return renderer.getRenderScale(); }
 
   /**
+   * @brief Choose how the scene is stretched to the window's size when it is drawn smaller (see Renderer::setUpscaleMode()).
+   * @param mode The upscaler.
+   */
+  void setUpscaleMode(UpscaleMode mode) { renderer.setUpscaleMode(mode); }
+
+  /** @brief Get the upscaler in use. */
+  UpscaleMode getUpscaleMode() const { return renderer.getUpscaleMode(); }
+
+  /** @brief Set how much the upscaler sharpens, from 0 to 1. */
+  void setUpscaleSharpness(float sharpness) { renderer.setUpscaleSharpness(sharpness); }
+
+  /** @brief Get how much the upscaler sharpens, from 0 to 1. */
+  float getUpscaleSharpness() const { return renderer.getUpscaleSharpness(); }
+
+  /**
+   * @brief Switch dynamic resolution on or off: the render scale follows what the GPU can do in the frame time asked for (see setDynamicTargetFps()), within
+   * getDynamicMinScale() and 1. A change of the scale makes the pictures of the scene again, which takes a moment, so it is made in steps and not more often than
+   * every second or two.
+   * @param enabled True to switch it on.
+   */
+  void setDynamicResolution(bool enabled) {
+    dynamicResolution = enabled;
+    dynamicSmoothedMs = 0.0f;
+    dynamicCooldown = 1.0f;
+  }
+
+  /** @brief Whether dynamic resolution is on. */
+  bool isDynamicResolution() const { return dynamicResolution; }
+
+  /** @brief Set the frame rate dynamic resolution aims for (the GPU's time in a frame is kept under what that leaves). */
+  void setDynamicTargetFps(int fps) { dynamicTargetFps = std::clamp(fps, 20, 360); }
+
+  /** @brief Get the frame rate dynamic resolution aims for. */
+  int getDynamicTargetFps() const { return dynamicTargetFps; }
+
+  /** @brief Set the smallest render scale dynamic resolution goes down to (from 0.33 to 1). */
+  void setDynamicMinScale(float scale) { dynamicMinScale = std::clamp(scale, 0.33f, 1.0f); }
+
+  /** @brief Get the smallest render scale dynamic resolution goes down to. */
+  float getDynamicMinScale() const { return dynamicMinScale; }
+
+  /**
    * @brief Choose the anisotropic filtering of the textures (see Renderer::setAnisotropy()).
    * @param level 1 for none, up to 16.
    */
@@ -740,6 +782,13 @@ private:
   float lastEntityItemsMs = 0.0f;
   float lastShadowFitMs = 0.0f;
   float lastCullMs = 0.0f;
+  // Dynamic resolution (see setDynamicResolution()): the GPU's time in a frame smoothed, and the time left before the scale may change again.
+  bool dynamicResolution = false;
+  int dynamicTargetFps = 60;
+  float dynamicMinScale = 0.5f;
+  float dynamicSmoothedMs = 0.0f;
+  float dynamicCooldown = 0.0f;
+  void updateDynamicResolution(float deltaTime);
   float lastGuiMs = 0.0f;
 
   void refreshSystemReport();

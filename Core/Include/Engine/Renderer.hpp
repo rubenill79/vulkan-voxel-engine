@@ -40,6 +40,7 @@
 #include "Engine/SkyMap.hpp"
 #include "Engine/Swapchain.hpp"
 #include "Engine/Texture.hpp"
+#include "Engine/Upscaler.hpp"
 #include "Engine/Window.hpp"
 
 /**
@@ -376,6 +377,27 @@ public:
 
   /** @brief Get the render scale that is, or is about to be, used (1 when the surface can't be blitted to: see isRenderScaleSupported()). */
   float getRenderScale() const { return swapchain.supportsScaling() ? (pendingRenderScale ? *pendingRenderScale : swapchain.getRenderScale()) : 1.0f; }
+
+  /**
+   * @brief Choose how the scene is stretched to the window's size when it is drawn smaller (see setRenderScale()).
+   * @param mode The upscaler; one the device can't run leaves the bilinear blit.
+   */
+  void setUpscaleMode(UpscaleMode mode) { upscaleMode = mode; }
+
+  /** @brief Get the upscaler in use (the bilinear blit if the one chosen can't run). */
+  UpscaleMode getUpscaleMode() const { return upscaler && upscaler->isSupported() ? upscaleMode : UpscaleMode::Bilinear; }
+
+  /** @brief Whether the FSR 1 upscaler can run on this device. */
+  bool isFsrSupported() const { return upscaler && upscaler->isSupported(); }
+
+  /**
+   * @brief Set how much the upscaler sharpens (FSR 1's RCAS pass).
+   * @param sharpness From 0 (not at all) to 1 (as much as it does).
+   */
+  void setUpscaleSharpness(float sharpness) { upscaleSharpness = std::clamp(sharpness, 0.0f, 1.0f); }
+
+  /** @brief Get how much the upscaler sharpens, from 0 to 1. */
+  float getUpscaleSharpness() const { return upscaleSharpness; }
 
   /** @brief Whether the scene can be drawn at another size than the window's. */
   bool isRenderScaleSupported() const { return swapchain.supportsScaling(); }
@@ -926,6 +948,9 @@ private:
   std::optional<uint32_t> pendingShadowMapSize;
   std::optional<float> pendingAnisotropy;
   std::optional<float> pendingRenderScale;
+  std::unique_ptr<Upscaler> upscaler; // the spatial upscaler (FSR 1)
+  UpscaleMode upscaleMode = UpscaleMode::Bilinear;
+  float upscaleSharpness = 0.8f;
   float anisotropy = 16.0f;
   bool tracedShadows = false;          // whether the frame being drawn traces the sun's shadows
   bool tracedReflections = false;      // and the reflections of the water

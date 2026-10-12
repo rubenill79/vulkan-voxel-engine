@@ -467,12 +467,69 @@ void SettingsWindow::drawGraphicsTab() {
     float scale = engine.getRenderScale() * 100.0f;
     row("Render scale", "The size of the picture the scene is drawn in, compared with the window's. Less is a lot cheaper for the GPU (its work goes with the picture's area) and\n"
                         "blurrier, since the picture is stretched to the window's size; the menus stay sharp.");
-    if (ImGui::SliderFloat("##renderScale", &scale, 40.0f, 100.0f, "%.0f %%")) {
+    if (ImGui::SliderFloat("##renderScale", &scale, 33.0f, 100.0f, "%.0f %%")) {
       engine.setRenderScale(scale / 100.0f);
     }
     vk::Extent2D const drawn = engine.getRenderer().getRenderExtent();
     row("");
     ImGui::TextDisabled("Drawn at %u x %u", drawn.width, drawn.height);
+
+    // How the smaller picture is stretched, and the usual steps of the scale (what FidelityFX calls its quality modes).
+    row("Upscaler", "How the picture is stretched to the window's size when the render scale is below 100%.\n"
+                    "Bilinear is the hardware's filter. FSR 1.0 is AMD's FidelityFX Super Resolution 1 (works on any GPU): an edge adaptive upsampling and a sharpening, a lot\n"
+                    "crisper than bilinear at 50 to 77%. (The temporal upscalers, DLSS, XeSS and FSR 2 and 3, need motion vectors and a jittered picture, which the game\n"
+                    "does not make yet.)");
+    UpscaleMode const mode = engine.getUpscaleMode();
+    if (ImGui::BeginCombo("##upscaler", mode == UpscaleMode::Fsr1 ? "FSR 1.0 (AMD, spatial)" : "Bilinear")) {
+      if (ImGui::Selectable("Bilinear", mode == UpscaleMode::Bilinear)) {
+        engine.setUpscaleMode(UpscaleMode::Bilinear);
+      }
+      ImGui::BeginDisabled(!engine.getRenderer().isFsrSupported());
+      if (ImGui::Selectable("FSR 1.0 (AMD, spatial)", mode == UpscaleMode::Fsr1)) {
+        engine.setUpscaleMode(UpscaleMode::Fsr1);
+      }
+      ImGui::EndDisabled();
+      ImGui::EndCombo();
+    }
+    if (mode == UpscaleMode::Fsr1) {
+      float sharpness = engine.getUpscaleSharpness() * 100.0f;
+      row("Sharpness", "How much FSR's sharpening pass (RCAS) brings back of what the upsampling softened. AMD's default is high.");
+      if (ImGui::SliderFloat("##upscaleSharpness", &sharpness, 0.0f, 100.0f, "%.0f %%")) {
+        engine.setUpscaleSharpness(sharpness / 100.0f);
+      }
+    }
+    row("Quality mode", "Sets the render scale to one of FSR's steps: Ultra quality 77%, Quality 67%, Balanced 59%, Performance 50%, Ultra performance 33%.");
+    struct Step {
+      char const *label;
+      float scale;
+    };
+    constexpr std::array<Step, 5> STEPS = {{{"Ultra quality", 0.77f}, {"Quality", 0.67f}, {"Balanced", 0.59f}, {"Performance", 0.50f}, {"Ultra perf.", 0.33f}}};
+    for (std::size_t i = 0; i < STEPS.size(); ++i) {
+      if (i > 0) {
+        ImGui::SameLine();
+      }
+      if (ImGui::Button(STEPS[i].label)) {
+        engine.setRenderScale(STEPS[i].scale);
+      }
+    }
+    bool dynamic = engine.isDynamicResolution();
+    row("Dynamic resolution", "The render scale follows the GPU's time: it goes down when a frame takes longer than the frame rate below asks for, and back up when there is room.\n"
+                              "Each change makes the pictures of the scene again, which takes a moment, so it is made in steps, a second or more apart.");
+    if (ImGui::Checkbox("On##dynamicResolution", &dynamic)) {
+      engine.setDynamicResolution(dynamic);
+    }
+    if (dynamic) {
+      int target = engine.getDynamicTargetFps();
+      row("Target frame rate", "The frame rate the GPU's time is kept to.");
+      if (ImGui::SliderInt("##dynamicTarget", &target, 30, 240, "%d fps")) {
+        engine.setDynamicTargetFps(target);
+      }
+      float minimum = engine.getDynamicMinScale() * 100.0f;
+      row("Lowest scale", "How far the render scale may go down.");
+      if (ImGui::SliderFloat("##dynamicMinimum", &minimum, 33.0f, 100.0f, "%.0f %%")) {
+        engine.setDynamicMinScale(minimum / 100.0f);
+      }
+    }
   }
   int filtering = nearestIndex(engine.getAnisotropy(), ANISOTROPY_LEVELS.data(), static_cast<int>(ANISOTROPY_LEVELS.size()));
   row("Texture filtering", "Keeps surfaces seen at a low angle (the ground ahead) sharp.");

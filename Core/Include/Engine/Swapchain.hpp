@@ -121,6 +121,13 @@ public:
   Image const &getSceneImage() const { return sceneImage; }
 
   /**
+   * @brief Get a view of the scene's picture (see getSceneImage()) in the format without the sRGB curve: what the picture's values are as they are on the display,
+   * which is what an upscaler wants to work on.
+   * @return The view (null when the scene is drawn at the window's size).
+   */
+  vk::ImageView getSceneGammaView() const { return *sceneGammaView; }
+
+  /**
    * @brief Get the depth attachment's format.
    * @return The depth format.
    */
@@ -158,6 +165,7 @@ private:
   Image depthImage;
   Image resolvedDepthImage;
   Image sceneImage;
+  vk::raii::ImageView sceneGammaView = nullptr;
   vk::Extent2D renderExtent;
   float renderScale = 1.0f;
   bool scalingSupported = false;

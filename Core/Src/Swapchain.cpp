@@ -198,11 +198,29 @@ void Swapchain::createColorResources(Device const &device) {
                      vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eColor);
   // Drawn smaller than the window, the scene is resolved into a picture of its own, which is then stretched into the swap chain image.
   if (isScaled()) {
+    // (Also sampled, by the upscaler, through a view in the format without the sRGB curve: the image can be viewed as that other format.)
     sceneImage = Image(device, renderExtent.width, renderExtent.height, 1, vk::SampleCountFlagBits::e1, swapChainSurfaceFormat.format,
-                       vk::ImageTiling::eOptimal, vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
-                       vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eColor);
+                       vk::ImageTiling::eOptimal,
+                       vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled,
+                       vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eColor, 1, vk::ImageViewType::e2D,
+                       vk::ImageCreateFlagBits::eMutableFormat);
+    vk::Format gamma = swapChainSurfaceFormat.format;
+    if (gamma == vk::Format::eB8G8R8A8Srgb) {
+      gamma = vk::Format::eB8G8R8A8Unorm;
+    } else if (gamma == vk::Format::eR8G8B8A8Srgb) {
+      gamma = vk::Format::eR8G8B8A8Unorm;
+    }
+    sceneGammaView = vk::raii::ImageView(device.getDevice(), vk::ImageViewCreateInfo{.image = sceneImage.getImage(),
+                                                                                   .viewType = vk::ImageViewType::e2D,
+                                                                                   .format = gamma,
+                                                                                   .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
+                                                                                                        .baseMipLevel = 0,
+                                                                                                        .levelCount = 1,
+                                                                                                        .baseArrayLayer = 0,
+                                                                                                        .layerCount = 1}});
   } else {
     sceneImage = Image();
+    sceneGammaView = nullptr;
   }
 }
 

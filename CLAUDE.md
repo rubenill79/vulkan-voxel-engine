@@ -319,6 +319,19 @@ timings need an unfrozen pose.
   across the view, the rectangle is the whole screen and nothing is saved (an earlier version of this, 2026-10-02, was reverted for that). Measured on the RTX 3050 Ti laptop
   (1920x1080, 8x MSAA, view 64), a pose on the coast with the sea in the upper half of the view: `mirror_area` 0.53, the reflection pass 1.5 -> 1.0 ms and GPU busy 6.4-6.9 -> 5.7-5.8 ms,
   the picture the same (frozen-pose pictures differ by 0.05% of the pixels by more than 2, none of them at the water's edge), the search about 0.25 ms of CPU (`shadow_fit_ms`).
+- **Upscaling** (2026-10-12; `Core/Src/Upscaler.cpp`, `Game/Resources/Shaders/upscale.slang`, AMD's FSR 1 headers in `Game/Resources/Shaders/fsr/`, MIT):
+  the scene can be drawn smaller than the window (the render scale, 33 to 100%: the picture is resolved into `Swapchain::getSceneImage()`) and is stretched to the window's size
+  by `Graphics > Upscaler`: `UpscaleMode::Bilinear` (the hardware's blit, as it always was) or `UpscaleMode::Fsr1` (`graphics.upscaler = fsr1`, `graphics.upscaleSharpness`):
+  EASU (edge adaptive Lanczos, one fragment pass, into a window sized RGBA8 picture) then RCAS (sharpening, into the swap chain image). Both work on gamma values, so the scene's
+  sRGB image is read through a UNORM view of itself (`Swapchain::getSceneGammaView()`, the image is made with `eMutableFormat`) and RCAS makes its output linear again (the swap
+  chain's sRGB format does the encoding). No half floats (the device does not enable them): `FsrRcasCon()` is written out in the shader. FSR 1 is spatial: it needs only the
+  picture, so it works on any GPU, with MSAA as it is; the temporal upscalers (DLSS, XeSS, FSR 2 and 3) need a jittered picture drawn without MSAA, motion vectors, and depth,
+  which the renderer does not make yet. Measured (RTX 3050 Ti laptop, 1920x1009, 8x MSAA, benchmark route at half length; GPU busy ms, over-flying / low flying): native 12.75 / 5.71,
+  bilinear 67% 10.31 / 4.16, FSR 1 67% 10.48 / 4.42 (the two passes cost 0.2 to 0.3 ms), FSR 1 50% 9.35 / 3.74: the scene is bound by geometry (the shadow pass and the chunks'
+  vertices), not by pixels, so the scale buys about a fifth of the frame at 67%. Quality mode buttons (FSR's steps: 77, 67, 59, 50, 33%). `Engine::setDynamicResolution()`
+  (`graphics.dynamicResolution`, `graphics.dynamicTargetFps`, `graphics.dynamicMinScale`): the render scale follows the GPU's busy time (smoothed, `gpuMs` minus the wait for the
+  image): in steps of 5% (at most 15% down or 10% up at a time, not more often than every 1.5 s, since a change makes the scene's pictures again with the device idle).
+  Validated with the layers (`build-debug`, a flight with FSR 1 and dynamic resolution changing the scale): no message of its own.
 - **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Graphics, Ray tracing and Advanced. Display: the window mode
   (`WindowMode`: windowed, borderless over the monitor, fullscreen; `Window::enterBorderless()`), the resolution, VSync (the present modes), a frame rate limit
   (`Core/Src/FrameLimiter.cpp`: a high resolution waitable timer on Windows, then the clock) and the field of view; a change of window or resolution is staged, applied by a
