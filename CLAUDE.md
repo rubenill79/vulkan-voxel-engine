@@ -122,6 +122,9 @@ Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used 
 
 Submodule dependencies must be checked out: `git submodule update --init --recursive`.
 
+The first configure also downloads the upscalers' SDK files (DLSS's NGX SDK 63 MB, XeSS's library 78 MB, AMD's FidelityFX API 9 MB: pinned by commit and checked by hash, into
+`Core/Dependencies/{ngx,xess,ffx}/sdk`, which git ignores; `-DENGINE_DLSS=OFF`, `-DENGINE_XESS=OFF`, `-DENGINE_FSR3=OFF` skip them, and a download that fails only drops that upscaler).
+
 There are no tests or linters configured in this repo yet. What there is for the CPU side of the engine is `Tools/cpu_check.cpp` (not part of
 the default build: `cmake --build build --target cpu_check`, then `build/Tools/cpu_check.exe [radius [repeat [x y [gen|mesh]]]]`): with no window
 and no GPU it generates the terrain around a point, meshes it and runs the search of the caves' culling, and prints the CPU time of each and a hash
@@ -334,15 +337,45 @@ timings need an unfrozen pose.
   then `taauFragMain` weighs the 3 by 3 samples around each output pixel (a gaussian, `exp(-5 d^2)`, about a pixel wide), reprojects the history (Catmull-Rom, five taps), holds
   it to the range of those neighbours in YCoCg and blends (0.1 of this frame, more where the pixel moves; all of it off the picture or on a reset), into the history image
   (RGBA16F, the window's size, two of them), and RCAS sharpens that into the swap chain image. A reset (first frame, size change, the camera 48 blocks away from last frame's)
-  makes the picture just the frame's. The scene keeps a picture of its own at any size while this is chosen (`Swapchain::setKeepSceneImage()`). It still draws with the
-  MSAA the settings say (2x at least: the scene has no single sample path), which an upscaler does not need; a lower count is cheaper. Measured: at a still pose the picture is
+  makes the picture just the frame's. The scene keeps a picture of its own at any size while this is chosen (`Swapchain::setKeepSceneImage()`). While a temporal upscaler is
+  chosen the scene is drawn with 2 samples (the fewest: there is no single sample path) whatever `graphics.msaa` says (`Renderer::applyPendingChanges()`, the Graphics tab says so), since the
+  jitter anti-aliases: the chunks' pass went 5.7 -> 3.5 ms and GPU busy 10.15 -> 7.56 ms at the overhead pose (8x -> 2x, same run of the same route). Measured: at a still pose the picture is
   nearer to the 8x MSAA native one than bilinear or FSR 1 are (mean difference from native 2.1 to 2.3 at 50% scale, by the kernel's width, against 2.5 for bilinear and 2.6 for FSR 1; 1.1 at 100%
-  scale); what its passes cost is not measured yet. Validated with the layers (a flight with dynamic resolution, and the live-changes test): no message of its own. Measured (RTX 3050 Ti laptop, 1920x1009, 8x MSAA, benchmark route at half length; GPU busy ms, over-flying / low flying): native 12.75 / 5.71,
+  scale); its passes cost 0.31 to 0.33 ms (`gpu_upscale_ms`, see below). Validated with the layers (a flight with dynamic resolution, and the live-changes test): no message of its own. Measured (RTX 3050 Ti laptop, 1920x1009, 8x MSAA, benchmark route at half length; GPU busy ms, over-flying / low flying): native 12.75 / 5.71,
   bilinear 67% 10.31 / 4.16, FSR 1 67% 10.48 / 4.42 (the two passes cost 0.2 to 0.3 ms), FSR 1 50% 9.35 / 3.74: the scene is bound by geometry (the shadow pass and the chunks'
   vertices), not by pixels, so the scale buys about a fifth of the frame at 67%. Quality mode buttons (FSR's steps: 77, 67, 59, 50, 33%). `Engine::setDynamicResolution()`
   (`graphics.dynamicResolution`, `graphics.dynamicTargetFps`, `graphics.dynamicMinScale`): the render scale follows the GPU's busy time (smoothed, `gpuMs` minus the wait for the
   image): in steps of 5% (at most 15% down or 10% up at a time, not more often than every 1.5 s, since a change makes the scene's pictures again with the device idle).
   Validated with the layers (`build-debug`, a flight with FSR 1 and dynamic resolution changing the scale): no message of its own.
+- **DLSS, XeSS and FSR 3** (2026-10-12; `Core/Include/Engine/TemporalBackend.hpp`, `Core/Src/Dlss.cpp`, `Xess.cpp`, `Fsr3.cpp`, `Core/Dependencies/{ngx,xess,ffx}`; `graphics.upscaler =
+  dlss | xess | fsr3`, `graphics.dlssPreset`): the vendors' temporal upscalers take the place of the built-in blend, on its inputs. `Upscaler::recordBackend()` makes the motion vectors (the
+  camera's from the depth, `motionFragMain`, then the models' own drawn over them: `ModelRenderer::recordMotion()` and `modelMotionVertMain` take each visible copy's clip space matrix of this
+  frame and of the last, the last found as the nearest copy of the same model within 1.5 blocks since copies have no identity, and test against the resolved depth; `GAME_NO_MODEL_MOTION=1`
+  leaves them out), hands the library the scene's gamma view (the UNORM view of the sRGB image: LDR, not HDR), the resolved depth, the vectors (in units of the picture: each library is told
+  the render size as their scale), the jitter in pixels (right and down, as the projection was moved) and a storage image (RGBA16F, the window's size), and RCAS sharpens the result into the
+  swap chain image. A library is a `TemporalBackend` (`evaluate`, `hasFeature`, `releaseFeature`): started the first time its mode is chosen, with the device idle
+  (`Renderer::applyPendingChanges()`), its feature (the network and the history) let go of when another upscaler is chosen, remade when the size changes (FSR 3 only when the window's does), and a
+  failure while drawing falls back to the built-in blend from the next frame (`getUpscaleMode()` does the same for a mode this machine can't run). All three are optional: the SDK files are
+  downloaded at the first configure into `Core/Dependencies/<name>/sdk` (not in git, pinned by commit and sha256, about 150 MB: `-DENGINE_DLSS=OFF`, `-DENGINE_XESS=OFF`, `-DENGINE_FSR3=OFF`
+  skip them), the libraries and their licenses are copied next to the executable (`licenses/`), and without them the code compiles to "not supported" and the list entry is greyed.
+  *DLSS* (NGX SDK 310.9.1, `nvngx_dlss.dll`): NVIDIA's `nvsdk_ngx_d.lib` is an MSVC /MD build whose COMDAT sections GNU ld drops, so `Core/Dependencies/ngx/ngx_prepare.cpp` (a host tool the build runs)
+  takes the six objects the Vulkan side needs out of it, clears the COMDAT flag, turns the symbols an earlier object defines into local ones and renames `.drectve`, and `ngx_shim.cpp` supplies what
+  MSVC's runtime gave them (the security cookie and check, the /GS handlers, the CFG pointers, `operator new/delete` under MSVC names, `_Init_thread_*`; `__security_check_cookie` must keep every
+  register, and MinGW's own CFG dummies sit in a data section that cannot run). `Device` enables the extensions NGX lists (`Dlss::getRequiredExtensions()`: `VK_NVX_binary_import`,
+  `VK_NVX_image_view_handle`, `VK_EXT_buffer_device_address`, `VK_KHR_push_descriptor`) when the GPU has all of them, with the core buffer device address feature; the layers' one message about
+  the extension beside the core feature (VUID-04748) is dropped in `Context.cpp`, since NGX does not make its features without it. The quality value is never `UltraQuality` (FAIL_UnsupportedParameter),
+  and the output needs TRANSFER_DST (NGX clears it). `graphics.dlssPreset` 0 is NVIDIA's transformer network (presets K, L, M), 5 the convolutional preset E (Settings > DLSS model).
+  *XeSS* (XeSS SDK 3.0.2, `libxess.dll` 2.0.2.68, MIT headers): loaded by name (no link step); needs `VK_EXT_mutable_descriptor_type` and storage images written without a format (`shaderInt8`
+  and `shaderIntegerDotProduct` are enabled where the GPU has them: its DP4a path), takes the depth as ShaderReadOnlyOptimal (`TemporalBackend::wantsShaderReadOnlyDepth()`, the depth is moved
+  there and back around the call), the LDR flag, and the quality setting whose input range holds the picture's size. *FSR 3* (FidelityFX SDK 1.1.4's prebuilt `amd_fidelityfx_vk.dll`, the FSR 3.1
+  upscaler through the five functions of the FidelityFX API, MIT): the context is made for the window's size with dynamic resolution on (a change of render scale does not remake its pipelines);
+  it takes the camera's near and far planes and field of view (worked out from the projection), the non linear color flag (the picture is gamma encoded), storage images read and written
+  without a format, and the KHR names of what Vulkan 1.1 and 1.2 made core (`vkGetImageMemoryRequirements2KHR` and the like: it calls them unchecked and a device only gives them out with the
+  extension enabled, which `Device` does; it crashed without); its own luma history (made R16G16B16A16_SFLOAT, declared Rgba8 in the shader) draws a layers' message at every dispatch,
+  which `Context.cpp` drops by the variable's name. Measured (RTX 3050 Ti laptop in its fast state, 1920x1009, 67%, benchmark route at half length; `gpu_upscale_ms`, the upscaler's passes from
+  the end of the occlusion pass to the end of the scene): FSR 1 0.28 ms, built-in temporal 0.31 to 0.33, DLSS transformer 1.9, DLSS convolutional 0.9, XeSS 1.95; FSR 3 not measured. The laptop
+  has a slow state (on battery, or hot) in which everything costs 2 to 3 times as much: compare within a run only. Pictures (the factory demo at 50%, still pose): DLSS and XeSS keep the
+  belts' items and the spinning drills clean, FSR 3 and the built-in blend leave a short trail behind the items. Validated with the layers: DLSS and XeSS no message of their own, FSR 3 the one above.
 - **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Graphics, Ray tracing and Advanced. Display: the window mode
   (`WindowMode`: windowed, borderless over the monitor, fullscreen; `Window::enterBorderless()`), the resolution, VSync (the present modes), a frame rate limit
   (`Core/Src/FrameLimiter.cpp`: a high resolution waitable timer on Windows, then the clock) and the field of view; a change of window or resolution is staged, applied by a

@@ -27,6 +27,11 @@ VKAPI_ATTR vk::Bool32 VKAPI_CALL debugCallback(vk::DebugUtilsMessageSeverityFlag
     if (std::strstr(pCallbackData->pMessage, "VUID-VkDeviceCreateInfo-pNext-04748") != nullptr) {
       return vk::False;
     }
+    // AMD's FSR 3 library (FidelityFX SDK 1.1.4) makes its luma history image as R16G16B16A16_SFLOAT and reads and writes it in a shader that declares Rgba8: its own
+    // mismatch, reported by the layers at every dispatch, and the picture comes out right. Matched on the variable's name, so nothing else is hidden.
+    if (std::strstr(pCallbackData->pMessage, "variable \"rw_luma_history\"") != nullptr) {
+      return vk::False;
+    }
     // Matched on both the mute flag and the message text, so nothing else is ever hidden.
     if (imguiViewportSwapchainWarningMuted &&
         std::strstr(pCallbackData->pMessage, "has not been acquired from VkSwapchainKHR") != nullptr) {
