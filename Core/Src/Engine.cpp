@@ -574,7 +574,11 @@ void Engine::saveSettings(Settings &out) const {
   out.setInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize));
   out.setFloat("graphics.anisotropy", renderer.getAnisotropy());
   out.setFloat("graphics.renderScale", renderer.getRenderScale());
-  out.setString("graphics.upscaler", renderer.getUpscaleMode() == UpscaleMode::Fsr1 ? "fsr1" : "bilinear");
+  {
+    // (What was asked for is saved, not what runs: a device without what a mode needs gets another one for now.)
+    UpscaleMode const mode = renderer.getRequestedUpscaleMode();
+    out.setString("graphics.upscaler", mode == UpscaleMode::Taau ? "taau" : mode == UpscaleMode::Fsr1 ? "fsr1" : "bilinear");
+  }
   out.setFloat("graphics.upscaleSharpness", renderer.getUpscaleSharpness());
   out.setBool("graphics.dynamicResolution", dynamicResolution);
   out.setInt("graphics.dynamicTargetFps", dynamicTargetFps);
@@ -680,7 +684,10 @@ void Engine::loadSettings(Settings const &in) {
   setShadowMapSize(static_cast<uint32_t>(std::clamp(in.getInt("graphics.shadowMapSize", static_cast<int>(shadowMapSize)), 512, 8192)));
   setAnisotropy(std::clamp(in.getFloat("graphics.anisotropy", renderer.getAnisotropy()), 1.0f, 16.0f));
   setRenderScale(std::clamp(in.getFloat("graphics.renderScale", renderer.getRenderScale()), 0.25f, 1.0f));
-  setUpscaleMode(in.getString("graphics.upscaler", "bilinear") == "fsr1" ? UpscaleMode::Fsr1 : UpscaleMode::Bilinear);
+  {
+    std::string const upscaler = in.getString("graphics.upscaler", "bilinear");
+    setUpscaleMode(upscaler == "taau" ? UpscaleMode::Taau : upscaler == "fsr1" ? UpscaleMode::Fsr1 : UpscaleMode::Bilinear);
+  }
   setUpscaleSharpness(in.getFloat("graphics.upscaleSharpness", renderer.getUpscaleSharpness()));
   setDynamicTargetFps(in.getInt("graphics.dynamicTargetFps", dynamicTargetFps));
   setDynamicMinScale(in.getFloat("graphics.dynamicMinScale", dynamicMinScale));

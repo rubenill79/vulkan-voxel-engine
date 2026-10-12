@@ -106,6 +106,7 @@ add_slang_shader(cloudmap cloudMapBakeMain)            # bakes the blocky clouds
 add_slang_shader(airmap airMapBakeMain)                # works out how much of the air the sun lights, for the shafts of light (compute)
 add_slang_shader_rt(airmap airMapBakeMain)
 add_slang_shader(cull cellUpdateMain drawableUpdateMain cullMain) # culls the chunks' meshes and makes their draw commands (compute)
+add_slang_shader(temporal temporalVertMain motionFragMain taauFragMain) # the temporal upscaler: motion vectors from the depth, and the blend of this frame's samples into the history (fragment)
 add_slang_shader(upscale upscaleVertMain easuFragMain rcasFragMain) # FSR 1: edge adaptive upsampling and sharpening of the scene's picture (fragment; fsr/ has AMD's headers)
 add_slang_shader(skymap skyBakeMain skyFilterMain)                # bakes the sky into two small cube maps, for the surfaces that mirror it and are lit by it (compute)
 

@@ -81,6 +81,15 @@ vk::Extent2D chooseSwapExtent(vk::SurfaceCapabilitiesKHR const &capabilities, Wi
 
 } // namespace
 
+void Swapchain::setKeepSceneImage(Device const &device, bool keep) {
+  if (keepSceneImage == keep) {
+    return;
+  }
+  keepSceneImage = keep;
+  createColorResources(device);
+  createDepthResources(device);
+}
+
 void Swapchain::setRenderScale(Device const &device, float scale) {
   renderScale = std::clamp(scale, 0.25f, 1.0f);
   updateRenderExtent();

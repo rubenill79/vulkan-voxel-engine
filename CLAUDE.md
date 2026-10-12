@@ -325,8 +325,19 @@ timings need an unfrozen pose.
   EASU (edge adaptive Lanczos, one fragment pass, into a window sized RGBA8 picture) then RCAS (sharpening, into the swap chain image). Both work on gamma values, so the scene's
   sRGB image is read through a UNORM view of itself (`Swapchain::getSceneGammaView()`, the image is made with `eMutableFormat`) and RCAS makes its output linear again (the swap
   chain's sRGB format does the encoding). No half floats (the device does not enable them): `FsrRcasCon()` is written out in the shader. FSR 1 is spatial: it needs only the
-  picture, so it works on any GPU, with MSAA as it is; the temporal upscalers (DLSS, XeSS, FSR 2 and 3) need a jittered picture drawn without MSAA, motion vectors, and depth,
-  which the renderer does not make yet. Measured (RTX 3050 Ti laptop, 1920x1009, 8x MSAA, benchmark route at half length; GPU busy ms, over-flying / low flying): native 12.75 / 5.71,
+  picture, so it works on any GPU, with MSAA as it is. `UpscaleMode::Taau` (`graphics.upscaler = taau`, "Temporal (built in)") is the groundwork for the temporal upscalers
+  (DLSS, XeSS, FSR 2 and 3, which need exactly these inputs) and a working one itself: `Renderer::render()` moves the scene's projection by a sub-pixel jitter (Halton 2, 3,
+  8 * (window / picture)^2 phases, at most 64; `jitteredProjection`; the culling, the occlusion pass and the models still use the unmoved matrices) and puts the jitter in the
+  uniforms (`fadeMore.yz`, clip space: the sky's rays follow it, `sky.slang`; the reflections have none); after the scene pass `Upscaler::recordTemporal()` makes a motion
+  vector for every pixel from the depth (the resolved depth image, which the occlusion pass already makes) and the two cameras (`temporal.slang motionFragMain`: this frame's
+  jittered clip space to the last frame's unjittered one, `reproject` worked out in double; it knows only the camera's motion: things that move by themselves leave a trail),
+  then `taauFragMain` weighs the 3 by 3 samples around each output pixel (a gaussian, `exp(-5 d^2)`, about a pixel wide), reprojects the history (Catmull-Rom, five taps), holds
+  it to the range of those neighbours in YCoCg and blends (0.1 of this frame, more where the pixel moves; all of it off the picture or on a reset), into the history image
+  (RGBA16F, the window's size, two of them), and RCAS sharpens that into the swap chain image. A reset (first frame, size change, the camera 48 blocks away from last frame's)
+  makes the picture just the frame's. The scene keeps a picture of its own at any size while this is chosen (`Swapchain::setKeepSceneImage()`). It still draws with the
+  MSAA the settings say (2x at least: the scene has no single sample path), which an upscaler does not need; a lower count is cheaper. Measured: at a still pose the picture is
+  nearer to the 8x MSAA native one than bilinear or FSR 1 are (mean difference from native 2.1 to 2.3 at 50% scale, by the kernel's width, against 2.5 for bilinear and 2.6 for FSR 1; 1.1 at 100%
+  scale); what its passes cost is not measured yet. Validated with the layers (a flight with dynamic resolution, and the live-changes test): no message of its own. Measured (RTX 3050 Ti laptop, 1920x1009, 8x MSAA, benchmark route at half length; GPU busy ms, over-flying / low flying): native 12.75 / 5.71,
   bilinear 67% 10.31 / 4.16, FSR 1 67% 10.48 / 4.42 (the two passes cost 0.2 to 0.3 ms), FSR 1 50% 9.35 / 3.74: the scene is bound by geometry (the shadow pass and the chunks'
   vertices), not by pixels, so the scale buys about a fifth of the frame at 67%. Quality mode buttons (FSR's steps: 77, 67, 59, 50, 33%). `Engine::setDynamicResolution()`
   (`graphics.dynamicResolution`, `graphics.dynamicTargetFps`, `graphics.dynamicMinScale`): the render scale follows the GPU's busy time (smoothed, `gpuMs` minus the wait for the

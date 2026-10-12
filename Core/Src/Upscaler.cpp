@@ -17,6 +17,18 @@ struct UpscaleParams {
   float srgbOutput;
 };
 
+// Matches TemporalParams in temporal.slang.
+struct TemporalParams {
+  float renderSize[2];
+  float outputSize[2];
+  float jitterPixels[2];
+  float jitterNdc[2];
+  float reproject[16];
+  float reset;
+  float padding[3];
+};
+static_assert(sizeof(TemporalParams) == 112);
+
 } // namespace
 
 Upscaler::Upscaler(Device const &device, std::filesystem::path const &shaderDirectory, vk::Format outputFormat, uint32_t framesInFlight) : device(device) {
@@ -57,13 +69,9 @@ Upscaler::Upscaler(Device const &device, std::filesystem::path const &shaderDire
                                                                                               .pushConstantRangeCount = 1,
                                                                                               .pPushConstantRanges = &pushRange});
 
-  std::vector<char> const code = readFile(file);
-  vk::raii::ShaderModule module(device.getDevice(),
-                                vk::ShaderModuleCreateInfo{.codeSize = code.size(), .pCode = reinterpret_cast<uint32_t const *>(code.data())});
-
-  auto makePipeline = [&](char const *fragmentEntry, vk::Format colorFormat) {
-    std::array<vk::PipelineShaderStageCreateInfo, 2> stages{{{.stage = vk::ShaderStageFlagBits::eVertex, .module = *module, .pName = "upscaleVertMain"},
-                                                             {.stage = vk::ShaderStageFlagBits::eFragment, .module = *module, .pName = fragmentEntry}}};
+  auto makePipeline = [&](vk::ShaderModule module, char const *vertexEntry, char const *fragmentEntry, vk::Format colorFormat, vk::PipelineLayout layout) {
+    std::array<vk::PipelineShaderStageCreateInfo, 2> stages{{{.stage = vk::ShaderStageFlagBits::eVertex, .module = module, .pName = vertexEntry},
+                                                             {.stage = vk::ShaderStageFlagBits::eFragment, .module = module, .pName = fragmentEntry}}};
     vk::PipelineVertexInputStateCreateInfo vertexInput{};
     vk::PipelineInputAssemblyStateCreateInfo inputAssembly{.topology = vk::PrimitiveTopology::eTriangleList};
     vk::PipelineViewportStateCreateInfo viewportState{.viewportCount = 1, .scissorCount = 1};
@@ -89,30 +97,98 @@ Upscaler::Upscaler(Device const &device, std::filesystem::path const &shaderDire
                                         .pMultisampleState = &multisample,
                                         .pColorBlendState = &blend,
                                         .pDynamicState = &dynamic,
-                                        .layout = *pipelineLayout};
+                                        .layout = layout};
     return vk::raii::Pipeline(device.getDevice(), nullptr, info);
   };
-  easuPipeline = makePipeline("easuFragMain", intermediateFormat);
-  rcasPipeline = makePipeline("rcasFragMain", outputFormat);
 
-  std::array<vk::DescriptorPoolSize, 2> poolSizes{{{.type = vk::DescriptorType::eSampledImage, .descriptorCount = 2 * framesInFlight},
-                                                   {.type = vk::DescriptorType::eSampler, .descriptorCount = 2 * framesInFlight}}};
+  {
+    std::vector<char> const code = readFile(file);
+    vk::raii::ShaderModule module(device.getDevice(),
+                                  vk::ShaderModuleCreateInfo{.codeSize = code.size(), .pCode = reinterpret_cast<uint32_t const *>(code.data())});
+    easuPipeline = makePipeline(*module, "upscaleVertMain", "easuFragMain", intermediateFormat, *pipelineLayout);
+    rcasPipeline = makePipeline(*module, "upscaleVertMain", "rcasFragMain", outputFormat, *pipelineLayout);
+  }
+
+  // The temporal passes: four pictures and a sampler in a set of their own.
+  std::filesystem::path const temporalFile = shaderDirectory / "temporal.spv";
+  vk::FormatProperties const historyProperties = device.getPhysicalDevice().getFormatProperties(historyFormat);
+  vk::FormatProperties const motionProperties = device.getPhysicalDevice().getFormatProperties(motionFormat);
+  vk::FormatFeatureFlags const needed = vk::FormatFeatureFlagBits::eColorAttachment | vk::FormatFeatureFlagBits::eSampledImage;
+  if (std::filesystem::exists(temporalFile) && (historyProperties.optimalTilingFeatures & needed) == needed &&
+      (historyProperties.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImageFilterLinear) && (motionProperties.optimalTilingFeatures & needed) == needed) {
+    std::array<vk::DescriptorSetLayoutBinding, 5> temporalBindings{{{.binding = 0, .descriptorType = vk::DescriptorType::eSampledImage, .descriptorCount = 1,
+                                                                     .stageFlags = vk::ShaderStageFlagBits::eFragment},
+                                                                    {.binding = 1, .descriptorType = vk::DescriptorType::eSampledImage, .descriptorCount = 1,
+                                                                     .stageFlags = vk::ShaderStageFlagBits::eFragment},
+                                                                    {.binding = 2, .descriptorType = vk::DescriptorType::eSampledImage, .descriptorCount = 1,
+                                                                     .stageFlags = vk::ShaderStageFlagBits::eFragment},
+                                                                    {.binding = 3, .descriptorType = vk::DescriptorType::eSampledImage, .descriptorCount = 1,
+                                                                     .stageFlags = vk::ShaderStageFlagBits::eFragment},
+                                                                    {.binding = 4, .descriptorType = vk::DescriptorType::eSampler, .descriptorCount = 1,
+                                                                     .stageFlags = vk::ShaderStageFlagBits::eFragment, .pImmutableSamplers = &immutable}}};
+    temporalSetLayout = vk::raii::DescriptorSetLayout(device.getDevice(), vk::DescriptorSetLayoutCreateInfo{.bindingCount = static_cast<uint32_t>(temporalBindings.size()),
+                                                                                                             .pBindings = temporalBindings.data()});
+    vk::PushConstantRange temporalRange{.stageFlags = vk::ShaderStageFlagBits::eFragment, .offset = 0, .size = sizeof(TemporalParams)};
+    temporalPipelineLayout = vk::raii::PipelineLayout(device.getDevice(), vk::PipelineLayoutCreateInfo{.setLayoutCount = 1,
+                                                                                                         .pSetLayouts = &*temporalSetLayout,
+                                                                                                         .pushConstantRangeCount = 1,
+                                                                                                         .pPushConstantRanges = &temporalRange});
+    std::vector<char> const code = readFile(temporalFile);
+    vk::raii::ShaderModule module(device.getDevice(),
+                                  vk::ShaderModuleCreateInfo{.codeSize = code.size(), .pCode = reinterpret_cast<uint32_t const *>(code.data())});
+    motionPipeline = makePipeline(*module, "temporalVertMain", "motionFragMain", motionFormat, *temporalPipelineLayout);
+    temporalPipeline = makePipeline(*module, "temporalVertMain", "taauFragMain", historyFormat, *temporalPipelineLayout);
+    temporalSupported = true;
+  }
+
+  uint32_t const imagesPerFrame = 2 + (temporalSupported ? 4 : 0);
+  uint32_t const samplersPerFrame = 2 + (temporalSupported ? 1 : 0);
+  uint32_t const setsPerFrame = 2 + (temporalSupported ? 1 : 0);
+  std::array<vk::DescriptorPoolSize, 2> poolSizes{{{.type = vk::DescriptorType::eSampledImage, .descriptorCount = imagesPerFrame * framesInFlight},
+                                                   {.type = vk::DescriptorType::eSampler, .descriptorCount = samplersPerFrame * framesInFlight}}};
   descriptorPool = vk::raii::DescriptorPool(device.getDevice(), vk::DescriptorPoolCreateInfo{.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-                                                                                             .maxSets = 2 * framesInFlight,
+                                                                                             .maxSets = setsPerFrame * framesInFlight,
                                                                                              .poolSizeCount = static_cast<uint32_t>(poolSizes.size()),
                                                                                              .pPoolSizes = poolSizes.data()});
-  std::vector<vk::DescriptorSetLayout> layouts(2 * framesInFlight, *setLayout);
-  std::vector<vk::raii::DescriptorSet> sets =
-      device.getDevice().allocateDescriptorSets(vk::DescriptorSetAllocateInfo{.descriptorPool = *descriptorPool,
-                                                                              .descriptorSetCount = static_cast<uint32_t>(layouts.size()),
-                                                                              .pSetLayouts = layouts.data()});
   for (uint32_t frame = 0; frame < framesInFlight; ++frame) {
     Slot slot;
-    slot.easuSet = std::move(sets[2 * frame]);
-    slot.rcasSet = std::move(sets[2 * frame + 1]);
+    std::array<vk::DescriptorSetLayout, 2> layouts{*setLayout, *setLayout};
+    std::vector<vk::raii::DescriptorSet> sets =
+        device.getDevice().allocateDescriptorSets(vk::DescriptorSetAllocateInfo{.descriptorPool = *descriptorPool,
+                                                                                .descriptorSetCount = static_cast<uint32_t>(layouts.size()),
+                                                                                .pSetLayouts = layouts.data()});
+    slot.easuSet = std::move(sets[0]);
+    slot.rcasSet = std::move(sets[1]);
+    if (temporalSupported) {
+      vk::DescriptorSetLayout const temporalLayout = *temporalSetLayout;
+      std::vector<vk::raii::DescriptorSet> temporal =
+          device.getDevice().allocateDescriptorSets(vk::DescriptorSetAllocateInfo{.descriptorPool = *descriptorPool,
+                                                                                  .descriptorSetCount = 1,
+                                                                                  .pSetLayouts = &temporalLayout});
+      slot.temporalSet = std::move(temporal[0]);
+    }
     slots.push_back(std::move(slot));
   }
   supported = true;
+}
+
+void Upscaler::drawFullscreen(vk::raii::CommandBuffer const &commandBuffer, vk::ImageView target, vk::Extent2D extent, vk::Pipeline pipeline,
+                              vk::PipelineLayout layout, vk::DescriptorSet set, void const *constants, uint32_t constantSize,
+                              vk::ShaderStageFlags constantStages) {
+  vk::Rect2D const area{.offset = {0, 0}, .extent = extent};
+  vk::Viewport const viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
+  vk::RenderingAttachmentInfo attachment{.imageView = target,
+                                         .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                                         .loadOp = vk::AttachmentLoadOp::eDontCare,
+                                         .storeOp = vk::AttachmentStoreOp::eStore};
+  commandBuffer.beginRendering(vk::RenderingInfo{.renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &attachment});
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+  commandBuffer.setViewport(0, viewport);
+  commandBuffer.setScissor(0, area);
+  commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 0, set, nullptr);
+  commandBuffer.pushConstants(layout, constantStages, 0, vk::ArrayProxy<uint8_t const>(constantSize, static_cast<uint8_t const *>(constants)));
+  commandBuffer.draw(3, 1, 0, 0);
+  commandBuffer.endRendering();
 }
 
 void Upscaler::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, vk::ImageView input, vk::Image inputImage, vk::Extent2D inputExtent,
@@ -154,28 +230,108 @@ void Upscaler::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t fra
                        // (From a share of the sharpening to RCAS's stops: all of it is 0, none of it is two stops, a quarter.)
                        (1.0f - std::clamp(sharpness, 0.0f, 1.0f)) * 2.0f,
                        outputIsSrgb ? 1.0f : 0.0f};
-  vk::Rect2D const area{.offset = {0, 0}, .extent = outputExtent};
-  vk::Viewport const viewport{0.0f, 0.0f, static_cast<float>(outputExtent.width), static_cast<float>(outputExtent.height), 0.0f, 1.0f};
-
-  auto pass = [&](vk::ImageView target, vk::Pipeline pipeline, vk::DescriptorSet set) {
-    vk::RenderingAttachmentInfo attachment{.imageView = target,
-                                           .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
-                                           .loadOp = vk::AttachmentLoadOp::eDontCare,
-                                           .storeOp = vk::AttachmentStoreOp::eStore};
-    commandBuffer.beginRendering(vk::RenderingInfo{.renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &attachment});
-    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
-    commandBuffer.setViewport(0, viewport);
-    commandBuffer.setScissor(0, area);
-    commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, set, nullptr);
-    commandBuffer.pushConstants<UpscaleParams>(*pipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, params);
-    commandBuffer.draw(3, 1, 0, 0);
-    commandBuffer.endRendering();
-  };
-  pass(intermediate.getImageView(), *easuPipeline, *slot.easuSet);
+  drawFullscreen(commandBuffer, intermediate.getImageView(), outputExtent, *easuPipeline, *pipelineLayout, *slot.easuSet, &params, sizeof(params),
+                 vk::ShaderStageFlagBits::eFragment);
 
   transitionImageLayout(commandBuffer, intermediate.getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                         vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                         vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
   // The swap chain image was written by nothing yet in this frame: the pass is the first to draw into it (the menus are drawn over it next).
-  pass(outputView, *rcasPipeline, *slot.rcasSet);
+  drawFullscreen(commandBuffer, outputView, outputExtent, *rcasPipeline, *pipelineLayout, *slot.rcasSet, &params, sizeof(params),
+                 vk::ShaderStageFlagBits::eFragment);
+}
+
+bool Upscaler::recordTemporal(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, TemporalInputs const &inputs, vk::ImageView outputView,
+                              vk::Extent2D outputExtent, float sharpness, bool outputIsSrgb) {
+  bool reset = inputs.reset || historyFresh;
+  if (motionExtent != inputs.renderExtent) {
+    // (Only after the pictures of the scene were made again, which waited for the device to be idle.)
+    motion = Image(device, inputs.renderExtent.width, inputs.renderExtent.height, 1, vk::SampleCountFlagBits::e1, motionFormat, vk::ImageTiling::eOptimal,
+                   vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled, vk::MemoryPropertyFlagBits::eDeviceLocal,
+                   vk::ImageAspectFlagBits::eColor);
+    motionExtent = inputs.renderExtent;
+    reset = true;
+  }
+  if (historyExtent != outputExtent) {
+    for (Image &image : history) {
+      image = Image(device, outputExtent.width, outputExtent.height, 1, vk::SampleCountFlagBits::e1, historyFormat, vk::ImageTiling::eOptimal,
+                    vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled, vk::MemoryPropertyFlagBits::eDeviceLocal,
+                    vk::ImageAspectFlagBits::eColor);
+    }
+    historyExtent = outputExtent;
+    reset = true;
+    // The one that is read as the last frame's has to be in the layout the descriptor says: nothing was written to it, and nothing is read from it (reset).
+    for (Image const &image : history) {
+      transitionImageLayout(commandBuffer, image.getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eShaderReadOnlyOptimal, {}, vk::AccessFlagBits2::eShaderSampledRead,
+                            vk::PipelineStageFlagBits2::eTopOfPipe, vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
+    }
+  }
+  historyFresh = false;
+
+  uint32_t const current = historyIndex ^ 1;
+  uint32_t const previous = historyIndex;
+  historyIndex = current;
+
+  Slot &slot = slots[frame];
+  vk::DescriptorImageInfo colorInfo{.imageView = inputs.color, .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+  vk::DescriptorImageInfo depthInfo{.imageView = inputs.depth, .imageLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal};
+  vk::DescriptorImageInfo motionInfo{.imageView = motion.getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+  vk::DescriptorImageInfo historyInfo{.imageView = history[previous].getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+  vk::DescriptorImageInfo sharpenInfo{.imageView = history[current].getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+  auto write = [&](vk::DescriptorSet set, uint32_t binding, vk::DescriptorImageInfo const *info) {
+    return vk::WriteDescriptorSet{.dstSet = set, .dstBinding = binding, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage, .pImageInfo = info};
+  };
+  device.getDevice().updateDescriptorSets({write(*slot.temporalSet, 0, &colorInfo), write(*slot.temporalSet, 1, &depthInfo),
+                                           write(*slot.temporalSet, 2, &motionInfo), write(*slot.temporalSet, 3, &historyInfo),
+                                           write(*slot.rcasSet, 0, &sharpenInfo)},
+                                          nullptr);
+
+  TemporalParams params{};
+  params.renderSize[0] = static_cast<float>(inputs.renderExtent.width);
+  params.renderSize[1] = static_cast<float>(inputs.renderExtent.height);
+  params.outputSize[0] = static_cast<float>(outputExtent.width);
+  params.outputSize[1] = static_cast<float>(outputExtent.height);
+  params.jitterPixels[0] = inputs.jitterPixels.x;
+  params.jitterPixels[1] = inputs.jitterPixels.y;
+  params.jitterNdc[0] = inputs.jitterNdc.x;
+  params.jitterNdc[1] = inputs.jitterNdc.y;
+  for (int column = 0; column < 4; ++column) {
+    for (int row = 0; row < 4; ++row) {
+      params.reproject[column * 4 + row] = inputs.reproject[column][row];
+    }
+  }
+  params.reset = reset ? 1.0f : 0.0f;
+
+  // The scene's color is read now; the depth is already readable (the occlusion pass waited for it).
+  transitionImageLayout(commandBuffer, inputs.colorImage, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                        vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                        vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
+  // The motion vectors.
+  transitionImageLayout(commandBuffer, motion.getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
+                        vk::AccessFlagBits2::eShaderSampledRead, vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eFragmentShader,
+                        vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
+  drawFullscreen(commandBuffer, motion.getImageView(), inputs.renderExtent, *motionPipeline, *temporalPipelineLayout, *slot.temporalSet, &params,
+                 sizeof(params), vk::ShaderStageFlagBits::eFragment);
+  transitionImageLayout(commandBuffer, motion.getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                        vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                        vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
+  // The new history: what the last frame's was read to make (that frame's pass is earlier in the queue).
+  transitionImageLayout(commandBuffer, history[current].getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
+                        vk::AccessFlagBits2::eShaderSampledRead, vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eFragmentShader,
+                        vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
+  drawFullscreen(commandBuffer, history[current].getImageView(), outputExtent, *temporalPipeline, *temporalPipelineLayout, *slot.temporalSet, &params,
+                 sizeof(params), vk::ShaderStageFlagBits::eFragment);
+  transitionImageLayout(commandBuffer, history[current].getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                        vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                        vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
+
+  // The sharpening pass, from the new history into the swap chain image.
+  UpscaleParams sharpen{{params.renderSize[0], params.renderSize[1]},
+                        {params.renderSize[0], params.renderSize[1]},
+                        {params.outputSize[0], params.outputSize[1]},
+                        (1.0f - std::clamp(sharpness, 0.0f, 1.0f)) * 2.0f,
+                        outputIsSrgb ? 1.0f : 0.0f};
+  drawFullscreen(commandBuffer, outputView, outputExtent, *rcasPipeline, *pipelineLayout, *slot.rcasSet, &sharpen, sizeof(sharpen),
+                 vk::ShaderStageFlagBits::eFragment);
+  return reset;
 }

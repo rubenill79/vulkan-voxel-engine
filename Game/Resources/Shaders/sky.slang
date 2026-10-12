@@ -16,7 +16,9 @@ SkyVertexOutput skyVertMain(uint vertexIndex : SV_VertexID)
     float2 corner = float2(float((vertexIndex << 1) & 2), float(vertexIndex & 2)) * 2.0 - 1.0;
     SkyVertexOutput output;
     output.pos = float4(corner, 1.0, 1.0);
-    output.direction = globals.cameraForward.xyz + globals.cameraRight.xyz * corner.x + globals.cameraUp.xyz * corner.y;
+    // (The picture is drawn moved by a sub-pixel jitter for the temporal upscaler, which the rest of the scene has in its projection: the rays follow it.)
+    float2 jitter = globals.fadeMore.yz;
+    output.direction = globals.cameraForward.xyz + globals.cameraRight.xyz * (corner.x - jitter.x) + globals.cameraUp.xyz * (corner.y - jitter.y);
     return output;
 }
 

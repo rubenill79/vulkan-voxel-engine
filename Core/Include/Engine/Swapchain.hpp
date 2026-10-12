@@ -111,8 +111,18 @@ public:
    */
   vk::Extent2D const &getRenderExtent() const { return renderExtent; }
 
-  /** @brief Whether the scene is drawn smaller than the window (see getSceneImage()). */
-  bool isScaled() const { return renderExtent != swapChainExtent; }
+  /** @brief Whether the scene is resolved into a picture of its own (see getSceneImage()): it is drawn smaller than the window, or an upscaler needs it. */
+  bool isScaled() const { return renderExtent != swapChainExtent || keepSceneImage; }
+
+  /**
+   * @brief Say whether the scene has a picture of its own even when it is drawn at the window's size (the temporal upscaler reads it and makes the window's picture).
+   * @param device The device (the pictures are made again: it must be idle).
+   * @param keep True to keep it.
+   */
+  void setKeepSceneImage(Device const &device, bool keep);
+
+  /** @brief Whether the scene has a picture of its own at any size (see setKeepSceneImage()). */
+  bool isKeepingSceneImage() const { return keepSceneImage; }
 
   /**
    * @brief Get the single-sample picture the scene is resolved into when it is drawn smaller than the window, which is then stretched into the swap chain image.
@@ -168,6 +178,7 @@ private:
   vk::raii::ImageView sceneGammaView = nullptr;
   vk::Extent2D renderExtent;
   float renderScale = 1.0f;
+  bool keepSceneImage = false;
   bool scalingSupported = false;
   vk::Format depthFormat = vk::Format::eUndefined;
 

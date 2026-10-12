@@ -563,6 +563,39 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   sunShadow = shadow;
   frameViewProjection = proj * view;
   frameProjection = proj;
+  frameView = view;
+  // The temporal upscaler: the scene's projection is moved by a sub-pixel jitter that differs from frame to frame (Halton 2, 3, as many phases as it takes for the
+  // pictures to cover the window's pixels), and the unmoved matrices are what culling and the motion vectors work from.
+  temporalFrame = getUpscaleMode() == UpscaleMode::Taau && swapchain.isScaled();
+  jitteredProjection = proj;
+  jitterPixels = glm::vec2(0.0f);
+  jitterNdc = glm::vec2(0.0f);
+  if (temporalFrame) {
+    vk::Extent2D const target = swapchain.getRenderExtent();
+    vk::Extent2D const window = swapchain.getExtent();
+    double const ratio = static_cast<double>(window.width) / static_cast<double>(std::max(target.width, 1u));
+    uint32_t const phases = std::clamp(static_cast<uint32_t>(std::ceil(8.0 * ratio * ratio)), 8u, 64u);
+    jitterIndex = (jitterIndex + 1) % phases;
+    auto halton = [](uint32_t index, uint32_t base) {
+      float result = 0.0f;
+      float fraction = 1.0f;
+      for (uint32_t i = index + 1; i > 0; i /= base) {
+        fraction /= static_cast<float>(base);
+        result += fraction * static_cast<float>(i % base);
+      }
+      return result;
+    };
+    jitterPixels = glm::vec2(halton(jitterIndex, 2) - 0.5f, halton(jitterIndex, 3) - 0.5f);
+    jitterNdc = glm::vec2(2.0f * jitterPixels.x / static_cast<float>(target.width), -2.0f * jitterPixels.y / static_cast<float>(target.height));
+    glm::mat4 shift(1.0f);
+    shift[3][0] = jitterNdc.x;
+    shift[3][1] = jitterNdc.y;
+    jitteredProjection = shift * proj;
+    // A cut of the camera (the world was loaded, a teleport) has no history to follow.
+    temporalReset = !previousViewValid || glm::distance(eyePosition, previousEye) > 48.0f;
+  } else {
+    previousViewValid = false;
+  }
   mirrorViews = mirrors;
   eyePosition = glm::vec3(glm::inverse(view)[3]);
   ++frameCounter;
@@ -651,7 +684,9 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
                                  0.0f, SHAFT_DISTANCE, 0.0f),
         .fadeParams = chunkFade.enabled ? glm::vec4(chunkFade.center, chunkFade.start, std::max(chunkFade.end, chunkFade.start + 1.0f))
                                         : glm::vec4(0.0f, 0.0f, 1.0e9f, 2.0e9f),
-        .fadeMore = glm::vec4(static_cast<float>(static_cast<uint32_t>(device.getMsaaSamples())), 0.0f, 0.0f, 0.0f),
+        // (y and z: the jitter of the picture, in clip space, which the sky's rays follow; the reflections are not jittered.)
+        .fadeMore = glm::vec4(static_cast<float>(static_cast<uint32_t>(device.getMsaaSamples())), reflection ? 0.0f : jitterNdc.x,
+                              reflection ? 0.0f : jitterNdc.y, 0.0f),
         .weatherParams = glm::vec4(std::clamp(weather.setByHand, 0.0f, 1.0f), weather.wetness, weather.snow, weather.top),
         .weatherFront = glm::vec4(weather.frontOffset, weather.wetter, weather.enabled ? 1.0f : 0.0f),
         .weatherGrid = glm::vec4(weather.gridOrigin, std::max(weather.cellSize, 1.0f), std::clamp(weather.snowCover, 0.0f, 1.0f)),
@@ -668,7 +703,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .lightColors = lampColors,
         .weatherClimate = weather.climate};
   };
-  GlobalUniforms uniforms = makeUniforms(view, proj, -1);
+  GlobalUniforms uniforms = makeUniforms(view, jitteredProjection, -1);
   std::memcpy(globalUniformBuffers[frameIndex].map(), &uniforms, sizeof(uniforms));
   for (int i = 0; i < mirrors.count; ++i) {
     MirrorView const &mirrorView = mirrors.views[static_cast<std::size_t>(i)];
@@ -1237,6 +1272,12 @@ void Renderer::applyPendingChanges() {
       recreateSwapchain();
       pipelinesStale = true;
     }
+  }
+  if (swapchain.isKeepingSceneImage() != (getUpscaleMode() == UpscaleMode::Taau)) {
+    // The temporal upscaler reads a picture of the scene of its own, which is drawn at the window's size too.
+    device.waitIdle();
+    swapchain.setKeepSceneImage(device, getUpscaleMode() == UpscaleMode::Taau);
+    createMirrorTargets();
   }
   if (pendingRenderScale) {
     float const scale = *pendingRenderScale;
@@ -1858,11 +1899,30 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
                           vk::ImageLayout::eDepthAttachmentOptimal, vk::ImageLayout::eDepthStencilReadOnlyOptimal,
                           vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentWrite,
                           vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eAllGraphics,
-                          vk::PipelineStageFlagBits2::eComputeShader, vk::ImageAspectFlagBits::eDepth);
+                          vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eDepth);
     occlusionReducer.record(commandBuffer, frameIndex, swapchain.getResolvedDepthImage().getImageView(),
                             renderExtent, frameViewProjection, frameProjection);
   }
-  if (scaled && getUpscaleMode() == UpscaleMode::Fsr1) {
+  if (scaled && temporalFrame && occlusionPass) {
+    // The temporal upscaler: motion vectors from the depth and the two cameras, this frame's samples blended into the history, sharpened into the swap chain image.
+    vk::Format const format = swapchain.getSurfaceFormat().format;
+    bool const srgb = format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eR8G8B8A8Srgb;
+    TemporalInputs inputs;
+    inputs.color = swapchain.getSceneGammaView();
+    inputs.colorImage = swapchain.getSceneImage().getImage();
+    inputs.depth = swapchain.getResolvedDepthImage().getImageView();
+    inputs.renderExtent = renderExtent;
+    // This frame's clip space (jittered) to the last frame's (not): worked out in double, since a world position is large next to what the matrices resolve.
+    glm::dmat4 const jitteredViewProjection = glm::dmat4(jitteredProjection) * glm::dmat4(frameView);
+    inputs.reproject = glm::mat4(glm::dmat4(previousViewProjection) * glm::inverse(jitteredViewProjection));
+    inputs.jitterPixels = jitterPixels;
+    inputs.jitterNdc = jitterNdc;
+    inputs.reset = temporalReset;
+    upscaler->recordTemporal(commandBuffer, frameIndex, inputs, *swapchain.getImageViews()[imageIndex], swapchain.getExtent(), upscaleSharpness, srgb);
+    previousViewProjection = frameViewProjection;
+    previousEye = eyePosition;
+    previousViewValid = true;
+  } else if (scaled && getUpscaleMode() == UpscaleMode::Fsr1) {
     // The scene was drawn smaller than the window: FSR 1 makes the window's picture of it (EASU) and sharpens that into the swap chain image (RCAS).
     vk::Format const format = swapchain.getSurfaceFormat().format;
     bool const srgb = format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eR8G8B8A8Srgb;

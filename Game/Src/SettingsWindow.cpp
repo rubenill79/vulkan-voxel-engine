@@ -479,8 +479,9 @@ void SettingsWindow::drawGraphicsTab() {
                     "Bilinear is the hardware's filter. FSR 1.0 is AMD's FidelityFX Super Resolution 1 (works on any GPU): an edge adaptive upsampling and a sharpening, a lot\n"
                     "crisper than bilinear at 50 to 77%. (The temporal upscalers, DLSS, XeSS and FSR 2 and 3, need motion vectors and a jittered picture, which the game\n"
                     "does not make yet.)");
-    UpscaleMode const mode = engine.getUpscaleMode();
-    if (ImGui::BeginCombo("##upscaler", mode == UpscaleMode::Fsr1 ? "FSR 1.0 (AMD, spatial)" : "Bilinear")) {
+    UpscaleMode const mode = engine.getRenderer().getRequestedUpscaleMode();
+    char const *modeLabel = mode == UpscaleMode::Taau ? "Temporal (built in)" : mode == UpscaleMode::Fsr1 ? "FSR 1.0 (AMD, spatial)" : "Bilinear";
+    if (ImGui::BeginCombo("##upscaler", modeLabel)) {
       if (ImGui::Selectable("Bilinear", mode == UpscaleMode::Bilinear)) {
         engine.setUpscaleMode(UpscaleMode::Bilinear);
       }
@@ -489,9 +490,18 @@ void SettingsWindow::drawGraphicsTab() {
         engine.setUpscaleMode(UpscaleMode::Fsr1);
       }
       ImGui::EndDisabled();
+      ImGui::BeginDisabled(!engine.getRenderer().isTemporalSupported());
+      if (ImGui::Selectable("Temporal (built in)", mode == UpscaleMode::Taau)) {
+        engine.setUpscaleMode(UpscaleMode::Taau);
+      }
+      ImGui::EndDisabled();
       ImGui::EndCombo();
     }
-    if (mode == UpscaleMode::Fsr1) {
+    if (mode == UpscaleMode::Taau) {
+      ImGui::TextDisabled("Jittered picture + motion vectors + history: sharper than FSR 1 once it has settled, and it anti-aliases. Things that move by themselves\n"
+                          "(machines, items) leave a trail for now: only the camera's motion is known.");
+    }
+    if (mode == UpscaleMode::Fsr1 || mode == UpscaleMode::Taau) {
       float sharpness = engine.getUpscaleSharpness() * 100.0f;
       row("Sharpness", "How much FSR's sharpening pass (RCAS) brings back of what the upsampling softened. AMD's default is high.");
       if (ImGui::SliderFloat("##upscaleSharpness", &sharpness, 0.0f, 100.0f, "%.0f %%")) {

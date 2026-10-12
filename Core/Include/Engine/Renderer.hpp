@@ -385,7 +385,21 @@ public:
   void setUpscaleMode(UpscaleMode mode) { upscaleMode = mode; }
 
   /** @brief Get the upscaler in use (the bilinear blit if the one chosen can't run). */
-  UpscaleMode getUpscaleMode() const { return upscaler && upscaler->isSupported() ? upscaleMode : UpscaleMode::Bilinear; }
+  UpscaleMode getUpscaleMode() const {
+    if (!upscaler || !upscaler->isSupported()) {
+      return UpscaleMode::Bilinear;
+    }
+    if (upscaleMode == UpscaleMode::Taau && !(upscaler->isTemporalSupported() && occlusionReducer.isSupported())) {
+      return UpscaleMode::Fsr1;
+    }
+    return upscaleMode;
+  }
+
+  /** @brief Get the upscaler that was asked for (it may be one the device can't run: getUpscaleMode() says what runs). */
+  UpscaleMode getRequestedUpscaleMode() const { return upscaleMode; }
+
+  /** @brief Whether the temporal upscaler can run on this device. */
+  bool isTemporalSupported() const { return upscaler && upscaler->isTemporalSupported() && occlusionReducer.isSupported(); }
 
   /** @brief Whether the FSR 1 upscaler can run on this device. */
   bool isFsrSupported() const { return upscaler && upscaler->isSupported(); }
@@ -948,7 +962,18 @@ private:
   std::optional<uint32_t> pendingShadowMapSize;
   std::optional<float> pendingAnisotropy;
   std::optional<float> pendingRenderScale;
-  std::unique_ptr<Upscaler> upscaler; // the spatial upscaler (FSR 1)
+  std::unique_ptr<Upscaler> upscaler; // the spatial upscaler (FSR 1) and the temporal one
+  // The temporal upscaler (UpscaleMode::Taau): the jitter of the frame being drawn, and what the last frame was drawn from, for the motion vectors.
+  bool temporalFrame = false;
+  uint32_t jitterIndex = 0;
+  glm::vec2 jitterPixels{0.0f};
+  glm::vec2 jitterNdc{0.0f};
+  glm::mat4 jitteredProjection{1.0f};
+  glm::mat4 frameView{1.0f};
+  glm::mat4 previousViewProjection{1.0f};
+  glm::vec3 previousEye{0.0f};
+  bool previousViewValid = false;
+  bool temporalReset = false;
   UpscaleMode upscaleMode = UpscaleMode::Bilinear;
   float upscaleSharpness = 0.8f;
   float anisotropy = 16.0f;
