@@ -135,8 +135,24 @@ public:
    * Call it once a frame before recordShadow() and recordScene(), when the frame slot's buffer is not being drawn from.
    * @param frame The frame slot.
    * @param viewProjection The camera's projection times its view.
+   * @param motion When set, the motion vectors of the copies the camera sees are made too (see recordMotion()): the last frame's copy of each is looked for
+   * (the nearest one of the same model, if it is within a block or so), and its position through `previousViewProjection` is what the vector starts from.
+   * @param previousViewProjection The last frame's projection times its view (the unjittered ones).
    */
-  void prepare(uint32_t frame, glm::mat4 const &viewProjection);
+  void prepare(uint32_t frame, glm::mat4 const &viewProjection, bool motion = false, glm::mat4 const &previousViewProjection = glm::mat4(1.0f));
+
+  /**
+   * @brief Draw the motion vectors of the copies the camera sees over the picture of the camera's own vectors (see Upscaler): what moves by itself is not what the
+   * camera's motion alone says. Only where the copy is what the scene shows (a depth test against the scene's resolved depth).
+   * @param commandBuffer The frame's commands, outside a render pass.
+   * @param frame The frame slot (prepare() was called for it with `motion`).
+   * @param extent The size of the scene's picture.
+   * @param jitterNdc How far the scene's projection was moved this frame, in clip space.
+   * @param motionView The picture of vectors, in the color attachment layout.
+   * @param depthView The scene's resolved depth, in the depth/stencil read only layout.
+   */
+  void recordMotion(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, vk::Extent2D extent, glm::vec2 jitterNdc, vk::ImageView motionView,
+                    vk::ImageView depthView) const;
 
   /**
    * @brief Draw the copies into the sun's shadow map (inside its rendering; the viewport is set and set 0 bound).
@@ -179,6 +195,8 @@ private:
   struct FrameBuffer {
     Buffer instances;
     uint32_t capacity = 0;
+    Buffer motion; // for the copies the camera sees, in the same order: this frame's clip space matrix and the last frame's, one each
+    uint32_t motionCapacity = 0;
   };
 
   Device const &device;
@@ -186,6 +204,8 @@ private:
   vk::raii::PipelineLayout pipelineLayout = nullptr;
   vk::raii::Pipeline scenePipeline = nullptr;
   vk::raii::Pipeline shadowPipeline = nullptr;
+  vk::raii::PipelineLayout motionLayout = nullptr; // (no sets: the jitter is all the vectors' shader takes)
+  vk::raii::Pipeline motionPipeline = nullptr;
   // The pool comes before the models: their descriptor sets are made from it, and are destroyed first.
   vk::raii::DescriptorPool pool = nullptr;
   Buffer materialBuffer; // the factors of every part's material, a slot each
@@ -197,6 +217,8 @@ private:
   std::vector<std::shared_ptr<Model const>> models;
   std::vector<Instance> pending;
   std::vector<Instance> prepared; // what the last prepare() took from pending
+  std::vector<Instance> previous; // and the one before it (for the motion vectors)
+  std::vector<std::pair<float, uint32_t>> previousByX; // scratch: the last frame's copies of one model, by position
   std::vector<uint32_t> visibleScratch;
   std::vector<FrameBuffer> frameBuffers;
   std::vector<Run> allRuns;     // the copies of every model, in the buffer from the start

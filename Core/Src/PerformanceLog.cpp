@@ -192,6 +192,7 @@ void PerformanceLog::recordFrame(FrameTimings const &timings, RenderStats const 
       .add("gpu_water_ms", stats.gpuWaterMs)
       .add("gpu_clouds_ms", stats.gpuCloudsMs)
       .add("gpu_gui_ms", stats.gpuOverlayMs)
+      .add("gpu_upscale_ms", stats.gpuUpscaleMs)
       .add("gpu_idle_gap_ms", stats.gpuIdleGapMs)
       .add("draw_calls", asCount(stats.drawCalls))
       .add("meshes_drawn", asCount(stats.meshesDrawn))

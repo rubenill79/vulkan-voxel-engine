@@ -118,6 +118,27 @@ public:
   bool supportsRayTracing() const { return rayTracingSupported; }
 
   /**
+   * @brief Check whether the device was made with the extensions that NVIDIA's NGX asks for (VK_NVX_binary_import and the others of Dlss::getRequiredExtensions()),
+   * which only an NVIDIA GPU has. DLSS needs them; whether it runs is for Dlss::create() to say.
+   * @return True if they are enabled.
+   */
+  bool supportsDlss() const { return dlssSupported; }
+
+  /**
+   * @brief Check whether the device was made with what Intel's XeSS asks for (the extensions of Xess::getRequiredDeviceExtensions(), and the
+   * shaderStorageImageWriteWithoutFormat and mutableDescriptorType features). Any GPU can have it; whether it runs is for Xess::create() to say.
+   * @return True if they are enabled.
+   */
+  bool supportsXess() const { return xessSupported; }
+
+  /**
+   * @brief Check whether the device was made with what AMD's FSR 3 asks for: storage images read and written without a format (and the 16-bit arithmetic it is faster
+   * with, when the GPU has it).
+   * @return True if they are enabled.
+   */
+  bool supportsFsr3() const { return fsr3Supported; }
+
+  /**
    * @brief Get the alignment the scratch memory of an acceleration structure build must have (0 without ray tracing).
    * @return The alignment, in bytes.
    */
@@ -178,6 +199,9 @@ private:
   bool wireframeSupported = false;
   bool drawIndirectCountSupported = false;
   bool rayTracingSupported = false;
+  bool dlssSupported = false;
+  bool xessSupported = false;
+  bool fsr3Supported = false;
   vk::DeviceSize scratchAlignment = 0;
   vk::raii::Device device = nullptr;
   uint32_t queueIndex = ~0;
@@ -187,7 +211,7 @@ private:
   void pickPhysicalDevice(vk::raii::Instance const &instance, vk::raii::SurfaceKHR const &surface,
                           uint32_t maxMsaaSamples, std::string const &preferredGpu);
   vk::SampleCountFlagBits getMaxUsableSampleCount(uint32_t limit) const;
-  void createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allowRayTracing);
+  void createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allowRayTracing, vk::Instance instance);
   bool deviceHasRayTracing() const;
   void createCommandPool();
 

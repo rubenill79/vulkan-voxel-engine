@@ -1,5 +1,8 @@
 #include "Engine/Device.hpp"
 
+#include "Engine/Dlss.hpp"
+#include "Engine/Xess.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -35,7 +38,7 @@ int gpuRank(vk::PhysicalDeviceType type) {
 
 Device::Device(Context const &context, uint32_t maxMsaaSamples, bool allowRayTracing, std::string const &preferredGpu) {
   pickPhysicalDevice(context.getInstance(), context.getSurface(), maxMsaaSamples, preferredGpu);
-  createLogicalDevice(context.getSurface(), allowRayTracing);
+  createLogicalDevice(context.getSurface(), allowRayTracing, *context.getInstance());
   createCommandPool();
 }
 
@@ -134,7 +137,7 @@ vk::SampleCountFlagBits Device::getMaxUsableSampleCount(uint32_t limit) const {
   return vk::SampleCountFlagBits::e1;
 }
 
-void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allowRayTracing) {
+void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allowRayTracing, vk::Instance instance) {
   // find the index of the first queue family that supports graphics
   std::vector<vk::QueueFamilyProperties> queueFamilyProperties = physicalDevice.getQueueFamilyProperties();
 
@@ -163,10 +166,72 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
   // Ray queries are used if the GPU has them (the features are asked for only then: a device made with a feature it lacks fails).
   rayTracingSupported = allowRayTracing && deviceHasRayTracing();
 
+  // DLSS: the extensions NGX asks for, all of them or none (an NVIDIA GPU has them). NGX also reads buffers through their addresses.
+  std::vector<std::string> dlssDeviceExtensions;
+  {
+    std::vector<std::string> dlssInstanceExtensions;
+    Dlss::getRequiredExtensions(dlssInstanceExtensions, dlssDeviceExtensions);
+    auto const available = physicalDevice.enumerateDeviceExtensionProperties();
+    dlssSupported = !dlssDeviceExtensions.empty() && std::ranges::all_of(dlssDeviceExtensions, [&](std::string const &name) {
+      return std::ranges::any_of(available, [&](auto const &property) { return name == property.extensionName.data(); });
+    });
+    if (!dlssSupported) {
+      dlssDeviceExtensions.clear();
+    } else if (physicalDevice.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features>()
+                   .template get<vk::PhysicalDeviceVulkan12Features>()
+                   .bufferDeviceAddress != vk::True) {
+      dlssSupported = false;
+      dlssDeviceExtensions.clear();
+    }
+  }
+
+  // XeSS: its extensions (all or none), and the features it needs: writing storage images without a format, and descriptors that are of one type or another.
+  // The integer features that make it faster on the GPUs that have no matrix units are asked for when they are there.
+  std::vector<std::string> xessDeviceExtensions;
+  bool xessInt8 = false;
+  bool xessDotProduct = false;
+  if (instance) {
+    xessDeviceExtensions = Xess::getRequiredDeviceExtensions(instance, *physicalDevice);
+    auto const available = physicalDevice.enumerateDeviceExtensionProperties();
+    xessSupported = !xessDeviceExtensions.empty() && std::ranges::all_of(xessDeviceExtensions, [&](std::string const &name) {
+      return std::ranges::any_of(available, [&](auto const &property) { return name == property.extensionName.data(); });
+    });
+    if (xessSupported) {
+      auto const supported = physicalDevice.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features,
+                                                                  vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>();
+      xessSupported = supported.template get<vk::PhysicalDeviceFeatures2>().features.shaderStorageImageWriteWithoutFormat == vk::True &&
+                      supported.template get<vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>().mutableDescriptorType == vk::True;
+      xessInt8 = supported.template get<vk::PhysicalDeviceVulkan12Features>().shaderInt8 == vk::True;
+      xessDotProduct = supported.template get<vk::PhysicalDeviceVulkan13Features>().shaderIntegerDotProduct == vk::True;
+    }
+    if (!xessSupported) {
+      xessDeviceExtensions.clear();
+    }
+  }
+
+  // FSR 3's shaders read and write storage images whatever their format; the 16-bit types (arithmetic, and storage) make it faster where the GPU has them.
+  bool fsr3Float16 = false;
+  bool fsr3Int16 = false;
+  bool fsr3Storage16 = false;
+  bool fsr3SubgroupControl = false;
+  {
+    auto const supported = physicalDevice.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features, vk::PhysicalDeviceVulkan12Features,
+                                                                vk::PhysicalDeviceVulkan13Features>();
+    vk::PhysicalDeviceFeatures const &base = supported.template get<vk::PhysicalDeviceFeatures2>().features;
+    fsr3Supported = base.shaderStorageImageReadWithoutFormat == vk::True && base.shaderStorageImageWriteWithoutFormat == vk::True;
+    fsr3Int16 = base.shaderInt16 == vk::True;
+    fsr3Float16 = supported.template get<vk::PhysicalDeviceVulkan12Features>().shaderFloat16 == vk::True;
+    fsr3Storage16 = supported.template get<vk::PhysicalDeviceVulkan11Features>().storageBuffer16BitAccess == vk::True &&
+                    supported.template get<vk::PhysicalDeviceVulkan11Features>().uniformAndStorageBuffer16BitAccess == vk::True;
+    fsr3SubgroupControl = supported.template get<vk::PhysicalDeviceVulkan13Features>().subgroupSizeControl == vk::True &&
+                          supported.template get<vk::PhysicalDeviceVulkan13Features>().computeFullSubgroups == vk::True;
+  }
+
   // query for Vulkan 1.3 features
   vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features, vk::PhysicalDeviceVulkan12Features,
                      vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT,
-                     vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR>
+                     vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR,
+                     vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>
       featureChain = {
           // vk::PhysicalDeviceFeatures2; the indirect draw features let one call draw many meshes
           // (shaderClipDistance lets the scene's vertex shader cut geometry off at a plane: the reflections in the water
@@ -175,18 +240,33 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
                         .drawIndirectFirstInstance = true,
                         .fillModeNonSolid = wireframeSupported ? vk::True : vk::False,
                         .samplerAnisotropy = true,
+                        .shaderStorageImageReadWithoutFormat = fsr3Supported ? vk::True : vk::False,
+                        .shaderStorageImageWriteWithoutFormat = (xessSupported || fsr3Supported) ? vk::True : vk::False,
                         .shaderClipDistance = true,
-                        .shaderInt64 = rayTracingSupported ? vk::True : vk::False}},
+                        .shaderInt64 = rayTracingSupported ? vk::True : vk::False,
+                        .shaderInt16 = (fsr3Supported && fsr3Int16 && fsr3Float16) ? vk::True : vk::False}},
           // (shaderDrawParameters: the sky's and the rain's vertex shaders take the vertex and instance numbers as the HLSL does, without
           // the draw's base, which the compiler works out with the draw's parameters.)
-          {.shaderDrawParameters = true},                                    // vk::PhysicalDeviceVulkan11Features
+          {.storageBuffer16BitAccess = (fsr3Supported && fsr3Storage16) ? vk::True : vk::False,
+           .uniformAndStorageBuffer16BitAccess = (fsr3Supported && fsr3Storage16) ? vk::True : vk::False,
+           .shaderDrawParameters = true},                                    // vk::PhysicalDeviceVulkan11Features
           {.drawIndirectCount = drawIndirectCountSupported ? vk::True : vk::False,
-           .bufferDeviceAddress = rayTracingSupported ? vk::True : vk::False}, // vk::PhysicalDeviceVulkan12Features
-          {.synchronization2 = true, .dynamicRendering = true},              // vk::PhysicalDeviceVulkan13Features
+           .shaderFloat16 = (fsr3Supported && fsr3Float16) ? vk::True : vk::False,
+           .shaderInt8 = xessInt8 ? vk::True : vk::False,
+           .bufferDeviceAddress = (rayTracingSupported || dlssSupported) ? vk::True : vk::False}, // vk::PhysicalDeviceVulkan12Features
+          {.subgroupSizeControl = (fsr3Supported && fsr3SubgroupControl) ? vk::True : vk::False,
+           .computeFullSubgroups = (fsr3Supported && fsr3SubgroupControl) ? vk::True : vk::False,
+           .synchronization2 = true,
+           .dynamicRendering = true,
+           .shaderIntegerDotProduct = xessDotProduct ? vk::True : vk::False}, // vk::PhysicalDeviceVulkan13Features
           {.extendedDynamicState = true},                                    // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
           {.accelerationStructure = vk::True},                               // vk::PhysicalDeviceAccelerationStructureFeaturesKHR
-          {.rayQuery = vk::True}                                             // vk::PhysicalDeviceRayQueryFeaturesKHR
+          {.rayQuery = vk::True},                                            // vk::PhysicalDeviceRayQueryFeaturesKHR
+          {.mutableDescriptorType = vk::True}                                // vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT
       };
+  if (!xessSupported) {
+    featureChain.unlink<vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>();
+  }
   if (!rayTracingSupported) {
     featureChain.unlink<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
     featureChain.unlink<vk::PhysicalDeviceRayQueryFeaturesKHR>();
@@ -201,6 +281,32 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
             .template get<vk::PhysicalDeviceAccelerationStructurePropertiesKHR>()
             .minAccelerationStructureScratchOffsetAlignment,
         vk::DeviceSize{1});
+  }
+
+  // (NGX lists VK_EXT_buffer_device_address, which Vulkan 1.2 made core. With the core feature enabled, as it is, the spec does not allow the extension too
+  // (VUID-VkDeviceCreateInfo-pNext-04748, which the validation layer's callback leaves out: see Context.cpp), but NGX does not make its features without it.)
+  for (std::string const &name : dlssDeviceExtensions) {
+    extensions.push_back(name.c_str());
+  }
+  for (std::string const &name : xessDeviceExtensions) {
+    if (std::ranges::none_of(extensions, [&](char const *existing) { return name == existing; })) {
+      extensions.push_back(name.c_str());
+    }
+  }
+  // FSR 3's backend loads the KHR names of what Vulkan 1.1 and 1.2 made core (vkGetImageMemoryRequirements2KHR and the like), which a device only gives out while the
+  // extension is enabled: it calls them without checking. They cost nothing; the ones this GPU lists are enabled.
+  static constexpr char const *FSR3_EXTENSIONS[] = {"VK_KHR_get_memory_requirements2", "VK_KHR_dedicated_allocation", "VK_KHR_bind_memory2", "VK_KHR_maintenance1",
+                                                   "VK_KHR_maintenance2", "VK_KHR_maintenance3", "VK_KHR_synchronization2", "VK_KHR_create_renderpass2",
+                                                   "VK_KHR_image_format_list", "VK_KHR_driver_properties"};
+  if (fsr3Supported) {
+    auto const available = physicalDevice.enumerateDeviceExtensionProperties();
+    for (char const *name : FSR3_EXTENSIONS) {
+      bool const listed = std::ranges::any_of(available, [&](auto const &property) { return std::strcmp(property.extensionName.data(), name) == 0; });
+      bool const already = std::ranges::any_of(extensions, [&](char const *existing) { return std::strcmp(existing, name) == 0; });
+      if (listed && !already) {
+        extensions.push_back(name);
+      }
+    }
   }
 
   // create a Device

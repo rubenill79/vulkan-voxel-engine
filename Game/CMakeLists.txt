@@ -28,6 +28,40 @@ add_custom_command(TARGET Game POST_BUILD
     VERBATIM
 )
 
+# DLSS: the feature library next to the executable (where NGX looks for it) and the license that comes with it, when Core was built with DLSS
+# (Core/Dependencies/ngx).
+if(TARGET ngx)
+    add_custom_command(TARGET Game POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NGX_DLSS_DLL}" "$<TARGET_FILE_DIR:Game>/nvngx_dlss.dll"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Game>/licenses"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NGX_LICENSE}" "$<TARGET_FILE_DIR:Game>/licenses/NVIDIA-RTX-SDKs-LICENSE.txt"
+        COMMENT "Copying the DLSS library"
+        VERBATIM
+    )
+endif()
+
+# XeSS: the library next to the executable (it is loaded from there) and its license, when Core was built with XeSS (Core/Dependencies/xess).
+if(TARGET xess_sdk)
+    add_custom_command(TARGET Game POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${XESS_DLL}" "$<TARGET_FILE_DIR:Game>/libxess.dll"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Game>/licenses"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${XESS_LICENSE}" "$<TARGET_FILE_DIR:Game>/licenses/Intel-XeSS-LICENSE.txt"
+        COMMENT "Copying the XeSS library"
+        VERBATIM
+    )
+endif()
+
+# FSR 3: the library next to the executable and its license, when Core was built with it (Core/Dependencies/ffx).
+if(TARGET ffx_sdk)
+    add_custom_command(TARGET Game POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FFX_DLL}" "$<TARGET_FILE_DIR:Game>/amd_fidelityfx_vk.dll"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Game>/licenses"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FFX_LICENSE}" "$<TARGET_FILE_DIR:Game>/licenses/AMD-FidelityFX-LICENSE.txt"
+        COMMENT "Copying the FSR 3 library"
+        VERBATIM
+    )
+endif()
+
 # What anyone can add to the game without touching the code: blocks and the tiles they use (see Game/Src/Content.hpp and Resources/Content/README.md).
 # Copied on every build, so that a change shows at the next start.
 add_custom_command(TARGET Game POST_BUILD
@@ -99,8 +133,8 @@ add_slang_shader(cloud cloudVertMain cloudFragMain) # the clouds
 add_slang_shader(sky skyVertMain skyFragMain)      # the sky: gradient, sun, moon and stars
 add_slang_shader(precip precipVertMain precipFragMain) # the rain and the snow
 add_slang_shader(wireframe wireVertMain wireFragMain) # the wireframe debug view
-add_slang_shader(model modelVertMain modelFragMain modelShadowVertMain) # glTF models: metallic-roughness materials, lit like the world
-add_slang_shader_rt(model modelVertMain modelFragMain modelShadowVertMain)
+add_slang_shader(model modelVertMain modelFragMain modelShadowVertMain modelMotionVertMain modelMotionFragMain) # glTF models: metallic-roughness materials, lit like the world
+add_slang_shader_rt(model modelVertMain modelFragMain modelShadowVertMain modelMotionVertMain modelMotionFragMain)
 add_slang_shader(occlusion depthReduceMain)            # shrinks the depth buffer for occlusion culling (compute)
 add_slang_shader(cloudmap cloudMapBakeMain)            # bakes the blocky clouds' pattern into a picture (compute)
 add_slang_shader(airmap airMapBakeMain)                # works out how much of the air the sun lights, for the shafts of light (compute)

@@ -219,6 +219,7 @@ void Swapchain::createColorResources(Device const &device) {
     } else if (gamma == vk::Format::eR8G8B8A8Srgb) {
       gamma = vk::Format::eR8G8B8A8Unorm;
     }
+    sceneGammaFormat = gamma;
     sceneGammaView = vk::raii::ImageView(device.getDevice(), vk::ImageViewCreateInfo{.image = sceneImage.getImage(),
                                                                                    .viewType = vk::ImageViewType::e2D,
                                                                                    .format = gamma,

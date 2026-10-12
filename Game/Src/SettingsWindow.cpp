@@ -462,6 +462,10 @@ void SettingsWindow::drawGraphicsTab() {
       }
       ImGui::EndCombo();
     }
+    UpscaleMode const active = engine.getUpscaleMode();
+    if (usesTemporalHistory(active) && engine.getRequestedMsaaSamples() != 2) {
+      ImGui::TextDisabled("(The temporal upscaler anti-aliases by itself: the scene is drawn with 2 samples while it is on.)");
+    }
   }
   if (engine.getRenderer().isRenderScaleSupported()) {
     float scale = engine.getRenderScale() * 100.0f;
@@ -477,10 +481,15 @@ void SettingsWindow::drawGraphicsTab() {
     // How the smaller picture is stretched, and the usual steps of the scale (what FidelityFX calls its quality modes).
     row("Upscaler", "How the picture is stretched to the window's size when the render scale is below 100%.\n"
                     "Bilinear is the hardware's filter. FSR 1.0 is AMD's FidelityFX Super Resolution 1 (works on any GPU): an edge adaptive upsampling and a sharpening, a lot\n"
-                    "crisper than bilinear at 50 to 77%. (The temporal upscalers, DLSS, XeSS and FSR 2 and 3, need motion vectors and a jittered picture, which the game\n"
-                    "does not make yet.)");
+                    "crisper than bilinear at 50 to 77%. The temporal ones draw the picture with a jitter and keep the last frames: the built in one, DLSS\n"
+                    "(NVIDIA RTX GPUs only), XeSS (Intel's) and FSR 3 (AMD's; both for any GPU).");
     UpscaleMode const mode = engine.getRenderer().getRequestedUpscaleMode();
-    char const *modeLabel = mode == UpscaleMode::Taau ? "Temporal (built in)" : mode == UpscaleMode::Fsr1 ? "FSR 1.0 (AMD, spatial)" : "Bilinear";
+    char const *modeLabel = mode == UpscaleMode::Dlss   ? "DLSS (NVIDIA)"
+                            : mode == UpscaleMode::Xess ? "XeSS (Intel)"
+                            : mode == UpscaleMode::Fsr3 ? "FSR 3 (AMD)"
+                            : mode == UpscaleMode::Taau ? "Temporal (built in)"
+                            : mode == UpscaleMode::Fsr1 ? "FSR 1.0 (AMD, spatial)"
+                                                        : "Bilinear";
     if (ImGui::BeginCombo("##upscaler", modeLabel)) {
       if (ImGui::Selectable("Bilinear", mode == UpscaleMode::Bilinear)) {
         engine.setUpscaleMode(UpscaleMode::Bilinear);
@@ -495,13 +504,53 @@ void SettingsWindow::drawGraphicsTab() {
         engine.setUpscaleMode(UpscaleMode::Taau);
       }
       ImGui::EndDisabled();
+      ImGui::BeginDisabled(!engine.getRenderer().isDlssSupported());
+      if (ImGui::Selectable("DLSS (NVIDIA)", mode == UpscaleMode::Dlss)) {
+        engine.setUpscaleMode(UpscaleMode::Dlss);
+      }
+      ImGui::EndDisabled();
+      ImGui::BeginDisabled(!engine.getRenderer().isXessSupported());
+      if (ImGui::Selectable("XeSS (Intel)", mode == UpscaleMode::Xess)) {
+        engine.setUpscaleMode(UpscaleMode::Xess);
+      }
+      ImGui::EndDisabled();
+      ImGui::BeginDisabled(!engine.getRenderer().isFsr3Supported());
+      if (ImGui::Selectable("FSR 3 (AMD)", mode == UpscaleMode::Fsr3)) {
+        engine.setUpscaleMode(UpscaleMode::Fsr3);
+      }
+      ImGui::EndDisabled();
       ImGui::EndCombo();
+    }
+    if (mode == UpscaleMode::Dlss) {
+      // The network DLSS runs: NVIDIA's default is a transformer one, the best picture and a good deal dearer than the older convolutional one.
+      row("DLSS model", "Transformer is NVIDIA's current network: the best picture, and it costs the GPU several times what the older convolutional one does (on a\n"
+                        "laptop RTX 3050 Ti at 1080p: about 6 ms against 2 ms). Convolutional is the lighter choice for a weaker card.");
+      int const preset = engine.getRenderer().getDlssPreset();
+      char const *presetLabel = preset == 0 ? "Transformer (best picture)" : "Convolutional (lighter)";
+      if (ImGui::BeginCombo("##dlssModel", presetLabel)) {
+        if (ImGui::Selectable("Transformer (best picture)", preset == 0)) {
+          engine.getRenderer().setDlssPreset(0);
+        }
+        if (ImGui::Selectable("Convolutional (lighter)", preset != 0)) {
+          engine.getRenderer().setDlssPreset(5);
+        }
+        ImGui::EndCombo();
+      }
+    }
+    if (mode == UpscaleMode::Dlss && !engine.getRenderer().getDlssProblem().empty()) {
+      ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "DLSS is not running: %s (the built in temporal upscaler is used)", engine.getRenderer().getDlssProblem().c_str());
     }
     if (mode == UpscaleMode::Taau) {
       ImGui::TextDisabled("Jittered picture + motion vectors + history: sharper than FSR 1 once it has settled, and it anti-aliases. Things that move by themselves\n"
                           "(machines, items) leave a trail for now: only the camera's motion is known.");
     }
-    if (mode == UpscaleMode::Fsr1 || mode == UpscaleMode::Taau) {
+    if (mode == UpscaleMode::Xess && !engine.getRenderer().getXessProblem().empty()) {
+      ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "XeSS is not running: %s (the built in temporal upscaler is used)", engine.getRenderer().getXessProblem().c_str());
+    }
+    if (mode == UpscaleMode::Fsr3 && !engine.getRenderer().getFsr3Problem().empty()) {
+      ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "FSR 3 is not running: %s (the built in temporal upscaler is used)", engine.getRenderer().getFsr3Problem().c_str());
+    }
+    if (mode == UpscaleMode::Fsr1 || usesTemporalHistory(mode)) {
       float sharpness = engine.getUpscaleSharpness() * 100.0f;
       row("Sharpness", "How much FSR's sharpening pass (RCAS) brings back of what the upsampling softened. AMD's default is high.");
       if (ImGui::SliderFloat("##upscaleSharpness", &sharpness, 0.0f, 100.0f, "%.0f %%")) {

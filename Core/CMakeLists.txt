@@ -69,3 +69,19 @@ target_compile_definitions(Core PUBLIC
 target_link_libraries(Core PUBLIC glfw glm imgui stb tinyobjloader zstd Vulkan::Vulkan)
 # tinygltf is only included by GltfLoader.cpp.
 target_link_libraries(Core PRIVATE tinygltf)
+
+# DLSS: the NGX library (Dependencies/ngx), when it could be set up. Dlss.cpp compiles to "not supported" without it.
+if(TARGET ngx)
+    target_link_libraries(Core PRIVATE ngx)
+    target_compile_definitions(Core PRIVATE ENGINE_DLSS=1)
+endif()
+# XeSS: its headers (Dependencies/xess); the library is loaded at run time. Xess.cpp compiles to "not supported" without them.
+if(TARGET xess_sdk)
+    target_link_libraries(Core PRIVATE xess_sdk)
+    target_compile_definitions(Core PRIVATE ENGINE_XESS=1)
+endif()
+# FSR 3: the FidelityFX API's headers (Dependencies/ffx); the library is loaded at run time. Fsr3.cpp compiles to "not supported" without them.
+if(TARGET ffx_sdk)
+    target_link_libraries(Core PRIVATE ffx_sdk)
+    target_compile_definitions(Core PRIVATE ENGINE_FSR3=1)
+endif()

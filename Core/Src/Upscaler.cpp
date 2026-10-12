@@ -241,15 +241,49 @@ void Upscaler::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t fra
                  vk::ShaderStageFlagBits::eFragment);
 }
 
+bool Upscaler::ensureMotionImage(vk::Extent2D renderExtent) {
+  if (motionExtent == renderExtent) {
+    return false;
+  }
+  // (Only after the pictures of the scene were made again, which waited for the device to be idle.)
+  motion = Image(device, renderExtent.width, renderExtent.height, 1, vk::SampleCountFlagBits::e1, motionFormat, vk::ImageTiling::eOptimal,
+                 vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled, vk::MemoryPropertyFlagBits::eDeviceLocal,
+                 vk::ImageAspectFlagBits::eColor);
+  motionExtent = renderExtent;
+  return true;
+}
+
+// The motion vectors: the scene's color is read from now on (the motion pass reads the depth and its set holds the color too), the vectors are drawn and left
+// readable. The depth is already readable (the occlusion pass waited for it).
+void Upscaler::recordMotion(vk::raii::CommandBuffer const &commandBuffer, Slot &slot, TemporalInputs const &inputs, void const *params, uint32_t paramsSize) {
+  transitionImageLayout(commandBuffer, inputs.colorImage, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                        vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                        vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader, vk::ImageAspectFlagBits::eColor);
+  transitionImageLayout(commandBuffer, motion.getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
+                        vk::AccessFlagBits2::eShaderSampledRead, vk::AccessFlagBits2::eColorAttachmentWrite,
+                        vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader,
+                        vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
+  drawFullscreen(commandBuffer, motion.getImageView(), inputs.renderExtent, *motionPipeline, *temporalPipelineLayout, *slot.temporalSet, params, paramsSize,
+                 vk::ShaderStageFlagBits::eFragment);
+  if (inputs.drawObjectMotion) {
+    // What moves by itself is drawn over the camera's vectors: the writes of the pass above are what it loads and tests against.
+    vk::MemoryBarrier2 const barrier{.srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                                     .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+                                     .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                                     .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite};
+    commandBuffer.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+    inputs.drawObjectMotion(commandBuffer, motion.getImageView());
+  }
+  transitionImageLayout(commandBuffer, motion.getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                        vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                        vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader, vk::ImageAspectFlagBits::eColor);
+}
+
 bool Upscaler::recordTemporal(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, TemporalInputs const &inputs, vk::ImageView outputView,
                               vk::Extent2D outputExtent, float sharpness, bool outputIsSrgb) {
-  bool reset = inputs.reset || historyFresh;
-  if (motionExtent != inputs.renderExtent) {
-    // (Only after the pictures of the scene were made again, which waited for the device to be idle.)
-    motion = Image(device, inputs.renderExtent.width, inputs.renderExtent.height, 1, vk::SampleCountFlagBits::e1, motionFormat, vk::ImageTiling::eOptimal,
-                   vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled, vk::MemoryPropertyFlagBits::eDeviceLocal,
-                   vk::ImageAspectFlagBits::eColor);
-    motionExtent = inputs.renderExtent;
+  bool reset = inputs.reset || historyFresh || lastTemporalPath != this;
+  lastTemporalPath = this;
+  if (ensureMotionImage(inputs.renderExtent)) {
     reset = true;
   }
   if (historyExtent != outputExtent) {
@@ -302,19 +336,8 @@ bool Upscaler::recordTemporal(vk::raii::CommandBuffer const &commandBuffer, uint
   }
   params.reset = reset ? 1.0f : 0.0f;
 
-  // The scene's color is read now; the depth is already readable (the occlusion pass waited for it).
-  transitionImageLayout(commandBuffer, inputs.colorImage, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
-                        vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-                        vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
-  // The motion vectors.
-  transitionImageLayout(commandBuffer, motion.getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
-                        vk::AccessFlagBits2::eShaderSampledRead, vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eFragmentShader,
-                        vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
-  drawFullscreen(commandBuffer, motion.getImageView(), inputs.renderExtent, *motionPipeline, *temporalPipelineLayout, *slot.temporalSet, &params,
-                 sizeof(params), vk::ShaderStageFlagBits::eFragment);
-  transitionImageLayout(commandBuffer, motion.getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
-                        vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-                        vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
+  // The motion vectors (and the scene's color made readable).
+  recordMotion(commandBuffer, slot, inputs, &params, sizeof(params));
   // The new history: what the last frame's was read to make (that frame's pass is earlier in the queue).
   transitionImageLayout(commandBuffer, history[current].getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
                         vk::AccessFlagBits2::eShaderSampledRead, vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eFragmentShader,
@@ -334,4 +357,102 @@ bool Upscaler::recordTemporal(vk::raii::CommandBuffer const &commandBuffer, uint
   drawFullscreen(commandBuffer, outputView, outputExtent, *rcasPipeline, *pipelineLayout, *slot.rcasSet, &sharpen, sizeof(sharpen),
                  vk::ShaderStageFlagBits::eFragment);
   return reset;
+}
+
+bool Upscaler::recordBackend(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, TemporalInputs const &inputs, TemporalBackend &backend,
+                             vk::ImageView outputView, vk::Extent2D outputExtent, float sharpness, bool outputIsSrgb) {
+  bool reset = inputs.reset || lastTemporalPath != &backend;
+  lastTemporalPath = &backend;
+  if (ensureMotionImage(inputs.renderExtent)) {
+    reset = true;
+  }
+  if (backendOutputExtent != outputExtent) {
+    // What the library writes (a storage image; the sharpening pass reads it). Made again only with the device idle, like the scene's pictures.
+    backendOutput = Image(device, outputExtent.width, outputExtent.height, 1, vk::SampleCountFlagBits::e1, historyFormat, vk::ImageTiling::eOptimal,
+                       vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+                       vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eColor);
+    backendOutputExtent = outputExtent;
+    reset = true;
+  }
+
+  Slot &slot = slots[frame];
+  vk::DescriptorImageInfo colorInfo{.imageView = inputs.color, .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+  vk::DescriptorImageInfo depthInfo{.imageView = inputs.depth, .imageLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal};
+  vk::DescriptorImageInfo motionInfo{.imageView = motion.getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+  vk::DescriptorImageInfo sharpenInfo{.imageView = backendOutput.getImageView(), .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+  auto write = [&](vk::DescriptorSet set, uint32_t binding, vk::DescriptorImageInfo const *info) {
+    return vk::WriteDescriptorSet{.dstSet = set, .dstBinding = binding, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage, .pImageInfo = info};
+  };
+  // (The history of the built-in blend, binding 3, is not used by the motion pass: it is not written.)
+  device.getDevice().updateDescriptorSets({write(*slot.temporalSet, 0, &colorInfo), write(*slot.temporalSet, 1, &depthInfo),
+                                           write(*slot.temporalSet, 2, &motionInfo), write(*slot.rcasSet, 0, &sharpenInfo)},
+                                          nullptr);
+
+  TemporalParams params{};
+  params.renderSize[0] = static_cast<float>(inputs.renderExtent.width);
+  params.renderSize[1] = static_cast<float>(inputs.renderExtent.height);
+  params.outputSize[0] = static_cast<float>(outputExtent.width);
+  params.outputSize[1] = static_cast<float>(outputExtent.height);
+  params.jitterPixels[0] = inputs.jitterPixels.x;
+  params.jitterPixels[1] = inputs.jitterPixels.y;
+  params.jitterNdc[0] = inputs.jitterNdc.x;
+  params.jitterNdc[1] = inputs.jitterNdc.y;
+  for (int column = 0; column < 4; ++column) {
+    for (int row = 0; row < 4; ++row) {
+      params.reproject[column * 4 + row] = inputs.reproject[column][row];
+    }
+  }
+  params.reset = reset ? 1.0f : 0.0f;
+  recordMotion(commandBuffer, slot, inputs, &params, sizeof(params));
+
+  // The library writes its picture into a storage image (what it held was read by the last frame's sharpening pass, which is earlier in the queue).
+  transitionImageLayout(commandBuffer, backendOutput.getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderSampledRead,
+                        vk::AccessFlagBits2::eShaderStorageWrite | vk::AccessFlagBits2::eShaderStorageRead, vk::PipelineStageFlagBits2::eFragmentShader,
+                        vk::PipelineStageFlagBits2::eComputeShader, vk::ImageAspectFlagBits::eColor);
+  // (XeSS reads the depth as ShaderReadOnlyOptimal: for a depth image that is the same data, and another name.)
+  bool const depthRelabelled = backend.wantsShaderReadOnlyDepth();
+  if (depthRelabelled) {
+    transitionImageLayout(commandBuffer, inputs.depthImage, vk::ImageLayout::eDepthStencilReadOnlyOptimal, vk::ImageLayout::eShaderReadOnlyOptimal, {}, {},
+                          vk::PipelineStageFlagBits2::eAllCommands, vk::PipelineStageFlagBits2::eAllCommands, vk::ImageAspectFlagBits::eDepth);
+  }
+  TemporalBackendInputs frameInputs;
+  frameInputs.color = inputs.color;
+  frameInputs.colorImage = inputs.colorImage;
+  frameInputs.colorFormat = inputs.colorFormat;
+  frameInputs.depth = inputs.depth;
+  frameInputs.depthImage = inputs.depthImage;
+  frameInputs.depthFormat = inputs.depthFormat;
+  frameInputs.motion = motion.getImageView();
+  frameInputs.motionImage = motion.getImage();
+  frameInputs.motionFormat = motionFormat;
+  frameInputs.output = backendOutput.getImageView();
+  frameInputs.outputImage = backendOutput.getImage();
+  frameInputs.outputFormat = historyFormat;
+  frameInputs.renderExtent = inputs.renderExtent;
+  frameInputs.outputExtent = outputExtent;
+  frameInputs.jitterPixels = inputs.jitterPixels;
+  frameInputs.reset = reset;
+  frameInputs.cameraNear = inputs.cameraNear;
+  frameInputs.cameraFar = inputs.cameraFar;
+  frameInputs.cameraFovY = inputs.cameraFovY;
+  bool const ok = backend.evaluate(*commandBuffer, frameInputs);
+  if (depthRelabelled) {
+    transitionImageLayout(commandBuffer, inputs.depthImage, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eDepthStencilReadOnlyOptimal, {}, {},
+                          vk::PipelineStageFlagBits2::eAllCommands, vk::PipelineStageFlagBits2::eAllCommands, vk::ImageAspectFlagBits::eDepth);
+  }
+  transitionImageLayout(commandBuffer, backendOutput.getImage(), vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+                        vk::AccessFlagBits2::eShaderStorageWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eComputeShader,
+                        vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
+  if (!ok) {
+    return false;
+  }
+
+  UpscaleParams sharpen{{params.renderSize[0], params.renderSize[1]},
+                        {params.renderSize[0], params.renderSize[1]},
+                        {params.outputSize[0], params.outputSize[1]},
+                        (1.0f - std::clamp(sharpness, 0.0f, 1.0f)) * 2.0f,
+                        outputIsSrgb ? 1.0f : 0.0f};
+  drawFullscreen(commandBuffer, outputView, outputExtent, *rcasPipeline, *pipelineLayout, *slot.rcasSet, &sharpen, sizeof(sharpen),
+                 vk::ShaderStageFlagBits::eFragment);
+  return true;
 }

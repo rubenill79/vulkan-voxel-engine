@@ -137,6 +137,9 @@ public:
    */
   vk::ImageView getSceneGammaView() const { return *sceneGammaView; }
 
+  /** @brief Get the format of the view getSceneGammaView() returns. */
+  vk::Format getSceneGammaFormat() const { return sceneGammaFormat; }
+
   /**
    * @brief Get the depth attachment's format.
    * @return The depth format.
@@ -176,6 +179,7 @@ private:
   Image resolvedDepthImage;
   Image sceneImage;
   vk::raii::ImageView sceneGammaView = nullptr;
+  vk::Format sceneGammaFormat = vk::Format::eUndefined;
   vk::Extent2D renderExtent;
   float renderScale = 1.0f;
   bool keepSceneImage = false;

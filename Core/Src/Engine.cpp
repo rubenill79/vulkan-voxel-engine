@@ -40,6 +40,7 @@ Engine::Engine(EngineConfig const &config)
   window.setIcon(config.windowIcons);
   shadowMapSize = config.shadowMapSize;
   requestedMsaaSamples = config.msaaSamples;
+  renderer.setInitialMsaaSamples(config.msaaSamples);
   requestedGpu = config.gpu;
   gpuOverride = config.gpuOverride;
   setShadowDistance(config.shadowDistance);
@@ -577,9 +578,15 @@ void Engine::saveSettings(Settings &out) const {
   {
     // (What was asked for is saved, not what runs: a device without what a mode needs gets another one for now.)
     UpscaleMode const mode = renderer.getRequestedUpscaleMode();
-    out.setString("graphics.upscaler", mode == UpscaleMode::Taau ? "taau" : mode == UpscaleMode::Fsr1 ? "fsr1" : "bilinear");
+    out.setString("graphics.upscaler", mode == UpscaleMode::Dlss   ? "dlss"
+                                       : mode == UpscaleMode::Xess ? "xess"
+                                       : mode == UpscaleMode::Fsr3 ? "fsr3"
+                                       : mode == UpscaleMode::Taau ? "taau"
+                                       : mode == UpscaleMode::Fsr1 ? "fsr1"
+                                                                   : "bilinear");
   }
   out.setFloat("graphics.upscaleSharpness", renderer.getUpscaleSharpness());
+  out.setInt("graphics.dlssPreset", renderer.getDlssPreset());
   out.setBool("graphics.dynamicResolution", dynamicResolution);
   out.setInt("graphics.dynamicTargetFps", dynamicTargetFps);
   out.setFloat("graphics.dynamicMinScale", dynamicMinScale);
@@ -686,9 +693,15 @@ void Engine::loadSettings(Settings const &in) {
   setRenderScale(std::clamp(in.getFloat("graphics.renderScale", renderer.getRenderScale()), 0.25f, 1.0f));
   {
     std::string const upscaler = in.getString("graphics.upscaler", "bilinear");
-    setUpscaleMode(upscaler == "taau" ? UpscaleMode::Taau : upscaler == "fsr1" ? UpscaleMode::Fsr1 : UpscaleMode::Bilinear);
+    setUpscaleMode(upscaler == "dlss"   ? UpscaleMode::Dlss
+                   : upscaler == "xess" ? UpscaleMode::Xess
+                   : upscaler == "fsr3" ? UpscaleMode::Fsr3
+                   : upscaler == "taau" ? UpscaleMode::Taau
+                   : upscaler == "fsr1" ? UpscaleMode::Fsr1
+                                        : UpscaleMode::Bilinear);
   }
   setUpscaleSharpness(in.getFloat("graphics.upscaleSharpness", renderer.getUpscaleSharpness()));
+  renderer.setDlssPreset(std::clamp(in.getInt("graphics.dlssPreset", renderer.getDlssPreset()), 0, 15));
   setDynamicTargetFps(in.getInt("graphics.dynamicTargetFps", dynamicTargetFps));
   setDynamicMinScale(in.getFloat("graphics.dynamicMinScale", dynamicMinScale));
   setDynamicResolution(in.getBool("graphics.dynamicResolution", dynamicResolution));

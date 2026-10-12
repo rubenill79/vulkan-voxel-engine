@@ -21,3 +21,10 @@ add_subdirectory(Dependencies/stb)
 add_subdirectory(Dependencies/tinyobjloader)
 add_subdirectory(Dependencies/tinygltf)
 add_subdirectory(Dependencies/zstd)
+
+# NVIDIA NGX (DLSS): files downloaded at the first configure, if the platform and the network allow it; no target when they do not (see its CMakeLists.txt).
+add_subdirectory(Dependencies/ngx)
+# Intel XeSS: the same, headers and library files downloaded at the first configure (the library is loaded by name at run time).
+add_subdirectory(Dependencies/xess)
+# AMD's FidelityFX API, for the FSR 3 upscaler: the same.
+add_subdirectory(Dependencies/ffx)

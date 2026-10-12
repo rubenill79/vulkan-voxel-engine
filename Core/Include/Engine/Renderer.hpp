@@ -40,7 +40,10 @@
 #include "Engine/SkyMap.hpp"
 #include "Engine/Swapchain.hpp"
 #include "Engine/Texture.hpp"
+#include "Engine/Dlss.hpp"
+#include "Engine/Fsr3.hpp"
 #include "Engine/Upscaler.hpp"
+#include "Engine/Xess.hpp"
 #include "Engine/Window.hpp"
 
 /**
@@ -197,6 +200,7 @@ struct RenderStats {
   float gpuCloudsMs = 0.0f;
   /** @brief The part of gpuMs spent drawing the overlay (the GUI). */
   float gpuOverlayMs = 0.0f;
+  float gpuUpscaleMs = 0.0f; // the upscaler's passes (the end of STAMP_SCENE_DONE's span: they are part of gpuSceneMs)
   /**
    * @brief How long the GPU sat with nothing to do between finishing the frame before and starting the last
    * completed one, in milliseconds; negative if not known yet.
@@ -364,9 +368,16 @@ public:
   /**
    * @brief Choose the most anti-aliasing samples per pixel to draw with (the highest the GPU supports that is not more than this; at least two: the scene is resolved
    * from multisampled images). It takes effect at the start of the next frame: the pictures the scene is drawn into and the pipelines are made again.
-   * @param maxSamples 2, 4, 8 ...; 0 means as many as the GPU supports.
+   * @param maxSamples 2, 4, 8 ...; 0 means as many as the GPU supports. While a temporal upscaler is in use (the jitter anti-aliases) the scene is drawn with 2
+   * whatever this says, which is the fewest it can be drawn with, and the count asked for comes back with the other upscalers.
    */
-  void setMsaaSamples(uint32_t maxSamples) { pendingMsaa = maxSamples; }
+  void setMsaaSamples(uint32_t maxSamples) { msaaRequest = maxSamples; }
+
+  /** @brief Tell the renderer which sample limit the device was made with (Engine's constructor does), so that the first frame does not make everything again. */
+  void setInitialMsaaSamples(uint32_t maxSamples) {
+    msaaRequest = maxSamples;
+    appliedMsaaLimit = maxSamples;
+  }
 
   /**
    * @brief Choose how big the picture the scene is drawn in is, compared with the window's: a smaller one costs the GPU less (in proportion to its area) and is blurrier,
@@ -384,15 +395,25 @@ public:
    */
   void setUpscaleMode(UpscaleMode mode) { upscaleMode = mode; }
 
-  /** @brief Get the upscaler in use (the bilinear blit if the one chosen can't run). */
+  /** @brief Get the upscaler in use (the bilinear blit if the one chosen can't run; DLSS falls back to the built-in temporal upscaler). */
   UpscaleMode getUpscaleMode() const {
     if (!upscaler || !upscaler->isSupported()) {
       return UpscaleMode::Bilinear;
     }
-    if (upscaleMode == UpscaleMode::Taau && !(upscaler->isTemporalSupported() && occlusionReducer.isSupported())) {
-      return UpscaleMode::Fsr1;
+    UpscaleMode mode = upscaleMode;
+    if (mode == UpscaleMode::Dlss && !isDlssSupported()) {
+      mode = UpscaleMode::Taau;
     }
-    return upscaleMode;
+    if (mode == UpscaleMode::Xess && !isXessSupported()) {
+      mode = UpscaleMode::Taau;
+    }
+    if (mode == UpscaleMode::Fsr3 && !isFsr3Supported()) {
+      mode = UpscaleMode::Taau;
+    }
+    if (mode == UpscaleMode::Taau && !isTemporalSupported()) {
+      mode = UpscaleMode::Fsr1;
+    }
+    return mode;
   }
 
   /** @brief Get the upscaler that was asked for (it may be one the device can't run: getUpscaleMode() says what runs). */
@@ -403,6 +424,43 @@ public:
 
   /** @brief Whether the FSR 1 upscaler can run on this device. */
   bool isFsrSupported() const { return upscaler && upscaler->isSupported(); }
+
+  /**
+   * @brief Whether DLSS can be offered: this build has NVIDIA's library, the GPU is one that has the extensions it needs, the feature library is next to the executable and
+   * DLSS did not fail to start (that is only known once it is chosen: getDlssProblem()).
+   */
+  bool isDlssSupported() const {
+    return isTemporalSupported() && device.supportsDlss() && Dlss::isCompiledIn() && dlssLibraryPresent && !dlssFailed;
+  }
+
+  /**
+   * @brief Choose the network DLSS runs (see Dlss::setPreset()): 0 for NVIDIA's default (transformer), 5 or 6 for the lighter convolutional ones. Applied between frames.
+   */
+  void setDlssPreset(int preset) { dlssPresetRequest = preset; }
+
+  /** @brief Get the DLSS network that was asked for. */
+  int getDlssPreset() const { return dlssPresetRequest; }
+
+  /** @brief What was wrong when DLSS was chosen and could not start (empty if nothing was). */
+  std::string const &getDlssProblem() const { return dlssProblem; }
+
+  /**
+   * @brief Whether XeSS can be offered: this build has its headers, the GPU has the extensions and features it needs, libxess.dll is next to the executable and XeSS did
+   * not fail to start (that is only known once it is chosen: getXessProblem()).
+   */
+  bool isXessSupported() const { return isTemporalSupported() && device.supportsXess() && Xess::isCompiledIn() && xessLibraryPresent && !xessFailed; }
+
+  /** @brief What was wrong when XeSS was chosen and could not start (empty if nothing was). */
+  std::string const &getXessProblem() const { return xessProblem; }
+
+  /**
+   * @brief Whether FSR 3 can be offered: this build has the FidelityFX API's headers, the GPU can write storage images without a format, amd_fidelityfx_vk.dll is next to
+   * the executable and FSR 3 did not fail to start (that is only known once it is chosen: getFsr3Problem()).
+   */
+  bool isFsr3Supported() const { return isTemporalSupported() && device.supportsFsr3() && Fsr3::isCompiledIn() && fsr3LibraryPresent && !fsr3Failed; }
+
+  /** @brief What was wrong when FSR 3 was chosen and could not start (empty if nothing was). */
+  std::string const &getFsr3Problem() const { return fsr3Problem; }
 
   /**
    * @brief Set how much the upscaler sharpens (FSR 1's RCAS pass).
@@ -958,11 +1016,28 @@ private:
   RayTracingOptions rayOptions;
   bool usingRayTracingShaders = false; // which variant of the shaders the pipelines were made from
   bool pipelinesStale = false;         // they are made again at the start of the next frame
-  std::optional<uint32_t> pendingMsaa;          // changes asked for, made at the start of the next frame
+  uint32_t msaaRequest = 0;                     // the most samples asked for; what the device is limited to is this, or 2 with a temporal upscaler
+  std::optional<uint32_t> appliedMsaaLimit;     // the limit the device was last given
   std::optional<uint32_t> pendingShadowMapSize;
   std::optional<float> pendingAnisotropy;
   std::optional<float> pendingRenderScale;
   std::unique_ptr<Upscaler> upscaler; // the spatial upscaler (FSR 1) and the temporal one
+  // DLSS (UpscaleMode::Dlss): started the first time it is chosen (with the device idle), since it loads NVIDIA's library and makes a log folder.
+  std::unique_ptr<Dlss> dlss;
+  bool dlssLibraryPresent = false;
+  bool dlssFailed = false;
+  int dlssPresetRequest = 0;
+  std::string dlssProblem;
+  // XeSS (UpscaleMode::Xess): started the first time it is chosen.
+  std::unique_ptr<Xess> xess;
+  bool xessLibraryPresent = false;
+  bool xessFailed = false;
+  std::string xessProblem;
+  // FSR 3 (UpscaleMode::Fsr3): started the first time it is chosen.
+  std::unique_ptr<Fsr3> fsr3;
+  bool fsr3LibraryPresent = false;
+  bool fsr3Failed = false;
+  std::string fsr3Problem;
   // The temporal upscaler (UpscaleMode::Taau): the jitter of the frame being drawn, and what the last frame was drawn from, for the motion vectors.
   bool temporalFrame = false;
   uint32_t jitterIndex = 0;

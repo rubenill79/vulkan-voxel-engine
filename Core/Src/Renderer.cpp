@@ -118,7 +118,7 @@ constexpr uint32_t OCCLUSION_HEIGHT = 144;
 constexpr uint32_t SHADOW_OCCLUSION_SIZE = 256;
 
 // The GPU clock is read at these points of a frame's commands, in this order.
-constexpr uint32_t TIMESTAMPS_PER_FRAME = 13;
+constexpr uint32_t TIMESTAMPS_PER_FRAME = 14;
 constexpr uint32_t STAMP_START = 0;
 constexpr uint32_t STAMP_UPLOADS_DONE = 1;
 constexpr uint32_t STAMP_SHADOW_DONE = 2;
@@ -133,6 +133,7 @@ constexpr uint32_t STAMP_OPAQUE_DONE = 9;
 constexpr uint32_t STAMP_TRANSLUCENT_DONE = 10;
 constexpr uint32_t STAMP_CLOUDS_DONE = 11;
 constexpr uint32_t STAMP_CULL_DONE = 12; // after the GPU's culling of the chunks (between STAMP_UPLOADS_DONE and STAMP_SHADOW_DONE)
+constexpr uint32_t STAMP_UPSCALE_START = 13; // before the upscaler's passes (they end at STAMP_SCENE_DONE)
 
 // Meshes whose corner is this far past the range of the rays are still in what they are traced against (a chunk's origin is its corner, its box reaches 32 to 56 blocks).
 constexpr float RAY_RANGE_MARGIN = 64.0f;
@@ -181,6 +182,9 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
     rayTracing = std::make_unique<RayTracing>(device, meshPool, MAX_FRAMES_IN_FLIGHT);
   }
   upscaler = std::make_unique<Upscaler>(device, shaderDirectory, swapchain.getSurfaceFormat().format, MAX_FRAMES_IN_FLIGHT);
+  dlssLibraryPresent = Dlss::isLibraryPresent();
+  xessLibraryPresent = Xess::isLibraryPresent();
+  fsr3LibraryPresent = Fsr3::isLibraryPresent();
   createDescriptorPool();
   mirrorScale = std::clamp(water.resolution, 0.25f, 1.0f);
   mirrorMap.create(swapchain.getRenderExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
@@ -489,6 +493,7 @@ void Renderer::readGpuTime(FrameData &frame) {
   stats.gpuWaterMs = between(STAMP_OPAQUE_DONE, STAMP_TRANSLUCENT_DONE);
   stats.gpuCloudsMs = between(STAMP_TRANSLUCENT_DONE, STAMP_CLOUDS_DONE);
   stats.gpuOverlayMs = between(STAMP_SCENE_DONE, STAMP_END);
+  stats.gpuUpscaleMs = between(STAMP_UPSCALE_START, STAMP_SCENE_DONE);
 
   // The time between the previous frame ending and this one starting. A frame can start before the one before it
   // has quite finished (the start is the top of the pipeline), which counts as no gap.
@@ -566,7 +571,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
   frameView = view;
   // The temporal upscaler: the scene's projection is moved by a sub-pixel jitter that differs from frame to frame (Halton 2, 3, as many phases as it takes for the
   // pictures to cover the window's pixels), and the unmoved matrices are what culling and the motion vectors work from.
-  temporalFrame = getUpscaleMode() == UpscaleMode::Taau && swapchain.isScaled();
+  temporalFrame = usesTemporalHistory(getUpscaleMode()) && swapchain.isScaled();
   jitteredProjection = proj;
   jitterPixels = glm::vec2(0.0f);
   jitterNdc = glm::vec2(0.0f);
@@ -1263,20 +1268,96 @@ void Renderer::setRayTracing(RayTracingOptions const &options) {
 
 // What was asked for since the last frame and has to be made again: they are done between frames, with the GPU idle.
 void Renderer::applyPendingChanges() {
-  if (pendingMsaa) {
-    vk::SampleCountFlagBits const before = device.getMsaaSamples();
-    device.setMsaaLimit(*pendingMsaa);
-    pendingMsaa.reset();
-    if (device.getMsaaSamples() != before) {
-      // The multisampled pictures (the scene's, and the reflections') and every pipeline that draws into them were made for the old count.
-      recreateSwapchain();
-      pipelinesStale = true;
+  {
+    // The temporal upscalers anti-alias by themselves (the jitter puts a different sample in each pixel every frame): with them the scene is drawn with the
+    // fewest samples it can be (2), which costs the GPU a good part of what the render scale saves again.
+    bool const temporal = usesTemporalHistory(getUpscaleMode());
+    uint32_t const wanted = temporal ? (msaaRequest == 0 ? 2u : std::min(msaaRequest, 2u)) : msaaRequest;
+    if (!appliedMsaaLimit || *appliedMsaaLimit != wanted) {
+      vk::SampleCountFlagBits const before = device.getMsaaSamples();
+      device.setMsaaLimit(wanted);
+      appliedMsaaLimit = wanted;
+      if (device.getMsaaSamples() != before) {
+        // The multisampled pictures (the scene's, and the reflections') and every pipeline that draws into them were made for the old count.
+        recreateSwapchain();
+        pipelinesStale = true;
+      }
     }
   }
-  if (swapchain.isKeepingSceneImage() != (getUpscaleMode() == UpscaleMode::Taau)) {
-    // The temporal upscaler reads a picture of the scene of its own, which is drawn at the window's size too.
+  // DLSS is started when it is first chosen, and let go of when it failed. Its feature (the network and the history: a good many megabytes) is not kept
+  // while another upscaler is in use.
+  if (dlss && dlssFailed) {
     device.waitIdle();
-    swapchain.setKeepSceneImage(device, getUpscaleMode() == UpscaleMode::Taau);
+    dlss.reset();
+  }
+  if (dlss && dlss->getPreset() != dlssPresetRequest) {
+    // (A different network is a different feature: made again by the next frame that draws with it.)
+    device.waitIdle();
+    dlss->releaseFeature();
+    dlss->setPreset(dlssPresetRequest);
+  }
+  if (dlss && dlss->hasFeature() && getUpscaleMode() != UpscaleMode::Dlss) {
+    device.waitIdle();
+    dlss->releaseFeature();
+  }
+  if (getRequestedUpscaleMode() == UpscaleMode::Dlss && !dlss && isDlssSupported()) {
+    device.waitIdle();
+    dlssProblem.clear();
+    dlss = Dlss::create(*context.getInstance(), *device.getPhysicalDevice(), *device.getDevice(), context.getInstance().getDispatcher()->vkGetInstanceProcAddr,
+                        device.getDevice().getDispatcher()->vkGetDeviceProcAddr, dlssProblem);
+    if (dlss) {
+      dlss->setPreset(dlssPresetRequest);
+      std::cerr << "DLSS: started" << std::endl;
+    } else {
+      std::cerr << "DLSS: " << dlssProblem << std::endl;
+      dlssFailed = true;
+    }
+  }
+  // XeSS is started when it is first chosen too (it loads its library), and let go of when it failed or another upscaler is in use.
+  if (xess && xessFailed) {
+    device.waitIdle();
+    xess.reset();
+  }
+  if (xess && xess->hasFeature() && getUpscaleMode() != UpscaleMode::Xess) {
+    device.waitIdle();
+    xess->releaseFeature();
+  }
+  if (getRequestedUpscaleMode() == UpscaleMode::Xess && !xess && isXessSupported()) {
+    device.waitIdle();
+    xessProblem.clear();
+    xess = Xess::create(*context.getInstance(), *device.getPhysicalDevice(), *device.getDevice(), xessProblem);
+    if (xess) {
+      std::cerr << "XeSS: started" << std::endl;
+    } else {
+      std::cerr << "XeSS: " << xessProblem << std::endl;
+      xessFailed = true;
+    }
+  }
+  // FSR 3 the same.
+  if (fsr3 && fsr3Failed) {
+    device.waitIdle();
+    fsr3.reset();
+  }
+  if (fsr3 && fsr3->hasFeature() && getUpscaleMode() != UpscaleMode::Fsr3) {
+    device.waitIdle();
+    fsr3->releaseFeature();
+  }
+  if (getRequestedUpscaleMode() == UpscaleMode::Fsr3 && !fsr3 && isFsr3Supported()) {
+    device.waitIdle();
+    fsr3Problem.clear();
+    fsr3 = Fsr3::create(*device.getPhysicalDevice(), *device.getDevice(), context.getInstance().getDispatcher()->vkGetDeviceProcAddr, fsr3Problem);
+    if (fsr3) {
+      std::cerr << "FSR 3: started" << std::endl;
+    } else {
+      std::cerr << "FSR 3: " << fsr3Problem << std::endl;
+      fsr3Failed = true;
+    }
+  }
+  bool const keepsScene = usesTemporalHistory(getUpscaleMode());
+  if (swapchain.isKeepingSceneImage() != keepsScene) {
+    // The temporal upscalers read a picture of the scene of their own, which is drawn at the window's size too.
+    device.waitIdle();
+    swapchain.setKeepSceneImage(device, keepsScene);
     createMirrorTargets();
   }
   if (pendingRenderScale) {
@@ -1650,7 +1731,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   }
   uploadDebugLines(frame);
   // The copies of models: sorted, culled against the camera and written into this frame slot's instance buffer.
-  modelRenderer.prepare(frameIndex, frameViewProjection);
+  modelRenderer.prepare(frameIndex, frameViewProjection, temporalFrame, previousViewValid ? previousViewProjection : frameViewProjection);
   stats.modelInstances = modelRenderer.getInstanceCount();
   stats.modelsDrawn = modelRenderer.getVisibleCount();
   if (tracing) {
@@ -1895,14 +1976,19 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   commandBuffer.endRendering();
   if (occlusionPass) {
     // The scene pass has resolved its depth into the image: from now on it is read, by the occlusion pass.
+    // (Read by the occlusion pass, and, when objects' motion vectors are drawn, as the depth that tests them.)
     transitionImageLayout(commandBuffer, swapchain.getResolvedDepthImage().getImage(),
                           vk::ImageLayout::eDepthAttachmentOptimal, vk::ImageLayout::eDepthStencilReadOnlyOptimal,
                           vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentWrite,
-                          vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eAllGraphics,
-                          vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eDepth);
+                          vk::AccessFlagBits2::eShaderSampledRead | vk::AccessFlagBits2::eDepthStencilAttachmentRead,
+                          vk::PipelineStageFlagBits2::eAllGraphics,
+                          vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eFragmentShader |
+                              vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
+                          vk::ImageAspectFlagBits::eDepth);
     occlusionReducer.record(commandBuffer, frameIndex, swapchain.getResolvedDepthImage().getImageView(),
                             renderExtent, frameViewProjection, frameProjection);
   }
+  stamp(STAMP_UPSCALE_START, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (scaled && temporalFrame && occlusionPass) {
     // The temporal upscaler: motion vectors from the depth and the two cameras, this frame's samples blended into the history, sharpened into the swap chain image.
     vk::Format const format = swapchain.getSurfaceFormat().format;
@@ -1911,6 +1997,9 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     inputs.color = swapchain.getSceneGammaView();
     inputs.colorImage = swapchain.getSceneImage().getImage();
     inputs.depth = swapchain.getResolvedDepthImage().getImageView();
+    inputs.depthImage = swapchain.getResolvedDepthImage().getImage();
+    inputs.depthFormat = swapchain.getDepthFormat();
+    inputs.colorFormat = swapchain.getSceneGammaFormat();
     inputs.renderExtent = renderExtent;
     // This frame's clip space (jittered) to the last frame's (not): worked out in double, since a world position is large next to what the matrices resolve.
     glm::dmat4 const jitteredViewProjection = glm::dmat4(jitteredProjection) * glm::dmat4(frameView);
@@ -1918,7 +2007,50 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     inputs.jitterPixels = jitterPixels;
     inputs.jitterNdc = jitterNdc;
     inputs.reset = temporalReset;
-    upscaler->recordTemporal(commandBuffer, frameIndex, inputs, *swapchain.getImageViews()[imageIndex], swapchain.getExtent(), upscaleSharpness, srgb);
+    {
+      // The camera's planes and field of view, from the projection (a right handed one with depth from 0 to 1: glm::perspective).
+      float const a = frameProjection[2][2];
+      float const b = frameProjection[3][2];
+      if (std::abs(a) > 1e-9f && std::abs(a + 1.0f) > 1e-9f) {
+        inputs.cameraNear = std::abs(b / a);
+        inputs.cameraFar = std::abs(b / (a + 1.0f));
+      }
+      if (std::abs(frameProjection[1][1]) > 1e-6f) {
+        inputs.cameraFovY = 2.0f * std::atan(1.0f / std::abs(frameProjection[1][1]));
+      }
+    }
+    // What moves by itself (the models: machines' parts, the items on the belts) has vectors of its own.
+    static bool const noModelMotion = std::getenv("GAME_NO_MODEL_MOTION") != nullptr; // (to compare: the camera's vectors alone)
+    if (modelRenderer.hasInstances() && !noModelMotion) {
+      inputs.drawObjectMotion = [this, renderExtent](vk::raii::CommandBuffer const &commands, vk::ImageView motionView) {
+        modelRenderer.recordMotion(commands, frameIndex, renderExtent, jitterNdc, motionView, swapchain.getResolvedDepthImage().getImageView());
+      };
+    }
+    TemporalBackend *backend = nullptr;
+    if (getUpscaleMode() == UpscaleMode::Dlss && dlss) {
+      backend = dlss.get();
+    } else if (getUpscaleMode() == UpscaleMode::Xess && xess) {
+      backend = xess.get();
+    } else if (getUpscaleMode() == UpscaleMode::Fsr3 && fsr3) {
+      backend = fsr3.get();
+    }
+    if (backend) {
+      if (!upscaler->recordBackend(commandBuffer, frameIndex, inputs, *backend, *swapchain.getImageViews()[imageIndex], swapchain.getExtent(), upscaleSharpness, srgb)) {
+        // (This frame's picture is lost: the swap chain image is as the scene left it. The built-in upscaler takes over from the next frame.)
+        if (backend == dlss.get()) {
+          dlssFailed = true;
+          dlssProblem = "DLSS failed while drawing";
+        } else if (backend == xess.get()) {
+          xessFailed = true;
+          xessProblem = "XeSS failed while drawing";
+        } else {
+          fsr3Failed = true;
+          fsr3Problem = "FSR 3 failed while drawing";
+        }
+      }
+    } else {
+      upscaler->recordTemporal(commandBuffer, frameIndex, inputs, *swapchain.getImageViews()[imageIndex], swapchain.getExtent(), upscaleSharpness, srgb);
+    }
     previousViewProjection = frameViewProjection;
     previousEye = eyePosition;
     previousViewValid = true;

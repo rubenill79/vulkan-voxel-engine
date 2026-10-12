@@ -181,3 +181,61 @@ float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_T
     }
     return float4(color, 1.0);
 }
+
+// The motion vectors of what moves by itself, for the temporal upscalers (see ModelRenderer::recordMotion()): each copy's unjittered clip positions this frame and
+// the last, from matrices the CPU worked out in double (the camera's view and projection times the model's transform), drawn over the camera's own vectors
+// (temporal.slang motionFragMain) where the copy is what the scene shows. The picture is the scene's, so the position is moved by the jitter as the scene's is.
+struct ModelMotionPush
+{
+    float2 jitterNdc;
+    float2 pad;
+};
+[[vk::push_constant]] ConstantBuffer<ModelMotionPush> motionParams;
+
+struct ModelMotionInput
+{
+    [[vk::location(0)]] float3 inPosition;
+    [[vk::location(5)]] float4 inCurrentColumn0;
+    [[vk::location(6)]] float4 inCurrentColumn1;
+    [[vk::location(7)]] float4 inCurrentColumn2;
+    [[vk::location(8)]] float4 inCurrentColumn3;
+    [[vk::location(9)]] float4 inPreviousColumn0;
+    [[vk::location(10)]] float4 inPreviousColumn1;
+    [[vk::location(11)]] float4 inPreviousColumn2;
+    [[vk::location(12)]] float4 inPreviousColumn3;
+};
+
+struct ModelMotionOutput
+{
+    float4 pos : SV_Position;
+    float4 current;
+    float4 previous;
+};
+
+[shader("vertex")]
+ModelMotionOutput modelMotionVertMain(ModelMotionInput input)
+{
+    float4 p = float4(input.inPosition, 1.0);
+    ModelMotionOutput output;
+    output.current = input.inCurrentColumn0 * p.x + input.inCurrentColumn1 * p.y + input.inCurrentColumn2 * p.z + input.inCurrentColumn3;
+    output.previous = input.inPreviousColumn0 * p.x + input.inPreviousColumn1 * p.y + input.inPreviousColumn2 * p.z + input.inPreviousColumn3;
+    output.pos = output.current;
+    output.pos.xy += motionParams.jitterNdc * output.current.w;
+    return output;
+}
+
+[shader("fragment")]
+float2 modelMotionFragMain(ModelMotionOutput input) : SV_TARGET
+{
+    // (Behind the camera in the last frame: no vector worth anything; the camera's own is left to the history's rejection.)
+    if (input.previous.w < 1e-4)
+    {
+        return float2(0.0, 0.0);
+    }
+    float2 currentNdc = input.current.xy / input.current.w;
+    float2 previousNdc = input.previous.xy / input.previous.w;
+    // (The picture's rows go down while clip y goes up: as in temporal.slang.)
+    float2 currentUv = float2(currentNdc.x * 0.5 + 0.5, 0.5 - currentNdc.y * 0.5);
+    float2 previousUv = float2(previousNdc.x * 0.5 + 0.5, 0.5 - previousNdc.y * 0.5);
+    return previousUv - currentUv;
+}

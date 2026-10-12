@@ -69,3 +69,8 @@ vcpkg_installed/
 Testing/
 .cache/
 __pycache__/
+
+# NVIDIA DLSS SDK files, downloaded by the configure step (Core/Dependencies/ngx/CMakeLists.txt)
+Core/Dependencies/ngx/sdk/
+Core/Dependencies/xess/sdk/
+Core/Dependencies/ffx/sdk/

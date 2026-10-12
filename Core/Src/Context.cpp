@@ -1,5 +1,8 @@
 #include "Engine/Context.hpp"
 
+#include "Engine/Dlss.hpp"
+#include "Engine/Xess.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -19,6 +22,11 @@ VKAPI_ATTR vk::Bool32 VKAPI_CALL debugCallback(vk::DebugUtilsMessageSeverityFlag
                                                const vk::DebugUtilsMessengerCallbackDataEXT *pCallbackData, void *) {
   if (severity == vk::DebugUtilsMessageSeverityFlagBitsEXT::eError ||
       severity == vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning) {
+    // NVIDIA's NGX (DLSS) asks for VK_EXT_buffer_device_address, which the spec does not allow beside the core feature the engine enables for the ray queries; it
+    // does not make its features without the extension, and it works. The one message that says so, at device creation, is dropped.
+    if (std::strstr(pCallbackData->pMessage, "VUID-VkDeviceCreateInfo-pNext-04748") != nullptr) {
+      return vk::False;
+    }
     // Matched on both the mute flag and the message text, so nothing else is ever hidden.
     if (imguiViewportSwapchainWarningMuted &&
         std::strstr(pCallbackData->pMessage, "has not been acquired from VkSwapchainKHR") != nullptr) {
@@ -75,8 +83,33 @@ void Context::createInstance(std::string const &appName, bool enableValidation) 
     requiredExtensions.push_back(vk::EXTDebugUtilsExtensionName);
   }
 
-  // Check if the required extensions are supported by the Vulkan implementation.
+  // What NVIDIA's NGX asks for (DLSS), added when the instance has it: nothing needs it, so one that is missing is not an error.
   auto extensionProperties = context.enumerateInstanceExtensionProperties();
+  std::vector<std::string> dlssInstanceExtensions;
+  {
+    std::vector<std::string> dlssDeviceExtensions;
+    Dlss::getRequiredExtensions(dlssInstanceExtensions, dlssDeviceExtensions);
+  }
+  {
+    // (XeSS's: the instance has to be made for its Vulkan version at least, which it is: 1.4.)
+    std::vector<std::string> xessInstanceExtensions;
+    uint32_t xessApiVersion = 0;
+    Xess::getRequiredInstanceExtensions(xessInstanceExtensions, xessApiVersion);
+    for (std::string const &name : xessInstanceExtensions) {
+      if (std::ranges::find(dlssInstanceExtensions, name) == dlssInstanceExtensions.end()) {
+        dlssInstanceExtensions.push_back(name);
+      }
+    }
+  }
+  for (std::string const &name : dlssInstanceExtensions) {
+    bool const have = std::ranges::any_of(extensionProperties, [&](auto const &property) { return name == property.extensionName.data(); });
+    bool const already = std::ranges::any_of(requiredExtensions, [&](char const *existing) { return name == existing; });
+    if (have && !already) {
+      requiredExtensions.push_back(name.c_str());
+    }
+  }
+
+  // Check if the required extensions are supported by the Vulkan implementation.
   auto unsupportedPropertyIt =
       std::ranges::find_if(requiredExtensions, [&extensionProperties](auto const &requiredExtension) {
         return std::ranges::none_of(extensionProperties, [requiredExtension](auto const &extensionProperty) {

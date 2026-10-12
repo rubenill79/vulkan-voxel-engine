@@ -4,7 +4,9 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
+#include <utility>
 
 #include "Engine/Frustum.hpp"
 #include "Engine/Pipeline.hpp"
@@ -29,6 +31,12 @@ struct ModelVertexInput {
              {.location = 1, .binding = 0, .format = vk::Format::eR32G32B32Sfloat, .offset = offsetof(ModelVertex, normal)},
              {.location = 2, .binding = 0, .format = vk::Format::eR32G32Sfloat, .offset = offsetof(ModelVertex, texCoord)}}};
   }
+};
+
+// What the vectors' shader reads for each copy the camera sees: this frame's clip space matrix for it and the last frame's (model.slang has the same).
+struct MotionData {
+  glm::mat4 current;
+  glm::mat4 previous;
 };
 
 vk::raii::ShaderModule createShaderModule(Device const &device, std::vector<char> const &code) {
@@ -94,6 +102,9 @@ void ModelRenderer::createPipelines(Swapchain const &swapchain, std::filesystem:
       {.stage = vk::ShaderStageFlagBits::eVertex, .module = module, .pName = "modelVertMain"},
       {.stage = vk::ShaderStageFlagBits::eFragment, .module = module, .pName = "modelFragMain"}};
   vk::PipelineShaderStageCreateInfo shadowStage{.stage = vk::ShaderStageFlagBits::eVertex, .module = module, .pName = "modelShadowVertMain"};
+  vk::PipelineShaderStageCreateInfo motionStages[] = {
+      {.stage = vk::ShaderStageFlagBits::eVertex, .module = module, .pName = "modelMotionVertMain"},
+      {.stage = vk::ShaderStageFlagBits::eFragment, .module = module, .pName = "modelMotionFragMain"}};
 
   std::array<vk::VertexInputBindingDescription, 2> bindingDescriptions = {ModelVertexInput::binding(), InstanceData::getBindingDescription()};
   std::vector<vk::VertexInputAttributeDescription> sceneAttributes;
@@ -184,6 +195,56 @@ void ModelRenderer::createPipelines(Swapchain const &swapchain, std::filesystem:
        .renderPass = nullptr},
       {.colorAttachmentCount = 0, .depthAttachmentFormat = shadowDepthFormat}};
   shadowPipeline = vk::raii::Pipeline(device.getDevice(), nullptr, shadowChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // The motion vectors': drawn into a picture of two floats over the camera's own vectors, with the scene's depth read (not written) and a test that lets a
+  // copy through where it is the nearest thing (the scene's resolved depth is the one of a sample, so "not behind it" with a little to spare).
+  if (*motionLayout == vk::PipelineLayout{}) {
+    vk::PushConstantRange const range{.stageFlags = vk::ShaderStageFlagBits::eVertex, .offset = 0, .size = sizeof(glm::vec4)};
+    motionLayout = vk::raii::PipelineLayout(device.getDevice(), vk::PipelineLayoutCreateInfo{.pushConstantRangeCount = 1, .pPushConstantRanges = &range});
+  }
+  vk::VertexInputBindingDescription const motionBindings[2] = {ModelVertexInput::binding(),
+                                                               {.binding = 1, .stride = sizeof(MotionData), .inputRate = vk::VertexInputRate::eInstance}};
+  std::array<vk::VertexInputAttributeDescription, 9> motionAttributes;
+  motionAttributes[0] = sceneAttributes[0];
+  for (uint32_t i = 0; i < 8; ++i) {
+    motionAttributes[1 + i] = {.location = 5 + i, .binding = 1, .format = vk::Format::eR32G32B32A32Sfloat, .offset = i * static_cast<uint32_t>(sizeof(glm::vec4))};
+  }
+  vk::PipelineVertexInputStateCreateInfo motionInput{.vertexBindingDescriptionCount = 2,
+                                                     .pVertexBindingDescriptions = motionBindings,
+                                                     .vertexAttributeDescriptionCount = static_cast<uint32_t>(motionAttributes.size()),
+                                                     .pVertexAttributeDescriptions = motionAttributes.data()};
+  vk::PipelineRasterizationStateCreateInfo motionRasterizer{.polygonMode = vk::PolygonMode::eFill,
+                                                            .cullMode = vk::CullModeFlagBits::eNone,
+                                                            .frontFace = vk::FrontFace::eCounterClockwise,
+                                                            .lineWidth = 1.0f};
+  vk::PipelineMultisampleStateCreateInfo motionMultisampling{.rasterizationSamples = vk::SampleCountFlagBits::e1};
+  vk::PipelineDepthStencilStateCreateInfo motionDepth{.depthTestEnable = vk::True,
+                                                      .depthWriteEnable = vk::False,
+                                                      .depthCompareOp = vk::CompareOp::eLessOrEqual,
+                                                      .depthBoundsTestEnable = vk::False,
+                                                      .stencilTestEnable = vk::False};
+  vk::PipelineColorBlendAttachmentState motionBlendAttachment{.blendEnable = vk::False,
+                                                              .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG};
+  vk::PipelineColorBlendStateCreateInfo motionBlending{.attachmentCount = 1, .pAttachments = &motionBlendAttachment};
+  std::array<vk::DynamicState, 2> motionDynamicStates = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+  vk::PipelineDynamicStateCreateInfo motionDynamic{.dynamicStateCount = static_cast<uint32_t>(motionDynamicStates.size()),
+                                                   .pDynamicStates = motionDynamicStates.data()};
+  vk::Format motionFormat = vk::Format::eR16G16Sfloat; // (Upscaler::motionFormat)
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> motionChain = {
+      {.stageCount = 2,
+       .pStages = motionStages,
+       .pVertexInputState = &motionInput,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &motionRasterizer,
+       .pMultisampleState = &motionMultisampling,
+       .pDepthStencilState = &motionDepth,
+       .pColorBlendState = &motionBlending,
+       .pDynamicState = &motionDynamic,
+       .layout = motionLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &motionFormat, .depthAttachmentFormat = depthFormat}};
+  motionPipeline = vk::raii::Pipeline(device.getDevice(), nullptr, motionChain.get<vk::GraphicsPipelineCreateInfo>());
 }
 
 std::shared_ptr<Model const> ModelRenderer::createModel(ModelData const &data) {
@@ -312,9 +373,10 @@ void ModelRenderer::setAnisotropy(float level) {
   }
 }
 
-void ModelRenderer::prepare(uint32_t frame, glm::mat4 const &viewProjection) {
+void ModelRenderer::prepare(uint32_t frame, glm::mat4 const &viewProjection, bool motion, glm::mat4 const &previousViewProjection) {
   allRuns.clear();
   visibleRuns.clear();
+  previous.swap(prepared);
   prepared.clear();
   instanceCount = static_cast<uint32_t>(pending.size());
   visibleCount = 0;
@@ -369,6 +431,57 @@ void ModelRenderer::prepare(uint32_t frame, glm::mat4 const &viewProjection) {
   }
   prepared.swap(pending);
   pending.clear();
+
+  if (motion && visibleCount > 0) {
+    // Where each copy the camera sees was in the last frame: the nearest copy of the same model there (within a block and a half), since the copies have no
+    // identity from frame to frame. A copy that stood still finds itself; one that moved a little (an item on a belt, a part that turns) finds where it was; one
+    // that is new has no past, and its vector is the camera's alone.
+    if (visibleCount > buffer.motionCapacity) {
+      uint32_t const capacity = std::max({visibleCount, buffer.motionCapacity * 2, 256u});
+      buffer.motion = Buffer(device, vk::DeviceSize{capacity} * sizeof(MotionData), vk::BufferUsageFlagBits::eVertexBuffer,
+                             vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+      buffer.motionCapacity = capacity;
+    }
+    auto *vectors = static_cast<MotionData *>(buffer.motion.map());
+    glm::dmat4 const currentVp(viewProjection);
+    glm::dmat4 const previousVp(previousViewProjection);
+    constexpr float REACH = 1.5f;
+    std::size_t previousFirst = 0;
+    Model const *group = nullptr;
+    std::size_t previousEnd = 0;
+    for (uint32_t i = 0; i < visibleCount; ++i) {
+      Instance const &instance = prepared[visibleScratch[i]];
+      if (instance.model != group) {
+        // The copies of this model in the last frame, by x (both lists are sorted by the model's address).
+        group = instance.model;
+        auto const first = std::ranges::lower_bound(previous, group, std::less<>(), &Instance::model);
+        previousFirst = static_cast<std::size_t>(first - previous.begin());
+        previousEnd = previousFirst;
+        while (previousEnd < previous.size() && previous[previousEnd].model == group) {
+          ++previousEnd;
+        }
+        previousByX.clear();
+        for (std::size_t j = previousFirst; j < previousEnd; ++j) {
+          previousByX.emplace_back(previous[j].transform[3].x, static_cast<uint32_t>(j));
+        }
+        std::ranges::sort(previousByX);
+      }
+      glm::vec3 const position(instance.transform[3]);
+      glm::mat4 const *match = &instance.transform;
+      float best = REACH * REACH;
+      auto candidate = std::ranges::lower_bound(previousByX, std::make_pair(position.x - REACH, 0u));
+      for (; candidate != previousByX.end() && candidate->first <= position.x + REACH; ++candidate) {
+        glm::vec3 const delta = glm::vec3(previous[candidate->second].transform[3]) - position;
+        float const distance2 = glm::dot(delta, delta);
+        if (distance2 <= best) {
+          best = distance2;
+          match = &previous[candidate->second].transform;
+        }
+      }
+      vectors[i].current = glm::mat4(currentVp * glm::dmat4(instance.transform));
+      vectors[i].previous = glm::mat4(previousVp * glm::dmat4(*match));
+    }
+  }
 }
 
 void ModelRenderer::drawRuns(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, std::vector<Run> const &runs, bool withMaterials) const {
@@ -386,6 +499,44 @@ void ModelRenderer::drawRuns(vk::raii::CommandBuffer const &commandBuffer, uint3
       commandBuffer.drawIndexed(part.indexCount, run.count, part.firstIndex, 0, run.first);
     }
   }
+}
+
+void ModelRenderer::recordMotion(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame, vk::Extent2D extent, glm::vec2 jitterNdc, vk::ImageView motionView,
+                                 vk::ImageView depthView) const {
+  if (visibleRuns.empty() || frameBuffers[frame].motionCapacity == 0) {
+    return;
+  }
+  vk::Rect2D const area{.offset = {0, 0}, .extent = extent};
+  vk::RenderingAttachmentInfo color{.imageView = motionView,
+                                    .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                                    .loadOp = vk::AttachmentLoadOp::eLoad,
+                                    .storeOp = vk::AttachmentStoreOp::eStore};
+  vk::RenderingAttachmentInfo depth{.imageView = depthView,
+                                    .imageLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal,
+                                    .loadOp = vk::AttachmentLoadOp::eLoad,
+                                    .storeOp = vk::AttachmentStoreOp::eNone};
+  commandBuffer.beginRendering(vk::RenderingInfo{
+      .renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &color, .pDepthAttachment = &depth});
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *motionPipeline);
+  // (The scene's flipped viewport: clip y goes up while the picture's rows go down.)
+  commandBuffer.setViewport(0, vk::Viewport(0.0f, static_cast<float>(extent.height), static_cast<float>(extent.width), -static_cast<float>(extent.height), 0.0f, 1.0f));
+  commandBuffer.setScissor(0, area);
+  glm::vec4 const push(jitterNdc.x, jitterNdc.y, 0.0f, 0.0f);
+  commandBuffer.pushConstants<glm::vec4>(*motionLayout, vk::ShaderStageFlagBits::eVertex, 0, push);
+  // The vectors are in the order of the visible copies, which are the visible runs' (a run's first is counted from the end of the whole list).
+  uint32_t motionIndex = 0;
+  for (Run const &run : visibleRuns) {
+    Model const &model = *run.model;
+    std::array<vk::Buffer, 2> vertexBuffers = {model.vertexBuffer.getBuffer(), frameBuffers[frame].motion.getBuffer()};
+    std::array<vk::DeviceSize, 2> offsets = {0, 0};
+    commandBuffer.bindVertexBuffers(0, vertexBuffers, offsets);
+    commandBuffer.bindIndexBuffer(model.indexBuffer.getBuffer(), 0, vk::IndexType::eUint32);
+    for (Model::Part const &part : model.parts) {
+      commandBuffer.drawIndexed(part.indexCount, run.count, part.firstIndex, 0, motionIndex);
+    }
+    motionIndex += run.count;
+  }
+  commandBuffer.endRendering();
 }
 
 void ModelRenderer::recordShadow(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame) const {
