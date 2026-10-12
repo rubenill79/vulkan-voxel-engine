@@ -27,6 +27,7 @@
 #include "Engine/Engine.hpp"
 #include "Engine/Entity.hpp"
 #include "Engine/Input.hpp"
+#include "Engine/Localization.hpp"
 #include "Engine/MeshComponent.hpp"
 #include "Engine/Texture.hpp"
 #include "Engine/TransformComponent.hpp"
@@ -342,7 +343,7 @@ int main(int argc, char **argv) {
     buildController->setInventoryWindow(&inventoryWindow);
     // What the cursor points at is named after the biome it is in.
     buildController->setPlaceNamer(
-        [&generator](glm::ivec3 block) { return std::string(biomeInfo(generator->biomeAt(block.x, block.y)).name); });
+        [&generator](glm::ivec3 block) { return std::string(tr(biomeInfo(generator->biomeAt(block.x, block.y)).name)); });
 
     // The sun, ambient light and sky follow a time of day that can be set by hand or left to cycle.
     Entity *sky = engine.createEntity("Lighting");

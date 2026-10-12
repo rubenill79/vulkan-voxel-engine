@@ -107,6 +107,10 @@ def action_texts():
         i = j
     for m in re.finditer(r'add\([^"]*,\s*"[^"]*",\s*"([^"]*)",\s*true\)', text):
         keys.setdefault('key.' + m.group(1), path.name)
+    # The biomes' names (Game/Src/Biomes.cpp): shown in the status line through tr().
+    biomes = ROOT / 'Game' / 'Src' / 'Biomes.cpp'
+    for m in re.finditer(r'^\s*\{"([A-Za-z ]+)",', biomes.read_text(encoding='utf-8'), re.M):
+        keys.setdefault(m.group(1), biomes.name)
     return keys
 
 

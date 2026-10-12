@@ -781,7 +781,14 @@ void SettingsWindow::drawGraphicsTab() {
     constexpr std::array<Step, 5> STEPS = {{{"Ultra quality", 0.77f}, {"Quality", 0.67f}, {"Balanced", 0.59f}, {"Performance", 0.50f}, {"Ultra perf.", 0.33f}}};
     for (std::size_t i = 0; i < STEPS.size(); ++i) {
       if (i > 0) {
-        ImGui::SameLine();
+        // (In a language with longer words the row does not fit: the buttons go on another line, under the first, instead of out of the window.)
+        float const width = ImGui::CalcTextSize(tr(STEPS[i].label)).x + 2.0f * ImGui::GetStyle().FramePadding.x;
+        float const right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x;
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right) {
+          ImGui::SameLine();
+        } else {
+          ImGui::SetCursorPosX(LABEL_WIDTH);
+        }
       }
       if (ImGui::Button(tr(STEPS[i].label))) {
         engine.setRenderScale(STEPS[i].scale);
