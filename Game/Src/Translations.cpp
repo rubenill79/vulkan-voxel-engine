@@ -639,5 +639,7 @@ void registerTranslations() {
       {"Frozen river", "Río helado"},
       {"Lake", "Lago"},
       {"Frozen lake", "Lago helado"},
+      {"Windows", "Ventanas"},
+      {"Bring all the windows back", "Traer todas las ventanas de vuelta"},
   });
 }

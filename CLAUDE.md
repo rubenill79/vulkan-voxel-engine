@@ -432,6 +432,12 @@ timings need an unfrozen pose.
   `BuildController::cycleChoice()`, the previous / next block and then model; LT / RT: zoom out / in (the wheel, toward the cursor; over a window they scroll its list). Back held is a second layer: LB / RB
   turn the model that is placed, D-pad up / down are the brush's depth, left / right its width. `Tools/gamepad_check.cpp` (`gamepad_check`) runs the mapping on
   made-up states (dead zone, cursor, actions, the Back layer, a mouse that moved the cursor, the triggers, turning it off): 27 checks, no window, no GPU, no controller. Not tried with a real controller yet.
+- **Windows of the GUI and the screen's edge** (2026-10-13; `Gui::setViewportsAllowed()`, `Gui::keepWindowsReachable()`, Help > Windows > "Bring all the windows back"): with ImGui's
+  multi-viewport a window dragged past the game window's edge becomes a window of the system. In a fullscreen or borderless game window that one is behind the game's, where nothing can
+  click it, and `imgui.ini` (`ViewportPos`) put it there again at every start. Now the viewports are allowed only in a windowed game window (`Engine::run()` sets it each frame from
+  `Window::getMode()`), and every frame `keepWindowsReachable()` puts a window whose title bar has less than 64 pixels inside the game's window (or, with the viewports on, the screens'
+  work areas) back where all of it is inside; the menu entry puts all of them one under another. Looked at with `imgui.ini` saying a window is at x=3000 in a borderless run: the old build
+  clamped it to a sliver of a system window at the screen's edge, the new one has it inside, and writes the new place.
 - **Key bindings** (2026-10-12; `Core/Include/Engine/KeyBindings.hpp`, `Core/Src/KeyBindings.cpp`, `Input::isActionDown()` / `wasActionPressed()`, Settings > Controls, `keys.<id>` in `settings.ini`):
   game code asks for an `Action` (`MoveForward`, `TurnLeft`, `Inventory`, `BrushWider`, `QuickSave`, `Shadows`...: the table in `KeyBindings.cpp` has each one's name in the file, group, label,
   tooltip and default keys), never for a key; each action has two keys (W and the up arrow both move forward), and `Input` holds the `KeyBindings` it reads them with. What is not an action: the

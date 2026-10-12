@@ -100,6 +100,19 @@ public:
   void setSoftwareCursor(bool on);
 
   /**
+   * @brief Allow windows of the GUI to be dragged out of the game's window and become windows of the system (the docking branch's viewports). Not in a fullscreen or
+   * borderless window: the game's window covers the screen there, a window that left it would be behind it, out of reach, and be put back there by the saved layout
+   * the next time too. Windows that are outside the game's window when this is turned off are brought back into it (keepWindowsReachable()).
+   * @param allowed True to allow it (the start).
+   */
+  void setViewportsAllowed(bool allowed);
+
+  /**
+   * @brief Ask for every window of the GUI to be put back where it is in reach, in the next frame (a window that was dragged where it can't be clicked).
+   */
+  void requestBringWindowsBack() { bringAllBack = true; }
+
+  /**
    * @brief Choose the shape of the cursor for this frame (ImGui asks again every frame, and a window of the GUI under the cursor sets its own after this).
    * @param shape The shape.
    */
@@ -124,6 +137,10 @@ public:
   bool wantsTextInput() const;
 
 private:
+  bool bringAllBack = false;
+  // Put the windows whose title bar is not in reach (outside the game's window, or the screens) back inside it; all of them, one under another, when asked to.
+  void keepWindowsReachable();
+
   Device const &device;
   // The pipeline rendering info handed to ImGui points at this, so it must stay put.
   vk::Format colorFormat;

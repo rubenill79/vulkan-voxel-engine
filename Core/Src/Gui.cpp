@@ -1,10 +1,13 @@
 #include "Engine/Gui.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <vector>
 #include <vulkan/vulkan_raii.hpp>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_vulkan.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 
 Gui::Gui(Window const &window, Context const &context, Device const &device, Renderer const &renderer)
     : device(device), colorFormat(renderer.getColorFormat()) {
@@ -61,7 +64,64 @@ void Gui::beginFrame() {
   ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
 }
 
+void Gui::setViewportsAllowed(bool allowed) {
+  ImGuiIO &io = ImGui::GetIO();
+  if (allowed) {
+    io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+  } else {
+    io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+  }
+}
+
+void Gui::keepWindowsReachable() {
+  ImGuiContext &g = *ImGui::GetCurrentContext();
+  ImGuiViewport const *main = ImGui::GetMainViewport();
+  // Where a window can be: the game's window, and (with windows of the system allowed) the screens.
+  std::vector<ImRect> areas;
+  areas.emplace_back(main->WorkPos, ImVec2(main->WorkPos.x + main->WorkSize.x, main->WorkPos.y + main->WorkSize.y));
+  if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+    for (ImGuiPlatformMonitor const &monitor : ImGui::GetPlatformIO().Monitors) {
+      areas.emplace_back(monitor.WorkPos, ImVec2(monitor.WorkPos.x + monitor.WorkSize.x, monitor.WorkPos.y + monitor.WorkSize.y));
+    }
+  }
+  float const titleHeight = ImGui::GetFrameHeight();
+  constexpr float GRAB = 64.0f; // how much of a title bar has to be on the inside
+  ImVec2 cascade(main->WorkPos.x + 40.0f, main->WorkPos.y + 40.0f);
+  for (ImGuiWindow *window : g.Windows) {
+    // Only the windows of the game: not the dockspace behind them, a window inside another, a menu, a tooltip, or one that is docked (its dock's window is the one that moves).
+    if ((window->Flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_Popup | ImGuiWindowFlags_Modal | ImGuiWindowFlags_NoInputs |
+                          ImGuiWindowFlags_NoMove)) != 0 ||
+        (window->DockNode != nullptr && window->DockNodeAsHost == nullptr) || window->Size.x <= 0.0f || window->Size.y <= 0.0f) {
+      continue;
+    }
+    ImRect const bar(window->Pos, ImVec2(window->Pos.x + window->Size.x, window->Pos.y + titleHeight));
+    bool reachable = false;
+    for (ImRect const &area : areas) {
+      float const width = std::min(bar.Max.x, area.Max.x) - std::max(bar.Min.x, area.Min.x);
+      float const height = std::min(bar.Max.y, area.Max.y) - std::max(bar.Min.y, area.Min.y);
+      if (width >= std::min(GRAB, window->Size.x) && height >= titleHeight - 1.0f) {
+        reachable = true;
+        break;
+      }
+    }
+    if (bringAllBack) {
+      ImGui::SetWindowPos(window, cascade, ImGuiCond_Always);
+      cascade.x += 32.0f;
+      cascade.y += 32.0f;
+    } else if (!reachable) {
+      // Back to the nearest place where all of it is inside the game's window (the top left of it, when it is bigger).
+      ImRect const &area = areas.front();
+      ImVec2 position = window->Pos;
+      position.x = std::clamp(position.x, area.Min.x, std::max(area.Min.x, area.Max.x - window->Size.x));
+      position.y = std::clamp(position.y, area.Min.y, std::max(area.Min.y, area.Max.y - window->Size.y));
+      ImGui::SetWindowPos(window, position, ImGuiCond_Always);
+    }
+  }
+  bringAllBack = false;
+}
+
 void Gui::endFrame() {
+  keepWindowsReachable();
   ImGui::Render();
 
   // Render and present the windows that were dragged out of the game window. The game window's own

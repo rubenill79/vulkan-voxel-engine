@@ -280,6 +280,10 @@ void MainMenu::drawHelpMenu() {
   ImGui::TextUnformatted(tr("Right click on a chest or machine: see what is in it, take items out and put some in"));
   ImGui::Text(tr("%s: what you carry"), key(Action::Inventory).c_str());
   ImGui::TextUnformatted(tr("Build > Free building: off, placing a model costs items from what you carry (and taking it away gives them back)"));
+  ImGui::SeparatorText(tr("Windows"));
+  if (ImGui::MenuItem(tr("Bring all the windows back"))) {
+    engine.bringWindowsBack();
+  }
   ImGui::SeparatorText(tr("Keys"));
   ImGui::Text(tr("%s quick save    %s quick load    %s settings"), key(Action::QuickSave).c_str(), key(Action::QuickLoad).c_str(), key(Action::Settings).c_str());
   ImGui::TextUnformatted(tr("Every key can be changed in Settings > Controls."));

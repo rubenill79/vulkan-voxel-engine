@@ -246,6 +246,9 @@ public:
    */
   bool isMouseOverGui() const { return gui.wantsMouse(); }
 
+  /** @brief Put every window of the GUI back inside the game's window (one that was dragged out of reach, or saved there). */
+  void bringWindowsBack() { gui.requestBringWindowsBack(); }
+
   /**
    * @brief Ask for a shape of the cursor over the game's picture, for this frame only (call it every frame it is wanted): the game's controllers say what is under the
    * cursor. It does nothing while the cursor is over a window of the GUI.

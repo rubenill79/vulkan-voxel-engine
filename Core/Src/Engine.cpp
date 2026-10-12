@@ -364,6 +364,8 @@ void Engine::run() {
       return std::chrono::duration<float, std::milli>(to - from).count();
     };
     auto guiStart = Clock::now();
+    // Windows of the GUI may leave the game's window only when it is a window: in a fullscreen or borderless one they would be behind it, where nothing can click them.
+    gui.setViewportsAllowed(window.getMode() == WindowMode::Windowed);
     gui.beginFrame();
     // What the game's controllers asked of the cursor while they updated: the shape, and a note next to it. Over a window of the GUI the GUI's own cursor is the right one.
     if (!gui.wantsMouse()) {
