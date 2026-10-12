@@ -183,7 +183,14 @@ void Engine::pollGamepad(float deltaTime) {
   }
 
   // With a controller connected the cursor is drawn by the game: a machine whose mouse is gone shows none of its own.
-  gui.setSoftwareCursor(gamepadId >= 0 && gamepadSettings.enabled);
+  // (ImGui's backend hides the system's cursor only when it had shown one before, which is not so when the controller is there from the first frame: the window is
+  // told here, and the cursor is drawn once.)
+  bool const wantSoftwareCursor = gamepadId >= 0 && gamepadSettings.enabled;
+  if (wantSoftwareCursor != softwareCursor) {
+    softwareCursor = wantSoftwareCursor;
+    window.setCursorHidden(softwareCursor);
+  }
+  gui.setSoftwareCursor(softwareCursor);
   GamepadFrame const frame = gamepad.update(raw, gamepadSettings, deltaTime, input.getCursorPosition(), window.getClientSize());
   input.onGamepad(frame.state);
   if (frame.cursorMoved) {

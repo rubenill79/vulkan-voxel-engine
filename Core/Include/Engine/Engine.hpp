@@ -712,6 +712,7 @@ private:
   int gamepadId = -1;       // the joystick that is in use (GLFW's id), or -1
   std::string gamepadName;  // its name
   float gamepadSearchTimer = 0.0f;
+  bool softwareCursor = false; // whether the game draws the cursor (a controller is connected) and the system's is hidden
   Gui gui;
   DebugOverlay debugOverlay;
   ThreadMonitor threadMonitor;

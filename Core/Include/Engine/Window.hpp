@@ -249,6 +249,12 @@ public:
   void setCursorPosition(double x, double y) { glfwSetCursorPos(window, x, y); }
 
   /**
+   * @brief Hide the system's cursor over the window (or show it again), for when the game draws one of its own.
+   * @param hidden True to hide it.
+   */
+  void setCursorHidden(bool hidden) { glfwSetInputMode(window, GLFW_CURSOR, hidden ? GLFW_CURSOR_HIDDEN : GLFW_CURSOR_NORMAL); }
+
+  /**
    * @brief Give the window's callbacks a key press or release that did not come from the keyboard (a game controller's button), as if it had.
    * @param key The GLFW key code.
    * @param pressed True on press.
