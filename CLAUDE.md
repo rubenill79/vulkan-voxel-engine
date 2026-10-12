@@ -315,7 +315,9 @@ timings need an unfrozen pose.
   the refit with the layers: none of their messages came of it). Measured at a fixed 50% scale: the GPU's busy time 8.67 -> 7.87 ms (the scene pass reads 1.1 ms longer without the build in front
   of it: not all of the 2.1 ms is gained, and why was not looked into), 114 -> 125 FPS; with dynamic resolution on the frames go to a higher render scale instead. Not done:
   `RayTracing::record()` still copies and selects the nearest 32768 of the list in a frame that makes it, and the driver's own threads (about a third of a core) are the GPU's
-  command volume.
+  command volume. Dynamic resolution spends every spare millisecond: with the convolutional network the frame is 2.6 ms of GPU work at 50%, and the scale went up to 100% to fill
+  the 144 FPS budget (6.8 ms: 94% busy, 139 FPS). `graphics.dynamicMaxScale` (Settings > Graphics > Highest scale, the start is 1) limits how far it goes up: at 50% the same frames
+  were 2.8 ms (40% busy) at 144 FPS. That setting and the DLSS model are the two things that decide how hot the GPU is.
 - **GPU culling and draw commands** (`Core/Src/GpuDraws.cpp`, `Game/Resources/Shaders/cull.slang`; `culling.gpu`, menu "Cull and draw the chunks on the GPU", `GAME_NO_GPU_DRAWS`):
   the CPU used to cull every chunk each frame (`World::cullRange()`) and write every pass's draw commands (`Renderer::buildDraws()`): at a long view distance most of what it did.
   Now `World` keeps a table of the chunks' opaque meshes on the GPU (`GpuDraws::add()/remove()` from `setMeshes()`: one 64-byte entry for each mesh, the faces that look out, each

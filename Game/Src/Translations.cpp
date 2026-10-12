@@ -641,5 +641,7 @@ void registerTranslations() {
       {"Frozen lake", "Lago helado"},
       {"Windows", "Ventanas"},
       {"Bring all the windows back", "Traer todas las ventanas de vuelta"},
+      {"Highest scale", "Escala máxima"},
+      {"How far the render scale may go up. With room to spare the game spends it on a sharper picture, which keeps the GPU busy and hot: a lower limit leaves the room as idle time, a cooler and quieter machine.", "Hasta dónde puede subir la escala de render. Con margen de sobra el juego lo gasta en una imagen más nítida, lo que mantiene la GPU ocupada y caliente: un límite más bajo deja ese margen como tiempo libre, un equipo más fresco y silencioso."},
   });
 }

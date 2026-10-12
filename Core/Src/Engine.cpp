@@ -459,15 +459,20 @@ void Engine::updateDynamicResolution(float deltaTime) {
   float const scale = renderer.getRenderScale();
   // The GPU's work goes with the picture's area, which is the scale squared: the scale that would bring the time to a little under the budget.
   float wanted = scale * std::sqrt(0.92f * budget / std::max(dynamicSmoothedMs, 0.1f));
+  float const highest = std::max(dynamicMaxScale, dynamicMinScale);
   bool const tooSlow = dynamicSmoothedMs > 1.03f * budget && scale > dynamicMinScale + 1e-3f;
-  bool const roomToSpare = dynamicSmoothedMs < 0.78f * budget && scale < 1.0f - 1e-3f;
-  if (!tooSlow && !roomToSpare) {
+  bool const roomToSpare = dynamicSmoothedMs < 0.78f * budget && scale < highest - 1e-3f;
+  bool const aboveLimit = scale > highest + 1e-3f; // (the limit was lowered, or the scale was set by hand above it)
+  if (!tooSlow && !roomToSpare && !aboveLimit) {
     return;
   }
   // (Steps of a twentieth, and at most three at a time.)
   wanted = std::clamp(wanted, scale - 0.15f, scale + 0.10f);
+  if (aboveLimit) {
+    wanted = highest;
+  }
   float next = std::round(wanted / 0.05f) * 0.05f;
-  next = std::clamp(next, dynamicMinScale, 1.0f);
+  next = std::clamp(next, dynamicMinScale, highest);
   if (std::abs(next - scale) < 0.025f) {
     return;
   }
@@ -721,6 +726,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setBool("graphics.dynamicResolution", dynamicResolution);
   out.setInt("graphics.dynamicTargetFps", dynamicTargetFps);
   out.setFloat("graphics.dynamicMinScale", dynamicMinScale);
+  out.setFloat("graphics.dynamicMaxScale", dynamicMaxScale);
   out.setString("display.presentMode", vk::to_string(renderer.getPresentMode()));
 
   out.setInt("graphics.msaa", static_cast<int>(requestedMsaaSamples));
@@ -842,6 +848,7 @@ void Engine::loadSettings(Settings const &in) {
   renderer.setDlssPreset(std::clamp(in.getInt("graphics.dlssPreset", renderer.getDlssPreset()), 0, 15));
   setDynamicTargetFps(in.getInt("graphics.dynamicTargetFps", dynamicTargetFps));
   setDynamicMinScale(in.getFloat("graphics.dynamicMinScale", dynamicMinScale));
+  setDynamicMaxScale(in.getFloat("graphics.dynamicMaxScale", dynamicMaxScale));
   setDynamicResolution(in.getBool("graphics.dynamicResolution", dynamicResolution));
 
   // How the window sits (an older file has only whether it is fullscreen).

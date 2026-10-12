@@ -429,6 +429,15 @@ public:
   float getDynamicMinScale() const { return dynamicMinScale; }
 
   /**
+   * @brief Set the largest render scale dynamic resolution goes up to (from 0.33 to 1; the start is 1). With room to spare it spends it on a sharper picture, which keeps
+   * the GPU busy and hot: a lower limit leaves the room as idle time.
+   */
+  void setDynamicMaxScale(float scale) { dynamicMaxScale = std::clamp(scale, 0.33f, 1.0f); }
+
+  /** @brief Get the largest render scale dynamic resolution goes up to. */
+  float getDynamicMaxScale() const { return dynamicMaxScale; }
+
+  /**
    * @brief Choose the anisotropic filtering of the textures (see Renderer::setAnisotropy()).
    * @param level 1 for none, up to 16.
    */
@@ -855,6 +864,7 @@ private:
   bool dynamicResolution = false;
   int dynamicTargetFps = 60;
   float dynamicMinScale = 0.5f;
+  float dynamicMaxScale = 1.0f;
   float dynamicSmoothedMs = 0.0f;
   float dynamicCooldown = 0.0f;
   void updateDynamicResolution(float deltaTime);

@@ -812,6 +812,12 @@ void SettingsWindow::drawGraphicsTab() {
       if (ImGui::SliderFloat("##dynamicMinimum", &minimum, 33.0f, 100.0f, "%.0f %%")) {
         engine.setDynamicMinScale(minimum / 100.0f);
       }
+      float maximum = engine.getDynamicMaxScale() * 100.0f;
+      row(tr("Highest scale"), tr("How far the render scale may go up. With room to spare the game spends it on a sharper picture, which keeps the GPU busy and hot: a lower limit "
+                                  "leaves the room as idle time, a cooler and quieter machine."));
+      if (ImGui::SliderFloat("##dynamicMaximum", &maximum, 33.0f, 100.0f, "%.0f %%")) {
+        engine.setDynamicMaxScale(maximum / 100.0f);
+      }
     }
   }
   int filtering = nearestIndex(engine.getAnisotropy(), ANISOTROPY_LEVELS.data(), static_cast<int>(ANISOTROPY_LEVELS.size()));
