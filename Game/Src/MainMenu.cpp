@@ -101,6 +101,9 @@ void MainMenu::drawWorldMenu() {
   if (ImGui::MenuItem(tr("New world..."))) {
     askNewWorld = true;
   }
+  if (onObjectives && ImGui::MenuItem(tr("Objectives"), keys().describe(Action::Objectives).c_str())) {
+    onObjectives();
+  }
   // A small factory that works, on flat ground where the camera looks: to see what the models with a role do, and to try the chests and machines by hand.
   if (ImGui::MenuItem(tr("Factory demo here"))) {
     onFactoryDemo();

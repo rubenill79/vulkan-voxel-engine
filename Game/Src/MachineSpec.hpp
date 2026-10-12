@@ -119,6 +119,11 @@ struct MachineSpec {
   /** @brief For a chest that has an output: how many items a second it puts out on what is joined to it (it keeps taking in what comes to its inputs). */
   float rate = 1.0f;
   /**
+   * @brief For a chest: it is a depot. What comes to its inputs (or is put in by hand) is used up and counted for the objectives (see Objectives); it keeps nothing and
+   * never fills.
+   */
+  bool depot = false;
+  /**
    * @brief For a machine or a chest: the items an input port takes, by its side (indexed by Side); an empty list takes whatever the machine can use. A machine that needs
    * two items from separate belts has a port for each (`takes_back = gear`, `takes_right = wire`), so that one item cannot block the belt of the other.
    */

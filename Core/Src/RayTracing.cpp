@@ -582,6 +582,21 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     stage(candidate.transform, candidate.mask, candidate.distance2, blas->address, blas->vertices, blas->indices, blas->kind, candidate.model->getAverageColor(),
           NO_PLACE);
   }
+  uint32_t const activeCount = static_cast<uint32_t>(stagedInstances.size());
+  // Inactive instances (no structure) after the models, up to a multiple of a few: the structure can only be refitted with the same number of instances, and the
+  // models are the items on the belts, which come and go. Without them every item that left a belt made the structure be built whole.
+  constexpr uint32_t MODEL_SLOTS = 32;
+  if (activeCount > persistentCount) {
+    while ((stagedInstances.size() - persistentCount) % MODEL_SLOTS != 0 && stagedInstances.size() < MAX_INSTANCES) {
+      VkAccelerationStructureInstanceKHR &spare = stagedInstances.emplace_back();
+      std::memset(&spare, 0, sizeof(spare));
+      spare.transform.matrix[0][0] = spare.transform.matrix[1][1] = spare.transform.matrix[2][2] = 1.0f;
+      spare.instanceCustomIndex = static_cast<uint32_t>(stagedInstances.size() - 1);
+      stagedEntries.push_back(InstanceEntry{});
+      stagedDistances.push_back(0.0f);
+      stagedPlaces.push_back(NO_PLACE);
+    }
+  }
   uint32_t const count = static_cast<uint32_t>(stagedInstances.size());
   // What the slot's top level structure has to be given: nothing, if it was built from these very instances (the list as it was, and the same models in the same places:
   // rebuilding it was a fifth of the GPU's frame with the rays far-reaching); only the models' part, as a refit, if the list is the same and the models only moved;
@@ -621,7 +636,7 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     slot.builtModelHash = modelHash;
   }
 
-  stats.instances = count;
+  stats.instances = activeCount;
   stats.built = static_cast<uint32_t>(builds.size());
   stats.geometries = meshLive + static_cast<uint32_t>(modelStructures.size());
   stats.triangles = liveTriangles;

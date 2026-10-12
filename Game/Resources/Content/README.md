@@ -155,6 +155,9 @@ role = item          # what rides on the belts; it is not placed by hand
   anything, a machine the items of its recipe, up to two rounds' worth). A left click takes the model away, and whatever it held (a chest's items, what a machine
   took or made, what was on a belt) comes to your inventory. The inventory window has a "Give myself" section with a button for every item, to try a machine
   without mining for it. What you carry is saved with the world (the `INVT` section).
+* **Depots and objectives.** A chest with `depot = true` (the sample `depot`) uses up what comes to its inputs, or is put into it by hand, and counts it: it keeps nothing and never fills.
+  `goals.ini` in this folder lists the objectives, done one after the other (the Objectives window: `O`, or World > Objectives): a section each with `title`, `text`, `deliver = 10 ingot + 5 gear`
+  (what has to have come to depots, in total since the world began) and `reward = 4 ingot` (what is added to what you carry when it is done). The items are models with `role = item`.
 * **Saving.** The items on the belts, what the machines hold and are doing and what the chests keep are saved with the world (the `FACT` section), by the id each
   placed model has.
 

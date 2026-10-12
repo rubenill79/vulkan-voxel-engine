@@ -460,6 +460,7 @@ def make_all(out):
     make_smelter(out, 'copper_smelter', (76, 52, 38))
     make_chest(out)
     make_chest(out, 'unloader', teal, teal, slot_front=True)
+    make_chest(out, 'depot', orange, gold)
     make_machine(out, 'press', gray, steel, 'piston')
     make_machine(out, 'wire_drawer', brown, copper, 'spool')
     make_machine(out, 'assembler', blue, gold, 'arm')

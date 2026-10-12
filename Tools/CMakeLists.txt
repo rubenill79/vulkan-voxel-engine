@@ -46,3 +46,9 @@ add_executable(sampler EXCLUDE_FROM_ALL sampler.cpp)
 if(WIN32)
     target_link_libraries(sampler PRIVATE psapi)
 endif()
+
+# objectives_check: the objectives (Objectives): deliveries, the order, rewards, saving and reading back, a goals.ini that has changed. No window, no GPU, no factory
+# (see objectives_check.cpp).
+add_executable(objectives_check EXCLUDE_FROM_ALL objectives_check.cpp "${CMAKE_SOURCE_DIR}/Game/Src/Objectives.cpp")
+target_include_directories(objectives_check PRIVATE "${CMAKE_SOURCE_DIR}/Game/Src")
+target_link_libraries(objectives_check PRIVATE Core)

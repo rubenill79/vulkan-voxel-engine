@@ -55,6 +55,9 @@ public:
    */
   void drawGui();
 
+  /** @brief What the "Objectives" item of the World menu does (it shows or hides the objectives' window). */
+  void setOnObjectives(std::function<void()> callback) { onObjectives = std::move(callback); }
+
 private:
   KeyBindings const &keys() const;
   Engine &engine;
@@ -68,6 +71,7 @@ private:
   std::function<void(int)> onViewDistanceChanged;
   std::function<void()> onNewWorld;
   std::function<void()> onFactoryDemo;
+  std::function<void()> onObjectives;
 
   // Set by the "New world..." item; the confirmation popup is opened from outside the menus.
   bool askNewWorld = false;

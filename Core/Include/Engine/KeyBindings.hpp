@@ -39,6 +39,7 @@ enum class Action : int {
   Settings,
   QuickSave,
   QuickLoad,
+  Objectives,
   // The display and the diagnostics.
   Wireframe,
   PerformanceLog,

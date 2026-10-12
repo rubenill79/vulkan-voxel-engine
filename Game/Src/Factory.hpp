@@ -64,6 +64,11 @@ public:
   explicit Factory(Props &props) : props(props) {}
 
   /**
+   * @brief Say what to do when an item is delivered to a depot (a chest with `depot`): called with the item's kind, once for each item.
+   */
+  void setDeliveryHandler(std::function<void(uint32_t)> handler) { deliveryHandler = std::move(handler); }
+
+  /**
    * @brief Give the factory the world's blocks (before the machines that dig are placed, or they do nothing); the machines are looked at again.
    */
   void setGround(Ground newGround);
@@ -219,6 +224,7 @@ private:
   };
   struct Machine {
     Role role = Role::None;
+    bool depot = false; // a chest that uses up what comes to it and counts it (see MachineSpec::depot)
     std::size_t propIndex = 0;
     glm::vec3 where{0.0f};
     glm::vec3 center{0.0f};
@@ -272,6 +278,7 @@ private:
   // The blocks that have been dug into but are not used up yet, and how many items are left in each (the machines that dig share them).
   std::map<std::array<int, 3>, uint32_t> partial;
   std::unordered_map<uint32_t, Machine> machines;
+  std::function<void(uint32_t)> deliveryHandler;
   // A power network: the machines joined by wires. `supply` is what its generators that have fuel could give, `demand` what the machines in it that want to work draw
   // (both worked out again every step), and `nodes` how many things are in it.
   struct PowerNetwork {

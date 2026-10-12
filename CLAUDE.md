@@ -285,7 +285,7 @@ timings need an unfrozen pose.
   laptop was in its slow state; they are cached memory now (`HOST_READBACK`, `Buffer` falls back if the device has no such type): 0.1 ms.
 - **The CPU's heat with the rays traced** (2026-10-12; `Tools/sampler.cpp` + `Tools/profile_report.py`, `GAME_CHECK_ITEMS`, `GAME_NO_CULL_FAST`, `GAME_NO_RT_KEEP`): the game was reported to make
   the CPU hotter than it should. Measured with the settings in use (1920x1009, DLSS 50%, RT shadows + reflections + lamps at 1024 blocks, 144 FPS cap, Mailbox, the performance windows on,
-  factory demo, still pose, 114 FPS and GPU bound at 8.6 ms): the main thread 80% of a core, the workers 1.2 cores, the whole process 2.5 cores. `sampler` (suspends each thread of a
+  still pose over the terrain (the factory demo was not in it: `GAME_FACTORY_DEMO` only built it for a picture then), 114 FPS and GPU bound at 8.6 ms): the main thread 80% of a core, the workers 1.2 cores, the whole process 2.5 cores. `sampler` (suspends each thread of a
   running process a few hundred times a second and writes where it was; `profile_report.py` adds it up by thread, module and function, with the game's symbols from `nm`) said where:
   tens of thousands of `DrawItem`s per frame (a matrix, a material, a dozen fields: 144 bytes) that are not drawn, made in fresh memory (the slices of the cull were new vectors each frame:
   allocation and page faults), copied together by `World::appendDrawItems()`, gone through for placements by `Renderer::buildDraws()` and copied again into `RayTracing`'s candidates; and
@@ -301,7 +301,7 @@ timings need an unfrozen pose.
   keep it while the same cell, epoch and settings hold and `CasterRegion::holds()` (geometry: the part of the new frame's prism that lies in its frustum, made as lenient as the box
   tests are, inside the kept region made larger by the margin) says that everything the new frame lets through is in it; a chunk's mesh changing within the reach, a chunk the GPU's
   table does not hold, or an entity that casts a shadow (`World::setRayKeepAllowed()`) make it be made again; `GAME_CHECK_ITEMS=1` also tests every kept frame against the exact casters
-  (4000 kept frames over a benchmark flight: 0 missing), `GAME_NO_RT_KEEP=1` gives the list every frame. Measured: still pose over the factory demo, 114 -> 119 FPS (the GPU's time is the
+  (4000 kept frames over a benchmark flight: 0 missing), `GAME_NO_RT_KEEP=1` gives the list every frame. Measured: still pose over the terrain, 114 -> 119 FPS (the GPU's time is the
   same, the CPU side waits less), the main thread 80 -> 26% of a core, the workers 12.3 -> 5% each, the whole process 2.5 -> 1.1 cores, the CPU side of the frame 7.1 -> 2.2 ms; the benchmark
   flight at half length (a fast fly, the list is made again every other frame): main thread 79 -> 67%, the process 2.2 -> 2.0 cores. The frame limiter (`FrameLimiter`) slept to
   1.5 ms before the frame was due and then looked at the clock: at 144 a second a core spinning for a fifth of every frame. A high resolution timer wakes 200 to 500 microseconds late
@@ -312,7 +312,9 @@ timings need an unfrozen pose.
   slot now remembers what its structure was built from (`RayTracing::listVersion`, which changes when the list's instances do, and a hash of the models' instances after it): the same
   list and models do nothing (no copy, no build: `rt_tlas` 0 in the log), the same list with models that moved copies only the models and refits it in place (`rt_tlas` 1: it is
   built with `eAllowUpdate`), anything else builds it whole (2). `GAME_NO_TLAS_SKIP=1` builds it whole every frame, `GAME_TLAS_REFIT=1` refits whenever the list is the same (to check
-  the refit with the layers: none of their messages came of it). Measured at a fixed 50% scale: the GPU's busy time 8.67 -> 7.87 ms (the scene pass reads 1.1 ms longer without the build in front
+  the refit with the layers: none of their messages came of it). The models are padded with inactive instances (no structure) to a multiple of 32, because a refit needs the same number
+  of instances and the items on the belts, which are models, come and go: in the built factory demo that took the whole builds from 14% of the frames to 1.5% (the others: a refit,
+  or nothing), the structure's time 1.8 -> 0.95 ms and the GPU's busy time 6.9 -> 6.6 ms. Measured at a fixed 50% scale: the GPU's busy time 8.67 -> 7.87 ms (the scene pass reads 1.1 ms longer without the build in front
   of it: not all of the 2.1 ms is gained, and why was not looked into), 114 -> 125 FPS; with dynamic resolution on the frames go to a higher render scale instead. Not done:
   `RayTracing::record()` still copies and selects the nearest 32768 of the list in a frame that makes it, and the driver's own threads (about a third of a core) are the GPU's
   command volume. Dynamic resolution spends every spare millisecond: with the convolutional network the frame is 2.6 ms of GPU work at 50%, and the scale went up to 100% to fill
@@ -409,7 +411,7 @@ timings need an unfrozen pose.
   without a format, and the KHR names of what Vulkan 1.1 and 1.2 made core (`vkGetImageMemoryRequirements2KHR` and the like: it calls them unchecked and a device only gives them out with the
   extension enabled, which `Device` does; it crashed without); its own luma history (made R16G16B16A16_SFLOAT, declared Rgba8 in the shader) draws a layers' message at every dispatch,
   which `Context.cpp` drops by the variable's name. Measured (RTX 3050 Ti laptop in its fast state, 1920x1009, 67%, benchmark route at half length; `gpu_upscale_ms`, the upscaler's passes from
-  the end of the occlusion pass to the end of the scene): FSR 1 0.28 ms, built-in temporal 0.31 to 0.33, DLSS transformer 1.9, DLSS convolutional 0.9, XeSS 1.95; FSR 3 1.1 (measured later, 50% of 1080p in the ray traced factory demo: FSR 1 0.27, built-in temporal 0.30, DLSS convolutional 0.89, FSR 3 1.08, XeSS 1.85, DLSS transformer 4.3). The laptop
+  the end of the occlusion pass to the end of the scene): FSR 1 0.28 ms, built-in temporal 0.31 to 0.33, DLSS transformer 1.9, DLSS convolutional 0.9, XeSS 1.95; FSR 3 1.1 (measured later, 50% of 1080p over the ray traced terrain: FSR 1 0.27, built-in temporal 0.30, DLSS convolutional 0.89, FSR 3 1.08, XeSS 1.85, DLSS transformer 4.3). The laptop
   has a slow state (on battery, or hot) in which everything costs 2 to 3 times as much: compare within a run only. Pictures (the factory demo at 50%, still pose): DLSS and XeSS keep the
   belts' items and the spinning drills clean, FSR 3 and the built-in blend leave a short trail behind the items. Validated with the layers: DLSS and XeSS no message of their own, FSR 3 the one above.
 - **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Controls (the keys), Graphics, Ray tracing and Advanced. Display: the window mode
@@ -467,6 +469,15 @@ timings need an unfrozen pose.
   draw): a hand over a model that can be taken away or opened, a slashed circle over a placement that costs more than the inventory holds, the four arrows while the middle button drags the
   view, and arrows along the window's edge (diagonal in a corner) while the edge scrolls it. `Gui::showCursorHint()` is a small tooltip beside the cursor saying what each button
   would do ("Left click: take away Crate", the pad's A and X when a controller is connected, "costs ...", "needs ...", the ore in reach of a miner).
+- **Objectives** (2026-10-13; `Game/Src/Objectives.{hpp,cpp}`, `ObjectivesWindow.{hpp,cpp}`, `Content/goals.ini`, the `depot` key of `models.ini`, the `O` key, World > Objectives, `GOAL`
+  save section): something to build toward. A *depot* is a chest with `depot = true` (`MachineSpec::depot`): what comes to its inputs, or is put in by hand (right click), is used up and counted
+  (`Factory::setDeliveryHandler()`, by the item's model id; it never fills). `goals.ini` lists objectives done one after the other: `title`, `text`, `deliver = 10 ingot + 5 gear`, `reward = 4 ingot`
+  (items must be models with `role = item`; a mistake is a `Content:` line and the objective is left out). The counts are totals since the world began, so what was delivered before an
+  objective came up counts; a finished objective adds its reward to what the player carries (it pays for the machines when building is not free) and shows a notice over the picture for
+  seven seconds. Saved by the objectives' names and the items' ids (a goals.ini that gains, loses or reorders objectives still loads: the leading ones that are done stay done). The factory
+  demo's ingot chest is a depot. `GAME_SHOW_WINDOWS=objectives` opens the window at the start; `GAME_FACTORY_DEMO=60` (with `GAME_SCREENSHOT`) builds the demo that many seconds before the
+  picture, and without `GAME_SCREENSHOT` it is built after six seconds (until 2026-10-13 it was built only for a picture, so earlier "factory demo" runs of the benchmark scripts were over the
+  terrain). `Tools/objectives_check.cpp` (`objectives_check`): 18 checks of the deliveries, the order, the rewards, saving and a changed file.
 - **Languages** (2026-10-12; `Core/Include/Engine/Localization.hpp`, `Core/Src/Localization.cpp`, the Spanish table `Game/Src/Translations.cpp`; `ui.language` = `en` | `es` in `settings.ini`,
   Settings > Display > Language, `GAME_LOG_MISSING_TR=1`): the program's texts are English literals and `tr("...")` returns what the chosen language shows; a text that is not in the table is
   shown as it is. The key is the exact English text, so a translation must keep the format specifiers in the same order (`tr()` results go to `snprintf` and to `ImGui::Text`; a

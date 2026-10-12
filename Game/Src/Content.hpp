@@ -43,6 +43,20 @@ struct ContentModel {
 };
 
 /**
+ * @brief One objective of goals.ini (see Objectives): items to deliver to depots, and what is given for it.
+ */
+struct ContentGoal {
+  /** @brief The section's name. */
+  std::string id;
+  std::string title;
+  std::string text;
+  /** @brief The items that have to have come to depots (the items' model ids, with a count each). */
+  std::vector<RecipeTerm> deliver;
+  /** @brief The items the player is given when it is done. */
+  std::vector<RecipeTerm> reward;
+};
+
+/**
  * @brief What a content folder adds to the game: blocks and the tiles they use, and models.
  */
 struct Content {
@@ -54,6 +68,8 @@ struct Content {
   std::vector<ContentBlock> blocks;
   /** @brief The models, in the order of their files' names. */
   std::vector<ContentModel> models;
+  /** @brief The objectives (goals.ini), in the order of the file. */
+  std::vector<ContentGoal> goals;
   /** @brief What could not be loaded and why, one line each ("blocks.ini:12: ..."): the rest is loaded anyway. */
   std::vector<std::string> problems;
 

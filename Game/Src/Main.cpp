@@ -34,6 +34,8 @@
 #include "Engine/World.hpp"
 #include "LightingController.hpp"
 #include "MainMenu.hpp"
+#include "Objectives.hpp"
+#include "ObjectivesWindow.hpp"
 #include "Factory.hpp"
 #include "FactoryDemo.hpp"
 #include "Inventory.hpp"
@@ -254,6 +256,31 @@ int main(int argc, char **argv) {
     Inventory inventory;
     InventoryWindow inventoryWindow(props, factory, inventory);
 
+    // Something to build toward (goals.ini): items delivered to depots, which are chests that use up what comes to them, and what is given for them.
+    Objectives objectives;
+    {
+      std::vector<Goal> goals;
+      for (ContentGoal const &goal : content.goals) {
+        goals.push_back(Goal{goal.id, goal.title, goal.text, goal.deliver, goal.reward});
+      }
+      objectives.setGoals(std::move(goals));
+    }
+    objectives.setRewardHandler([&props, &inventory](std::string const &item, unsigned count) {
+      if (std::optional<uint32_t> kind = props.findKind(item)) {
+        inventory.add(*kind, count);
+      }
+    });
+    factory.setDeliveryHandler([&props, &objectives](uint32_t kind) {
+      if (kind < props.getKinds().size()) {
+        objectives.deliver(props.getKinds()[kind].id);
+      }
+    });
+    engine.addTickSystem([&objectives](uint64_t, float) { objectives.update(); });
+    ObjectivesWindow objectivesWindow(objectives, [&props](std::string const &id) {
+      std::optional<uint32_t> kind = props.findKind(id);
+      return kind ? std::string(tr(props.getKinds()[*kind].name.c_str())) : id;
+    });
+
     Entity *builder = engine.createEntity("Builder");
     auto *buildController = builder->addComponent<BuildController>(
         engine, outline,
@@ -403,6 +430,7 @@ int main(int argc, char **argv) {
           buildController->readState(in);
           props.clear(); // (the models follow in their own section, if the save has one)
           inventory.clear(); // (and so does what the player carries)
+          objectives.clear(); // (and what was delivered)
 
           // The chunks in the save are only the ones that were changed; the terrain around them is generated again,
           // so if the generator makes a different terrain now, the two won't fit together.
@@ -429,6 +457,9 @@ int main(int argc, char **argv) {
     engine.addSaveSection(
         "INVT", Inventory::SAVE_VERSION, [&inventory, &props](BinaryWriter &out) { inventory.write(out, props); },
         [&inventory, &props](BinaryReader &in, uint32_t version) { inventory.read(in, version, props); });
+    engine.addSaveSection(
+        "GOAL", Objectives::SAVE_VERSION, [&objectives](BinaryWriter &out) { objectives.write(out); },
+        [&objectives](BinaryReader &in, uint32_t version) { objectives.read(in, version); });
 
     // A new world: another random seed (small enough to be given on the command line again), and the camera back at
     // the start. The engine throws the old chunks away at the start of the next frame and then calls the lambda.
@@ -438,6 +469,7 @@ int main(int argc, char **argv) {
         useGenerator(seed, worldConfig.layers);
         props.clear();
         inventory.clear();
+        objectives.clear();
         cameraController->jumpTo(glm::vec3(0.0f, 0.0f, static_cast<float>(generator->getSeaLevel())));
         std::cout << "New world: seed " << seed << std::endl;
       });
@@ -542,21 +574,28 @@ int main(int argc, char **argv) {
     if (char const *shown = std::getenv("GAME_SHOW_WINDOWS")) {
       std::string const list = shown;
       inventoryWindow.visible() = list.find("inventory") != std::string::npos;
+      objectivesWindow.visible() = list.find("objectives") != std::string::npos;
       saveWindow.visible() = list.find("save") != std::string::npos;
     }
-    engine.setGuiFunction([&engine, &mainMenu, &saveWindow, &settingsWindow, &inventoryWindow, &settingsFile] {
+    mainMenu.setOnObjectives([&objectivesWindow] { objectivesWindow.toggle(); });
+    engine.setGuiFunction([&engine, &mainMenu, &saveWindow, &settingsWindow, &inventoryWindow, &objectivesWindow, &settingsFile] {
       if (engine.getInput().wasActionPressed(Action::Settings)) {
         settingsWindow.visible() = !settingsWindow.visible();
+      }
+      if (engine.getInput().wasActionPressed(Action::Objectives)) {
+        objectivesWindow.toggle();
       }
       mainMenu.drawGui();
       saveWindow.drawGui();
       settingsWindow.drawGui();
       inventoryWindow.drawGui();
+      objectivesWindow.drawGui();
       settingsFile.update();
     });
 
     // Pictures of the game without anyone at the controls: with GAME_SCREENSHOT=file.png the game saves a picture (no menus in it, unless GAME_SCREENSHOT_UI is set) after
-    // GAME_SCREENSHOT_AT seconds of game time (20) and quits. GAME_FACTORY_DEMO builds the factory demo where the camera looks six seconds before that, and with
+    // GAME_SCREENSHOT_AT seconds of game time (20) and quits. GAME_FACTORY_DEMO builds the factory demo where the camera looks six seconds before that (GAME_FACTORY_DEMO=60:
+    // sixty), and with
     // GAME_BENCHMARK_POSE (and GAME_BENCHMARK=3, which gives it the time) the camera is put where the picture is to be taken from; GAME_HIDDEN shows no window.
     if (char const *screenshotFile = std::getenv("GAME_SCREENSHOT")) {
       struct Shot {
@@ -564,6 +603,7 @@ int main(int argc, char **argv) {
         float at = 20.0f;
         float elapsed = 0.0f;
         bool demo = false;
+        float demoLead = 6.0f; // how long before the picture the demo is built (GAME_FACTORY_DEMO=60: a minute, for what it makes to have come to a depot)
         bool ui = false;
         bool demoPlaced = false;
         bool requested = false;
@@ -581,6 +621,9 @@ int main(int argc, char **argv) {
         shot->posed = std::sscanf(pose, "%f,%f,%f,%f,%f,%f", &shot->pose[0], &shot->pose[1], &shot->pose[2], &shot->pose[3], &shot->pose[4], &shot->pose[5]) == 6;
       }
       shot->demo = std::getenv("GAME_FACTORY_DEMO") != nullptr;
+      if (shot->demo) {
+        shot->demoLead = std::max(6.0f, static_cast<float>(std::atof(std::getenv("GAME_FACTORY_DEMO"))));
+      }
       shot->ui = std::getenv("GAME_SCREENSHOT_UI") != nullptr;
       engine.addTickSystem([shot, &engine, &buildFactoryDemo, cameraController](uint64_t, float seconds) {
         shot->elapsed += seconds;
@@ -591,7 +634,7 @@ int main(int argc, char **argv) {
           cameraController->setView(shot->pose[3], glm::radians(shot->pose[4]));
           cameraController->setYaw(glm::radians(shot->pose[5]));
         }
-        if (shot->demo && !shot->demoPlaced && shot->elapsed >= shot->at - 6.0f) {
+        if (shot->demo && !shot->demoPlaced && shot->elapsed >= shot->at - shot->demoLead) {
           shot->demoPlaced = true;
           buildFactoryDemo(false); // (the camera stays where GAME_BENCHMARK_POSE put it)
         }
@@ -600,6 +643,16 @@ int main(int argc, char **argv) {
           engine.getRenderer().requestScreenshot(shot->file, shot->ui);
         } else if (shot->requested && !engine.getRenderer().isScreenshotPending()) {
           engine.requestQuit();
+        }
+      });
+    }
+
+    // GAME_FACTORY_DEMO without a picture to take: the demo is built after six seconds, where the camera looks (for runs that measure the game with machines in it).
+    if (std::getenv("GAME_FACTORY_DEMO") != nullptr && std::getenv("GAME_SCREENSHOT") == nullptr) {
+      auto elapsed = std::make_shared<float>(0.0f);
+      engine.addTickSystem([elapsed, &buildFactoryDemo](uint64_t, float seconds) {
+        if (*elapsed < 6.0f && (*elapsed += seconds) >= 6.0f) {
+          buildFactoryDemo(false);
         }
       });
     }

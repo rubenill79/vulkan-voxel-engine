@@ -185,6 +185,7 @@ void Factory::rebuild() {
     }
     // (A chest that has an output puts one item out each `time`: a round of a machine, here.)
     machine.time = spec.role == Role::Chest ? 1.0f / std::max(spec.rate, 0.01f) : std::max(spec.recipe.time, 0.01f);
+    machine.depot = spec.role == Role::Chest && spec.depot;
     // The recipe's items have to be found, and be items.
     machine.valid = spec.role == Role::Machine && !spec.recipe.outputs.empty();
     machine.needs.clear();
@@ -404,6 +405,13 @@ bool Factory::accept(Machine &machine, std::size_t port, uint32_t kind, bool com
   case Role::Chest: {
     if (port < machine.in.size() && machine.in[port].restricted && !std::ranges::contains(machine.in[port].only, kind)) {
       return false;
+    }
+    if (machine.depot) {
+      // (Used up: counted for the objectives, and never full.)
+      if (commit && deliveryHandler) {
+        deliveryHandler(kind);
+      }
+      return true;
     }
     auto held = machine.stored.find(kind);
     if (held != machine.stored.end() && held->second >= MAX_HELD) {
@@ -1089,6 +1097,9 @@ std::string Factory::describe(uint32_t propId) {
     return text;
   }
   case Role::Chest: {
+    if (machine.depot) {
+      return formatText(tr("%s: uses up what comes to it, for the objectives"), name.c_str());
+    }
     std::string text = machine.stored.empty() ? formatText(tr("%s: empty"), name.c_str()) : name + ": " + list(machine.stored);
     if (!machine.out.empty() && std::ranges::none_of(machine.out, [](Port const &port) { return port.link != 0; })) {
       text += tr(" (nothing joined to its output)");
@@ -1135,7 +1146,7 @@ uint32_t Factory::getRoom(uint32_t propId, uint32_t itemKind) {
   auto held = machine.stored.find(itemKind);
   uint32_t const have = held == machine.stored.end() ? 0 : held->second;
   if (machine.role == Role::Chest) {
-    return MAX_HELD - std::min(have, MAX_HELD);
+    return machine.depot ? MAX_HELD : MAX_HELD - std::min(have, MAX_HELD);
   }
   if (machine.role == Role::Machine && machine.valid) {
     if (machine.burns && itemKind == machine.fuelKind) {
@@ -1181,7 +1192,15 @@ uint32_t Factory::take(uint32_t propId, uint32_t itemKind, uint32_t count) {
 uint32_t Factory::put(uint32_t propId, uint32_t itemKind, uint32_t count) {
   uint32_t const accepted = std::min(count, getRoom(propId, itemKind));
   if (accepted > 0) {
-    machines.at(propId).stored[itemKind] += accepted;
+    Machine &machine = machines.at(propId);
+    if (machine.depot) {
+      // (What is put into a depot by hand is delivered, as what comes on a belt is.)
+      for (uint32_t i = 0; i < accepted && deliveryHandler; ++i) {
+        deliveryHandler(itemKind);
+      }
+    } else {
+      machine.stored[itemKind] += accepted;
+    }
   }
   return accepted;
 }

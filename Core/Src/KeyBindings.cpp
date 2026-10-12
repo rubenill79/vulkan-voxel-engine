@@ -40,6 +40,7 @@ constexpr ActionInfo ACTIONS[ACTION_COUNT] = {
     {"settings", "Game", "Settings window", nullptr, {GLFW_KEY_F10, KEY_NONE}},
     {"quickSave", "Game", "Quick save", nullptr, {GLFW_KEY_F9, KEY_NONE}},
     {"quickLoad", "Game", "Quick load", nullptr, {GLFW_KEY_F11, KEY_NONE}},
+    {"objectives", "Game", "Objectives", nullptr, {GLFW_KEY_O, KEY_NONE}},
 
     {"wireframe", "Display and diagnostics", "Wireframe", "Off, outlines over the scene, outlines only.", {GLFW_KEY_F1, KEY_NONE}},
     {"performanceLog", "Display and diagnostics", "Performance log (start / stop)", nullptr, {GLFW_KEY_F2, KEY_NONE}},

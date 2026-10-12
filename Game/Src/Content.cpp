@@ -579,6 +579,13 @@ Content loadContent(std::filesystem::path const &directory) {
             problem(where, "placeable has to be true or false");
             ok = false;
           }
+        } else if (key == "depot") {
+          if (std::optional<bool> flag = parseBool(found.first)) {
+            model.machine.depot = *flag;
+          } else {
+            problem(where, "depot has to be true or false");
+            ok = false;
+          }
         } else if (key == "role") {
           std::string const role = lower(found.first);
           if (role == "none") {
@@ -819,6 +826,58 @@ Content loadContent(std::filesystem::path const &directory) {
   for (Section const &section : modelSections) {
     if (!section.name.empty() && !modelIds.contains(lower(section.name))) {
       problem("models.ini:[" + section.name + "]", "there is no model file called " + section.name + ".glb (or .gltf) in the models folder");
+    }
+  }
+
+  // The objectives: a section each, in the order of the file (see Objectives). The items are checked against the models once they are all known.
+  std::set<std::string> goalIds;
+  for (Section const &section : readSections(directory / "goals.ini", "goals.ini", content.problems)) {
+    if (section.name.empty()) {
+      continue;
+    }
+    std::string const where = "goals.ini:[" + section.name + "]";
+    ContentGoal goal;
+    goal.id = lower(section.name);
+    goal.title = section.name;
+    bool ok = goalIds.insert(goal.id).second;
+    if (!ok) {
+      problem(where, "there is another objective with this name");
+    }
+    for (auto const &[key, found] : section.values) {
+      if (key == "title") {
+        goal.title = found.first;
+      } else if (key == "text") {
+        goal.text = found.first;
+      } else if (key == "deliver" || key == "reward") {
+        std::optional<std::vector<RecipeTerm>> terms = parseTerms(found.first);
+        if (!terms || terms->empty()) {
+          problem(where, key + " has to be like \"10 ingot + 5 gear\" (items and how many, a count before a name when it is not 1)");
+          ok = false;
+        } else {
+          (key == "deliver" ? goal.deliver : goal.reward) = std::move(*terms);
+        }
+      } else {
+        problem(where, "unknown key '" + key + "' (title, text, deliver and reward are the ones there are)");
+      }
+    }
+    if (goal.deliver.empty()) {
+      problem(where, "an objective has to ask for something (deliver = 10 ingot)");
+      ok = false;
+    }
+    // The items have to be models that are items.
+    auto isItem = [&](std::string const &id) {
+      return std::ranges::any_of(content.models, [&](ContentModel const &model) { return model.id == id && model.machine.role == Role::Item; });
+    };
+    for (std::vector<RecipeTerm> const *terms : {&goal.deliver, &goal.reward}) {
+      for (RecipeTerm const &term : *terms) {
+        if (!isItem(term.item)) {
+          problem(where, "'" + term.item + "' is not an item (a model with role = item)");
+          ok = false;
+        }
+      }
+    }
+    if (ok) {
+      content.goals.push_back(std::move(goal));
     }
   }
   return content;
