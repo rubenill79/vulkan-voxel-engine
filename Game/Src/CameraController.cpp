@@ -22,8 +22,8 @@ constexpr float TURN_SPEED = glm::radians(90.0f);     // Q / E, per second
 constexpr float TILT_SPEED = glm::radians(45.0f);     // R / F, per second
 constexpr float ORBIT_SENSITIVITY = glm::radians(0.25f); // per pixel of mouse drag
 constexpr float PAN_SPEED = 0.6f;                     // ground covered per second, in distances to the focus
-constexpr float FAST_FACTOR = 2.5f;                   // Shift
-constexpr float SLOW_FACTOR = 0.3f;                   // Ctrl
+constexpr float FAST_FACTOR = 2.5f;                   // the Fast action
+constexpr float SLOW_FACTOR = 0.3f;                   // the Slow action
 constexpr float ZOOM_STEP = 0.88f;                    // per wheel notch
 constexpr double EDGE_MARGIN = 6.0;                   // pixels from the window's edge that scroll the view
 
@@ -114,9 +114,9 @@ void CameraController::setView(float newDistance, float newPitch) {
   targetPitch = std::clamp(newPitch, MIN_PITCH, MAX_PITCH);
 }
 
-float CameraController::axis(Key positive, Key negative) const {
+float CameraController::axis(Action positive, Action negative) const {
   Input const &input = engine.getInput();
-  return (input.isKeyDown(positive) ? 1.0f : 0.0f) - (input.isKeyDown(negative) ? 1.0f : 0.0f);
+  return (input.isActionDown(positive) ? 1.0f : 0.0f) - (input.isActionDown(negative) ? 1.0f : 0.0f);
 }
 
 std::optional<glm::vec3> CameraController::groundUnderCursor(float height) const {
@@ -189,12 +189,12 @@ void CameraController::update(float deltaTime) {
   glm::dvec2 cursor = input.getCursorPosition();
 
   // Turning and tilting from the keyboard.
-  targetYaw += axis(Key::Q, Key::E) * TURN_SPEED * deltaTime;
-  targetPitch = std::clamp(targetPitch + axis(Key::R, Key::F) * TILT_SPEED * deltaTime, MIN_PITCH, MAX_PITCH);
+  targetYaw += axis(Action::TurnLeft, Action::TurnRight) * TURN_SPEED * deltaTime;
+  targetPitch = std::clamp(targetPitch + axis(Action::TiltUp, Action::TiltDown) * TILT_SPEED * deltaTime, MIN_PITCH, MAX_PITCH);
 
   // Mouse dragging: orbit, or with Shift, grab the ground. A press over a GUI window never reaches the game, so
   // a drag that started there doesn't happen.
-  bool shift = input.isKeyDown(Key::LeftShift);
+  bool shift = input.isActionDown(Action::Fast);
   if (input.isMouseButtonDown(MouseButton::Middle)) {
     glm::dvec2 delta = cursor - lastCursor;
     if (shift) {
@@ -233,8 +233,8 @@ void CameraController::update(float deltaTime) {
   glm::vec2 right{std::cos(yaw), std::sin(yaw)};
   // (A controller's left stick moves it too, by as much as it is pushed.)
   glm::vec2 const stick = input.getGamepad().leftStick;
-  glm::vec2 move = forward * (axis(Key::W, Key::S) + axis(Key::Up, Key::Down) + stick.y) +
-                   right * (axis(Key::D, Key::A) + axis(Key::Right, Key::Left) + stick.x);
+  glm::vec2 move = forward * (axis(Action::MoveForward, Action::MoveBack) + stick.y) +
+                   right * (axis(Action::MoveRight, Action::MoveLeft) + stick.x);
   if (edgeScrolling && !engine.isMouseOverGui()) {
     auto [width, height] = engine.getWindowSize();
     if (cursor.x >= 0.0 && cursor.y >= 0.0 && cursor.x <= width && cursor.y <= height) {
@@ -257,7 +257,7 @@ void CameraController::update(float deltaTime) {
   }
   if (move != glm::vec2(0.0f)) {
     float speed = targetDistance * PAN_SPEED;
-    speed *= shift ? FAST_FACTOR : input.isKeyDown(Key::LeftControl) ? SLOW_FACTOR : 1.0f;
+    speed *= shift ? FAST_FACTOR : input.isActionDown(Action::Slow) ? SLOW_FACTOR : 1.0f;
     moveFocus(move * speed * deltaTime);
   }
 

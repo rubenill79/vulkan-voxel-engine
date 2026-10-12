@@ -26,6 +26,15 @@ bool hasKey(GamepadFrame const &frame, Key key, bool pressed) {
   return false;
 }
 
+bool hasAction(GamepadFrame const &frame, Action action, bool started) {
+  for (auto const &[code, down] : frame.actionEvents) {
+    if (code == action && down == started) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool hasMouse(GamepadFrame const &frame, MouseButton button, bool pressed) {
   for (auto const &[code, down] : frame.mouseEvents) {
     if (code == static_cast<int>(button) && down == pressed) {
@@ -72,12 +81,12 @@ int main() {
     press(state, PadButton::LeftBumper);
     GamepadFrame frame = pad.update(state, settings, 0.016f, middle, window);
     check(hasMouse(frame, MouseButton::Left, true), "A presses the left mouse button");
-    check(hasKey(frame, Key::Q, true), "LB holds Q");
+    check(hasAction(frame, Action::TurnLeft, true), "LB starts the turn left action");
     frame = pad.update(state, settings, 0.016f, middle, window);
-    check(frame.mouseEvents.empty() && frame.keyEvents.empty(), "a held button makes no new events");
+    check(frame.mouseEvents.empty() && frame.actionEvents.empty() && frame.keyEvents.empty(), "a held button makes no new events");
     state = connected();
     frame = pad.update(state, settings, 0.016f, middle, window);
-    check(hasMouse(frame, MouseButton::Left, false) && hasKey(frame, Key::Q, false), "letting go releases both");
+    check(hasMouse(frame, MouseButton::Left, false) && hasAction(frame, Action::TurnLeft, false), "letting go releases both");
     press(state, PadButton::X);
     check(hasMouse(pad.update(state, settings, 0.016f, middle, window), MouseButton::Right, true), "X presses the right mouse button");
   }
@@ -90,13 +99,14 @@ int main() {
     press(state, PadButton::RightBumper);
     press(state, PadButton::DpadUp);
     GamepadFrame frame = pad.update(state, settings, 0.016f, middle, window);
-    check(hasKey(frame, Key::Period, true) && !hasKey(frame, Key::E, true), "Back + RB is . (turn the model), not E");
-    check(hasKey(frame, Key::Equal, true) && !hasKey(frame, Key::R, true), "Back + D-pad up is = (brush depth), not R");
+    check(hasAction(frame, Action::ModelTurnRight, true) && !hasAction(frame, Action::TurnRight, true), "Back + RB turns the model, not the view");
+    check(hasAction(frame, Action::BrushDeeper, true) && !hasAction(frame, Action::TiltUp, true), "Back + D-pad up is the brush's depth, not the tilt");
     // Letting go of Back with the buttons held switches them over.
     press(state, PadButton::Back, false);
     frame = pad.update(state, settings, 0.016f, middle, window);
-    check(hasKey(frame, Key::Period, false) && hasKey(frame, Key::E, true) && hasKey(frame, Key::Equal, false) && hasKey(frame, Key::R, true),
-          "letting go of Back turns the held buttons back into E and R");
+    check(hasAction(frame, Action::ModelTurnRight, false) && hasAction(frame, Action::TurnRight, true) && hasAction(frame, Action::BrushDeeper, false) &&
+              hasAction(frame, Action::TiltUp, true),
+          "letting go of Back turns the held buttons back into turning the view and tilting");
   }
 
   // The right stick moves the cursor: right and up go right and up (the cursor's y goes down the screen), at a speed that grows faster than the push.
@@ -142,6 +152,23 @@ int main() {
     state.rightTrigger = 0.0f;
     state.leftTrigger = 1.0f;
     check(pad.update(state, settings, 0.1f, middle, window).wheel < 0.0f, "left trigger zooms out");
+  }
+
+  // The other buttons: B is Escape (a key: no action), Y the inventory, Start the settings, R3 the brush's shape, L3 the faster camera.
+  {
+    Gamepad pad;
+    GamepadState state = connected();
+    press(state, PadButton::B);
+    press(state, PadButton::Y);
+    press(state, PadButton::Start);
+    press(state, PadButton::RightThumb);
+    press(state, PadButton::LeftThumb);
+    GamepadFrame const frame = pad.update(state, settings, 0.016f, middle, window);
+    check(hasKey(frame, Key::Escape, true), "B is the Escape key");
+    check(hasAction(frame, Action::Inventory, true), "Y is the inventory");
+    check(hasAction(frame, Action::Settings, true), "Start is the settings window");
+    check(hasAction(frame, Action::BrushShape, true), "R3 is the brush's shape");
+    check(hasAction(frame, Action::Fast, true), "L3 is the faster camera");
   }
 
   // Disabled in the settings: as if nothing were connected, and what was held is let go.

@@ -376,7 +376,7 @@ timings need an unfrozen pose.
   the end of the occlusion pass to the end of the scene): FSR 1 0.28 ms, built-in temporal 0.31 to 0.33, DLSS transformer 1.9, DLSS convolutional 0.9, XeSS 1.95; FSR 3 not measured. The laptop
   has a slow state (on battery, or hot) in which everything costs 2 to 3 times as much: compare within a run only. Pictures (the factory demo at 50%, still pose): DLSS and XeSS keep the
   belts' items and the spinning drills clean, FSR 3 and the built-in blend leave a short trail behind the items. Validated with the layers: DLSS and XeSS no message of their own, FSR 3 the one above.
-- **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Graphics, Ray tracing and Advanced. Display: the window mode
+- **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Controls (the keys), Graphics, Ray tracing and Advanced. Display: the window mode
   (`WindowMode`: windowed, borderless over the monitor, fullscreen; `Window::enterBorderless()`), the resolution, VSync (the present modes), a frame rate limit
   (`Core/Src/FrameLimiter.cpp`: a high resolution waitable timer on Windows, then the clock) and the field of view; a change of window or resolution is staged, applied by a
   button, and then kept or reverted (15 s) in a box. Graphics: a quality preset (Low, Medium, High, Ultra, or Custom when what is set matches none:
@@ -397,13 +397,27 @@ timings need an unfrozen pose.
   `controller.cursorSpeed`, `controller.deadzone`): the whole game plays with a controller (GLFW's gamepad mapping, so any pad it knows is an Xbox one: a PlayStation one's cross is A, circle B,
   square X, triangle Y), by making what a mouse and a keyboard would: `Engine::pollGamepad()` runs right after the window's events (twice a second it looks for a controller, and only a
   window in front plays), gives `Gamepad::update()` the state and applies what comes back: the cursor is moved (`Window::setCursorPosition()`: the window's own cursor, so the GUI follows by its
-  callbacks; `Gui::setSoftwareCursor()` draws it in the picture, since a machine without a mouse shows none), clicks and keys go through the window's callbacks (`Window::injectMouseButton()`,
-  `injectKey()`, `injectScroll()`: the same gates as the real ones, a press over a GUI window is the GUI's), and the sticks go to game code through `Input` (the camera's pan is analog). Left stick: pan
+  callbacks; `Gui::setSoftwareCursor()` draws it in the picture, since a machine without a mouse shows none), clicks go through the window's callbacks (`Window::injectMouseButton()`,
+  `injectScroll()`: the same gates as the real ones, a press over a GUI window is the GUI's), the buttons that are keys make *actions* (`Input::onAction()`, the next bullet: they do what the
+  keys the player chose do; B is the one key, Escape) and the sticks go to game code through `Input` (the camera's pan is analog). Left stick: pan
   (L3: faster); right stick: the cursor (its push squared, `controller.cursorSpeed` pixels a second at most); A: left click (break, take away, choose in a menu), X: right click (place, open a
-  machine); B: Escape; Y: the inventory; Start: F10, the settings; R3: Tab, the brush's shape; LB / RB: Q / E, turn the view; D-pad up / down: R / F, tilt; D-pad left / right:
+  machine); B: Escape; Y: the inventory; Start: the settings window; R3: the brush's shape; LB / RB: turn the view; D-pad up / down: tilt; D-pad left / right:
   `BuildController::cycleChoice()`, the previous / next block and then model; LT / RT: zoom out / in (the wheel, toward the cursor; over a window they scroll its list). Back held is a second layer: LB / RB
-  are `,` and `.` (turn the model that is placed), D-pad up / down `=` and `-` (the brush's depth), left / right `]` and `[` (its width). `Tools/gamepad_check.cpp` (`gamepad_check`) runs the mapping on
-  made-up states (dead zone, cursor, keys, the Back layer, a mouse that moved the cursor, the triggers, turning it off): 22 checks, no window, no GPU, no controller. Not tried with a real controller yet.
+  turn the model that is placed, D-pad up / down are the brush's depth, left / right its width. `Tools/gamepad_check.cpp` (`gamepad_check`) runs the mapping on
+  made-up states (dead zone, cursor, actions, the Back layer, a mouse that moved the cursor, the triggers, turning it off): 27 checks, no window, no GPU, no controller. Not tried with a real controller yet.
+- **Key bindings** (2026-10-12; `Core/Include/Engine/KeyBindings.hpp`, `Core/Src/KeyBindings.cpp`, `Input::isActionDown()` / `wasActionPressed()`, Settings > Controls, `keys.<id>` in `settings.ini`):
+  game code asks for an `Action` (`MoveForward`, `TurnLeft`, `Inventory`, `BrushWider`, `QuickSave`, `Shadows`...: the table in `KeyBindings.cpp` has each one's name in the file, group, label,
+  tooltip and default keys), never for a key; each action has two keys (W and the up arrow both move forward), and `Input` holds the `KeyBindings` it reads them with. What is not an action: the
+  mouse's buttons, the number keys that choose a block, Escape. The engine's own keys (F1 to F11) are actions too: `Engine::performAction()`, run from the key callback for every action the key is
+  bound to, and from the controller's presses. A key does one action: `KeyBindings::assign()` takes it from the one that had it and says which (the Controls tab shows it); a key that can't be
+  chosen is Escape (it cancels). The tab: a button for each key ("Press a key..." while it waits: `Input::setKeyCapture()` stops every action and records the key; a right click empties the slot; when the
+  window has been dragged out of the game's window its keys come from ImGui, `keyPressedInImGui()`), Reset for an action that is not as it was, Reset all. Saved only for the actions that differ,
+  by names that do not depend on the layout (`keys.brushShape = B, none`; `LeftBracket`, `F5`, `RightShift`); a hand edited file with a key given twice keeps it for one, and a name nobody knows
+  keeps the default. What a key is called on the screen is the layout's own glyph (`glfwGetKeyName`: the key right of P is "`" on a Spanish keyboard) or our word for it ("Left Shift",
+  translated as `key.Left Shift`: the word "Delete" has another meaning in the menus). Every text that names a key (the menus, the help, the brush's sliders, the performance windows) takes
+  it from the bindings (`KeyBindings::labelWithKey()`, `describe()`), and ImGui windows that carry one in their title have a `###id` so that rebinding keeps their place.
+  `Tools/bindings_check.cpp` (`bindings_check`) tests the defaults, the stealing of a key, saving and reading back, a file edited by hand, the controller's actions and the choosing of a key: 38
+  checks, no window, no GPU. Not seen on screen yet (the laptop was on battery).
 - **Mouse cursor and hints** (2026-10-12; `CursorShape` in `Core/Include/Engine/Gui.hpp`, `Engine::setCursorShape()` / `setCursorHint()`, the Camera menu's "Hints near the cursor",
   `ui.cursorHints`): over the game's own picture (not over a GUI window, which asks for its own) the controllers say what is under the cursor, for that frame only, and
   `Engine::render()` hands it to ImGui once the frame has begun (`Gui::setCursorShape()`, ImGui's `SetMouseCursor`, which its GLFW backend and the software cursor of a controller both
@@ -424,7 +438,7 @@ timings need an unfrozen pose.
   `localization_check` (`cmake --build build --target localization_check`) tests the lookup itself. A new text in the code needs its row in `Translations.cpp` (the script says so).
 
 - **`Tools/`**: programs for working on the engine without the game, built only when asked for by name (`add_subdirectory(Tools EXCLUDE_FROM_ALL)`
-  in the root `CMakeLists.txt`). Now `cpu_check` (see above), `gamepad_check` (the controller's mapping on made-up states), `localization_check` and `check_translations.py` (the translating, see Languages) and `visibility_check` (`build/Tools/visibility_check.exe [radius [x y]]`: generates the terrain, takes the chunks the game would draw from five cameras, draws their triangles into a software depth picture of 2560x1331 pixels with 2x4 samples, and counts what became of the triangles: seen, hidden behind nearer surfaces, covering no sample, facing away, off the picture, and what the game's coarse depth test (256x144 parts) would take out of them at chunk or cluster granularity; it is what says how little a finer culling can win here: 3 to 5% of the triangles in the high views, 24 to 36% in the low ones); they compile the world generator's sources of `Game/Src` themselves and link `Core`.
+  in the root `CMakeLists.txt`). Now `cpu_check` (see above), `gamepad_check` (the controller's mapping on made-up states), `localization_check`, `bindings_check` and `check_translations.py` (the translating, see Languages; the keys, see Key bindings) and `visibility_check` (`build/Tools/visibility_check.exe [radius [x y]]`: generates the terrain, takes the chunks the game would draw from five cameras, draws their triangles into a software depth picture of 2560x1331 pixels with 2x4 samples, and counts what became of the triangles: seen, hidden behind nearer surfaces, covering no sample, facing away, off the picture, and what the game's coarse depth test (256x144 parts) would take out of them at chunk or cluster granularity; it is what says how little a finer culling can win here: 3 to 5% of the triangles in the high views, 24 to 36% in the low ones); they compile the world generator's sources of `Game/Src` themselves and link `Core`.
 
 ## CMake wiring notes
 

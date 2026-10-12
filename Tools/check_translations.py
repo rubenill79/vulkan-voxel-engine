@@ -77,6 +77,39 @@ def asked_for(paths):
     return keys
 
 
+def action_texts():
+    """The texts of the key actions' table and the names of keys (Core/Src/KeyBindings.cpp), which reach tr() through variables."""
+    keys = {}
+    path = ROOT / 'Core' / 'Src' / 'KeyBindings.cpp'
+    text = path.read_text(encoding='utf-8')
+    start = text.index('ACTIONS[ACTION_COUNT] = {')
+    end = text.index('};', start)
+    i = start
+    while True:
+        m = re.compile(r'\{\s*(?=")').search(text, i, end)
+        if not m:
+            break
+        fields = []
+        j = m.end()
+        for _ in range(4):
+            if text.startswith('nullptr', j):
+                fields.append(None)
+                j += len('nullptr')
+            else:
+                value, j = literal_run(text, j)
+                fields.append(value)
+            j = skip_space(text, j)
+            assert text[j] == ',', 'a row of the actions: ' + str(fields)
+            j = skip_space(text, j + 1)
+        for field in fields[1:]:
+            if field:
+                keys.setdefault(field, path.name)
+        i = j
+    for m in re.finditer(r'add\([^"]*,\s*"[^"]*",\s*"([^"]*)",\s*true\)', text):
+        keys.setdefault('key.' + m.group(1), path.name)
+    return keys
+
+
 def table_rows():
     rows = {}
     text = TABLE.read_text(encoding='utf-8')
@@ -92,6 +125,7 @@ def table_rows():
 def main():
     sources = sorted(p for d in ('Game/Src', 'Core/Src') for p in (ROOT / d).glob('*.cpp') if p.name not in ('Translations.cpp', 'Localization.cpp'))
     asked = asked_for(sources)
+    asked.update(action_texts())
     rows = table_rows()
     problems = 0
 

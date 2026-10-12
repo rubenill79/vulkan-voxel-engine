@@ -76,6 +76,7 @@ Engine::Engine(EngineConfig const &config)
       });
   maxTicksPerFrame = std::max(1u, config.maxTicksPerFrame);
   renderer.setOverlay([this](auto commandBuffer) { gui.render(commandBuffer); });
+  debugOverlay.setBindings(&input.getBindings());
   // The GPU culls the chunks' opaque meshes and makes their draw commands (see GpuDraws), when it can; GAME_NO_GPU_DRAWS leaves it to the CPU, and
   // GAME_GPU_DRAW_CHECK=1 has both cull and compares them (the CPU draws; mismatches are printed).
   if (std::getenv("GAME_NO_GPU_DRAWS") == nullptr) {
@@ -92,44 +93,13 @@ Engine::Engine(EngineConfig const &config)
     if (pressed && gui.wantsTextInput()) {
       return;
     }
-    if (pressed && key == static_cast<int>(Key::F3)) {
-      // Hides both diagnostic windows if either is shown, and shows both otherwise.
-      bool const anyShown = showPerformanceWindow || showThreadsWindow;
-      showPerformanceWindow = !anyShown;
-      showThreadsWindow = !anyShown;
-    }
-    if (pressed && key == static_cast<int>(Key::F4)) {
-      cullingEnabled = !cullingEnabled;
-    }
-    if (pressed && key == static_cast<int>(Key::F5)) {
-      shadowsEnabled = !shadowsEnabled;
-    }
-    if (pressed && key == static_cast<int>(Key::F6)) {
-      chunkBorderMode = (chunkBorderMode + 1) % 3;
-    }
-    if (pressed && key == static_cast<int>(Key::F7)) {
-      paused = !paused;
-    }
-    if (pressed && key == static_cast<int>(Key::F9)) {
-      pendingSave = "quicksave";
-    }
-    if (pressed && key == static_cast<int>(Key::F11)) {
-      pendingLoad = "quicksave";
-    }
-    if (pressed && key == static_cast<int>(Key::F1) && renderer.isWireframeSupported()) {
-      // Off, outlines over the scene, outlines only, and around again.
-      renderer.setWireframeMode(static_cast<WireframeMode>((static_cast<int>(renderer.getWireframeMode()) + 1) % 3));
-    }
-    if (pressed && key == static_cast<int>(Key::F2)) {
-      logToggleRequested = true; // not F12: on Windows that key belongs to the debugger and breaks into it
-    }
-    if (pressed && key == static_cast<int>(Key::F8)) {
-      // Cycle through the speeds; from the fastest, back to the slowest.
-      constexpr std::array<float, 5> SPEEDS = {0.5f, 1.0f, 2.0f, 4.0f, 8.0f};
-      auto next = std::ranges::find_if(SPEEDS, [this](float speed) { return speed > timeScale + 1e-3f; });
-      timeScale = next != SPEEDS.end() ? *next : SPEEDS.front();
-    }
     input.onKey(key, pressed);
+    // The engine's own keys are actions like the game's: whichever keys the player gave them (Settings > Controls). (Not while a key is being chosen for one.)
+    if (pressed && !input.isCapturingKey()) {
+      for (Action action : input.getBindings().actionsFor(key)) {
+        performAction(action);
+      }
+    }
   });
   // Presses over an ImGui window belong to the GUI, not the game. Releases always go through so no
   // button is left stuck down.
@@ -144,6 +114,55 @@ Engine::Engine(EngineConfig const &config)
       input.onScroll(xOffset, yOffset);
     }
   });
+}
+
+// What the engine itself does for an action (the game's own ones are read by game code from Input).
+void Engine::performAction(Action action) {
+  switch (action) {
+  case Action::PerformanceWindows: {
+    // Hides both diagnostic windows if either is shown, and shows both otherwise.
+    bool const anyShown = showPerformanceWindow || showThreadsWindow;
+    showPerformanceWindow = !anyShown;
+    showThreadsWindow = !anyShown;
+    break;
+  }
+  case Action::FrustumCulling:
+    cullingEnabled = !cullingEnabled;
+    break;
+  case Action::Shadows:
+    shadowsEnabled = !shadowsEnabled;
+    break;
+  case Action::ChunkBorders:
+    chunkBorderMode = (chunkBorderMode + 1) % 3;
+    break;
+  case Action::Pause:
+    paused = !paused;
+    break;
+  case Action::QuickSave:
+    pendingSave = "quicksave";
+    break;
+  case Action::QuickLoad:
+    pendingLoad = "quicksave";
+    break;
+  case Action::Wireframe:
+    if (renderer.isWireframeSupported()) {
+      // Off, outlines over the scene, outlines only, and around again.
+      renderer.setWireframeMode(static_cast<WireframeMode>((static_cast<int>(renderer.getWireframeMode()) + 1) % 3));
+    }
+    break;
+  case Action::PerformanceLog:
+    logToggleRequested = true; // (by default F2, not F12: on Windows that key belongs to the debugger and breaks into it)
+    break;
+  case Action::SimulationSpeed: {
+    // Cycle through the speeds; from the fastest, back to the slowest.
+    constexpr std::array<float, 5> SPEEDS = {0.5f, 1.0f, 2.0f, 4.0f, 8.0f};
+    auto next = std::ranges::find_if(SPEEDS, [this](float speed) { return speed > timeScale + 1e-3f; });
+    timeScale = next != SPEEDS.end() ? *next : SPEEDS.front();
+    break;
+  }
+  default:
+    break;
+  }
 }
 
 // A game controller plays the game by making what a mouse and a keyboard would (see Gamepad). It is looked for twice a second until one is found; GLFW lists the ones it has
@@ -208,6 +227,16 @@ void Engine::pollGamepad(float deltaTime) {
   }
   for (auto const &[key, pressed] : frame.keyEvents) {
     window.injectKey(key, pressed);
+  }
+  for (auto const &[action, started] : frame.actionEvents) {
+    // (As a key would be: not while a text field has the keyboard, and not while a key is being chosen.)
+    if (started && gui.wantsTextInput()) {
+      continue;
+    }
+    input.onAction(action, started);
+    if (started && !input.isCapturingKey()) {
+      performAction(action);
+    }
   }
   if (frame.wheel != 0.0f) {
     if (gui.wantsMouse()) {
@@ -675,6 +704,7 @@ void Engine::saveSettings(Settings &out) const {
   }
   out.setString("ui.language", Localization::languageCode(Localization::getLanguage()));
   out.setBool("ui.cursorHints", cursorHintsShown);
+  input.getBindings().save(out);
   out.setBool("controller.enabled", gamepadSettings.enabled);
   out.setFloat("controller.cursorSpeed", gamepadSettings.cursorSpeed);
   out.setFloat("controller.deadzone", gamepadSettings.deadzone);
@@ -795,6 +825,7 @@ void Engine::loadSettings(Settings const &in) {
   }
   Localization::setLanguage(Localization::languageFromCode(in.getString("ui.language", ""), Localization::systemLanguage()));
   cursorHintsShown = in.getBool("ui.cursorHints", cursorHintsShown);
+  input.getBindings().load(in);
   gamepadSettings.enabled = in.getBool("controller.enabled", gamepadSettings.enabled);
   gamepadSettings.cursorSpeed = std::clamp(in.getFloat("controller.cursorSpeed", gamepadSettings.cursorSpeed), 100.0f, 3000.0f);
   gamepadSettings.deadzone = std::clamp(in.getFloat("controller.deadzone", gamepadSettings.deadzone), 0.05f, 0.6f);

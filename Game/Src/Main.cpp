@@ -533,7 +533,7 @@ int main(int argc, char **argv) {
       settingsWindow.showTab(tab);
     }
     engine.setGuiFunction([&engine, &mainMenu, &saveWindow, &settingsWindow, &inventoryWindow, &settingsFile] {
-      if (engine.getInput().wasKeyPressed(Key::F10)) {
+      if (engine.getInput().wasActionPressed(Action::Settings)) {
         settingsWindow.visible() = !settingsWindow.visible();
       }
       mainMenu.drawGui();

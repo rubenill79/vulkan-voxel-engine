@@ -33,3 +33,8 @@ target_link_libraries(gamepad_check PRIVATE Core)
 add_executable(localization_check EXCLUDE_FROM_ALL localization_check.cpp "${CMAKE_SOURCE_DIR}/Game/Src/Translations.cpp")
 target_include_directories(localization_check PRIVATE "${CMAKE_SOURCE_DIR}/Game/Src")
 target_link_libraries(localization_check PRIVATE Core)
+
+# bindings_check: the keys' bindings (KeyBindings) and Input's reading of actions: the defaults, what giving a key takes from another action, saving and reading back, a file
+# edited by hand, a controller's buttons and the choosing of a key. No window, no GPU (see bindings_check.cpp).
+add_executable(bindings_check EXCLUDE_FROM_ALL bindings_check.cpp)
+target_link_libraries(bindings_check PRIVATE Core)

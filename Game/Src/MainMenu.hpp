@@ -7,6 +7,7 @@
 class BuildController;
 class CameraController;
 class Engine;
+class KeyBindings;
 class LightingController;
 class WeatherController;
 class SaveWindow;
@@ -55,6 +56,7 @@ public:
   void drawGui();
 
 private:
+  KeyBindings const &keys() const;
   Engine &engine;
   uint32_t const &seed;
   BuildController &build;

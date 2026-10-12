@@ -33,6 +33,8 @@ MainMenu::MainMenu(Engine &engine, uint32_t const &seed, BuildController &build,
       onViewDistanceChanged(std::move(onViewDistanceChanged)), onNewWorld(std::move(onNewWorld)),
       onFactoryDemo(std::move(onFactoryDemo)) {}
 
+KeyBindings const &MainMenu::keys() const { return engine.getInput().getBindings(); }
+
 void MainMenu::drawGui() {
   if (ImGui::BeginMainMenuBar()) {
     if (ImGui::BeginMenu(tr("File"))) {
@@ -148,7 +150,7 @@ void MainMenu::drawGraphicsMenu() {
   ImGui::Separator();
 
   bool shadows = engine.isShadowsEnabled();
-  if (ImGui::Checkbox(tr("Shadows (F5)"), &shadows)) {
+  if (ImGui::Checkbox(keys().labelWithKey(tr("Shadows"), Action::Shadows).c_str(), &shadows)) {
     engine.setShadowsEnabled(shadows);
   }
   bool pbr = engine.getRenderer().isTerrainPbr();
@@ -173,13 +175,13 @@ void MainMenu::drawPerformanceMenu() {
                       framesPerSecond > 0.0f ? static_cast<double>(1000.0f / framesPerSecond) : 0.0);
   ImGui::Separator();
 
-  // The two windows with the detailed numbers (F3 shows or hides both).
+  // The two windows with the detailed numbers (one key shows or hides both).
   bool performance = engine.isPerformanceWindowShown();
-  if (ImGui::Checkbox(tr("Performance window (F3)"), &performance)) {
+  if (ImGui::Checkbox(keys().labelWithKey(tr("Performance window"), Action::PerformanceWindows).c_str(), &performance)) {
     engine.setPerformanceWindowShown(performance);
   }
   bool threads = engine.isThreadsWindowShown();
-  if (ImGui::Checkbox(tr("Threads window (F3)"), &threads)) {
+  if (ImGui::Checkbox(keys().labelWithKey(tr("Threads window"), Action::PerformanceWindows).c_str(), &threads)) {
     engine.setThreadsWindowShown(threads);
   }
   ImGui::Separator();
@@ -187,7 +189,7 @@ void MainMenu::drawPerformanceMenu() {
   // Writes the numbers in those windows to files, frame by frame, so that they can be read afterwards.
   PerformanceLog const &log = engine.getPerformanceLog();
   bool recording = log.isRecording();
-  if (ImGui::MenuItem(recording ? tr("Stop recording the performance log") : tr("Record a performance log"), "F2")) {
+  if (ImGui::MenuItem(recording ? tr("Stop recording the performance log") : tr("Record a performance log"), keys().describe(Action::PerformanceLog).c_str())) {
     engine.requestPerformanceLogToggle();
   }
   if (recording) {
@@ -202,7 +204,7 @@ void MainMenu::drawPerformanceMenu() {
 void MainMenu::drawDebugMenu() {
   // Shows the triangles the GPU is given: how the mesher cut the chunks up (merged quads, one color per chunk).
   Renderer &renderer = engine.getRenderer();
-  if (ImGui::BeginMenu(tr("Wireframe (F1)"), renderer.isWireframeSupported())) {
+  if (ImGui::BeginMenu(keys().labelWithKey(tr("Wireframe"), Action::Wireframe).c_str(), renderer.isWireframeSupported())) {
     struct Choice {
       WireframeMode mode;
       char const *label;
@@ -215,7 +217,7 @@ void MainMenu::drawDebugMenu() {
     }
     ImGui::EndMenu();
   }
-  if (ImGui::BeginMenu(tr("Chunk borders (F6)"))) {
+  if (ImGui::BeginMenu(keys().labelWithKey(tr("Chunk borders"), Action::ChunkBorders).c_str())) {
     std::array<char const *, 3> labels = {"Off", "On (hidden by the terrain)", "See-through"};
     for (int mode = 0; mode < 3; ++mode) {
       if (ImGui::MenuItem(tr(labels[static_cast<std::size_t>(mode)]), nullptr, engine.getChunkBorderMode() == mode)) {
@@ -227,10 +229,10 @@ void MainMenu::drawDebugMenu() {
   ImGui::Separator();
 
   bool paused = engine.isPaused();
-  if (ImGui::Checkbox(tr("Pause the simulation (F7)"), &paused)) {
+  if (ImGui::Checkbox(keys().labelWithKey(tr("Pause the simulation"), Action::Pause).c_str(), &paused)) {
     engine.setPaused(paused);
   }
-  if (ImGui::BeginMenu(tr("Simulation speed (F8)"))) {
+  if (ImGui::BeginMenu(keys().labelWithKey(tr("Simulation speed"), Action::SimulationSpeed).c_str())) {
     for (float speed : {0.5f, 1.0f, 2.0f, 4.0f, 8.0f}) {
       char label[16];
       std::snprintf(label, sizeof(label), "%gx", static_cast<double>(speed));
@@ -243,28 +245,47 @@ void MainMenu::drawDebugMenu() {
 }
 
 void MainMenu::drawHelpMenu() {
+  // The keys are the player's (Settings > Controls): the lines say what they are now.
+  KeyBindings const &bindings = keys();
+  auto key = [&bindings](Action action) { return bindings.describe(action); };
+  auto firstKeys = [&bindings](std::initializer_list<Action> actions, int slot) {
+    std::string text;
+    for (Action action : actions) {
+      std::string const name = bindings.describeSlot(action, slot);
+      if (!name.empty()) {
+        text += text.empty() ? name : " " + name;
+      }
+    }
+    return text;
+  };
   ImGui::SeparatorText(tr("Camera"));
-  ImGui::TextUnformatted(tr("WASD / arrows: move    Shift faster, Ctrl slower"));
-  ImGui::TextUnformatted(tr("Q / E: turn    R / F: raise / lower, and look up at the sky"));
+  ImGui::Text(tr("Move: %s / %s    Faster: %s    Slower: %s"),
+              firstKeys({Action::MoveForward, Action::MoveLeft, Action::MoveBack, Action::MoveRight}, 0).c_str(),
+              firstKeys({Action::MoveForward, Action::MoveLeft, Action::MoveBack, Action::MoveRight}, 1).c_str(), key(Action::Fast).c_str(), key(Action::Slow).c_str());
+  ImGui::Text(tr("%s / %s: turn    %s / %s: raise / lower, and look up at the sky"), key(Action::TurnLeft).c_str(), key(Action::TurnRight).c_str(),
+              key(Action::TiltUp).c_str(), key(Action::TiltDown).c_str());
   ImGui::TextUnformatted(tr("Wheel: zoom to the cursor"));
   ImGui::TextUnformatted(tr("Middle drag: orbit, and up to look at the sky"));
-  ImGui::TextUnformatted(tr("Shift + middle drag: grab the ground"));
+  ImGui::Text(tr("%s + middle drag: grab the ground"), key(Action::Fast).c_str());
   ImGui::SeparatorText(tr("Building"));
   ImGui::TextUnformatted(tr("Left click: break a block    Right click: place one"));
   ImGui::TextUnformatted(tr("1 - 9: choose the block to place"));
-  ImGui::TextUnformatted(tr("[ and ]: how wide a click is    - and =: how deep    Tab: round or square"));
-  ImGui::TextUnformatted(tr("Build menu > Models: put a model anywhere (right click); , and . turn it (shift: a quarter turn)"));
+  ImGui::Text(tr("%s and %s: how wide a click is    %s and %s: how deep    %s: round or square"), key(Action::BrushNarrower).c_str(), key(Action::BrushWider).c_str(),
+              key(Action::BrushShallower).c_str(), key(Action::BrushDeeper).c_str(), key(Action::BrushShape).c_str());
+  ImGui::Text(tr("Build menu > Models: put a model anywhere (right click); %s and %s turn it (%s: a quarter turn)"), key(Action::ModelTurnLeft).c_str(),
+              key(Action::ModelTurnRight).c_str(), key(Action::Fast).c_str());
   ImGui::TextUnformatted(tr("Left click on a model: take it away (what a chest or machine held comes with you)"));
   ImGui::SeparatorText(tr("Factory"));
   ImGui::TextUnformatted(tr("World > Factory demo here: a small working factory on flat ground where the camera looks"));
   ImGui::TextUnformatted(tr("Right click on a chest or machine: see what is in it, take items out and put some in"));
-  ImGui::TextUnformatted(tr("I: what you carry"));
+  ImGui::Text(tr("%s: what you carry"), key(Action::Inventory).c_str());
   ImGui::TextUnformatted(tr("Build > Free building: off, placing a model costs items from what you carry (and taking it away gives them back)"));
   ImGui::SeparatorText(tr("Keys"));
-  ImGui::TextUnformatted(tr("F9 quick save    F11 quick load"));
-  ImGui::TextUnformatted(tr("F1 wireframe    F2 performance log    F3 performance windows"));
-  ImGui::TextUnformatted(tr("F4 skip what is outside the view    F5 shadows    F6 chunk borders"));
-  ImGui::TextUnformatted(tr("F7 pause    F8 simulation speed"));
+  ImGui::Text(tr("%s quick save    %s quick load    %s settings"), key(Action::QuickSave).c_str(), key(Action::QuickLoad).c_str(), key(Action::Settings).c_str());
+  ImGui::TextUnformatted(tr("Every key can be changed in Settings > Controls."));
+  if (ImGui::Button(tr("Change the keys..."))) {
+    settings.showTab("Controls");
+  }
 }
 
 void MainMenu::drawStatus() {

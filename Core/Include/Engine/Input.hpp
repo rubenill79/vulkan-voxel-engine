@@ -6,6 +6,8 @@
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 
+#include "Engine/KeyBindings.hpp"
+
 /**
  * @brief Keyboard keys the engine reports. Values are GLFW key codes.
  */
@@ -143,6 +145,68 @@ public:
   bool wasMouseButtonPressed(MouseButton button) const { return mouseButtonsPressed[static_cast<size_t>(button)]; }
 
   /**
+   * @brief Check whether an action is being done: one of the keys it has is down, or a game controller's button that makes it.
+   * @param action The action.
+   * @return True while it is. Always false while a key is being chosen for an action (Settings > Controls).
+   */
+  bool isActionDown(Action action) const {
+    if (capturingKey) {
+      return false;
+    }
+    for (int slot = 0; slot < KEY_SLOTS; ++slot) {
+      int const key = bindings.getKey(action, slot);
+      if (key != KEY_NONE && keys[static_cast<size_t>(key)]) {
+        return true;
+      }
+    }
+    return padActionDown[static_cast<size_t>(action)];
+  }
+
+  /**
+   * @brief Check whether an action started during the current frame (not counting key repeat).
+   * @param action The action.
+   * @return True for the one frame in which it was pressed.
+   */
+  bool wasActionPressed(Action action) const {
+    if (capturingKey) {
+      return false;
+    }
+    for (int slot = 0; slot < KEY_SLOTS; ++slot) {
+      int const key = bindings.getKey(action, slot);
+      if (key != KEY_NONE && keysPressed[static_cast<size_t>(key)]) {
+        return true;
+      }
+    }
+    return padActionPressed[static_cast<size_t>(action)];
+  }
+
+  /** @brief The keys the actions have (the settings window changes them). */
+  KeyBindings &getBindings() { return bindings; }
+  KeyBindings const &getBindings() const { return bindings; }
+
+  /**
+   * @brief Start or stop waiting for a key to give to an action: while it is on, no action is done by a key (the key that is pressed is only recorded).
+   * @param on True to start.
+   */
+  void setKeyCapture(bool on) {
+    capturingKey = on;
+    capturedKey = KEY_NONE;
+  }
+
+  /** @brief Get whether a key is being waited for. */
+  bool isCapturingKey() const { return capturingKey; }
+
+  /**
+   * @brief Take the key that was pressed since the capture began (or since the last call).
+   * @return The GLFW key code, or KEY_NONE.
+   */
+  int takeCapturedKey() {
+    int const key = capturedKey;
+    capturedKey = KEY_NONE;
+    return key;
+  }
+
+  /**
    * @brief Get the cursor position.
    * @return The position in screen coordinates, relative to the window's top-left corner.
    */
@@ -180,12 +244,28 @@ public:
    * @param pressed True on press, false on release.
    */
   void onKey(int key, bool pressed) {
+    if (pressed && capturingKey && key >= 0) {
+      capturedKey = key;
+    }
     if (key >= 0 && key <= GLFW_KEY_LAST) {
       if (pressed && !keys[static_cast<size_t>(key)]) {
         keysPressed[static_cast<size_t>(key)] = true;
       }
       keys[static_cast<size_t>(key)] = pressed;
     }
+  }
+
+  /**
+   * @brief Record an action that a game controller's button does (it is down while the button is). Called by the engine.
+   * @param action The action.
+   * @param pressed True when it starts, false when it stops.
+   */
+  void onAction(Action action, bool pressed) {
+    size_t const index = static_cast<size_t>(action);
+    if (pressed && !padActionDown[index]) {
+      padActionPressed[index] = true;
+    }
+    padActionDown[index] = pressed;
   }
 
   /**
@@ -238,6 +318,7 @@ public:
     keysPressed.fill(false);
     mouseButtonsPressed.fill(false);
     padPressed.fill(false);
+    padActionPressed.fill(false);
   }
 
 private:
@@ -249,4 +330,9 @@ private:
   double scrollDelta = 0.0;
   GamepadState pad;
   std::array<bool, PAD_BUTTON_COUNT> padPressed{};
+  KeyBindings bindings;
+  std::array<bool, ACTION_COUNT> padActionDown{};
+  std::array<bool, ACTION_COUNT> padActionPressed{};
+  bool capturingKey = false;
+  int capturedKey = KEY_NONE;
 };

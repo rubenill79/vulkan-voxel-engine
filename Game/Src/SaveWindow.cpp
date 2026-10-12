@@ -47,7 +47,8 @@ void SaveWindow::drawGui() {
       refresh();
     }
 
-    ImGui::TextUnformatted(tr("F9 quick save, F11 quick load"));
+    KeyBindings const &keys = engine.getInput().getBindings();
+    ImGui::Text(tr("%s quick save, %s quick load"), keys.describe(Action::QuickSave).c_str(), keys.describe(Action::QuickLoad).c_str());
     ImGui::InputText(tr("Name"), name.data(), name.size());
     if (ImGui::Button(tr("Save"))) {
       engine.requestSave(name.data());

@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/KeyBindings.hpp"
 #include "Engine/Window.hpp"
 
 class CameraController;
@@ -42,7 +43,7 @@ public:
 
   /**
    * @brief Show the window with one of its tabs in front.
-   * @param tab "Display", "Graphics", "Ray tracing" or "Advanced".
+   * @param tab "Display", "Controls", "Graphics", "Ray tracing" or "Advanced".
    */
   void showTab(std::string tab) {
     shown = true;
@@ -91,6 +92,12 @@ private:
   bool shown = false;
   std::string pendingTab; // the tab to bring to the front the next time the window is drawn
 
+  // The controls tab: the key that is being waited for (an action and which of its keys), what the last change did to another action, and whether the tab was drawn in
+  // this frame (a key is not waited for once it is not on show).
+  std::optional<std::pair<Action, int>> capturing;
+  std::string bindingNotice;
+  bool controlsDrawn = false;
+
   // The display tab works on a copy of how the window sits until Apply is pressed.
   bool staged = false;
   WindowMode stagedMode = WindowMode::Windowed;
@@ -110,6 +117,8 @@ private:
 
   void syncStaged();
   void drawDisplayTab();
+  void drawControlsTab();
+  void stopCapture();
   void drawGraphicsTab();
   void drawGpuControls();
   void drawRayTracingTab();

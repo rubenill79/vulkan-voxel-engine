@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "Engine/ChunkStreamer.hpp"
+#include "Engine/KeyBindings.hpp"
 #include "Engine/FarTerrain.hpp"
 #include "Engine/Renderer.hpp"
 #include "Engine/ThreadInfo.hpp"
@@ -176,6 +177,12 @@ struct SmoothedValue {
 class DebugOverlay {
 public:
   /**
+   * @brief Give the keys the windows name (their text says which key hides or toggles what).
+   * @param keys The bindings (must outlive the overlay); without them the text says "no key".
+   */
+  void setBindings(KeyBindings const *keys) { bindings = keys; }
+
+  /**
    * @brief Add the performance and threads windows to the current ImGui frame.
    * @param timings The engine's CPU-side timings for this frame.
    * @param stats What the renderer measured about the previous frame.
@@ -189,6 +196,10 @@ public:
 
 private:
   static constexpr size_t HISTORY_SIZE = 120;
+
+  KeyBindings const *bindings = nullptr;
+  // What the player's keys for an action read, or "no key".
+  std::string key(Action action) const;
 
   std::array<float, HISTORY_SIZE> frameHistory{};
   std::array<float, HISTORY_SIZE> cpuWorkHistory{};

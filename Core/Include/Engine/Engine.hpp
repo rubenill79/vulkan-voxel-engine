@@ -227,6 +227,12 @@ public:
   Input const &getInput() const { return input; }
 
   /**
+   * @brief Get the input state for changing what the player's keys do (the bindings, and the choosing of a key): the settings window's use of it. Game code reads the
+   * state through getInput().
+   */
+  Input &getInputForBindings() { return input; }
+
+  /**
    * @brief Get the ray under the mouse cursor, e.g. to find the block the player is pointing at.
    * @return The ray from the active camera through the cursor, or nothing if there is no active camera or
    * the window has no size.
@@ -837,6 +843,7 @@ private:
   void fixedUpdate(float fixedDeltaTime);
   void update(float deltaTime);
   void pollGamepad(float deltaTime);
+  void performAction(Action action);
   void handleSaveRequests();
   void handleNewWorldRequest();
   void handleDisplayRequest();

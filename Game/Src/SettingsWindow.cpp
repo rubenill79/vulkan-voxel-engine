@@ -5,6 +5,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include <imgui.h>
 
@@ -75,6 +76,81 @@ void hint(char const *text) {
   ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
   ImGui::TextWrapped("%s", text);
   ImGui::PopStyleColor();
+}
+
+// The GLFW key code of an ImGui key (KEY_NONE for the ones that are not keys of a keyboard: the mouse's, a controller's).
+int glfwKeyOf(ImGuiKey key) {
+  auto range = [key](ImGuiKey first, ImGuiKey last, int glfwFirst) { return key >= first && key <= last ? glfwFirst + static_cast<int>(key - first) : KEY_NONE; };
+  for (int found : {range(ImGuiKey_A, ImGuiKey_Z, GLFW_KEY_A), range(ImGuiKey_0, ImGuiKey_9, GLFW_KEY_0), range(ImGuiKey_F1, ImGuiKey_F12, GLFW_KEY_F1),
+                    range(ImGuiKey_F13, ImGuiKey_F24, GLFW_KEY_F13), range(ImGuiKey_Keypad0, ImGuiKey_Keypad9, GLFW_KEY_KP_0)}) {
+    if (found != KEY_NONE) {
+      return found;
+    }
+  }
+  switch (key) {
+  case ImGuiKey_Tab: return GLFW_KEY_TAB;
+  case ImGuiKey_LeftArrow: return GLFW_KEY_LEFT;
+  case ImGuiKey_RightArrow: return GLFW_KEY_RIGHT;
+  case ImGuiKey_UpArrow: return GLFW_KEY_UP;
+  case ImGuiKey_DownArrow: return GLFW_KEY_DOWN;
+  case ImGuiKey_PageUp: return GLFW_KEY_PAGE_UP;
+  case ImGuiKey_PageDown: return GLFW_KEY_PAGE_DOWN;
+  case ImGuiKey_Home: return GLFW_KEY_HOME;
+  case ImGuiKey_End: return GLFW_KEY_END;
+  case ImGuiKey_Insert: return GLFW_KEY_INSERT;
+  case ImGuiKey_Delete: return GLFW_KEY_DELETE;
+  case ImGuiKey_Backspace: return GLFW_KEY_BACKSPACE;
+  case ImGuiKey_Space: return GLFW_KEY_SPACE;
+  case ImGuiKey_Enter: return GLFW_KEY_ENTER;
+  case ImGuiKey_Escape: return GLFW_KEY_ESCAPE;
+  case ImGuiKey_LeftCtrl: return GLFW_KEY_LEFT_CONTROL;
+  case ImGuiKey_LeftShift: return GLFW_KEY_LEFT_SHIFT;
+  case ImGuiKey_LeftAlt: return GLFW_KEY_LEFT_ALT;
+  case ImGuiKey_LeftSuper: return GLFW_KEY_LEFT_SUPER;
+  case ImGuiKey_RightCtrl: return GLFW_KEY_RIGHT_CONTROL;
+  case ImGuiKey_RightShift: return GLFW_KEY_RIGHT_SHIFT;
+  case ImGuiKey_RightAlt: return GLFW_KEY_RIGHT_ALT;
+  case ImGuiKey_RightSuper: return GLFW_KEY_RIGHT_SUPER;
+  case ImGuiKey_Menu: return GLFW_KEY_MENU;
+  case ImGuiKey_Apostrophe: return GLFW_KEY_APOSTROPHE;
+  case ImGuiKey_Comma: return GLFW_KEY_COMMA;
+  case ImGuiKey_Minus: return GLFW_KEY_MINUS;
+  case ImGuiKey_Period: return GLFW_KEY_PERIOD;
+  case ImGuiKey_Slash: return GLFW_KEY_SLASH;
+  case ImGuiKey_Semicolon: return GLFW_KEY_SEMICOLON;
+  case ImGuiKey_Equal: return GLFW_KEY_EQUAL;
+  case ImGuiKey_LeftBracket: return GLFW_KEY_LEFT_BRACKET;
+  case ImGuiKey_Backslash: return GLFW_KEY_BACKSLASH;
+  case ImGuiKey_RightBracket: return GLFW_KEY_RIGHT_BRACKET;
+  case ImGuiKey_GraveAccent: return GLFW_KEY_GRAVE_ACCENT;
+  case ImGuiKey_Oem102: return GLFW_KEY_WORLD_1;
+  case ImGuiKey_CapsLock: return GLFW_KEY_CAPS_LOCK;
+  case ImGuiKey_ScrollLock: return GLFW_KEY_SCROLL_LOCK;
+  case ImGuiKey_NumLock: return GLFW_KEY_NUM_LOCK;
+  case ImGuiKey_PrintScreen: return GLFW_KEY_PRINT_SCREEN;
+  case ImGuiKey_Pause: return GLFW_KEY_PAUSE;
+  case ImGuiKey_KeypadDecimal: return GLFW_KEY_KP_DECIMAL;
+  case ImGuiKey_KeypadDivide: return GLFW_KEY_KP_DIVIDE;
+  case ImGuiKey_KeypadMultiply: return GLFW_KEY_KP_MULTIPLY;
+  case ImGuiKey_KeypadSubtract: return GLFW_KEY_KP_SUBTRACT;
+  case ImGuiKey_KeypadAdd: return GLFW_KEY_KP_ADD;
+  case ImGuiKey_KeypadEnter: return GLFW_KEY_KP_ENTER;
+  case ImGuiKey_KeypadEqual: return GLFW_KEY_KP_EQUAL;
+  default: return KEY_NONE;
+  }
+}
+
+// The key that went down in this frame according to ImGui: for when the settings window has been dragged out of the game's window, whose keys the game's window never
+// sees (they go to the window that is in front).
+int keyPressedInImGui() {
+  for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
+    if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(key), false)) {
+      if (int const found = glfwKeyOf(static_cast<ImGuiKey>(key)); found != KEY_NONE) {
+        return found;
+      }
+    }
+  }
+  return KEY_NONE;
 }
 
 // A combo box over a list of labels; true if another was chosen (written to `index`).
@@ -184,8 +260,10 @@ void SettingsWindow::drawGui() {
   drawKeepDisplayBox();
   if (!shown) {
     staged = false;
+    stopCapture();
     return;
   }
+  controlsDrawn = false;
   ImGui::SetNextWindowSize(ImVec2(640.0f, 600.0f), ImGuiCond_FirstUseEver);
   if (ImGui::Begin(trWindow("Settings", "settings").c_str(), &shown)) {
     if (ImGui::BeginTabBar("settingsTabs")) {
@@ -194,6 +272,10 @@ void SettingsWindow::drawGui() {
       };
       if (tab("Display")) {
         drawDisplayTab();
+        ImGui::EndTabItem();
+      }
+      if (tab("Controls")) {
+        drawControlsTab();
         ImGui::EndTabItem();
       }
       if (tab("Graphics")) {
@@ -213,6 +295,121 @@ void SettingsWindow::drawGui() {
     }
   }
   ImGui::End();
+  if (!controlsDrawn) {
+    stopCapture();
+  }
+}
+
+void SettingsWindow::stopCapture() {
+  if (capturing) {
+    capturing.reset();
+    engine.getInputForBindings().setKeyCapture(false);
+  }
+}
+
+// Which key does what. A key is for one action only: giving it to another takes it from the one that had it. The controller's buttons make the same actions, so they follow.
+void SettingsWindow::drawControlsTab() {
+  controlsDrawn = true;
+  Input &input = engine.getInputForBindings();
+  KeyBindings &bindings = input.getBindings();
+
+  // The key that was pressed while one was being waited for.
+  if (capturing) {
+    int key = input.takeCapturedKey();
+    if (key == KEY_NONE && ImGui::GetWindowViewport() != ImGui::GetMainViewport()) {
+      key = keyPressedInImGui();
+    }
+    if (key == GLFW_KEY_ESCAPE) {
+      stopCapture();
+    } else if (key != KEY_NONE) {
+      auto const [action, slot] = *capturing;
+      if (KeyBindings::isBindable(key)) {
+        std::optional<KeyBindings::Displaced> const lost = bindings.assign(action, slot, key);
+        bindingNotice.clear();
+        if (lost) {
+          char text[256];
+          std::snprintf(text, sizeof(text), tr("%s was %s's: it has no key in that place now."), KeyBindings::keyName(lost->key).c_str(), tr(KeyBindings::info(lost->action).label));
+          bindingNotice = text;
+        }
+        stopCapture();
+      } else {
+        bindingNotice = tr("That key can't be used for this.");
+      }
+    }
+  }
+
+  hint(tr("Click a key, then press the one you want. Right click empties it, Escape cancels. A key does one thing, so it is taken from what had it."));
+  hint(tr("A game controller's buttons make the same things (Camera menu > Use a game controller), so they follow these keys."));
+  if (!bindingNotice.empty()) {
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s", bindingNotice.c_str());
+  }
+
+  char const *group = nullptr;
+  bool open = false;
+  for (std::size_t i = 0; i < ACTION_COUNT; ++i) {
+    Action const action = static_cast<Action>(i);
+    ActionInfo const &info = KeyBindings::info(action);
+    if (group == nullptr || std::strcmp(group, info.group) != 0) {
+      if (open) {
+        ImGui::EndTable();
+      }
+      group = info.group;
+      ImGui::SeparatorText(tr(group));
+      open = ImGui::BeginTable((std::string("##keys") + info.id).c_str(), 4, ImGuiTableFlags_SizingFixedFit);
+      if (open) {
+        ImGui::TableSetupColumn("##action", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("##first", ImGuiTableColumnFlags_WidthFixed, 130.0f);
+        ImGui::TableSetupColumn("##second", ImGuiTableColumnFlags_WidthFixed, 130.0f);
+        ImGui::TableSetupColumn("##reset", ImGuiTableColumnFlags_WidthFixed, 60.0f);
+      }
+    }
+    if (!open) {
+      continue;
+    }
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tr(info.label));
+    if (info.help && ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr(info.help));
+    }
+    for (int slot = 0; slot < KEY_SLOTS; ++slot) {
+      ImGui::TableSetColumnIndex(1 + slot);
+      bool const waiting = capturing && capturing->first == action && capturing->second == slot;
+      std::string const name = bindings.describeSlot(action, slot);
+      std::string label = waiting ? tr("Press a key...") : name.empty() ? tr("(none)") : name;
+      label += "##key" + std::to_string(i) + "_" + std::to_string(slot);
+      if (waiting) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+      }
+      if (ImGui::Button(label.c_str(), ImVec2(-FLT_MIN, 0.0f))) {
+        bindingNotice.clear();
+        capturing = std::make_pair(action, slot);
+        input.setKeyCapture(true);
+      }
+      if (waiting) {
+        ImGui::PopStyleColor();
+      }
+      if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        bindings.clear(action, slot);
+        bindingNotice.clear();
+      }
+    }
+    ImGui::TableSetColumnIndex(3);
+    if (!bindings.isDefault(action) && ImGui::SmallButton((std::string(tr("Reset")) + "##reset" + std::to_string(i)).c_str())) {
+      bindings.reset(action);
+      bindingNotice.clear();
+    }
+  }
+  if (open) {
+    ImGui::EndTable();
+  }
+  ImGui::Spacing();
+  if (ImGui::Button(tr("Reset all keys"))) {
+    bindings.resetAll();
+    bindingNotice.clear();
+    stopCapture();
+  }
 }
 
 // What the display tab starts from: how the window sits now.
@@ -618,7 +815,7 @@ void SettingsWindow::drawGraphicsTab() {
   ImGui::SeparatorText(tr("Shadows"));
   bool shadows = engine.isShadowsEnabled();
   row(tr("Sun shadows"));
-  if (ImGui::Checkbox(tr("On (F5)##shadows"), &shadows)) {
+  if (ImGui::Checkbox((engine.getInput().getBindings().labelWithKey(tr("On"), Action::Shadows) + "##shadows").c_str(), &shadows)) {
     engine.setShadowsEnabled(shadows);
   }
   bool const traced = engine.getRenderer().getRayTracing().shadows;
@@ -801,7 +998,7 @@ void SettingsWindow::drawAdvancedTab() {
 
 void SettingsWindow::drawCullingControls(Engine &engine) {
   bool frustum = engine.isCullingEnabled();
-  if (ImGui::Checkbox(tr("Skip what is outside the view (F4)"), &frustum)) {
+  if (ImGui::Checkbox(engine.getInput().getBindings().labelWithKey(tr("Skip what is outside the view"), Action::FrustumCulling).c_str(), &frustum)) {
     engine.setCullingEnabled(frustum);
   }
   World &world = engine.getWorld();

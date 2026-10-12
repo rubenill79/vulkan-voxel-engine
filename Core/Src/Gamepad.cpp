@@ -7,30 +7,39 @@ namespace {
 
 constexpr float ZOOM_NOTCHES_PER_SECOND = 5.0f;
 
-/// One key a button makes: it is down while the button is, and the Back button is held (`withBack`) or not; `anyBack` ignores Back.
-struct KeyBinding {
-  Key key;
+/// One action a button does: it is down while the button is, and the Back button is held (`withBack`) or not; `anyBack` ignores Back.
+struct ActionBinding {
+  Action action;
   PadButton button;
   bool withBack;
   bool anyBack;
 };
 
+constexpr ActionBinding ACTION_BINDINGS[] = {
+    {Action::TurnLeft, PadButton::LeftBumper, false, false},
+    {Action::TurnRight, PadButton::RightBumper, false, false},
+    {Action::ModelTurnLeft, PadButton::LeftBumper, true, false},
+    {Action::ModelTurnRight, PadButton::RightBumper, true, false},
+    {Action::TiltUp, PadButton::DpadUp, false, false},
+    {Action::TiltDown, PadButton::DpadDown, false, false},
+    {Action::BrushDeeper, PadButton::DpadUp, true, false},
+    {Action::BrushShallower, PadButton::DpadDown, true, false},
+    {Action::BrushWider, PadButton::DpadRight, true, false},
+    {Action::BrushNarrower, PadButton::DpadLeft, true, false},
+    {Action::Inventory, PadButton::Y, false, true},
+    {Action::Settings, PadButton::Start, false, true},
+    {Action::BrushShape, PadButton::RightThumb, false, true},
+    {Action::Fast, PadButton::LeftThumb, false, true},
+};
+
+/// A key a button makes, for what is no action (Escape leaves menus; the GUI is the one that reads it).
+struct KeyBinding {
+  Key key;
+  PadButton button;
+};
+
 constexpr KeyBinding KEY_BINDINGS[] = {
-    {Key::Q, PadButton::LeftBumper, false, false},
-    {Key::E, PadButton::RightBumper, false, false},
-    {Key::Comma, PadButton::LeftBumper, true, false},
-    {Key::Period, PadButton::RightBumper, true, false},
-    {Key::R, PadButton::DpadUp, false, false},
-    {Key::F, PadButton::DpadDown, false, false},
-    {Key::Equal, PadButton::DpadUp, true, false},
-    {Key::Minus, PadButton::DpadDown, true, false},
-    {Key::RightBracket, PadButton::DpadRight, true, false},
-    {Key::LeftBracket, PadButton::DpadLeft, true, false},
-    {Key::I, PadButton::Y, false, true},
-    {Key::Escape, PadButton::B, false, true},
-    {Key::F10, PadButton::Start, false, true},
-    {Key::Tab, PadButton::RightThumb, false, true},
-    {Key::LeftShift, PadButton::LeftThumb, false, true},
+    {Key::Escape, PadButton::B},
 };
 
 struct MouseBinding {
@@ -72,18 +81,26 @@ GamepadFrame Gamepad::update(GamepadState const &raw, GamepadSettings const &set
   GamepadState const &state = frame.state;
   bool const back = state.buttons[static_cast<size_t>(PadButton::Back)];
 
-  // The keys: each follows the buttons it is bound to, so that holding a button holds the key, and what was held when the mode (Back) changed switches over by itself.
-  std::array<bool, GLFW_KEY_LAST + 1> wanted{};
-  for (KeyBinding const &binding : KEY_BINDINGS) {
+  // The actions: each follows the buttons it is bound to, so that holding a button holds the action, and what was held when the mode (Back) changed switches over by itself.
+  std::array<bool, ACTION_COUNT> wanted{};
+  for (ActionBinding const &binding : ACTION_BINDINGS) {
     if (state.buttons[static_cast<size_t>(binding.button)] && (binding.anyBack || binding.withBack == back)) {
-      wanted[static_cast<size_t>(binding.key)] = true;
+      wanted[static_cast<size_t>(binding.action)] = true;
+    }
+  }
+  for (ActionBinding const &binding : ACTION_BINDINGS) {
+    size_t const action = static_cast<size_t>(binding.action);
+    if (wanted[action] != actionsDown[action]) {
+      actionsDown[action] = wanted[action];
+      frame.actionEvents.emplace_back(binding.action, wanted[action]);
     }
   }
   for (KeyBinding const &binding : KEY_BINDINGS) {
     size_t const key = static_cast<size_t>(binding.key);
-    if (wanted[key] != keysDown[key]) {
-      keysDown[key] = wanted[key];
-      frame.keyEvents.emplace_back(static_cast<int>(binding.key), wanted[key]);
+    bool const down = state.buttons[static_cast<size_t>(binding.button)];
+    if (down != keysDown[key]) {
+      keysDown[key] = down;
+      frame.keyEvents.emplace_back(static_cast<int>(binding.key), down);
     }
   }
   for (MouseBinding const &binding : MOUSE_BINDINGS) {

@@ -98,7 +98,7 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     ImGui::SetNextWindowSize(ImVec2(0.0f, 0.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(0.65f);
   }
-  if (performanceDrawn && ImGui::Begin("Performance (F3 hides)", &showPerformance)) {
+  if (performanceDrawn && ImGui::Begin(("Performance (" + key(Action::PerformanceWindows) + " hides)###performance").c_str(), &showPerformance)) {
     float frame = frameMs.value;
     float fps = frame > 0.0f ? 1000.0f / frame : 0.0f;
     ImGui::Text("%.0f FPS  (%.2f ms)", fps, frame);
@@ -181,7 +181,8 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
 
     // Writes the numbers on this window to files, frame by frame, so that they can be read afterwards (Debug menu, or F2).
     ImGui::SeparatorText("Performance log");
-    ImGui::TextUnformatted(system.logRecording ? "Recording (F2 stops it)" : "Not recording (F2 starts it)");
+    ImGui::TextUnformatted(system.logRecording ? ("Recording (" + key(Action::PerformanceLog) + " stops it)").c_str()
+                                               : ("Not recording (" + key(Action::PerformanceLog) + " starts it)").c_str());
     if (system.logRecording) {
       ImGui::Text("Recording: %llu frames, %.0f s", static_cast<unsigned long long>(system.logFrames),
                   system.logSeconds);
@@ -210,27 +211,29 @@ void DebugOverlay::draw(FrameTimings const &timings, RenderStats const &stats, S
     if (stats.modelInstances > 0) {
       ImGui::Text("Models: %u placed, %u in view", stats.modelInstances, stats.modelsDrawn);
     }
-    ImGui::Text("Frustum culling: %s (F4)   Sun shadows: %s (F5)", scene.culling ? "on" : "off",
-                scene.shadows ? "on" : "off");
+    ImGui::Text("Frustum culling: %s (%s)   Sun shadows: %s (%s)", scene.culling ? "on" : "off", key(Action::FrustumCulling).c_str(),
+                scene.shadows ? "on" : "off", key(Action::Shadows).c_str());
 
     // Shows the triangles the GPU is given: how the mesher cut the chunks up (merged quads, one color per chunk).
     if (system.wireframeSupported) {
-      ImGui::Text("Wireframe: %s (F1)", system.wireframeMode == WireframeMode::Overlay ? "outlines over the scene"
+      ImGui::Text("Wireframe: %s (%s)", system.wireframeMode == WireframeMode::Overlay ? "outlines over the scene"
                                         : system.wireframeMode == WireframeMode::Only  ? "outlines only"
-                                                                                       : "off");
+                                                                                       : "off",
+                  key(Action::Wireframe).c_str());
     } else {
       ImGui::TextDisabled("Wireframe: this GPU can't draw triangles as lines");
     }
-    ImGui::Text("Chunk borders: %s (F6)", scene.chunkBorderMode == 0   ? "off"
+    ImGui::Text("Chunk borders: %s (%s)", scene.chunkBorderMode == 0   ? "off"
                                           : scene.chunkBorderMode == 1 ? "on"
-                                                                       : "see-through");
+                                                                       : "see-through",
+                key(Action::ChunkBorders).c_str());
 
     WorldStats const &world = scene.world;
     SimulationInfo const &simulation = scene.simulation;
-    ImGui::Text("Simulation: tick %llu, %u ticks/s x%.2g, %u this frame%s (F7 pause, F8 speed)",
+    ImGui::Text("Simulation: tick %llu, %u ticks/s x%.2g, %u this frame%s (%s pause, %s speed)",
                 static_cast<unsigned long long>(simulation.tickCount), simulation.ticksPerSecond,
                 static_cast<double>(simulation.timeScale), simulation.ticksThisFrame,
-                simulation.paused ? "  PAUSED" : "");
+                simulation.paused ? "  PAUSED" : "", key(Action::Pause).c_str(), key(Action::SimulationSpeed).c_str());
 
     ImGui::SeparatorText("World");
     ImGui::Text("Streaming: %zu columns loaded, %zu generating, view distance %d chunks", scene.streaming.loadedColumns,
@@ -385,11 +388,16 @@ void DebugOverlay::updateThreadRows(SystemReport const &system) {
   previousSampledAt = system.sampledAt;
 }
 
+std::string DebugOverlay::key(Action action) const {
+  std::string const keys = bindings ? bindings->describe(action) : std::string();
+  return keys.empty() ? "no key" : keys;
+}
+
 void DebugOverlay::drawThreadsWindow(SystemReport const &system, float frameMs, float cpuWorkMs, bool &show) {
   ImGui::SetNextWindowPos(ImVec2(10.0f, 720.0f), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowSize(ImVec2(0.0f, 0.0f), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.65f);
-  if (!ImGui::Begin("Threads (F3 hides)", &show)) {
+  if (!ImGui::Begin(("Threads (" + key(Action::PerformanceWindows) + " hides)###threads").c_str(), &show)) {
     ImGui::End();
     return;
   }

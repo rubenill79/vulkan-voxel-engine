@@ -172,7 +172,7 @@ void BuildController::update(float) {
   aimedProp.reset();
   placementHint.clear();
 
-  if (inventoryWindow && input.wasKeyPressed(Key::I)) {
+  if (inventoryWindow && input.wasActionPressed(Action::Inventory)) {
     inventoryWindow->toggle();
   }
 
@@ -188,29 +188,29 @@ void BuildController::update(float) {
     cycleChoice(input.wasPadPressed(PadButton::DpadRight) ? 1 : -1);
   }
 
-  if (input.wasKeyPressed(Key::LeftBracket)) {
+  if (input.wasActionPressed(Action::BrushNarrower)) {
     setBrushWidth(brushWidth - 1);
   }
-  if (input.wasKeyPressed(Key::RightBracket)) {
+  if (input.wasActionPressed(Action::BrushWider)) {
     setBrushWidth(brushWidth + 1);
   }
-  if (input.wasKeyPressed(Key::Minus)) {
+  if (input.wasActionPressed(Action::BrushShallower)) {
     setBrushDepth(brushDepth - 1);
   }
-  if (input.wasKeyPressed(Key::Equal)) {
+  if (input.wasActionPressed(Action::BrushDeeper)) {
     setBrushDepth(brushDepth + 1);
   }
-  if (input.wasKeyPressed(Key::Tab)) {
+  if (input.wasActionPressed(Action::BrushShape)) {
     brushShape = brushShape == BrushShape::Square ? BrushShape::Round : BrushShape::Square;
   }
 
   bool const placingProp = props && chosenProp && *chosenProp < props->getKinds().size();
   if (placingProp) {
-    float const step = glm::radians(input.isKeyDown(Key::LeftShift) ? 90.0f : 15.0f);
-    if (input.wasKeyPressed(Key::Comma)) {
+    float const step = glm::radians(input.isActionDown(Action::Fast) ? 90.0f : 15.0f);
+    if (input.wasActionPressed(Action::ModelTurnLeft)) {
       propYaw -= step;
     }
-    if (input.wasKeyPressed(Key::Period)) {
+    if (input.wasActionPressed(Action::ModelTurnRight)) {
       propYaw += step;
     }
     propYaw = std::remainder(propYaw, glm::two_pi<float>());
@@ -410,14 +410,18 @@ void BuildController::drawMenu() {
   }
   ImGui::Checkbox(tr("Free building (no cost)"), &freeBuilding);
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Off: placing a model takes what it costs from your inventory (I), and taking it away gives that back."));
+    ImGui::SetTooltip("%s", formatText(tr("Off: placing a model takes what it costs from your inventory (%s), and taking it away gives that back."),
+                                       engine.getInput().getBindings().describe(Action::Inventory).c_str()).c_str());
   }
   ImGui::Separator();
   // How much one click changes: a square or a disc of blocks across the face that is aimed at, and how deep.
-  ImGui::SliderInt(tr("Width  ( [ and ] )"), &brushWidth, 1, MAX_BRUSH, tr("%d blocks"));
-  ImGui::SliderInt(tr("Depth  ( - and = )"), &brushDepth, 1, MAX_BRUSH, tr("%d blocks"));
+  KeyBindings const &keys = engine.getInput().getBindings();
+  ImGui::SliderInt(formatText(tr("Width  ( %s and %s )"), keys.describe(Action::BrushNarrower).c_str(), keys.describe(Action::BrushWider).c_str()).c_str(), &brushWidth, 1,
+                   MAX_BRUSH, tr("%d blocks"));
+  ImGui::SliderInt(formatText(tr("Depth  ( %s and %s )"), keys.describe(Action::BrushShallower).c_str(), keys.describe(Action::BrushDeeper).c_str()).c_str(), &brushDepth, 1,
+                   MAX_BRUSH, tr("%d blocks"));
   bool round = brushShape == BrushShape::Round;
-  if (ImGui::Checkbox(tr("Round  ( Tab )"), &round)) {
+  if (ImGui::Checkbox(formatText(tr("Round  ( %s )"), keys.describe(Action::BrushShape).c_str()).c_str(), &round)) {
     brushShape = round ? BrushShape::Round : BrushShape::Square;
   }
   ImGui::Separator();
@@ -439,9 +443,9 @@ void BuildController::drawMenu() {
     }
   }
   if (props && !props->getKinds().empty()) {
-    // Models go anywhere, not on the grid of blocks: turn them with , and . (shift: a quarter turn), take one away with a left click.
+    // Models go anywhere, not on the grid of blocks: turn them with the keys for it (the Fast key: a quarter turn), take one away with a left click.
     ImGui::Separator();
-    ImGui::TextDisabled("%s", tr("Models   ( , and . turn them )"));
+    ImGui::TextDisabled("%s", formatText(tr("Models   ( %s and %s turn them )"), keys.describe(Action::ModelTurnLeft).c_str(), keys.describe(Action::ModelTurnRight).c_str()).c_str());
     for (std::size_t i = 0; i < props->getKinds().size(); ++i) {
       if (!props->getKinds()[i].placeable || !listed(tr(props->getKinds()[i].name.c_str()))) {
         continue;

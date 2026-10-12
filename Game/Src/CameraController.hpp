@@ -188,7 +188,7 @@ private:
   glm::dvec2 lastCursor{0.0};
 
   void applyClipPlanes();
-  float axis(Key positive, Key negative) const;
+  float axis(Action positive, Action negative) const;
   std::optional<glm::vec3> pointUnderCursor() const;
   std::optional<glm::vec3> groundUnderCursor(float height) const;
   bool followGround();
