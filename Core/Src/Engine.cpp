@@ -324,7 +324,6 @@ void Engine::run() {
     auto updateStart = std::chrono::steady_clock::now();
     update(deltaTime);
     float updateMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - updateStart).count();
-    input.endFrame();
 
     // The GUI's time includes rendering and presenting any windows dragged out of the game window, so
     // the overlay shows the previous frame's value, like the renderer's stats.
@@ -372,6 +371,8 @@ void Engine::run() {
     if (guiFunction) {
       guiFunction();
     }
+    // (The frame's input lives until the game's GUI has run: its shortcuts, F10 for the settings, read "pressed this frame" there. It was cleared before, so they never saw it.)
+    input.endFrame();
     auto guiEndStart = Clock::now();
     gui.endFrame();
     auto guiDone = Clock::now();
