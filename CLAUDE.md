@@ -283,6 +283,33 @@ timings need an unfrozen pose.
   compaction 7.7 ms, nothing waiting for memory.
   Also found with it: the occlusion and shadow reducers' pictures (and the GPU draws' counters) were read by the CPU from write-combined memory, 2 to 5 ms a frame, and 18 ms when the
   laptop was in its slow state; they are cached memory now (`HOST_READBACK`, `Buffer` falls back if the device has no such type): 0.1 ms.
+- **The CPU's heat with the rays traced** (2026-10-12; `Tools/sampler.cpp` + `Tools/profile_report.py`, `GAME_CHECK_ITEMS`, `GAME_NO_CULL_FAST`, `GAME_NO_RT_KEEP`): the game was reported to make
+  the CPU hotter than it should. Measured with the settings in use (1920x1009, DLSS 50%, RT shadows + reflections + lamps at 1024 blocks, 144 FPS cap, Mailbox, the performance windows on,
+  factory demo, still pose, 114 FPS and GPU bound at 8.6 ms): the main thread 80% of a core, the workers 1.2 cores, the whole process 2.5 cores. `sampler` (suspends each thread of a
+  running process a few hundred times a second and writes where it was; `profile_report.py` adds it up by thread, module and function, with the game's symbols from `nm`) said where:
+  tens of thousands of `DrawItem`s per frame (a matrix, a material, a dozen fields: 144 bytes) that are not drawn, made in fresh memory (the slices of the cull were new vectors each frame:
+  allocation and page faults), copied together by `World::appendDrawItems()`, gone through for placements by `Renderer::buildDraws()` and copied again into `RayTracing`'s candidates; and
+  `ImGui_ImplGlfw_NewFrame()` setting `GLFW_MOUSE_PASSTHROUGH` of every window every frame, which GLFW answers with `GetWindowLong`, `GetLayeredWindowAttributes`, `SetWindowLong` and
+  `SetLayeredWindowAttributes` (a tenth of the main thread's busy time). What was done, each checked to give the same pictures or the same lists: (1) a chunk the GPU draws that has nothing
+  else to draw is asked only whether it casts into the sun's rays and whether other rays hit it (`CullContext::fastRays`: no camera frustum, caves' search, occlusion picture, mirrors,
+  fading or water); `GAME_CHECK_ITEMS=1` culls again by the full path every 120 frames and compares the items field by field (28 comparisons over a load, 0 differ),
+  `GAME_NO_CULL_FAST=1` uses the full path; (2) those meshes are `RayItem` records (56 bytes, `Renderer::setRayItems()`, `RayTracing::addMeshAt()`) in a list of their own; the cull's slices
+  are kept from frame to frame with the room their lists grew to (a static pool: late workers of an old job never touch them, since a job only touches a range it took); (3)
+  `Core/Dependencies/imgui-docking/glfw_attrib_cache.{h,cpp}` (force-included into `imgui_impl_glfw.cpp` only, so the submodule is untouched) passes on a window attribute only when it
+  changes; (4) the sun's shadows' casters are kept from frame to frame like the reflections' meshes (`CasterRegion`, `World::pendingRegion` / `confirmedRegion`): a frame makes the list from
+  what the sun's frustum and outline let through with a margin of 24 blocks (and from the middle of the eye's cell, with a reach longer by the cell's half diagonal), and the next frames
+  keep it while the same cell, epoch and settings hold and `CasterRegion::holds()` (geometry: the part of the new frame's prism that lies in its frustum, made as lenient as the box
+  tests are, inside the kept region made larger by the margin) says that everything the new frame lets through is in it; a chunk's mesh changing within the reach, a chunk the GPU's
+  table does not hold, or an entity that casts a shadow (`World::setRayKeepAllowed()`) make it be made again; `GAME_CHECK_ITEMS=1` also tests every kept frame against the exact casters
+  (4000 kept frames over a benchmark flight: 0 missing), `GAME_NO_RT_KEEP=1` gives the list every frame. Measured: still pose over the factory demo, 114 -> 119 FPS (the GPU's time is the
+  same, the CPU side waits less), the main thread 80 -> 26% of a core, the workers 12.3 -> 5% each, the whole process 2.5 -> 1.1 cores, the CPU side of the frame 7.1 -> 2.2 ms; the benchmark
+  flight at half length (a fast fly, the list is made again every other frame): main thread 79 -> 67%, the process 2.2 -> 2.0 cores. The frame limiter (`FrameLimiter`) slept to
+  1.5 ms before the frame was due and then looked at the clock: at 144 a second a core spinning for a fifth of every frame. A high resolution timer wakes 200 to 500 microseconds late
+  (900 in ninety-nine of a hundred: measured), so the stretch follows how late the sleeps have been (250 to 1500 microseconds); with the rays off and a light scene at the 144 cap the
+  main thread went 46 -> 24% of a core and the process 115 -> 50% (the same 143.5 FPS). A window that is not in front (or is minimized) draws 20 frames a second at most
+  (`display.backgroundThrottle`, Settings > Display > In the background; not under `GAME_BENCHMARK`, `GAME_SCREENSHOT`, `GAME_HIDDEN` or `GAME_TEST_CHANGES`). Not done: the top level
+  structure is still built every frame (when the instances are the same as the slot's last build the GPU could keep it), `RayTracing::record()` still copies and selects the
+  nearest 32768 of the list in a frame that makes it, and the driver's own threads (about a third of a core) are the GPU's command volume.
 - **GPU culling and draw commands** (`Core/Src/GpuDraws.cpp`, `Game/Resources/Shaders/cull.slang`; `culling.gpu`, menu "Cull and draw the chunks on the GPU", `GAME_NO_GPU_DRAWS`):
   the CPU used to cull every chunk each frame (`World::cullRange()`) and write every pass's draw commands (`Renderer::buildDraws()`): at a long view distance most of what it did.
   Now `World` keeps a table of the chunks' opaque meshes on the GPU (`GpuDraws::add()/remove()` from `setMeshes()`: one 64-byte entry for each mesh, the faces that look out, each
@@ -415,7 +442,8 @@ timings need an unfrozen pose.
   by names that do not depend on the layout (`keys.brushShape = B, none`; `LeftBracket`, `F5`, `RightShift`); a hand edited file with a key given twice keeps it for one, and a name nobody knows
   keeps the default. What a key is called on the screen is the layout's own glyph (`glfwGetKeyName`: the key right of P is "`" on a Spanish keyboard) or our word for it ("Left Shift",
   translated as `key.Left Shift`: the word "Delete" has another meaning in the menus). Every text that names a key (the menus, the help, the brush's sliders, the performance windows) takes
-  it from the bindings (`KeyBindings::labelWithKey()`, `describe()`), and ImGui windows that carry one in their title have a `###id` so that rebinding keeps their place.
+  it from the bindings (`KeyBindings::labelWithKey()`, `describe()`); the windows of the settings, the inventory and the saves have a `###id` so that their place is kept (the
+  performance windows' titles carry their key, and are the old text so that a saved layout still finds them: rebinding it makes ImGui forget where they were).
   `Tools/bindings_check.cpp` (`bindings_check`) tests the defaults, the stealing of a key, saving and reading back, a file edited by hand, the controller's actions and the choosing of a key: 38
   checks, no window, no GPU. Not seen on screen yet (the laptop was on battery).
 - **Mouse cursor and hints** (2026-10-12; `CursorShape` in `Core/Include/Engine/Gui.hpp`, `Engine::setCursorShape()` / `setCursorHint()`, the Camera menu's "Hints near the cursor",

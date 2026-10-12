@@ -21,6 +21,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/hash.hpp>
 
+#include "Engine/CasterRegion.hpp"
 #include "Engine/ChunkCodec.hpp"
 #include "Engine/ChunkMesher.hpp"
 #include "Engine/FaceDirections.hpp"
@@ -698,7 +699,7 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
   if (confirmedKey.valid) {
     glm::vec3 const low = glm::vec3(coord) * static_cast<float>(CHUNK_SIZE);
     glm::vec3 const middle = (glm::vec3(confirmedKey.cell) + 0.5f) * static_cast<float>(CHUNK_SIZE);
-    float const reach = confirmedKey.distance + 0.87f * static_cast<float>(CHUNK_SIZE) + 1.0f;
+    float const reach = std::max(confirmedKey.distance, confirmedKey.shadowReach) + 0.87f * static_cast<float>(CHUNK_SIZE) + 1.0f;
     if (glm::distance(middle, glm::clamp(middle, low, low + static_cast<float>(CHUNK_SIZE))) <= reach) {
       confirmedKey.valid = false;
     }
@@ -902,6 +903,10 @@ struct World::CullContext {
   float rayReach = 0.0f;
   // The meshes only for the rays' structures go in a list of their own (RayItem) rather than the draw list (as DrawItems with `rayOnly`).
   bool rayList = false;
+  // The sun's shadows traced from a list that holds for frames in which the camera moves a little (see CasterRegion): what casts is what the region admits, and the
+  // reach is measured from where the list is made for (`rayCenter`, the middle of the eye's cell; the reach is longer by the half diagonal of a cell).
+  CasterRegion const *casterRegion = nullptr;
+  glm::vec3 rayCenter{0.0f};
   // A chunk the GPU draws that has nothing else to draw is only asked what the rays' structures need of it (see cullRange()); false goes through all of the work.
   bool fastRays = std::getenv("GAME_NO_CULL_FAST") == nullptr;
 };
@@ -910,6 +915,7 @@ struct World::CullContext {
 struct World::CullSlice {
   std::vector<DrawItem> items;
   std::vector<RayItem> rays;
+  bool uncovered = false; // a chunk with opaque faces that the GPU's table does not hold was met (the CPU draws it: its shadows come with the draw items)
   ChunkDrawCounts counts;
   WaterLevels waterLevels;
   // For the check of the GPU's culling: the commands each pass of a chunk in the GPU's table comes to (see GpuDraws::expect()).
@@ -941,29 +947,6 @@ struct World::CullJob {
     }
   }
 };
-
-// Whether a box, seen from the sun (the map's clip space), touches the outline of what is seen: if it lies outside one of the
-// polygon's edges, it does not.
-static bool insideShadowHull(SunShadow const &shadow, glm::vec3 const &boxMin, glm::vec3 const &boxMax) {
-  if (shadow.hullEdgeCount == 0) {
-    return true;
-  }
-  glm::mat4 const &m = shadow.viewProjection;
-  glm::vec3 const middle = 0.5f * (boxMin + boxMax);
-  glm::vec3 const half = 0.5f * (boxMax - boxMin);
-  glm::vec2 const center(m[0][0] * middle.x + m[1][0] * middle.y + m[2][0] * middle.z + m[3][0],
-                         m[0][1] * middle.x + m[1][1] * middle.y + m[2][1] * middle.z + m[3][1]);
-  glm::vec2 const reach(std::abs(m[0][0]) * half.x + std::abs(m[1][0]) * half.y + std::abs(m[2][0]) * half.z,
-                        std::abs(m[0][1]) * half.x + std::abs(m[1][1]) * half.y + std::abs(m[2][1]) * half.z);
-  for (uint32_t i = 0; i < shadow.hullEdgeCount; ++i) {
-    SunShadow::HullEdge const &edge = shadow.hullEdges[i];
-    // The nearest the box's outline comes to the inside of the edge.
-    if (glm::dot(edge.normal, center) - (std::abs(edge.normal.x) * reach.x + std::abs(edge.normal.y) * reach.y) > edge.offset) {
-      return false;
-    }
-  }
-  return true;
-}
 
 void World::cullRange(CullContext const &context, std::size_t first, std::size_t last, CullSlice &out) const {
   Frustum const *cameraFrustum = context.cameraFrustum;
@@ -1000,7 +983,8 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
       // where the list of them is made for).
       bool wanted = false;
       if (context.rayItems && context.eye) {
-        wanted = context.rayShadows && glm::distance(*context.eye, glm::clamp(*context.eye, boxMin, boxMax)) <= context.rayReach;
+        glm::vec3 const rayFrom = context.casterRegion ? context.rayCenter : *context.eye;
+        wanted = context.rayShadows && glm::distance(rayFrom, glm::clamp(rayFrom, boxMin, boxMax)) <= context.rayReach;
         if (!wanted && context.traceDistance > 0.0f && context.traceEye) {
           wanted = glm::distance(*context.traceEye, glm::clamp(*context.traceEye, boxMin, boxMax)) <= context.traceDistance;
         }
@@ -1012,12 +996,17 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
         // What is left of such a chunk is what the rays' structures take of it, and that needs two answers only: whether it casts a shadow into them, and whether
         // other rays hit it. Nothing about what the camera sees of it matters (the GPU draws it): the rest of the work of a chunk (the camera's frustum, the caves'
         // search, the occlusion picture, the mirrors, the fading, the water) is not done, and the items are the ones the full path below makes.
-        bool casts = context.rayShadows && context.sunFrustum && context.sunFrustum->intersectsBox(boxMin, boxMax);
-        if (casts && context.sunShadow && !insideShadowHull(*context.sunShadow, boxMin, boxMax)) {
-          casts = false; // nothing that is seen can be under it, seen from the sun
-        }
-        if (casts && context.testShadowOcclusion && context.shadowOcclusion->isOccluded(boxMin, boxMax, context.shadowOcclusionMargin)) {
-          casts = false; // the sun sees something nearer wherever this is: it can't change the shadow map
+        bool casts = false;
+        if (context.rayShadows && context.casterRegion) {
+          casts = context.casterRegion->admits(boxMin, boxMax);
+        } else {
+          casts = context.rayShadows && context.sunFrustum && context.sunFrustum->intersectsBox(boxMin, boxMax);
+          if (casts && context.sunShadow && !insideShadowHull(*context.sunShadow, boxMin, boxMax)) {
+            casts = false; // nothing that is seen can be under it, seen from the sun
+          }
+          if (casts && context.testShadowOcclusion && context.shadowOcclusion->isOccluded(boxMin, boxMax, context.shadowOcclusionMargin)) {
+            casts = false; // the sun sees something nearer wherever this is: it can't change the shadow map
+          }
         }
         bool const tracedByRays =
             context.traceDistance > 0.0f && context.traceEye && glm::distance(*context.traceEye, glm::clamp(*context.traceEye, boxMin, boxMax)) <= context.traceDistance;
@@ -1067,6 +1056,12 @@ void World::cullRange(CullContext const &context, std::size_t first, std::size_t
         context.shadowOcclusion->isOccluded(boxMin, boxMax, context.shadowOcclusionMargin)) {
       casts = false; // the sun sees something nearer wherever this is: it can't change the shadow map
       ++counts.shadowOccluded;
+    }
+    if (context.rayShadows && context.casterRegion) {
+      casts = context.casterRegion->admits(boxMin, boxMax); // (traced shadows: the list is made from the region)
+    }
+    if (context.gpuOpaque && !renderableMeshes[index].gpuCovered && renderableMeshes[index].opaqueRange.indexCount > 0) {
+      out.uncovered = true;
     }
     // The mirrors see chunks that are above their plane, near the point details are wanted around, and in their view. They
     // do their own culling: what is hidden from the camera (a cave, the ground under a hill) can be in view of a mirror.
@@ -1325,16 +1320,30 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   // The faces that reflection rays hit are the chunks within their reach of the eye: the same list from frame to frame while the eye stays in one cell of the world
   // and the meshes stay as they are, so the structures keep the list and the chunks are not gone through to make it again (see isTracedSetKept()). The list is made for
   // the cell's middle and a reach longer by the half diagonal of a cell, which holds for any eye in the cell.
+  // The sun's shadows' casters are kept in the same way, with a margin that the camera and the sun may move by (see CasterRegion): the list is made from the chunks
+  // that the region admits, and goes on holding while what the sun's frustum and outline let through stays inside it.
   tracedKept = false;
   pendingKey.valid = false;
-  if (context.traceDistance > 0.0f && rayShadowReach == 0.0f) {
+  bool keptShadows = false;
+  bool const gpuDrawsHere = gpuDraws && gpuDraws->isEnabled() && gpuEntriesKept && gpuAllowed && cameraFrustum && gpuDraws->fits() && !gpuCheck;
+  bool const shadowCasters = rayShadowReach > 0.0f && sunFrustum != nullptr && sunShadow != nullptr && eye && gpuDrawsHere && rayKeepAllowed;
+  bool const reflections = context.traceDistance > 0.0f;
+  if ((reflections || shadowCasters) && eye && (rayShadowReach == 0.0f || shadowCasters)) {
+    constexpr float CASTER_MARGIN = 24.0f; // blocks
+    float const cellSlack = 0.87f * static_cast<float>(CHUNK_SIZE);
     glm::vec3 const cell = glm::floor(*eye / static_cast<float>(CHUNK_SIZE));
-    pendingKey = TracedKey{glm::ivec3(cell), context.traceDistance, rayTracedConfig, epoch, true};
+    pendingKey = TracedKey{glm::ivec3(cell), context.traceDistance, shadowCasters ? rayShadowReach : 0.0f, rayTracedConfig, epoch, true};
     context.traceEye = (cell + 0.5f) * static_cast<float>(CHUNK_SIZE);
-    context.traceDistance += 0.87f * static_cast<float>(CHUNK_SIZE);
-    if (pendingKey == confirmedKey) {
+    context.traceDistance += reflections ? cellSlack : 0.0f;
+    bool const outline = shadowOutlineCulling;
+    if (pendingKey == confirmedKey && (!shadowCasters || confirmedRegion.holds(*sunShadow, outline, 0.5f * static_cast<float>(CHUNK_SIZE)))) {
       tracedKept = true;
+      keptShadows = shadowCasters;
       context.traceDistance = 0.0f; // (nothing is marked: the structures have them)
+    } else if (shadowCasters) {
+      pendingRegion = CasterRegion(*sunShadow, CASTER_MARGIN, outline);
+      context.casterRegion = &pendingRegion;
+      context.rayCenter = context.traceEye ? *context.traceEye : *eye;
     }
   } else if (confirmedKey.valid) {
     confirmedKey.valid = false; // (the structures may be told something else in this frame: what they hold is not the list for a key)
@@ -1440,9 +1449,9 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
       params.counts.y |= GpuCullParams::FLAG_NO_SHADOW_PASS;
     }
     // What the rays' structures take of the chunks the GPU draws on its own: the CPU gives it as items that are not drawn.
-    context.rayShadows = rayShadowReach > 0.0f && sunFrustum != nullptr;
+    context.rayShadows = rayShadowReach > 0.0f && sunFrustum != nullptr && !keptShadows;
     context.rayItems = context.gpuOpaque && eye && (context.rayShadows || context.traceDistance > 0.0f);
-    context.rayReach = context.rayShadows ? rayShadowReach : 0.0f;
+    context.rayReach = context.rayShadows ? rayShadowReach + (context.casterRegion ? 0.87f * static_cast<float>(CHUNK_SIZE) : 0.0f) : 0.0f;
     context.rayList = rayItems != nullptr;
   }
 
@@ -1462,6 +1471,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
     CullSlice &slice = slicePool[i];
     slice.items.clear();
     slice.rays.clear();
+    slice.uncovered = false;
     slice.counts = ChunkDrawCounts{};
     slice.waterLevels = WaterLevels{};
     for (auto &list : slice.expected) {
@@ -1487,6 +1497,13 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   }
 
   ChunkDrawCounts counts;
+  bool uncovered = false;
+  for (std::size_t i = 0; i < rangeCount; ++i) {
+    uncovered = uncovered || slicePool[i].uncovered;
+  }
+  if (uncovered && context.casterRegion) {
+    pendingKey.valid = false; // (what that chunk casts comes with the draw items, which a frame that keeps the list does not give)
+  }
   std::size_t const listStart = drawList.size();
   std::size_t itemCount = drawList.size();
   std::size_t rayCount = rayItems ? rayItems->size() : 0;
@@ -1525,6 +1542,39 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   static bool const checkItems = std::getenv("GAME_CHECK_ITEMS") != nullptr;
   if (checkItems) {
     static uint32_t calls = 0;
+    // A frame that keeps the sun's casters (CasterRegion): every chunk that the exact test (the frustum and the outline of this frame, from the eye) lets through must
+    // be one that the kept list holds (what the region admits, within the reach from the middle of the cell).
+    static uint32_t keptFrames = 0;
+    static uint32_t builtFrames = 0;
+    if (keptShadows && eye && sunFrustum && sunShadow) {
+      ++keptFrames;
+      std::size_t exact = 0;
+      std::size_t missing = 0;
+      glm::vec3 const middle = (glm::vec3(confirmedKey.cell) + 0.5f) * static_cast<float>(CHUNK_SIZE);
+      float const keptReach = rayShadowReach + 0.87f * static_cast<float>(CHUNK_SIZE);
+      for (std::size_t index = 0; index < renderables.size(); ++index) {
+        Renderable const &renderable = renderables[index];
+        glm::vec3 const origin = renderable.origin();
+        glm::vec3 const low = origin + glm::vec3(renderable.bounds.min[0], renderable.bounds.min[1], renderable.bounds.min[2]);
+        glm::vec3 const high = origin + glm::vec3(renderable.bounds.max[0], renderable.bounds.max[1], renderable.bounds.max[2]);
+        bool const withinReach = glm::distance(*eye, glm::clamp(*eye, low, high)) <= rayShadowReach;
+        bool casts = withinReach && sunFrustum->intersectsBox(low, high);
+        if (casts && shadowOutlineCulling && !insideShadowHull(*sunShadow, low, high)) {
+          casts = false;
+        }
+        if (!casts) {
+          continue;
+        }
+        ++exact;
+        bool const held = confirmedRegion.admits(low, high) && glm::distance(middle, glm::clamp(middle, low, high)) <= keptReach;
+        missing += held ? 0 : 1;
+      }
+      if (missing > 0 || keptFrames % 60 == 0) {
+        std::cerr << "CASTERS kept frame " << keptFrames << " (" << builtFrames << " made): " << exact << " casters of this frame, " << missing << " not in the kept list" << std::endl;
+      }
+    } else if (context.casterRegion) {
+      ++builtFrames;
+    }
     if (++calls % 120 == 0) {
       CullContext reference = context;
       reference.fastRays = false;

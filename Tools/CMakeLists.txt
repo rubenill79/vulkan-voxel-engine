@@ -38,3 +38,11 @@ target_link_libraries(localization_check PRIVATE Core)
 # edited by hand, a controller's buttons and the choosing of a key. No window, no GPU (see bindings_check.cpp).
 add_executable(bindings_check EXCLUDE_FROM_ALL bindings_check.cpp)
 target_link_libraries(bindings_check PRIVATE Core)
+
+# sampler: a sampling profiler for a running process on Windows (`sampler <pid> <seconds> <interval ms> <out>`): every few milliseconds it suspends each thread for a moment and
+# writes where it was (its instruction pointer, and the return addresses on top of its stack). `profile_report.py` says what that adds up to by thread and function. It is what found
+# where the main thread and the workers spent their time with the rays traced (see CLAUDE.md, "Ray tracing's CPU and memory cost").
+add_executable(sampler EXCLUDE_FROM_ALL sampler.cpp)
+if(WIN32)
+    target_link_libraries(sampler PRIVATE psapi)
+endif()

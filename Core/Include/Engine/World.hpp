@@ -15,6 +15,7 @@
 #include <glm/gtx/hash.hpp>
 
 #include "Engine/BinaryIO.hpp"
+#include "Engine/CasterRegion.hpp"
 #include "Engine/Chunk.hpp"
 #include "Engine/ChunkMesher.hpp"
 #include "Engine/ChunkVisibility.hpp"
@@ -467,6 +468,13 @@ public:
   }
 
   /**
+   * @brief Say whether the rays' structures may keep the list of the sun's shadow casters from frame to frame (see CasterRegion). Not while something besides the world's
+   * chunks casts a shadow into them (an entity's mesh, which is given every frame and would be lost in a frame that keeps the list).
+   * @param allowed True if they may.
+   */
+  void setRayKeepAllowed(bool allowed) { rayKeepAllowed = allowed; }
+
+  /**
    * @brief Whether the last appendDrawItems() left out the meshes that reflection rays hit (DrawItem::traced) because the structures the rays are traced against
    * hold them already: they are the chunks within the rays' reach of the eye, which are the same from frame to frame while the eye stays in one cell of the world (a
    * chunk's width) and no chunk within that reach changes (one that is farther, streamed in at the edge of the world, does not matter), and going through every chunk to say so
@@ -481,7 +489,10 @@ public:
    * @brief Say that the structures were made from the traced meshes that the last appendDrawItems() gave, so that the next frames, while nothing changes, may be
    * asked to keep them (isTracedSetKept()).
    */
-  void confirmTracedSet() { confirmedKey = pendingKey; }
+  void confirmTracedSet() {
+    confirmedKey = pendingKey;
+    confirmedRegion = pendingRegion;
+  }
 
   /** @brief Say that the structures do not hold the list the world thought they did: the next appendDrawItems() gives the traced meshes again. */
   void forgetTracedSet() { confirmedKey.valid = false; }
@@ -748,20 +759,27 @@ private:
   bool gpuCheck = false;
   float rayShadowReach = 0.0f;
   bool shadowMapOff = false;
+  bool rayKeepAllowed = true;
   uint32_t rayTracedConfig = 0;
   // What a list of traced meshes was made for (see isTracedSetKept()).
   struct TracedKey {
     glm::ivec3 cell{0};
     float distance = 0.0f;
+    // How far from the eye the sun's shadows are traced, when the list holds their casters (zero: it holds none: see CasterRegion).
+    float shadowReach = 0.0f;
     uint32_t config = 0;
     uint32_t epoch = 0;
     bool valid = false;
     bool operator==(TracedKey const &other) const {
-      return valid && other.valid && cell == other.cell && distance == other.distance && config == other.config && epoch == other.epoch;
+      return valid && other.valid && cell == other.cell && distance == other.distance && shadowReach == other.shadowReach && config == other.config &&
+             epoch == other.epoch;
     }
   };
   mutable TracedKey pendingKey;
   mutable TracedKey confirmedKey;
+  // What the casters of the sun's shadows in the list were chosen from (made in a frame that gives the list, confirmed when the structures were made from it).
+  mutable CasterRegion pendingRegion;
+  mutable CasterRegion confirmedRegion;
   mutable bool tracedKept = false;
   void syncGpuEntries();
   void addGpuEntries(glm::ivec3 const &coord, ChunkBounds const &bounds, RenderableMeshes &meshes);

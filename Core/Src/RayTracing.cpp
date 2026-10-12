@@ -95,8 +95,8 @@ void RayTracing::beginFrame(uint64_t number, glm::vec3 const &cameraPosition, bo
 }
 
 void RayTracing::addMesh(MeshRange const &mesh, glm::mat4 const &model, uint8_t mask) {
-  if (mesh.indexCount < 3 || mesh.vertexCount == 0 || mesh.serial == 0) {
-    return;
+  if (keeping || mesh.indexCount < 3 || mesh.vertexCount == 0 || mesh.serial == 0) {
+    return; // (a frame that keeps the last frame's meshes is given none)
   }
   // (A chunk without a shadow mesh casts its shadows with its opaque faces, which reflections also look at: it is given for both, one after the other, and is one
   // instance.)
@@ -122,7 +122,7 @@ void RayTracing::addMesh(MeshRange const &mesh, glm::mat4 const &model, uint8_t 
 }
 
 void RayTracing::addMeshAt(MeshRange const &mesh, glm::vec3 const &position, uint8_t mask) {
-  if (mesh.indexCount < 3 || mesh.vertexCount == 0 || mesh.serial == 0) {
+  if (keeping || mesh.indexCount < 3 || mesh.vertexCount == 0 || mesh.serial == 0) {
     return;
   }
   if (!candidates.empty() && !candidates.back().model && candidates.back().mesh.serial == mesh.serial) {

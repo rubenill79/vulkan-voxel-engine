@@ -991,6 +991,7 @@ void Engine::render() {
   auto buildStart = Clock::now();
   // The same vector every frame, so nothing is allocated here once it has grown.
   drawList.clear();
+  bool entitiesCast = false;
   for (Entity *entity : snapshotEntities()) {
     if (!entity->isActive()) {
       continue;
@@ -1000,6 +1001,7 @@ void Engine::render() {
     if (!meshComponent || !transform || !meshComponent->getMesh() || !meshComponent->getMaterial()) {
       continue;
     }
+    entitiesCast = entitiesCast || meshComponent->getCastsShadow();
     drawList.push_back(DrawItem{transform->getModelMatrix(), meshComponent->getMaterial().get(),
                                 meshComponent->getMesh()->getRange(),
                                 static_cast<uint8_t>(DRAW_MAIN | (meshComponent->getCastsShadow() ? DRAW_SHADOW : 0))});
@@ -1127,6 +1129,7 @@ void Engine::render() {
   }
   world.setGpuDrawing(renderer.canDrawOnGpu());
   world.setRayReach(renderer.getRayShadowReach(), renderer.isShadowMapUnused(), renderer.getTracedSetConfig());
+  world.setRayKeepAllowed(!entitiesCast);
   rayItems.clear();
   ChunkDrawCounts chunkCounts = world.appendDrawItems(drawList, cullingEnabled ? &frustum : nullptr,
                                                       sunFrustum ? &*sunFrustum : nullptr, eye,

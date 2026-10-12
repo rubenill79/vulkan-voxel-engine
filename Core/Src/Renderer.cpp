@@ -1733,8 +1733,8 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
 
   bool const tracing = tracedShadows || tracedReflections || tracedLightShadows;
   if (tracing) {
-    // (The meshes of the sun's shadows are given every frame; only the reflections' and the lamps' can be kept.)
-    rayTracing->beginFrame(frameCounter, eyePosition, tracedSetKept && !tracedShadows);
+    // (A frame that keeps the list is given no meshes for it: the world's chunks are what the list holds, see World::isTracedSetKept().)
+    rayTracing->beginFrame(frameCounter, eyePosition, tracedSetKept);
   }
   auto buildStart = std::chrono::steady_clock::now();
   buildDraws(frame, drawList);
