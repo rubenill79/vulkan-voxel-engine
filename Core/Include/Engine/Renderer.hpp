@@ -451,7 +451,8 @@ public:
   }
 
   /**
-   * @brief Choose the network DLSS runs (see Dlss::setPreset()): 0 for NVIDIA's default (transformer), 5 or 6 for the lighter convolutional ones. Applied between frames.
+   * @brief Choose the network DLSS runs (see Dlss::setPreset()): 0 for NVIDIA's default (transformer), 5 or 6 for the lighter convolutional ones (the start: 5). Applied
+   * between frames.
    */
   void setDlssPreset(int preset) { dlssPresetRequest = preset; }
 
@@ -1049,7 +1050,7 @@ private:
   std::unique_ptr<Dlss> dlss;
   bool dlssLibraryPresent = false;
   bool dlssFailed = false;
-  int dlssPresetRequest = 0;
+  int dlssPresetRequest = 5; // (the convolutional network: the transformer one costs a laptop GPU several times as much, see Settings > Graphics > DLSS model)
   std::string dlssProblem;
   // XeSS (UpscaleMode::Xess): started the first time it is chosen.
   std::unique_ptr<Xess> xess;

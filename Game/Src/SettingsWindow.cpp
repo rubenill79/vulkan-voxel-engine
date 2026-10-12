@@ -739,8 +739,9 @@ void SettingsWindow::drawGraphicsTab() {
     }
     if (mode == UpscaleMode::Dlss) {
       // The network DLSS runs: NVIDIA's default is a transformer one, the best picture and a good deal dearer than the older convolutional one.
-      row(tr("DLSS model"), tr("Transformer is NVIDIA's current network: the best picture, and it costs the GPU about twice what the older convolutional one does (on a\n"
-                        "laptop RTX 3050 Ti at 1080p: about 1.9 ms against 0.9 ms). Convolutional is the lighter choice for a weaker card."));
+      row(tr("DLSS model"), tr("Transformer is NVIDIA's current network: the best picture, and it costs the GPU several times what the older convolutional one does (on a\n"
+                        "laptop RTX 3050 Ti at 1080p with the rays traced: about 4.3 ms against 0.9 ms of every frame). Convolutional is the lighter choice for a weaker\n"
+                        "card, and for a laptop that should stay cool."));
       int const preset = engine.getRenderer().getDlssPreset();
       char const *presetLabel = preset == 0 ? tr("Transformer (best picture)") : tr("Convolutional (lighter)");
       if (ImGui::BeginCombo("##dlssModel", presetLabel)) {

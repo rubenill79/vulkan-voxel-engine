@@ -307,9 +307,15 @@ timings need an unfrozen pose.
   1.5 ms before the frame was due and then looked at the clock: at 144 a second a core spinning for a fifth of every frame. A high resolution timer wakes 200 to 500 microseconds late
   (900 in ninety-nine of a hundred: measured), so the stretch follows how late the sleeps have been (250 to 1500 microseconds); with the rays off and a light scene at the 144 cap the
   main thread went 46 -> 24% of a core and the process 115 -> 50% (the same 143.5 FPS). A window that is not in front (or is minimized) draws 20 frames a second at most
-  (`display.backgroundThrottle`, Settings > Display > In the background; not under `GAME_BENCHMARK`, `GAME_SCREENSHOT`, `GAME_HIDDEN` or `GAME_TEST_CHANGES`). Not done: the top level
-  structure is still built every frame (when the instances are the same as the slot's last build the GPU could keep it), `RayTracing::record()` still copies and selects the
-  nearest 32768 of the list in a frame that makes it, and the driver's own threads (about a third of a core) are the GPU's command volume.
+  (`display.backgroundThrottle`, Settings > Display > In the background; not under `GAME_BENCHMARK`, `GAME_SCREENSHOT`, `GAME_HIDDEN` or `GAME_TEST_CHANGES`). The GPU's side, the same
+  day: the top level structure (32768 instances) took 1.9 to 2.1 ms of an 8.7 ms frame, built whole every frame (`gpu_shadow_ms` is that build while the shadows are traced). Each frame
+  slot now remembers what its structure was built from (`RayTracing::listVersion`, which changes when the list's instances do, and a hash of the models' instances after it): the same
+  list and models do nothing (no copy, no build: `rt_tlas` 0 in the log), the same list with models that moved copies only the models and refits it in place (`rt_tlas` 1: it is
+  built with `eAllowUpdate`), anything else builds it whole (2). `GAME_NO_TLAS_SKIP=1` builds it whole every frame, `GAME_TLAS_REFIT=1` refits whenever the list is the same (to check
+  the refit with the layers: none of their messages came of it). Measured at a fixed 50% scale: the GPU's busy time 8.67 -> 7.87 ms (the scene pass reads 1.1 ms longer without the build in front
+  of it: not all of the 2.1 ms is gained, and why was not looked into), 114 -> 125 FPS; with dynamic resolution on the frames go to a higher render scale instead. Not done:
+  `RayTracing::record()` still copies and selects the nearest 32768 of the list in a frame that makes it, and the driver's own threads (about a third of a core) are the GPU's
+  command volume.
 - **GPU culling and draw commands** (`Core/Src/GpuDraws.cpp`, `Game/Resources/Shaders/cull.slang`; `culling.gpu`, menu "Cull and draw the chunks on the GPU", `GAME_NO_GPU_DRAWS`):
   the CPU used to cull every chunk each frame (`World::cullRange()`) and write every pass's draw commands (`Renderer::buildDraws()`): at a long view distance most of what it did.
   Now `World` keeps a table of the chunks' opaque meshes on the GPU (`GpuDraws::add()/remove()` from `setMeshes()`: one 64-byte entry for each mesh, the faces that look out, each
@@ -391,7 +397,8 @@ timings need an unfrozen pose.
   register, and MinGW's own CFG dummies sit in a data section that cannot run). `Device` enables the extensions NGX lists (`Dlss::getRequiredExtensions()`: `VK_NVX_binary_import`,
   `VK_NVX_image_view_handle`, `VK_EXT_buffer_device_address`, `VK_KHR_push_descriptor`) when the GPU has all of them, with the core buffer device address feature; the layers' one message about
   the extension beside the core feature (VUID-04748) is dropped in `Context.cpp`, since NGX does not make its features without it. The quality value is never `UltraQuality` (FAIL_UnsupportedParameter),
-  and the output needs TRANSFER_DST (NGX clears it). `graphics.dlssPreset` 0 is NVIDIA's transformer network (presets K, L, M), 5 the convolutional preset E (Settings > DLSS model).
+  and the output needs TRANSFER_DST (NGX clears it). `graphics.dlssPreset` 0 is NVIDIA's transformer network (presets K, L, M), 5 the convolutional preset E (Settings > DLSS model; the start is 5: with the rays traced the transformer
+  network was 4.3 ms of the laptop's 8.7 ms frame against 0.9 ms for the convolutional one, and the two pictures of the factory demo at 50% are hard to tell apart).
   *XeSS* (XeSS SDK 3.0.2, `libxess.dll` 2.0.2.68, MIT headers): loaded by name (no link step); needs `VK_EXT_mutable_descriptor_type` and storage images written without a format (`shaderInt8`
   and `shaderIntegerDotProduct` are enabled where the GPU has them: its DP4a path), takes the depth as ShaderReadOnlyOptimal (`TemporalBackend::wantsShaderReadOnlyDepth()`, the depth is moved
   there and back around the call), the LDR flag, and the quality setting whose input range holds the picture's size. *FSR 3* (FidelityFX SDK 1.1.4's prebuilt `amd_fidelityfx_vk.dll`, the FSR 3.1

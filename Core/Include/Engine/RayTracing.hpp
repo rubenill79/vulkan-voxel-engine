@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <memory>
 #include <unordered_map>
@@ -40,6 +41,11 @@ struct RayTracingStats {
   /** @brief The CPU time record() took in the last frame, in milliseconds, and the part of it that went into making and recording the bottom level structures. */
   float cpuMs = 0.0f;
   float buildCpuMs = 0.0f;
+  /**
+   * @brief What the last frame did to its top level structure: 0 nothing (the frame slot's own was built from these very instances), 1 refit (only the models' places
+   * changed: the structure is updated in place), 2 built whole.
+   */
+  uint32_t topLevelAction = 2;
 };
 
 /**
@@ -261,6 +267,13 @@ private:
     // The sizes the structures built in this slot's last frame come to when compacted (read back when the slot is used again).
     vk::raii::QueryPool compactQueries = nullptr;
     std::vector<CompactRequest> compactPending;
+    // What the slot's top level structure was last built from: the list's version (see `listVersion`), how many of the instances were the list's, how many there were
+    // in all, and a hash of the models' instances after the list's. Nothing needs doing to it when the frame has the same.
+    bool built = false;
+    uint64_t builtListVersion = 0;
+    uint32_t builtPersistent = 0;
+    uint32_t builtCount = 0;
+    uint64_t builtModelHash = 0;
   };
 
   struct Retired {
@@ -288,6 +301,9 @@ private:
   bool meshSetBuilt = false;
   bool meshSetLacking = false;
   uint32_t persistentCount = 0;           // how many of the staged instances are the list's (the rest, after them, are this frame's models)
+  uint64_t listVersion = 1;               // changes whenever the list's instances (or what their structures are) do
+  bool noTopLevelSkip = std::getenv("GAME_NO_TLAS_SKIP") != nullptr; // builds the top level structure whole in every frame, to compare
+  bool alwaysRefit = std::getenv("GAME_TLAS_REFIT") != nullptr;       // refits it in every frame in which the list is the same (to check the refit)
   // Scratch, kept from one frame to the next so that nothing is allocated: the instances of the frame as they are made (and how far each is), the meshes that have
   // no structure yet (the candidate and its distance), and what is chosen to be built.
   std::vector<VkAccelerationStructureInstanceKHR> stagedInstances;

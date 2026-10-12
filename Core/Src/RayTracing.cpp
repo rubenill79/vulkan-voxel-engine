@@ -40,14 +40,15 @@ RayTracing::RayTracing(Device const &device, MeshPool const &pool, uint32_t fram
   // The top level structure is made for as many instances as there can be, once: the descriptor sets name it and never have to change.
   vk::AccelerationStructureGeometryInstancesDataKHR instancesData{.arrayOfPointers = vk::False};
   vk::AccelerationStructureGeometryKHR geometry{.geometryType = vk::GeometryTypeKHR::eInstances, .geometry = instancesData};
+  // (Allowed to be updated in place: a frame in which only the models moved refits it, which costs a fraction of building it.)
   vk::AccelerationStructureBuildGeometryInfoKHR info{.type = vk::AccelerationStructureTypeKHR::eTopLevel,
-                                                     .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace,
+                                                     .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace | vk::BuildAccelerationStructureFlagBitsKHR::eAllowUpdate,
                                                      .mode = vk::BuildAccelerationStructureModeKHR::eBuild,
                                                      .geometryCount = 1,
                                                      .pGeometries = &geometry};
   vk::AccelerationStructureBuildSizesInfoKHR const sizes =
       device.getDevice().getAccelerationStructureBuildSizesKHR(vk::AccelerationStructureBuildTypeKHR::eDevice, info, MAX_INSTANCES);
-  topScratchSize = alignUp(sizes.buildScratchSize, device.getAccelerationStructureScratchAlignment());
+  topScratchSize = alignUp(std::max(sizes.buildScratchSize, sizes.updateScratchSize), device.getAccelerationStructureScratchAlignment());
 
   // What the structures of meshes may take: an eighth of the biggest heap of the device's own memory (the world, the pictures and the pool have the rest).
   vk::PhysicalDeviceMemoryProperties const memory = device.getPhysicalDevice().getMemoryProperties();
@@ -456,6 +457,7 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
   uint64_t budgetTriangles = maxBuildTriangles;
   // The top level structure's room is shared with the models of the frame, which have places of their own at the end.
   std::size_t const limit = MAX_INSTANCES > modelCandidates.size() ? MAX_INSTANCES - modelCandidates.size() : 0;
+  bool listChanged = !keeping; // (whether the list's instances are not what the slots' top level structures were last built from)
   if (keeping) {
     // The list of meshes is the last frame's: its instances are still there, and what waits for a structure goes on being built.
     // (If what waits is held up by the memory limit, the list is made again now and then: that is a frame that lets go of the structures nothing asks for.)
@@ -474,6 +476,7 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
           stagedInstances[i].accelerationStructureReference = blases[stagedPlaces[i]].address;
         }
       }
+      listChanged = true;
     }
     meshSetBuilt = false;
   } else {
@@ -506,6 +509,8 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     }
   }
 
+  std::size_t const sizeBeforeBuilds = stagedInstances.size();
+
   // The nearest of the ones without a structure are built, as many as the budget allows; the rest wait for the next frames. (The budget goes by the nearest first
   // because that is what the picture shows. A few times the number of builds are looked at: some of them are left out by the budget of triangles.)
   if (!missing.empty()) {
@@ -532,8 +537,13 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     missing.erase(missing.begin() + static_cast<std::ptrdiff_t>(waiting), missing.begin() + static_cast<std::ptrdiff_t>(looked));
   }
 
+  if (stagedInstances.size() != sizeBeforeBuilds) {
+    listChanged = true; // (structures were made for meshes that did not have one: they are instances now)
+  }
+
   // More than the top level structure holds (with the models): the farthest are left out, and what waits for a structure is not wanted any more.
   if (stagedInstances.size() > limit) {
+    listChanged = true;
     std::vector<float> sorted(stagedDistances);
     std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(limit), sorted.end());
     float const cutoff = sorted[limit];
@@ -559,6 +569,9 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
   }
   stats.waiting = static_cast<uint32_t>(missing.size());
   persistentCount = static_cast<uint32_t>(stagedInstances.size());
+  if (listChanged) {
+    ++listVersion;
+  }
 
   // The models of the frame go after the list of meshes (the structures of models are made as they are asked for: there are few of them).
   for (Candidate const &candidate : modelCandidates) {
@@ -570,11 +583,42 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
           NO_PLACE);
   }
   uint32_t const count = static_cast<uint32_t>(stagedInstances.size());
+  // What the slot's top level structure has to be given: nothing, if it was built from these very instances (the list as it was, and the same models in the same places:
+  // rebuilding it was a fifth of the GPU's frame with the rays far-reaching); only the models' part, as a refit, if the list is the same and the models only moved;
+  // everything otherwise.
+  uint64_t modelHash = 1469598103934665603ull;
+  for (uint32_t i = persistentCount; i < count; ++i) {
+    auto const *words = reinterpret_cast<uint64_t const *>(&stagedInstances[i]);
+    for (std::size_t w = 0; w < sizeof(VkAccelerationStructureInstanceKHR) / sizeof(uint64_t); ++w) {
+      modelHash = (modelHash ^ words[w]) * 1099511628211ull;
+    }
+    auto const *entry = reinterpret_cast<uint64_t const *>(&stagedEntries[i]);
+    for (std::size_t w = 0; w < sizeof(InstanceEntry) / sizeof(uint64_t); ++w) {
+      modelHash = (modelHash ^ entry[w]) * 1099511628211ull;
+    }
+  }
+  bool const sameList = slot.built && slot.builtListVersion == listVersion && slot.builtPersistent == persistentCount && slot.builtCount == count;
+  uint32_t action = 2; // built whole
+  if (sameList && slot.builtModelHash == modelHash && !noTopLevelSkip && !alwaysRefit) {
+    action = 0;
+  } else if (sameList && (persistentCount < count || alwaysRefit) && !noTopLevelSkip) {
+    action = 1;
+  }
   // (The instances were made in the CPU's own memory and are copied whole: they live in memory the CPU only writes, which a read is very slow from, and the fields
   // that share a word (the custom index and the mask) would be written by reading it first.)
-  if (count > 0) {
-    std::memcpy(slot.instances.map(), stagedInstances.data(), std::size_t{count} * sizeof(VkAccelerationStructureInstanceKHR));
-    std::memcpy(slot.table.map(), stagedEntries.data(), std::size_t{count} * sizeof(InstanceEntry));
+  if (count > 0 && action != 0) {
+    uint32_t const from = action == 1 ? persistentCount : 0;
+    std::memcpy(static_cast<char *>(slot.instances.map()) + std::size_t{from} * sizeof(VkAccelerationStructureInstanceKHR), stagedInstances.data() + from,
+                std::size_t{count - from} * sizeof(VkAccelerationStructureInstanceKHR));
+    std::memcpy(static_cast<char *>(slot.table.map()) + std::size_t{from} * sizeof(InstanceEntry), stagedEntries.data() + from, std::size_t{count - from} * sizeof(InstanceEntry));
+  }
+  stats.topLevelAction = action;
+  if (action != 0) {
+    slot.built = true;
+    slot.builtListVersion = listVersion;
+    slot.builtPersistent = persistentCount;
+    slot.builtCount = count;
+    slot.builtModelHash = modelHash;
   }
 
   stats.instances = count;
@@ -645,25 +689,28 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     }
   }
 
-  vk::AccelerationStructureGeometryInstancesDataKHR instancesData{.arrayOfPointers = vk::False, .data = slot.instances.getAddress()};
-  vk::AccelerationStructureGeometryKHR geometry{.geometryType = vk::GeometryTypeKHR::eInstances, .geometry = instancesData};
-  vk::AccelerationStructureBuildGeometryInfoKHR topInfo{.type = vk::AccelerationStructureTypeKHR::eTopLevel,
-                                                        .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace,
-                                                        .mode = vk::BuildAccelerationStructureModeKHR::eBuild,
-                                                        .dstAccelerationStructure = *slot.topLevel,
-                                                        .geometryCount = 1,
-                                                        .pGeometries = &geometry,
-                                                        .scratchData = scratchBase + (scratchNeeded - topScratchSize)};
-  vk::AccelerationStructureBuildRangeInfoKHR const topRange{.primitiveCount = count};
-  vk::AccelerationStructureBuildRangeInfoKHR const *topRanges = &topRange;
-  commandBuffer.buildAccelerationStructuresKHR(topInfo, topRanges);
+  if (action != 0) {
+    vk::AccelerationStructureGeometryInstancesDataKHR instancesData{.arrayOfPointers = vk::False, .data = slot.instances.getAddress()};
+    vk::AccelerationStructureGeometryKHR geometry{.geometryType = vk::GeometryTypeKHR::eInstances, .geometry = instancesData};
+    vk::AccelerationStructureBuildGeometryInfoKHR topInfo{.type = vk::AccelerationStructureTypeKHR::eTopLevel,
+                                                          .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace | vk::BuildAccelerationStructureFlagBitsKHR::eAllowUpdate,
+                                                          .mode = action == 1 ? vk::BuildAccelerationStructureModeKHR::eUpdate : vk::BuildAccelerationStructureModeKHR::eBuild,
+                                                          .srcAccelerationStructure = action == 1 ? *slot.topLevel : vk::AccelerationStructureKHR{},
+                                                          .dstAccelerationStructure = *slot.topLevel,
+                                                          .geometryCount = 1,
+                                                          .pGeometries = &geometry,
+                                                          .scratchData = scratchBase + (scratchNeeded - topScratchSize)};
+    vk::AccelerationStructureBuildRangeInfoKHR const topRange{.primitiveCount = count};
+    vk::AccelerationStructureBuildRangeInfoKHR const *topRanges = &topRange;
+    commandBuffer.buildAccelerationStructuresKHR(topInfo, topRanges);
 
-  // The scene's fragment shaders and the compute pass that works out the shafts of light trace against it next.
-  vk::MemoryBarrier2 topDone{.srcStageMask = vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
-                             .srcAccessMask = vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
-                             .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader,
-                             .dstAccessMask = vk::AccessFlagBits2::eAccelerationStructureReadKHR};
-  commandBuffer.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &topDone});
+    // The scene's fragment shaders and the compute pass that works out the shafts of light trace against it next.
+    vk::MemoryBarrier2 topDone{.srcStageMask = vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
+                               .srcAccessMask = vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
+                               .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader,
+                               .dstAccessMask = vk::AccessFlagBits2::eAccelerationStructureReadKHR};
+    commandBuffer.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &topDone});
+  }
   stats.cpuMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - recordStart).count();
   stats.buildCpuMs = makingMs;
 }

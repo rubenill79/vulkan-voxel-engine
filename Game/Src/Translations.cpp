@@ -247,7 +247,7 @@ void registerTranslations() {
       {"FSR 1.0 (AMD, spatial)", "FSR 1.0 (AMD, espacial)"},
       {"Bilinear", "Bilineal"},
       {"DLSS model", "Modelo de DLSS"},
-      {"Transformer is NVIDIA's current network: the best picture, and it costs the GPU about twice what the older convolutional one does (on a\nlaptop RTX 3050 Ti at 1080p: about 1.9 ms against 0.9 ms). Convolutional is the lighter choice for a weaker card.", "Transformer es la red actual de NVIDIA: la mejor imagen, y cuesta a la GPU el doble que la convolucional más antigua (en un\nportátil con RTX 3050 Ti a 1080p: unos 1,9 ms frente a 0,9 ms). Convolucional es la opción más ligera para una tarjeta más modesta."},
+      {"Transformer is NVIDIA's current network: the best picture, and it costs the GPU several times what the older convolutional one does (on a\nlaptop RTX 3050 Ti at 1080p with the rays traced: about 4.3 ms against 0.9 ms of every frame). Convolutional is the lighter choice for a weaker\ncard, and for a laptop that should stay cool.", "Transformer es la red actual de NVIDIA: la mejor imagen, y le cuesta a la GPU varias veces lo que la convolucional, más antigua (en un\nportátil con una RTX 3050 Ti a 1080p con los rayos trazados: unos 4,3 ms contra 0,9 ms de cada fotograma). Convolucional es lo más ligero para una\ntarjeta más modesta, y para un portátil que debe mantenerse fresco."},
       {"Transformer (best picture)", "Transformer (mejor imagen)"},
       {"Convolutional (lighter)", "Convolucional (más ligera)"},
       {"DLSS is not running: %s (the built in temporal upscaler is used)", "DLSS no está funcionando: %s (se usa el escalador temporal integrado)"},
