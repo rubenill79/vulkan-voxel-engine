@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <unordered_set>
 
 #include "Engine/ModelRenderer.hpp"
 
@@ -453,8 +454,14 @@ void RayTracing::rehashMeshes() {
 
 RayTracing::MeshSlot *RayTracing::makeStructureForMesh(MeshRange const &mesh, uint32_t &budgetBuilds, uint64_t &budgetTriangles) {
   uint32_t const triangles = mesh.indexCount / 3;
-  if (budgetBuilds == 0 || budgetTriangles < triangles || liveBytes >= maxBytes) {
+  buildBlockedByMemory = false;
+  if (budgetBuilds == 0 || budgetTriangles < triangles) {
     return nullptr; // (a mesh that is bigger than the budget is built when it is first in line, which the nearest first order makes sure of)
+  }
+  if (liveBytes >= maxBytes) {
+    buildBlockedByMemory = true;
+    buildNeededBytes = UNIT;
+    return nullptr;
   }
   auto const makeStart = std::chrono::steady_clock::now();
   if (buildBudgetMs > 0.0f && !builds.empty()) {
@@ -495,6 +502,8 @@ RayTracing::MeshSlot *RayTracing::makeStructureForMesh(MeshRange const &mesh, ui
       device.getDevice().getAccelerationStructureBuildSizesKHR(vk::AccelerationStructureBuildTypeKHR::eDevice, build.info, triangles);
   build.scratchSize = alignUp(sizes.buildScratchSize, device.getAccelerationStructureScratchAlignment());
   if (liveBytes + alignUp(sizes.accelerationStructureSize, UNIT) > maxBytes) {
+    buildBlockedByMemory = true;
+    buildNeededBytes = alignUp(sizes.accelerationStructureSize, UNIT);
     return nullptr; // (the limit of memory)
   }
 
@@ -596,17 +605,24 @@ void RayTracing::dropOld(bool sweep) {
 }
 
 void RayTracing::stage(VkTransformMatrixKHR const &transform, uint8_t mask, float distance2, vk::DeviceAddress address, vk::DeviceAddress vertices,
-                       vk::DeviceAddress indices, uint32_t kind, glm::vec3 const &tint, uint32_t place) {
-  VkAccelerationStructureInstanceKHR &instance = stagedInstances.emplace_back();
+                       vk::DeviceAddress indices, uint32_t kind, glm::vec3 const &tint, uint32_t place, std::size_t at) {
+  bool const replace = at < stagedInstances.size();
+  VkAccelerationStructureInstanceKHR &instance = replace ? stagedInstances[at] : stagedInstances.emplace_back();
   std::memset(&instance, 0, sizeof(instance));
   instance.transform = transform;
-  instance.instanceCustomIndex = static_cast<uint32_t>(stagedInstances.size() - 1);
+  instance.instanceCustomIndex = static_cast<uint32_t>(replace ? at : stagedInstances.size() - 1);
   instance.mask = mask;
   instance.instanceShaderBindingTableRecordOffset = 0;
   // A surface is hit from either side (a shadow ray starts outside the surface that casts it, but a thin model has no inside), and every triangle counts: nothing
   // is see-through here, so no ray has to ask whether it hit anything (see the shaders).
   instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
   instance.accelerationStructureReference = address;
+  if (replace) {
+    stagedEntries[at] = InstanceEntry{vertices, indices, kind, {tint.r, tint.g, tint.b}};
+    stagedDistances[at] = distance2;
+    stagedPlaces[at] = place;
+    return;
+  }
   stagedEntries.push_back(InstanceEntry{vertices, indices, kind, {tint.r, tint.g, tint.b}});
   stagedDistances.push_back(distance2);
   stagedPlaces.push_back(place);
@@ -681,6 +697,14 @@ uint32_t RayTracing::compact(vk::raii::CommandBuffer const &commandBuffer, Slot 
   return swapped;
 }
 
+// A mesh that waits for a structure takes the place (or the memory) of one that is in the list only when it is clearly nearer than it: by a chunk, or a tenth of the distance.
+// (A ring of meshes at nearly the same distance, as the sea's chunks are, held the memory's edge: the nearest waiting one was always a little nearer than the farthest
+// held one, so every frame built one and let go of another, 3 or 4 builds a frame for ever for no change in the picture.)
+static bool clearlyNearer(float distance2, float than2) {
+  float const than = std::sqrt(than2);
+  return std::sqrt(distance2) + std::max(16.0f, 0.1f * than) < than;
+}
+
 void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t frame) {
   Slot &slot = slots[frame];
   recordStart = std::chrono::steady_clock::now();
@@ -692,6 +716,9 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
 
   builds.clear();
   stats.waiting = 0;
+  stats.cut = 0;
+  stats.swapped = 0;
+  stats.dropped = 0;
   uint32_t budgetBuilds = maxBuilds;
   uint64_t budgetTriangles = maxBuildTriangles;
   // The top level structure's room is shared with the models of the frame, which have places of their own at the end.
@@ -767,16 +794,180 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
       std::nth_element(missing.begin(), missing.begin() + static_cast<std::ptrdiff_t>(looked), missing.end(), nearer);
     }
     std::sort(missing.begin(), missing.begin() + static_cast<std::ptrdiff_t>(looked), nearer);
+    // A full list (the top level structure's limit) holds the nearest meshes: one that waits for a structure and is nearer than the farthest instance takes that one's
+    // place. (Without it the list was closed to a new mesh for as long as the farther ones held it: a chunk that changed near the eye, a platform built on the sea, had no
+    // shadow and no reflection until the eye moved far enough for some of the others to go out of reach.)
+    constexpr std::size_t NO_SPOT = static_cast<std::size_t>(-1);
+    std::vector<uint32_t> farthest; // the staged instances' indices, the farthest first (made when the list is full, or the memory is, and a mesh waits)
+    std::size_t farthestNext = 0;
+    bool farthestMade = false;
+    std::size_t const meshInstances = stagedInstances.size();
+    float farthestDistance2 = -1.0f; // (the farthest instance of a mesh that was in the list: if a waiting mesh is not nearer than it, the list stays as it is)
+    bool farthestKnown = false;
+    auto const knowFarthest = [&] {
+      if (!farthestKnown) {
+        farthestKnown = true;
+        for (std::size_t k = 0; k < meshInstances; ++k) {
+          farthestDistance2 = std::max(farthestDistance2, stagedDistances[k]);
+        }
+      }
+    };
+    std::vector<std::size_t> freeSpots; // instances that were made inactive to let go of their structures: the places of the next ones
+    auto const makeFarthest = [&] {
+      if (farthestMade) {
+        return;
+      }
+      farthestMade = true;
+      std::size_t const count = std::min<std::size_t>(std::size_t{maxBuilds} * 2, meshInstances);
+      farthest.resize(meshInstances);
+      for (std::size_t k = 0; k < meshInstances; ++k) {
+        farthest[k] = static_cast<uint32_t>(k);
+      }
+      auto const farther = [&](uint32_t a, uint32_t b) { return stagedDistances[a] > stagedDistances[b]; };
+      std::partial_sort(farthest.begin(), farthest.begin() + static_cast<std::ptrdiff_t>(count), farthest.end(), farther);
+      farthest.resize(count);
+    };
+    auto const spotFor = [&](float distance2) -> std::size_t {
+      if (!freeSpots.empty()) {
+        std::size_t const spot = freeSpots.back();
+        freeSpots.pop_back();
+        return spot;
+      }
+      if (stagedInstances.size() < limit) {
+        return stagedInstances.size(); // (at the end)
+      }
+      makeFarthest();
+      if (farthestNext < farthest.size() && clearlyNearer(distance2, stagedDistances[farthest[farthestNext]])) {
+        return farthest[farthestNext++];
+      }
+      return NO_SPOT;
+    };
+    // The memory budget is full and a mesh that is nearer than some that hold it waits: the structures that nothing in the list uses are let go of first (the meshes that
+    // were cut, or are not asked for any more), then the farthest instances', which are made inactive (and every other instance that names the same structure). What is
+    // let go of is freed after the frames that may still trace it, like a dropped one. (Without it, with the memory full, a chunk that changed near the eye waited for a
+    // structure for as long as the far ones, which are asked for in every list, held the budget.)
+    std::vector<uint8_t> inList; // by place: whether the list (or a build of this frame) holds the structure
+    std::size_t unusedScan = 0;
+    bool inListMade = false;
+    auto const letGo = [&](std::size_t place) {
+      Blas &blas = blases[place];
+      MeshSlot *held = findMesh(blas.serial);
+      if (!held || held->blas != place) {
+        return;
+      }
+      liveTriangles -= blas.triangles;
+      liveBytes -= uint64_t{blas.unitCount} * UNIT;
+      retired.push_back({std::move(blas), frameNumber});
+      freeBlases.push_back(static_cast<uint32_t>(place));
+      held->serial = ERASED;
+      --meshLive;
+    };
+    auto const makeRoom = [&](float distance2) -> bool {
+      if (!inListMade) {
+        inListMade = true;
+        inList.assign(blases.size(), 0);
+        for (std::size_t k = 0; k < stagedInstances.size(); ++k) {
+          if (stagedPlaces[k] != NO_PLACE) {
+            inList[stagedPlaces[k]] = 1;
+          }
+        }
+        for (Build const &made : builds) {
+          if (made.place != NO_PLACE) {
+            inList[made.place] = 1;
+          }
+        }
+      }
+      while (liveBytes + buildNeededBytes > maxBytes && unusedScan < meshTable.size()) {
+        MeshSlot const &slot = meshTable[unusedScan++];
+        if (slot.serial == 0 || slot.serial == ERASED || (slot.blas < inList.size() && inList[slot.blas])) {
+          continue;
+        }
+        letGo(slot.blas);
+        ++stats.dropped;
+      }
+      if (liveBytes + buildNeededBytes <= maxBytes) {
+        return true;
+      }
+      knowFarthest();
+      if (!clearlyNearer(distance2, farthestDistance2)) {
+        return false; // (nothing that is held is worth less than this one: the memory stays as it is, and the farthest are not sorted for it)
+      }
+      makeFarthest();
+      constexpr std::size_t MOST_PER_MESH = 16;
+      std::vector<uint32_t> let;
+      std::size_t taken = 0;
+      while (liveBytes + buildNeededBytes > maxBytes && farthestNext < farthest.size() && taken < MOST_PER_MESH &&
+             clearlyNearer(distance2, stagedDistances[farthest[farthestNext]])) {
+        std::size_t const index = farthest[farthestNext++];
+        uint32_t const place = stagedPlaces[index];
+        if (place == NO_PLACE || !inList[place]) {
+          continue;
+        }
+        letGo(place);
+        inList[place] = 0;
+        let.push_back(place);
+        ++taken;
+        ++stats.dropped;
+      }
+      if (!let.empty()) {
+        // (Every instance of the list that names one of them is made inactive: a spare has no structure, as the models' padding has.)
+        std::vector<uint8_t> dead(blases.size(), 0);
+        for (uint32_t place : let) {
+          dead[place] = 1;
+        }
+        for (std::size_t k = 0; k < meshInstances; ++k) {
+          uint32_t const place = stagedPlaces[k];
+          if (place == NO_PLACE || !dead[place]) {
+            continue;
+          }
+          VkAccelerationStructureInstanceKHR &instance = stagedInstances[k];
+          std::memset(&instance, 0, sizeof(instance));
+          instance.transform.matrix[0][0] = instance.transform.matrix[1][1] = instance.transform.matrix[2][2] = 1.0f;
+          instance.instanceCustomIndex = static_cast<uint32_t>(k);
+          stagedEntries[k] = InstanceEntry{};
+          stagedDistances[k] = 0.0f;
+          stagedPlaces[k] = NO_PLACE;
+          freeSpots.push_back(k);
+        }
+      }
+      return liveBytes + buildNeededBytes <= maxBytes;
+    };
     std::size_t waiting = 0; // the ones looked at that stay in the list, which are kept at its front
+    // With the memory full and nothing held worth less than what waits, every candidate asked the driver for its size just to be told there was no room (a few
+    // microseconds each, hundreds of them in every frame, for as long as it lasted): after a few in a row that found none, the rest of the frame's do not try.
+    constexpr int MOST_BLOCKED = 8;
+    int blocked = 0;
     for (std::size_t i = 0; i < looked; ++i) {
       Candidate const &candidate = candidates[missing[i].second];
+      if (stagedInstances.size() >= limit) {
+        knowFarthest();
+      }
+      bool const roomFor = stagedInstances.size() < limit || !freeSpots.empty() || clearlyNearer(candidate.distance2, farthestDistance2);
       // (A mesh that was added twice, not one after the other, is here twice: the second finds what the first built.)
       MeshSlot *made = findMesh(candidate.mesh.serial);
-      if (!made && stagedInstances.size() < limit) {
+      if (!made && roomFor && blocked < MOST_BLOCKED) {
         made = makeStructureForMesh(candidate.mesh, budgetBuilds, budgetTriangles);
+        for (int attempt = 0; !made && buildBlockedByMemory && attempt < 3; ++attempt) {
+          if (!makeRoom(candidate.distance2)) {
+            break;
+          }
+          made = makeStructureForMesh(candidate.mesh, budgetBuilds, budgetTriangles);
+        }
+        blocked = made ? 0 : (buildBlockedByMemory ? blocked + 1 : blocked);
       }
-      if (made && stagedInstances.size() < limit) {
-        stage(candidate.transform, candidate.mask, candidate.distance2, made->address, made->vertices, made->indices, made->kind, glm::vec3(0.0f), made->blas);
+      if (made && inListMade) {
+        // (What was made after the list of places in use was: it is in use, whether it gets a place in the list or not, since it is in this frame's builds.)
+        if (made->blas >= inList.size()) {
+          inList.resize(blases.size(), 0);
+        }
+        inList[made->blas] = 1;
+      }
+      std::size_t const spot = made && roomFor ? spotFor(candidate.distance2) : NO_SPOT;
+      if (spot != NO_SPOT) {
+        stage(candidate.transform, candidate.mask, candidate.distance2, made->address, made->vertices, made->indices, made->kind, glm::vec3(0.0f), made->blas, spot);
+        if (spot < sizeBeforeBuilds) {
+          ++stats.swapped;
+        }
       } else {
         missing[waiting++] = missing[i];
       }
@@ -784,7 +975,7 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     missing.erase(missing.begin() + static_cast<std::ptrdiff_t>(waiting), missing.begin() + static_cast<std::ptrdiff_t>(looked));
   }
 
-  if (stagedInstances.size() != sizeBeforeBuilds) {
+  if (stagedInstances.size() != sizeBeforeBuilds || stats.swapped > 0 || stats.dropped > 0) {
     listChanged = true; // (structures were made for meshes that did not have one: they are instances now)
   }
 
@@ -795,14 +986,25 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
   }
   if (stagedInstances.size() > limit) {
     listChanged = true;
+    stats.cut = static_cast<uint32_t>(stagedInstances.size() - limit);
     std::vector<float> sorted(stagedDistances);
     std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(limit), sorted.end());
     float const cutoff = sorted[limit];
     listReach2 = cutoff; // (a mesh at this distance or less may be in the list: it is what a chunk's change is compared with, see World::setMeshes())
     std::size_t kept = 0;
     std::size_t const staged = stagedInstances.size();
-    for (std::size_t i = 0; i < staged && kept < limit; ++i) {
-      if (stagedDistances[i] < cutoff || (stagedDistances[i] == cutoff && kept + (staged - i) > limit)) {
+    // Everything nearer than the cutoff is kept; of the ones at exactly the cutoff (the several meshes of a chunk are as far as each other) only as many as fill the list,
+    // in the list's order. (The count of the nearer ones has to be known first: taking the ties as they came filled the list before the last of the nearer ones, which
+    // were then left out: a chunk next to the eye that was built this frame has its instance near the end of the list, or in the place of a far one.)
+    std::size_t nearer = 0;
+    for (std::size_t i = 0; i < staged; ++i) {
+      nearer += stagedDistances[i] < cutoff ? 1 : 0;
+    }
+    std::size_t ties = limit > nearer ? limit - nearer : 0;
+    for (std::size_t i = 0; i < staged; ++i) {
+      bool const tie = stagedDistances[i] == cutoff && ties > 0;
+      if (stagedDistances[i] < cutoff || tie) {
+        ties -= tie ? 1 : 0;
         stagedInstances[kept] = stagedInstances[i];
         stagedInstances[kept].instanceCustomIndex = static_cast<uint32_t>(kept);
         stagedEntries[kept] = stagedEntries[i];
@@ -816,13 +1018,76 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     stagedDistances.resize(kept);
     stagedPlaces.resize(kept);
   }
-  if (stagedInstances.size() >= limit) {
-    missing.clear();
+  if (stagedInstances.size() >= limit && !missing.empty()) {
+    // The list is full: what waits for a structure is wanted only if it is nearer than the farthest instance (it takes that one's place when it is built).
+    float farthestNow = -1.0f;
+    for (std::size_t k = 0; k < stagedInstances.size(); ++k) {
+      farthestNow = std::max(farthestNow, stagedDistances[k]);
+    }
+    std::size_t kept = 0;
+    for (std::size_t k = 0; k < missing.size(); ++k) {
+      if (clearlyNearer(missing[k].first, farthestNow)) {
+        missing[kept++] = missing[k];
+      }
+    }
+    missing.erase(missing.begin() + static_cast<std::ptrdiff_t>(kept), missing.end());
   }
   stats.waiting = static_cast<uint32_t>(missing.size());
   persistentCount = static_cast<uint32_t>(stagedInstances.size());
   if (listChanged) {
     ++listVersion;
+  }
+
+  // GAME_CHECK_RT_LIST=1: now and then the list that the top level structure is made from (the instances of the meshes, kept from frame to frame while the list is) is
+  // compared with what the table of structures and the candidates say: an instance must name the structure its mesh has now, and every candidate that has a structure
+  // and is nearer than the list's cut must be an instance.
+  // (=2: in every frame, and only a frame that has something near that the structure lacks says so)
+  static int const checkList = std::getenv("GAME_CHECK_RT_LIST") ? std::atoi(std::getenv("GAME_CHECK_RT_LIST")) : 0;
+  if (checkList > 0 && (checkList >= 2 || frameNumber % 30 == 0)) {
+    std::unordered_set<uint32_t> instanced;
+    std::size_t stale = 0;
+    std::size_t inactive = 0;
+    for (uint32_t i = 0; i < persistentCount; ++i) {
+      uint32_t const place = stagedPlaces[i];
+      if (place == NO_PLACE) {
+        ++inactive;
+        continue;
+      }
+      Blas const &blas = blases[place];
+      MeshSlot const *held = findMesh(blas.serial);
+      if (!held || held->blas != place || held->address != stagedInstances[i].accelerationStructureReference || blas.address != stagedInstances[i].accelerationStructureReference) {
+        ++stale;
+      }
+      instanced.insert(blas.serial);
+    }
+    std::size_t lost = 0;
+    std::size_t lostNear = 0;
+    std::size_t unbuilt = 0;
+    std::size_t unbuiltNear = 0;
+    for (Candidate const &candidate : candidates) {
+      bool const inside = candidate.distance2 < listReach2;
+      bool const near = candidate.distance2 < 100.0f * 100.0f;
+      if (!findMesh(candidate.mesh.serial)) {
+        unbuilt += inside ? 1 : 0;
+        unbuiltNear += near ? 1 : 0;
+      } else if (!instanced.count(candidate.mesh.serial)) {
+        lost += inside ? 1 : 0;
+        lostNear += near ? 1 : 0;
+        if (near && checkList >= 2) {
+          MeshSlot const *held = findMesh(candidate.mesh.serial);
+          std::fprintf(stderr, "  lost near: serial %u at %.1f blocks, mask %u, structure at place %u (last used %u, now %llu), position %.0f %.0f %.0f, in missing: %d\n",
+                       candidate.mesh.serial, static_cast<double>(std::sqrt(candidate.distance2)), static_cast<unsigned>(candidate.mask), held->blas, held->lastUsed,
+                       static_cast<unsigned long long>(frameNumber), static_cast<double>(candidate.transform.matrix[0][3]), static_cast<double>(candidate.transform.matrix[1][3]),
+                       static_cast<double>(candidate.transform.matrix[2][3]),
+                       static_cast<int>(std::any_of(missing.begin(), missing.end(), [&](std::pair<float, uint32_t> const &m) { return candidates[m.second].mesh.serial == candidate.mesh.serial; })));
+        }
+      }
+    }
+    if (checkList < 2 || stale > 0 || lostNear > 0 || unbuiltNear > 0) {
+      std::fprintf(stderr, "RT list check (frame %llu, %s): %u instances, %zu stale, %zu inactive; candidates %zu: %zu inside the cut lost (%zu within 100 blocks), %zu inside without a structure (%zu within 100); %.0f of %.0f MB%s, waiting %zu, built %zu\n",
+                   static_cast<unsigned long long>(frameNumber), keeping ? "kept" : "made", persistentCount, stale, inactive, candidates.size(), lost, lostNear, unbuilt, unbuiltNear,
+                   static_cast<double>(liveBytes) / 1.0e6, static_cast<double>(maxBytes) / 1.0e6, liveBytes + liveBytes / 8 > maxBytes ? " (tight)" : "", missing.size(), builds.size());
+    }
   }
 
   // The models of the frame go after the list of meshes (the structures of models are made as they are asked for: there are few of them).

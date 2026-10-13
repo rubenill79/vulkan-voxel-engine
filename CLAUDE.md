@@ -374,6 +374,32 @@ timings need an unfrozen pose.
   Not done: the search made whole (a camera that leaves its margin or a chunk that changes where it went) is still the largest piece of the main thread's frame in a flight (1.2 to 1.5 ms of
   the frames that have it, about a tenth of them), `ChunkStreamer::update()` (6%: it looks through the columns when the focus changes), `RangeAllocator` (4%: a tree of free runs, each allocation a
   heap allocation), `World::raycast()` for the pointer (3%). A frame limit of 0 (what `display.frameLimit` was in the player's settings) paces nothing but the GPU.
+- **A full list of instances starved the chunks nearest the eye** (2026-10-13; `GAME_CHECK_RT_LIST`, `rt_cut` and `rt_swapped` in the log): with the rays reaching 1024 blocks the top
+  level structure's 32768 instances are full within seconds (over the sea too: every chunk's shadow mesh and opaque mesh), and `RayTracing::record()` staged every mesh that had a
+  structure *first* and built the ones without one only while the list had room, nearest first among them: a chunk that changed near the eye (a factory demo put on the water, a
+  block built) had no structure, so no shadow and no reflection, for as long as the farther ones held the list, and the list was cut to the nearest only afterwards. In the picture it was
+  a platform's shadow on the sea floor with whole chunks missing in it (a comb), which came back or went away as the eye moved far enough for some far chunks to leave the reach, and
+  that every comparison of two runs of the same build had agreed on. Now a mesh that waits and is nearer than the farthest instance takes that instance's place (`spotFor()`: the
+  farthest ones, at most a frame's builds of them, are written over in place, the top level structure is built whole), what waits is kept in `missing` only while it is nearer than
+  the farthest instance, and `rt_swapped` says how many places were taken. Found with `GAME_CHECK_RT_LIST=1` (every 30 frames: `stale` instances that name another structure than
+  their mesh has now, candidates inside the list's cut that are not instances, candidates with no structure, and how many of them are within 100 blocks: 11 of the last kind for 600
+  frames after the demo was built, 0 now; the picture of the same pose: 4.7% of the pixels differ, all at the platform and its shadow) with a camera that hops now and then
+  (`GAME_TEST_JUMPS="seconds,x,y;..."`: the jumps are to *world* coordinates, so a return has to name the pose's own). Two more causes of the same picture were found after it (the
+  player said "it still happens, much less"): (1) the cut itself: it kept the instances at exactly the cutoff distance (the several meshes of a chunk are as far as each other) *as they came*,
+  so that the list was full before the last of the strictly nearer ones was reached, and a nearer instance that sat late in the list, or in the place of a far one, was left out
+  although it was waiting for nothing (it has a structure: nothing builds it again, and a kept list stays that way until it is made again). Now the nearer ones are counted first and only
+  as many ties as fill the list are kept, in the list's order (`GAME_CHECK_RT_LIST=2` said "1 inside the cut lost (1 within 100 blocks)" for hundreds of frames of a hop test, 0 now);
+  (2) the memory budget: with it full (`rt.memoryMegabytes`, or an eighth of the biggest heap: 512 MB on a 4 GB card) the structures of the far chunks, which every list asks for and
+  so stay "used", held all of it and a mesh near the eye waited for ever (`rt.memoryMegabytes=200`: 11 meshes within 100 blocks, built 0, indefinitely). Now a build that is refused for
+  memory first lets go of the structures nothing in the list or in this frame's builds holds, and then of the farthest instances' (the ones farther than the mesh that waits, at most 16
+  for one mesh: their instances become inactive spares, which the next builds take: `rt_dropped` says how many), then retries; what is let go of is freed after the frames in flight,
+  like a dropped one. `GAME_CHECK_RT_LIST=2` checks every frame and prints only when something near is lacking (and what: `lost near: serial ...`). The eviction churned at first,
+  found with the debug tree under the validation layers and `rt.memoryMegabytes=30` (the debug run's world only comes to 68 MB, so a tight budget is what makes it run): a ring of
+  meshes at nearly the same distance (the sea's chunks) held the memory's edge, the nearest waiting one was always a little nearer than the farthest held one, and every frame built 3 to 4
+  structures and let go of as many for ever (`rt_built` = `rt_dropped` = 3.7, 4480 waiting, a still camera). Now a mesh takes the place or the memory of another only when it is
+  *clearly* nearer (`clearlyNearer()`: by a chunk or a tenth of the distance), and after 8 builds in a row refused for memory the rest of the frame's candidates do not ask the driver
+  for their size (a few microseconds each, 256 a frame): at 200 MB the steady state is `rt_cpu_ms` 0.29 with 25520 waiting and no builds, and 0.03 with the default budget. The
+  eviction ran in 14155 frames of a debug run (50531 structures let go of) with no validation message.
 - **GPU culling and draw commands** (`Core/Src/GpuDraws.cpp`, `Game/Resources/Shaders/cull.slang`; `culling.gpu`, menu "Cull and draw the chunks on the GPU", `GAME_NO_GPU_DRAWS`):
   the CPU used to cull every chunk each frame (`World::cullRange()`) and write every pass's draw commands (`Renderer::buildDraws()`): at a long view distance most of what it did.
   Now `World` keeps a table of the chunks' opaque meshes on the GPU (`GpuDraws::add()/remove()` from `setMeshes()`: one 64-byte entry for each mesh, the faces that look out, each

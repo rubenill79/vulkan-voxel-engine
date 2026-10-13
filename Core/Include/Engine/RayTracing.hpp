@@ -68,6 +68,12 @@ struct RayTracingStats {
   uint32_t topLevelAction = 2;
   /** @brief 1 if the list of meshes was made this frame (and not kept from the frame before). */
   uint32_t listBuilt = 0;
+  /** @brief How many instances the top level structure's limit left out of the list this frame (the farthest). */
+  uint32_t cut = 0;
+  /** @brief How many of the list's farthest instances gave their place to a nearer mesh that was given a structure this frame, the list being full. */
+  uint32_t swapped = 0;
+  /** @brief How many structures were let go of this frame to make room in the memory budget for nearer meshes that waited (see RayTracing::record()). */
+  uint32_t dropped = 0;
 };
 
 /**
@@ -431,6 +437,10 @@ private:
   void release(Blas &blas);
   void dropOld(bool sweep);
   uint32_t compact(vk::raii::CommandBuffer const &commandBuffer, Slot &slot, bool apply);
+  // Set by makeStructureForMesh() when the memory budget is what held a build back, and how much the build needed.
+  bool buildBlockedByMemory = false;
+  uint64_t buildNeededBytes = 0;
+  /** @brief Appends an instance to the staged list, or, with `at`, writes it over the one that is there. */
   void stage(VkTransformMatrixKHR const &transform, uint8_t mask, float distance2, vk::DeviceAddress address, vk::DeviceAddress vertices, vk::DeviceAddress indices,
-             uint32_t kind, glm::vec3 const &tint, uint32_t place);
+             uint32_t kind, glm::vec3 const &tint, uint32_t place, std::size_t at = static_cast<std::size_t>(-1));
 };
