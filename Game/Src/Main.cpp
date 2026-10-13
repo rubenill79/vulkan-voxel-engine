@@ -476,10 +476,10 @@ int main(int argc, char **argv) {
     };
 
     // The factory demo (see FactoryDemo.cpp): flat ground and a small plant working on it, centered where the camera looks.
-    auto buildFactoryDemo = [&](bool moveCamera) {
+    auto buildFactoryDemo = [&](bool moveCamera, glm::ivec2 const &shift = glm::ivec2(0)) {
       World &world = engine.getWorld();
       glm::vec3 const focus = cameraController->getFocus();
-      glm::ivec2 const middle(static_cast<int>(std::floor(focus.x)), static_cast<int>(std::floor(focus.y)));
+      glm::ivec2 const middle = glm::ivec2(static_cast<int>(std::floor(focus.x)), static_cast<int>(std::floor(focus.y))) + shift;
       glm::ivec2 const origin = middle - (FACTORY_DEMO_LOW + FACTORY_DEMO_HIGH) / 2;
       auto solid = [&world](BlockId id) {
         BlockType const *type = world.getBlockType(id);
@@ -653,6 +653,48 @@ int main(int argc, char **argv) {
       engine.addTickSystem([elapsed, &buildFactoryDemo](uint64_t, float seconds) {
         if (*elapsed < 6.0f && (*elapsed += seconds) >= 6.0f) {
           buildFactoryDemo(false);
+          // GAME_FACTORY_DEMO_COPIES=36: that many more of it around the first, in a square 40 blocks apart (a big base, for runs that measure what it costs).
+          if (char const *copies = std::getenv("GAME_FACTORY_DEMO_COPIES")) {
+            int const count = std::atoi(copies);
+            int const side = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<float>(std::max(count, 1))))));
+            for (int i = 0; i < count; ++i) {
+              glm::ivec2 const shift((i % side - side / 2) * 40, (i / side - side / 2) * 40);
+              if (shift != glm::ivec2(0)) {
+                buildFactoryDemo(false, shift);
+              }
+            }
+          }
+        }
+      });
+    }
+
+    // GAME_TEST_JUMPS="seconds,x,y;seconds,x,y": the camera is put at those places (where the ground is) when that much game time has passed, to try what the streaming does when
+    // the focus jumps a long way (columns are given up and asked for far from each other).
+    if (char const *jumps = std::getenv("GAME_TEST_JUMPS")) {
+      struct Jump {
+        float seconds;
+        float x;
+        float y;
+      };
+      auto list = std::make_shared<std::vector<Jump>>();
+      std::string text = jumps;
+      std::size_t from = 0;
+      while (from < text.size()) {
+        std::size_t const end = std::min(text.find(';', from), text.size());
+        Jump jump{};
+        if (std::sscanf(text.substr(from, end - from).c_str(), "%f,%f,%f", &jump.seconds, &jump.x, &jump.y) == 3) {
+          list->push_back(jump);
+        }
+        from = end + 1;
+      }
+      auto elapsed = std::make_shared<float>(0.0f);
+      auto next = std::make_shared<std::size_t>(0);
+      engine.addTickSystem([list, elapsed, next, cameraController, &generator](uint64_t, float seconds) {
+        *elapsed += seconds;
+        if (*next < list->size() && *elapsed >= (*list)[*next].seconds) {
+          Jump const &jump = (*list)[(*next)++];
+          cameraController->jumpTo(glm::vec3(jump.x, jump.y, static_cast<float>(generator->getSeaLevel())));
+          std::cout << "Test jump to " << jump.x << ", " << jump.y << " at " << *elapsed << " s" << std::endl;
         }
       });
     }

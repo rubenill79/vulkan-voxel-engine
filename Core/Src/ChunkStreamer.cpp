@@ -122,17 +122,17 @@ void ChunkStreamer::update(glm::vec3 const &focus, float budgetMs) {
     if (result.epoch != epoch) {
       continue;
     }
-    auto it = columns.find(result.column);
-    if (it == columns.end() || it->second != State::Requested) {
+    uint32_t const place = columns.find(result.column);
+    if (place == ColumnTable::NONE || columns.cell(place).state != State::Requested) {
       continue;
     }
     --requestedColumns;
     if (distanceSquared(result.column, focusColumn) > unloadRadius * unloadRadius) {
-      columns.erase(it); // the focus moved on while it was being made
+      columns.erase(place); // the focus moved on while it was being made
       continue;
     }
     world.installColumn(result.column, layers, std::move(result.chunks));
-    it->second = State::Loaded;
+    columns.markLoaded(place);
     ++installed;
   }
 
@@ -149,10 +149,20 @@ void ChunkStreamer::update(glm::vec3 const &focus, float budgetMs) {
         break;
       }
       glm::ivec2 column = focusColumn + offsets[i];
-      if (columns.contains(column)) {
+      if (columns.find(column) != ColumnTable::NONE) {
         continue;
       }
-      columns.emplace(column, State::Requested);
+      // (Another column that has this column's place: the focus jumped, and that one is a long way from it. It is given up now; a result of it that comes is dropped.)
+      ColumnTable::Cell const &there = columns.cell(ColumnTable::placeOf(column));
+      if (there.used) {
+        if (there.state == State::Loaded) {
+          world.removeColumn(glm::ivec2(there.x, there.y));
+        } else {
+          --requestedColumns;
+        }
+        columns.erase(ColumnTable::placeOf(column));
+      }
+      columns.insertRequested(column);
       ++requestedColumns;
       ++inFlight;
       workers.submit(
@@ -171,17 +181,20 @@ void ChunkStreamer::update(glm::vec3 const &focus, float budgetMs) {
   if (unloadBacklog) {
     bool complete = true;
     std::size_t removed = 0;
-    for (auto it = columns.begin(); it != columns.end();) {
-      if (it->second == State::Loaded && distanceSquared(it->first, focusColumn) > unloadRadius * unloadRadius) {
+    std::vector<uint32_t> const &loaded = columns.getLoaded();
+    for (std::size_t i = 0; i < loaded.size();) {
+      uint32_t const place = loaded[i];
+      glm::ivec2 const column(columns.cell(place).x, columns.cell(place).y);
+      if (distanceSquared(column, focusColumn) > unloadRadius * unloadRadius) {
         if (removed >= MAX_REMOVALS_PER_FRAME || (removed > 0 && overBudget())) {
           complete = false;
           break;
         }
-        world.removeColumn(it->first);
-        it = columns.erase(it);
+        world.removeColumn(column);
+        columns.erase(place); // (the last of the list takes its index: it is looked at next)
         ++removed;
       } else {
-        ++it;
+        ++i;
       }
     }
     unloadBacklog = !complete;

@@ -745,6 +745,8 @@ public:
   bool isMirrorCropping() const { return mirrorCropping; }
 
 private:
+  /** @brief The main loop itself: run() is this, and says what the driver knows if the device is lost while it goes. */
+  void runFrames();
   // Declared in creation order: C++ destroys members in reverse declaration order, so the entities
   // and the world (and the meshes/materials they reference) go before the GUI, the GUI before the
   // renderer, the renderer before the device, the device before the context, and the context

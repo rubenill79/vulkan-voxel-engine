@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 #include <glm/glm.hpp>
 
@@ -96,13 +97,31 @@ public:
    * reachedRegions()). A viewer above the terrain starts from every sky chunk in view instead, since its own chunk is not in the grid.
    * @param eye The chunk the viewer is in.
    * @param frustum What the viewer sees; a chunk outside it is not searched through.
-   * @param allowReuse True to keep the last search's result when nothing it depends on has changed: the same chunk, exactly the same planes and no chunk set, opened
-   * or removed since. A camera that is not moving (most of the time, building) then costs no search at all, which at a high view was the biggest part of the CPU's
-   * culling. False to search again (for timing it).
+   * @param allowReuse True to keep the last search's result when nothing it depends on has changed: the same chunk, the same planes (or, with a margin, the camera's
+   * frustum inside the one the last search was made with), and no chunk that the search was in changed since. A camera that is not moving (most of the time, building)
+   * then costs no search at all, which at a high view was the biggest part of the CPU's culling; chunks that came since (a world that streams in under a moving camera)
+   * are searched into from the chunks next to them, and added to what was found, rather than searching again. False to search again (for timing it).
+   * @param margin How far to move the frustum's planes out for the search, in blocks: a camera that moves or turns a little then still has what it sees inside the
+   * frustum that was searched, and the result is kept (more chunks are found than the camera sees, never fewer: each chunk is still tested against the camera's own
+   * frustum when it is drawn). 0 for the exact frustum, which is then kept only for the very same planes.
    * @return False if the search could not be made because the chunk (or, above the terrain, the sky over it) is not
    * known, since its column is not loaded; nothing should be skipped then.
    */
-  bool search(glm::ivec3 const &eye, Frustum const &frustum, bool allowReuse = true);
+  bool search(glm::ivec3 const &eye, Frustum const &frustum, bool allowReuse = true, float margin = 0.0f);
+
+  /** @brief What the searches since the last call came to (they are counted for the log): made whole, added to, or kept as they were. */
+  struct SearchCounts {
+    uint32_t full = 0;
+    uint32_t extended = 0;
+    uint32_t reused = 0;
+  };
+
+  /** @brief Take the counts of the searches made since the last call. */
+  SearchCounts takeSearchCounts() {
+    SearchCounts taken = searchCounts;
+    searchCounts = SearchCounts{};
+    return taken;
+  }
 
   /**
    * @brief Check whether the last search() reached a chunk (or went into it from a chunk next to it: a wall of a cave is a chunk that
@@ -207,17 +226,29 @@ private:
   std::vector<uint32_t> touched;
   void noteCell(std::size_t index);
   GpuCellUpdate describe(std::size_t index) const;
+  // A chunk (or open air) is about to change in the cell: say what that does to the result of the last search (see search()). `seed` is true when the cell holds something
+  // after it; `refinement` when it only goes from a chunk whose regions are not known to what they are, which can only take reach away.
+  void noteChange(std::size_t index, bool seed, bool refinement);
+  // The search from what is in `queue` (see search()); with `tracking`, the cells whose state changes are noted for the GPU's copy.
+  void flood(glm::ivec3 const &start, Frustum const &frustum, bool tracking);
+  // Go on from the chunks that came since the last search (`changedCells`), from the chunks next to them that it was in.
+  void extend(glm::ivec3 const &start);
   // The regions of the chunks in the grid, and the places in it that are free.
   std::vector<ChunkRegions> pool;
   std::vector<uint32_t> freePool;
   uint32_t stamp = 0;
   std::vector<Step> queue;
-  // What the last search was made for, to know when its result still holds (see search()): the grid changes count up `generation`.
-  uint64_t generation = 0;
+  // What the last search was made for, to know when its result still holds (see search()).
   bool searchHolds = false;
-  uint64_t searchedGeneration = 0;
+  std::optional<Frustum> searchedFrustum;
   glm::ivec3 searchedEye{0};
-  std::array<glm::vec4, 6> searchedPlanes{};
+  bool searchedAbove = false;
+  float searchedMargin = 0.0f;
+  // Set when something the last search went into changed (it has to be made again), and the cells that came since (a chunk next to them it was in may now go on).
+  bool redoNeeded = false;
+  std::vector<uint32_t> changedCells;
+  static constexpr std::size_t MAX_CHANGED = 4096;
+  SearchCounts searchCounts;
 
   // The cell a chunk coordinate maps to, whatever it holds (null outside the layers the grid has).
   Cell *slot(int x, int y, int z);

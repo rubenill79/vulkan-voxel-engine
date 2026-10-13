@@ -22,12 +22,12 @@ bool ChunkVisibility::configure(int radius, int newLayers) {
   freePool.clear();
   gpuResend = gpuTracking;
   gpuUpdates.clear();
-  ++generation;
+  searchHolds = false;
   return true;
 }
 
 void ChunkVisibility::clear() {
-  ++generation;
+  searchHolds = false;
   std::ranges::fill(cells, Cell{});
   pool.clear();
   freePool.clear();
@@ -108,7 +108,7 @@ ChunkVisibility::Cell const *ChunkVisibility::find(int x, int y, int z) const {
 }
 
 void ChunkVisibility::release(Cell &cell) {
-  ++generation;
+  noteChange(static_cast<std::size_t>(&cell - cells.data()), false, false);
   if (cell.regions != NO_REGIONS) {
     freePool.push_back(cell.regions);
   }
@@ -138,12 +138,34 @@ void ChunkVisibility::setChunk(glm::ivec3 const &coord, ChunkRegions const &regi
   if (!cell) {
     return;
   }
-  ++generation;
-  cell->kind = Kind::Chunk;
-  cell->count = regions.count;
   // A chunk that isn't known is one region that touches everything; asking for it needs no pool entry.
   bool const known = !(regions.count == 1 && std::ranges::all_of(regions.faceTiles[0], [](uint64_t tiles) { return tiles == ~uint64_t{0}; }));
+  // The same regions as it has (a chunk is meshed again for many reasons that leave its regions as they were): nothing changes, nothing is told.
+  if (cell->kind == Kind::Chunk && cell->count == regions.count && cell->known == known) {
+    bool same = true;
+    if (known && regions.count > 0) {
+      same = cell->regions != NO_REGIONS;
+      for (int region = 0; same && region < regions.count; ++region) {
+        same = pool[cell->regions].faceTiles[static_cast<std::size_t>(region)] == regions.faceTiles[static_cast<std::size_t>(region)];
+      }
+    }
+    if (same) {
+      return;
+    }
+  }
+  bool const refinement = cell->kind == Kind::Chunk && !cell->known && known;
+  std::size_t const index = static_cast<std::size_t>(cell - cells.data());
+  noteChange(index, true, refinement);
+  // (A chunk the search went into, whose regions were not known, and now are: what it reached beyond it can only be less than the search found, which is kept (more is
+  // drawn for a while, never less), and it is reached in all its regions, since their numbers are not the ones they had.)
+  bool const refineReached = refinement && searchHolds && cell->stamp == stamp && (cell->entered & (ENTERED_BIT | START_BIT)) != 0;
+  bool const isStart = (cell->entered & START_BIT) != 0;
+  cell->kind = Kind::Chunk;
+  cell->count = regions.count;
   cell->known = known;
+  if (refineReached) {
+    cell->reached = static_cast<uint8_t>((1u << (isStart ? std::max<int>(regions.count, 1) : regions.count)) - 1u);
+  }
   if (known && regions.count > 0) {
     if (cell->regions == NO_REGIONS) {
       if (!freePool.empty()) {
@@ -167,7 +189,10 @@ void ChunkVisibility::setChunk(glm::ivec3 const &coord, ChunkRegions const &regi
 
 void ChunkVisibility::setOpen(glm::ivec3 const &coord) {
   if (Cell *cell = claim(coord, true)) {
-    ++generation;
+    if (cell->kind == Kind::Open) {
+      return; // (open air that was open already)
+    }
+    noteChange(static_cast<std::size_t>(cell - cells.data()), true, false);
     if (cell->regions != NO_REGIONS) {
       freePool.push_back(cell->regions);
       cell->regions = NO_REGIONS;
@@ -186,7 +211,25 @@ void ChunkVisibility::remove(glm::ivec3 const &coord) {
   }
 }
 
-bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool allowReuse) {
+void ChunkVisibility::noteChange(std::size_t index, bool seed, bool refinement) {
+  if (!searchHolds || redoNeeded) {
+    return;
+  }
+  Cell const &cell = cells[index];
+  // A chunk the last search was in or went into that changes may change what it reached beyond it: the search is made again. One it found outside the view (or did not
+  // look at) cannot take anything away; a new one that has a neighbor the search went into may add to what it reached, which is found without starting over.
+  if (cell.stamp == stamp && (cell.entered & (ENTERED_BIT | START_BIT)) != 0) {
+    redoNeeded = redoNeeded || !refinement;
+  } else if (seed && cell.stamp != stamp) {
+    if (changedCells.size() < MAX_CHANGED) {
+      changedCells.push_back(static_cast<uint32_t>(index));
+    } else {
+      redoNeeded = true;
+    }
+  }
+}
+
+bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool allowReuse, float margin) {
   // Above the terrain the viewer is over the sky layer, whose chunk under it is only where the viewer's own column is.
   bool const above = eye.z > layers;
   glm::ivec3 const start(eye.x, eye.y, above ? layers : eye.z);
@@ -195,10 +238,23 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool
     searchHolds = false;
     return false;
   }
-  // The same chunk, the same planes and the same grid: the cells hold what that search left in them (their stamps are the current one), and the GPU's copy has them.
-  if (allowReuse && searchHolds && searchedGeneration == generation && searchedEye == eye && searchedPlanes == frustum.getPlanes()) {
+  // The same chunk, and the camera's frustum inside the one the last search was made with (which was the camera's then, moved out by the margin: a camera that moves a
+  // little, or turns, is still inside it): what the search left in the cells holds (their stamps are the current one), and the GPU's copy has it. A chunk that came
+  // or changed since is searched into from the chunks next to it that the search was in, and added to what was found: the result is what a search made now with
+  // the same frustum would find. Without a margin the planes have to be the same ones.
+  bool const sameCamera = searchHolds && searchedEye == eye && searchedAbove == above && searchedMargin == margin &&
+                          (margin > 0.0f ? searchedFrustum->contains(frustum, 0.75f * static_cast<float>(dimension * CHUNK_SIZE))
+                                         : searchedFrustum->getPlanes() == frustum.getPlanes());
+  if (allowReuse && sameCamera && !redoNeeded) {
+    if (changedCells.empty()) {
+      ++searchCounts.reused;
+      return true;
+    }
+    extend(start);
+    ++searchCounts.extended;
     return true;
   }
+  ++searchCounts.full;
   if (++stamp == 0) {
     for (Cell &cell : cells) {
       cell.stamp = 0;
@@ -208,12 +264,14 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool
   }
   queue.clear();
   touched.clear();
+  changedCells.clear();
+  redoNeeded = false;
+  Frustum const wide = margin > 0.0f ? frustum.widened(margin) : frustum;
 
   glm::vec3 const chunkSize(static_cast<float>(CHUNK_SIZE));
   Cell *const grid = cells.data();
   auto const stride = static_cast<std::size_t>(dimension);
   std::size_t const plane = stride * stride;
-  int const cellMask = mask;
   int const topLayer = layers;
 
   if (!above) {
@@ -245,7 +303,7 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool
       cell.stamp = stamp;
       touched.push_back(static_cast<uint32_t>(&cell - grid));
       cell.reached = 0;
-      if (frustum.intersectsBox(low, low + chunkSize)) {
+      if (wide.intersectsBox(low, low + chunkSize)) {
         cell.entered = START_BIT;
         cell.reached = 1;
         queue.push_back(Step{x, y, topLayer, 0});
@@ -254,6 +312,82 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool
       }
     }
   }
+
+  flood(start, wide, false);
+  searchedFrustum = wide;
+  searchedEye = eye;
+  searchedAbove = above;
+  searchedMargin = margin;
+  searchHolds = true;
+  return true;
+}
+
+void ChunkVisibility::extend(glm::ivec3 const &start) {
+  Cell *const grid = cells.data();
+  auto const stride = static_cast<std::size_t>(dimension);
+  std::size_t const plane = stride * stride;
+  int const cellMask = mask;
+  queue.clear();
+  touched.clear();
+  // Every chunk that came since: where it is relative to the viewer, and from each of its six neighbors that the search was in, the regions it reached are gone from
+  // again (stepping from a region that was already done changes nothing there, so only the way into the new chunk is new).
+  glm::vec3 const chunkSize(static_cast<float>(CHUNK_SIZE));
+  for (uint32_t const index : changedCells) {
+    Cell &cell = grid[index];
+    if (cell.kind == Kind::Unknown || cell.stamp == stamp) {
+      continue; // (gone again, or already looked at by a search that went on from another chunk next to it)
+    }
+    std::size_t const layer = index / plane;
+    auto const cellX = static_cast<int16_t>(cell.x);
+    auto const cellY = static_cast<int16_t>(cell.y);
+    int const x = start.x + static_cast<int16_t>(cellX - static_cast<int16_t>(start.x));
+    int const y = start.y + static_cast<int16_t>(cellY - static_cast<int16_t>(start.y));
+    int const z = static_cast<int>(layer);
+    if (searchedAbove && z == layers) {
+      // Above the terrain every sky chunk that is in view is a place to start from, as the search began.
+      cell.stamp = stamp;
+      touched.push_back(index);
+      cell.reached = 0;
+      glm::vec3 const low(static_cast<float>(x * CHUNK_SIZE), static_cast<float>(y * CHUNK_SIZE), static_cast<float>(layers * CHUNK_SIZE));
+      if (searchedFrustum->intersectsBox(low, low + chunkSize)) {
+        cell.entered = START_BIT;
+        cell.reached = 1;
+        queue.push_back(Step{x, y, layers, 0});
+      } else {
+        cell.entered = OUTSIDE_BIT;
+      }
+      continue;
+    }
+    for (int face = 0; face < 6; ++face) {
+      glm::ivec3 const &direction = FACE_DIRECTIONS[static_cast<std::size_t>(face)];
+      int const nx = x + direction.x;
+      int const ny = y + direction.y;
+      int const nz = z + direction.z;
+      if (nz < 0 || nz > layers) {
+        continue;
+      }
+      Cell const &neighbor = grid[static_cast<std::size_t>(nx & cellMask) + static_cast<std::size_t>(ny & cellMask) * stride + static_cast<std::size_t>(nz) * plane];
+      if (!holds(neighbor, nx, ny) || neighbor.stamp != stamp || (neighbor.entered & (ENTERED_BIT | START_BIT)) == 0) {
+        continue;
+      }
+      for (int region = 0; region < 8; ++region) {
+        if (neighbor.reached & (1u << region)) {
+          queue.push_back(Step{nx, ny, nz, region});
+        }
+      }
+    }
+  }
+  changedCells.clear();
+  flood(start, *searchedFrustum, true);
+}
+
+void ChunkVisibility::flood(glm::ivec3 const &start, Frustum const &frustum, bool tracking) {
+  glm::vec3 const chunkSize(static_cast<float>(CHUNK_SIZE));
+  Cell *const grid = cells.data();
+  auto const stride = static_cast<std::size_t>(dimension);
+  std::size_t const plane = stride * stride;
+  int const cellMask = mask;
+  int const topLayer = layers;
 
   // Breadth first: each step is a region of a chunk that the search has reached. From there it goes on through the faces of the chunk
   // that the region touches, into the regions of the chunk beyond that touch the same tiles of the face between them.
@@ -304,6 +438,9 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool
         continue;
       }
       // (The chunk is gone into, even if it has nothing to see through there: it is drawn for the faces it has toward this one.)
+      if (tracking && (next.entered & ENTERED_BIT) == 0) {
+        touched.push_back(static_cast<uint32_t>(&next - grid)); // (a chunk that was looked at before: what it holds changes)
+      }
       next.entered = static_cast<uint8_t>(next.entered | ENTERED_BIT);
       int const opposite = oppositeFace(face);
       int const regionCount = std::max<int>(next.count, next.kind == Kind::Chunk && next.known ? 0 : 1);
@@ -313,6 +450,9 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool
           continue;
         }
         next.reached = static_cast<uint8_t>(next.reached | bit);
+        if (tracking) {
+          touched.push_back(static_cast<uint32_t>(&next - grid));
+        }
         queue.push_back(Step{nx, ny, nz, region});
       }
     }
@@ -322,11 +462,6 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool
       noteCell(index);
     }
   }
-  searchHolds = true;
-  searchedGeneration = generation;
-  searchedEye = eye;
-  searchedPlanes = frustum.getPlanes();
-  return true;
 }
 
 bool ChunkVisibility::isVisible(glm::ivec3 const &coord) const {

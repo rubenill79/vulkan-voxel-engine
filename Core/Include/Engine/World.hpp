@@ -72,6 +72,8 @@ struct ChunkDrawCounts {
    * (the ground over a cave); see World::setOcclusionCulling().
    */
   std::size_t occluded = 0;
+  /** @brief What the caves' search did in this call: 0 none, 1 made whole, 2 added to (chunks came), 3 kept as it was (see ChunkVisibility::search()). */
+  uint8_t search = 0;
   /**
    * @brief Chunks in the sun's shadow map's reach that were skipped because a recent shadow map showed them behind nearer
    * surfaces, so they could not have changed it; see World::setShadowOcclusionCulling().
@@ -489,9 +491,12 @@ public:
    * @brief Say that the structures were made from the traced meshes that the last appendDrawItems() gave, so that the next frames, while nothing changes, may be
    * asked to keep them (isTracedSetKept()).
    */
-  void confirmTracedSet() {
+  void confirmTracedSet(glm::vec3 const &listEye = glm::vec3(0.0f), float listReach2 = std::numeric_limits<float>::infinity()) {
     confirmedKey = pendingKey;
     confirmedRegion = pendingRegion;
+    confirmedListEye = listEye;
+    confirmedListReach2 = listReach2;
+    staleList = false;
   }
 
   /** @brief Say that the structures do not hold the list the world thought they did: the next appendDrawItems() gives the traced meshes again. */
@@ -780,6 +785,14 @@ private:
   // What the casters of the sun's shadows in the list were chosen from (made in a frame that gives the list, confirmed when the structures were made from it).
   mutable CasterRegion pendingRegion;
   mutable CasterRegion confirmedRegion;
+  // Where the confirmed list's farthest mesh was, when more were asked for than the structure takes (squared distance from the eye the list was made for): a chunk that
+  // changes beyond it is not in a list that is made again, so it does not make the list out of date (the world's edge, streaming in, is out there).
+  glm::vec3 confirmedListEye{0.0f};
+  float confirmedListReach2 = std::numeric_limits<float>::infinity();
+  // Chunks far from the eye that came or went since the list was made (the world's edge streaming by under a moving camera): they do not make it out of date at once, but
+  // when it has been so for a little while (see setMeshes()).
+  mutable bool staleList = false;
+  mutable std::chrono::steady_clock::time_point staleSince;
   mutable bool tracedKept = false;
   void syncGpuEntries();
   void addGpuEntries(glm::ivec3 const &coord, ChunkBounds const &bounds, RenderableMeshes &meshes);

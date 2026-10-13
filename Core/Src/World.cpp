@@ -696,12 +696,33 @@ void World::applyMeshResult(MeshResult &result) {
 void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds const &bounds, uint32_t waterLevels,
                       RenderableMeshes meshes) {
   // A chunk that changes within the reach of the list of traced meshes makes it out of date (a farther one, such as what streams in at the edge of the world, does not).
-  if (confirmedKey.valid) {
+  // One that has nothing to draw and had nothing before (most of the chunks that stream in over the terrain are air) changes nothing the list holds.
+  bool const changesList =
+      entry.renderable != NO_RENDERABLE || meshes.opaque || meshes.translucent || meshes.plants ||
+      std::ranges::any_of(meshes.parts, [](RegionPart const &part) { return static_cast<bool>(part.mesh); });
+  if (confirmedKey.valid && changesList) {
     glm::vec3 const low = glm::vec3(coord) * static_cast<float>(CHUNK_SIZE);
     glm::vec3 const middle = (glm::vec3(confirmedKey.cell) + 0.5f) * static_cast<float>(CHUNK_SIZE);
     float const reach = std::max(confirmedKey.distance, confirmedKey.shadowReach) + 0.87f * static_cast<float>(CHUNK_SIZE) + 1.0f;
     if (glm::distance(middle, glm::clamp(middle, low, low + static_cast<float>(CHUNK_SIZE))) <= reach) {
-      confirmedKey.valid = false;
+      // (When the list was cut to the nearest instances that fit, a chunk beyond the farthest of them is not in it, and would not be in it if it were made again.)
+      glm::vec3 const offset = glm::clamp(confirmedListEye, low, low + static_cast<float>(CHUNK_SIZE)) - confirmedListEye;
+      if (glm::dot(offset, offset) <= confirmedListReach2) {
+        // A chunk far from the eye (across the ground) that comes or goes is the world's edge streaming by under a moving camera, a few a frame: making the list again for
+        // each of them was most of the frames of a flight. It waits a little (a rays' structure that lacks a chunk 100 blocks away or more for a tenth of a second shows
+        // nothing, and one that still holds a chunk that went is a ray that hits what is no longer there), and the list is made again once it has waited that long.
+        constexpr float FAR_ACROSS = 8.0f * static_cast<float>(CHUNK_SIZE);
+        static bool const lazy = std::getenv("GAME_NO_RT_LAZY") == nullptr; // (to compare: every change makes the list out of date at once)
+        glm::vec2 const across = glm::vec2(glm::clamp(middle, low, low + static_cast<float>(CHUNK_SIZE))) - glm::vec2(middle);
+        if (lazy && glm::dot(across, across) > FAR_ACROSS * FAR_ACROSS) {
+          if (!staleList) {
+            staleList = true;
+            staleSince = std::chrono::steady_clock::now();
+          }
+        } else {
+          confirmedKey.valid = false;
+        }
+      }
     }
   }
   auto count = [this](RenderableMeshes const &held, bool add) {
@@ -763,6 +784,16 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
       // Remove it by moving the last renderable into its place, and tell that renderable's chunk.
       uint32_t index = entry.renderable;
       entry.renderable = NO_RENDERABLE;
+      // (The bounds only have to be worked out again if the chunk that goes was on their edge.)
+      {
+        glm::vec3 const gone = renderables[index].origin();
+        glm::vec3 const &low = cachedBounds.first;
+        glm::vec3 const &high = cachedBounds.second;
+        float const size = static_cast<float>(CHUNK_SIZE);
+        if (gone.x <= low.x || gone.y <= low.y || gone.z <= low.z || gone.x + size >= high.x || gone.y + size >= high.y || gone.z + size >= high.z) {
+          boundsDirty = true;
+        }
+      }
       if (index != renderables.size() - 1) {
         renderables[index] = std::move(renderables.back());
         renderableMeshes[index] = std::move(renderableMeshes.back());
@@ -771,7 +802,6 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
       renderables.pop_back();
       renderableMeshes.pop_back();
       noteWater(coord, ChunkBounds{}, 0);
-      boundsDirty = true;
       return;
     }
     locate(meshes);
@@ -782,7 +812,12 @@ void World::setMeshes(glm::ivec3 const &coord, ChunkEntry &entry, ChunkBounds co
     noteWater(coord, bounds, waterLevels);
     addGpuEntries(coord, bounds, renderableMeshes[entry.renderable]);
   } else if (drawable) {
-    boundsDirty = true;
+    // (A chunk that comes inside the bounds changes nothing; one outside them makes them larger.)
+    if (!boundsDirty) {
+      glm::vec3 const origin = glm::vec3(coord) * static_cast<float>(CHUNK_SIZE);
+      cachedBounds.first = glm::min(cachedBounds.first, origin);
+      cachedBounds.second = glm::max(cachedBounds.second, origin + glm::vec3(static_cast<float>(CHUNK_SIZE)));
+    }
     entry.renderable = static_cast<uint32_t>(renderables.size());
     locate(meshes);
     renderables.push_back(Renderable{coord, bounds, waterLevels});
@@ -1336,6 +1371,11 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
     context.traceEye = (cell + 0.5f) * static_cast<float>(CHUNK_SIZE);
     context.traceDistance += reflections ? cellSlack : 0.0f;
     bool const outline = shadowOutlineCulling;
+    constexpr std::chrono::milliseconds STALE_FOR{100};
+    if (staleList && confirmedKey.valid && std::chrono::steady_clock::now() - staleSince >= STALE_FOR) {
+      confirmedKey.valid = false;
+      staleList = false;
+    }
     if (pendingKey == confirmedKey && (!shadowCasters || confirmedRegion.holds(*sunShadow, outline, 0.5f * static_cast<float>(CHUNK_SIZE)))) {
       tracedKept = true;
       keptShadows = shadowCasters;
@@ -1358,8 +1398,18 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
 
   // Which chunks can be seen into from the camera: found by searching outwards from the chunk it is in (or from the
   // sky layer, if it is above the terrain). If that can't be done (the chunk isn't loaded), nothing is skipped.
+  uint8_t searchKind = 0;
   if (streaming && caveCulling && cameraFrustum && eye && context.layers > 0) {
-    context.cullHidden = visibility.search(chunkCoordOf(glm::ivec3(glm::floor(*eye))), *cameraFrustum);
+    // The search is made for the camera's frustum with its planes moved out a little, and kept for as long as the camera's is inside that (a camera that moves, or turns,
+    // a little in each frame is then searched for once in a few frames: it was the largest part of a frame's culling), and what streams in is added to what it found.
+    // Chunks are still tested against the camera's own frustum when they are drawn. GAME_SEARCH_MARGIN=0 searches for the exact frustum, to compare.
+    static float const margin = [] {
+      char const *text = std::getenv("GAME_SEARCH_MARGIN");
+      return text ? static_cast<float>(std::atof(text)) : 16.0f;
+    }();
+    context.cullHidden = visibility.search(chunkCoordOf(glm::ivec3(glm::floor(*eye))), *cameraFrustum, true, margin);
+    ChunkVisibility::SearchCounts const searched = visibility.takeSearchCounts();
+    searchKind = searched.full > 0 ? 1 : (searched.extended > 0 ? 2 : (searched.reused > 0 ? 3 : 0));
   }
   context.testOcclusion = occlusionCulling && cameraFrustum && occlusion && occlusion->isValid();
   context.testShadowOcclusion = shadowOcclusionCulling && sunFrustum && shadowOcclusion && shadowOcclusion->isValid();
@@ -1497,6 +1547,7 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
   }
 
   ChunkDrawCounts counts;
+  counts.search = searchKind;
   bool uncovered = false;
   for (std::size_t i = 0; i < rangeCount; ++i) {
     uncovered = uncovered || slicePool[i].uncovered;
@@ -1614,6 +1665,24 @@ ChunkDrawCounts World::appendDrawItems(std::vector<DrawItem> &drawList, Frustum 
         }
       }
       std::cerr << "ITEMS check call " << calls << ": " << compared << " items compared, " << differing << " differ" << std::endl;
+      // The search that is kept while the camera stays inside its margin, and added to as chunks stream in, against a search made now from nothing for a frustum a little
+      // smaller than the camera's (so that the chunks only the corners of the box tests let in are not asked about): everything the exact one reaches must be reached.
+      if (context.cullHidden && cameraFrustum && eye) {
+        ChunkVisibility exact = visibility;
+        exact.search(chunkCoordOf(glm::ivec3(glm::floor(*eye))), cameraFrustum->widened(-3.0f), false, 0.0f);
+        std::size_t reachedByExact = 0;
+        std::size_t lacking = 0;
+        for (Renderable const &renderable : renderables) {
+          if (renderable.coord.z < 0 || renderable.coord.z >= context.layers || !exact.isVisible(renderable.coord)) {
+            continue;
+          }
+          ++reachedByExact;
+          if (!visibility.isVisible(renderable.coord) || (exact.reachedRegions(renderable.coord) & ~visibility.reachedRegions(renderable.coord)) != 0) {
+            ++lacking;
+          }
+        }
+        std::cerr << "SEARCH check call " << calls << ": " << reachedByExact << " chunks reached by a search made now, " << lacking << " not reached by the kept one" << std::endl;
+      }
     }
     if (calls % 240 == 0) {
       uint64_t sum = 0;

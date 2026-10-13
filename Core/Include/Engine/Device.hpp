@@ -139,6 +139,12 @@ public:
   bool supportsFsr3() const { return fsr3Supported; }
 
   /**
+   * @brief Say, on the standard error stream, what the driver knows of why the device was lost (VK_EXT_device_fault: the kind of access, and the address, that
+   * faulted). Does nothing if the GPU has no such extension. Call it when a call has just come back with the device lost.
+   */
+  void reportFault() const;
+
+  /**
    * @brief Get the alignment the scratch memory of an acceleration structure build must have (0 without ray tracing).
    * @return The alignment, in bytes.
    */
@@ -199,6 +205,7 @@ private:
   bool wireframeSupported = false;
   bool drawIndirectCountSupported = false;
   bool rayTracingSupported = false;
+  bool faultSupported = false;
   bool dlssSupported = false;
   bool xessSupported = false;
   bool fsr3Supported = false;

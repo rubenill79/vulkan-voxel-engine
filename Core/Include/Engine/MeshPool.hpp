@@ -5,6 +5,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <set>
 #include <span>
@@ -63,10 +64,13 @@ public:
   uint32_t getUsed() const { return used; }
 
 private:
+  // The nodes of the two trees below come from a pool of their own (a range given out and given back is a node made and a node let go of in each, which were calls to the
+  // heap: a part of what a frame that meshes chunks costs); it is on the heap itself, so that the allocator can be moved and the trees still know where it is.
+  std::unique_ptr<std::pmr::unsynchronized_pool_resource> nodes = std::make_unique<std::pmr::unsynchronized_pool_resource>();
   // Free ranges, keyed by their first element, holding their size.
-  std::map<uint32_t, uint32_t> freeRanges;
+  std::pmr::map<uint32_t, uint32_t> freeRanges{nodes.get()};
   // The same ranges as (size, first element), to find the best fit.
-  std::set<std::pair<uint32_t, uint32_t>> freeBySize;
+  std::pmr::set<std::pair<uint32_t, uint32_t>> freeBySize{nodes.get()};
   uint32_t capacity;
   uint32_t used = 0;
 

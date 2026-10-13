@@ -126,14 +126,16 @@ void Gui::endFrame() {
 
   // Render and present the windows that were dragged out of the game window. The game window's own
   // part is drawn later by the renderer's overlay pass.
+  // UpdatePlatformWindows() is where ImGui creates and resizes the extra windows' swap chains. Its
+  // backend transitions the new images before acquiring any (a validation warning about ImGui's own
+  // code, not ours), so that one message is muted for just this call. It is called in every frame, also
+  // when the viewports are off (it returns at once then, and counts the frame as ended: the viewports are
+  // switched on and off with the window's mode, and a frame with them on that follows one without asserts
+  // that the one before it ended the platform windows).
+  Context::muteImGuiViewportSwapchainWarning(true);
+  ImGui::UpdatePlatformWindows();
+  Context::muteImGuiViewportSwapchainWarning(false);
   if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
-    // UpdatePlatformWindows() is where ImGui creates and resizes the extra windows' swap chains. Its
-    // backend transitions the new images before acquiring any (a validation warning about ImGui's own
-    // code, not ours), so that one message is muted for just this call.
-    Context::muteImGuiViewportSwapchainWarning(true);
-    ImGui::UpdatePlatformWindows();
-    Context::muteImGuiViewportSwapchainWarning(false);
-
     ImGui::RenderPlatformWindowsDefault();
   }
 }

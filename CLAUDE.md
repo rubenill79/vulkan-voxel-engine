@@ -320,6 +320,60 @@ timings need an unfrozen pose.
   command volume. Dynamic resolution spends every spare millisecond: with the convolutional network the frame is 2.6 ms of GPU work at 50%, and the scale went up to 100% to fill
   the 144 FPS budget (6.8 ms: 94% busy, 139 FPS). `graphics.dynamicMaxScale` (Settings > Graphics > Highest scale, the start is 1) limits how far it goes up: at 50% the same frames
   were 2.8 ms (40% busy) at 144 FPS. That setting and the DLSS model are the two things that decide how hot the GPU is.
+- **The main thread under a moving camera** (2026-10-13; `Tools/threadcycles.cpp`, `Tools/profile_report.py`, `Frustum::contains()`, `ChunkVisibility::search(..., margin)`, `GAME_NO_RT_LAZY`,
+  `GAME_NO_COMPACT_DEFER`, `GAME_SEARCH_MARGIN`): "the main thread is at 100% in the Threads window" was looked at with the benchmark flight (borderless, no frame limit,
+  DLSS 65%, rays traced to 1024 blocks, the performance windows on). What it was not: the fence wait (`vkWaitForFences` costs no processor time here: 4 ms a call, 0.01 ms of CPU; measured around the
+  calls), the Threads window's counting (`GetThreadTimes` says 98.5% and the exact cycle counts 99.3%: `threadcycles`), nor a spin in the driver. A still camera over the factory demo is 25 to 35% of a core;
+  the run of the flight over the land was 85 to 100% (CPU bound at 9 to 10 ms a frame). (A windowed run with a hidden window misleads: ImGui then puts its windows, the dockspace's
+  too, in platform windows of their own, 5 ms of every frame go to `ImGui::RenderPlatformWindowsDefault` and the main thread reads 98%: the runs here are borderless, where the
+  windows cannot leave the game's. With no frame limit, `display.frameLimit = 0`, nothing paces the loop but the GPU.) What it was: serial work on the main thread that a moving camera makes every frame. (1) The list of meshes the rays' structures hold was made again in 85 to 98% of the
+  frames of the flight: a chunk that streams in or goes out at the edge of the world made it out of date (a few a frame, within the reach of the rays: 1024 blocks is the whole loaded world),
+  which costs the world's culling 30 thousand items, the renderer a pass over them and `RayTracing::record()` the selection of the nearest 32768 (2 to 2.5 ms of the main thread, and the top level structure built whole).
+  Now a chunk that has nothing to draw and had nothing (air: most of what streams in) changes nothing, one beyond the farthest mesh of a list that was cut to what fits is not in it (`RayTracing::getListReach2()`),
+  and one far from the eye across the ground (more than 128 blocks) that comes or goes only marks the list stale: it is made again when it has been stale for 100 ms or the eye leaves its cell
+  (`World::setMeshes()`, `staleList`; `GAME_NO_RT_LAZY=1` makes every change count at once). The list was made in 9% of the frames of the flight then instead of 90%. (2) Pointing the instances at the
+  compacted copies of the structures changed the top level structure (built whole) in every frame that built some: the copies are made when the list is made again, or after 30 frames, or when memory is
+  short (`RayTracing::compact()`; `GAME_NO_COMPACT_DEFER=1` makes them at once), and a frame that keeps the list and has no new model builds nothing (`rt_tlas` 0). (3) The caves' search
+  (`ChunkVisibility::search()`, a fifth to a third of what was left) was made whole in every frame that the camera moved: now it is made for the camera's frustum with its planes moved out by a margin
+  (16 blocks; `Frustum::widened()`, `GAME_SEARCH_MARGIN`), kept while the camera's frustum is inside that one (`Frustum::contains()`: the corners of its pyramid, cut at the grid's reach, are inside every
+  plane) and the viewer's chunk is the same, and what changes in the grid is not a reason to search again unless the search was in it: a chunk that came (it has no stamp of the search) is searched into
+  from the chunks next to it that the search went into (`ChunkVisibility::extend()`: their regions are stepped again, which changes nothing but the way into the new chunk, and the search goes on from there),
+  a chunk whose regions were not known and now are only has all its regions marked reached (what is found beyond it can only be less than what the search found: more is drawn for a while, never less),
+  and a chunk that the search went into and that goes or changes otherwise makes it be made again. The results are a superset of the exact search's, only for chunks that the camera's own frustum test
+  then keeps or throws out as before (that test is made when a chunk is drawn). `log: search` is 0 none, 1 whole, 2 added to, 3 kept; `rt_list` is 1 when the list was made. Checked: `cpu_check` (the
+  exact search's hashes are what they were, and "incremental search: ok": 2153 chunks taken away and brought back for each of five cameras give the same as a search made whole, ones that come with
+  unknown regions and are refined give a superset, a camera moved by 3 blocks and 0.4 degrees keeps the search and holds all the exact one finds for a frustum 3 blocks smaller), `GAME_CHECK_ITEMS=1`
+  (every 120 frames the kept search against one made now from nothing for the frustum a little smaller: 0 lacking over a flight; 0 items differ; 0 casters missing), `GAME_GPU_DRAW_CHECK=1` (the
+  borderline commands it always has), the validation layers (a pose over the factory demo and a flight: only the known swap chain semaphore messages), pictures of a frozen pose with and without
+  the three (0.00% of the pixels differ at the overhead pose, 0.09% by more than 2 at the factory one). Measured (the benchmark flight at half length, borderless, no limit, RTX 3050 Ti laptop):
+  134.1 -> 157.9 FPS, the main thread's work 5.75 -> 3.38 ms a frame (culling 1.93 -> 0.85, recording 1.85 -> 1.0), the main thread 78% -> 53% of a core, the process 2.21 -> 1.86 cores, the
+  frames of the run over the land (15 to 42 s) 8.97 -> 4.5 ms of work (9.3 -> 7.2 ms a frame: GPU bound then). `GAME_FACTORY_DEMO_COPIES=36` (that many more of the factory demo, 40 blocks apart, built with the first: about 2900 models) at a still pose: the main thread 38% of a core, GPU bound at 8.6 ms.
+  Two more things found on the way, both older than this: (4) the walk that drops the structures nobody asked for (an eighth of the table a frame) ran before the list was gone through, so after
+  a hundred frames or more of a kept list (the camera still: a second at a high frame rate) the first frame that made the list again dropped an eighth of the structures that
+  it holds, which were then built again at 64 a frame (thousands: a part of the shadows and reflections left out, and the builds' CPU time, for a second or two after the camera
+  moved); the walk is made after the list has marked what it holds (`RayTracing::record()`: `rt_waiting` 5370 -> 2310 in the first second of the flight's motion). (5) The device was
+  lost now and then, 1 in 6 of the hidden borderless runs, about a second after the factory demo was built (`vk::DeviceLostError`, `nvlddmkm` event 153). `Device::reportFault()`
+  (VK_EXT_device_fault), which `Engine::run()` calls when the device is lost (the destructors' own `waitIdle` threw it again while the first one unwound, and only that one was told),
+  said: a read of address 0, and an instruction pointer fault, in a shader. The suspect was the refit of the top level structure, which the items on the belts (models that come and
+  go) took through instances that went from none to a structure and back: it is a refit now only when what each instance names, with its mask and flags, is what the structure was built
+  with (`Slot::builtShapeHash`), else it is built whole (the demo at a still pose: 72% of the frames refit, 11% build whole, 17% skip). 0 losses in 40 runs after that, against 4 in 24 and 2 in
+  16 before it. `GAME_NO_TLAS_REFIT=1` never refits.
+  The same day, the smaller pieces (each a few percent of the main thread's frame in the profile): `ChunkStreamer`'s columns are a grid that wraps around (`ColumnTable`: a place holds the column that
+  is there, and the loaded ones are a list that the scan for what to unload goes through) instead of a hash table walked whenever the focus changed column (`stream_ms` 0.45 -> 0.11 ms in the flight; a
+  column that has the place of another one when the focus jumped far gives that one up: `GAME_TEST_JUMPS="14,5000,0;28,0,0"` jumps the camera at those seconds and the loaded columns fill the ring
+  again, in the release and the debug build, where the world's asserts are); `World::getBounds()` is kept as chunks come and go (worked out again only when one on the edge goes: it was a pass over
+  every chunk in every frame that the streaming changed anything); the sorts of the translucent items and of a mirror's are `sort`s that order the ones that are as far by their numbers, which gives
+  what the stable sorts did; `RangeAllocator`'s trees take their nodes from a pool of their own (`std::pmr`, on the heap so that the allocator can move); and the meshes that the cull gives for the
+  rays and are not drawn (`RayItem`, now in `RayTracing.hpp`) are made into candidates, looked up and made into instances by `RayTracing::addItems()` / `stageItems()`, a range of 2048 at a time on
+  the workers and put together in order (`GAME_CHECK_RT_STAGE=1` goes through the list again on one thread, as it was gone through before, and compares: no difference over a flight). The last one
+  saved little (the frames that make the list are dominated by making the structures: 64 builds are 1.7 ms of the main thread, 12 microseconds each to make and as much to record, and 20% of the
+  flight's frames have them): the structures' creation on the workers, and their build commands in secondary command buffers, would be the next piece of that. Pictures: the frozen factory
+  pose of this build is what a run with every shortcut off gives (0.11% of the pixels by more than 2), and the one from before the walk that drops structures was moved (4) was not: 7.9% differed,
+  by 4.5% by more than 24, along the platform's edge, where structures the walk had dropped were still waiting (what the camera that stood still then did not show, a picture of it did).
+  Tried and not kept: reading the cells and the regions of the steps ahead in the search with prefetches (no gain: the grid of a view is in the caches of a hot loop; 1.0 to 1.7 ms before and after).
+  Not done: the search made whole (a camera that leaves its margin or a chunk that changes where it went) is still the largest piece of the main thread's frame in a flight (1.2 to 1.5 ms of
+  the frames that have it, about a tenth of them), `ChunkStreamer::update()` (6%: it looks through the columns when the focus changes), `RangeAllocator` (4%: a tree of free runs, each allocation a
+  heap allocation), `World::raycast()` for the pointer (3%). A frame limit of 0 (what `display.frameLimit` was in the player's settings) paces nothing but the GPU.
 - **GPU culling and draw commands** (`Core/Src/GpuDraws.cpp`, `Game/Resources/Shaders/cull.slang`; `culling.gpu`, menu "Cull and draw the chunks on the GPU", `GAME_NO_GPU_DRAWS`):
   the CPU used to cull every chunk each frame (`World::cullRange()`) and write every pass's draw commands (`Renderer::buildDraws()`): at a long view distance most of what it did.
   Now `World` keeps a table of the chunks' opaque meshes on the GPU (`GpuDraws::add()/remove()` from `setMeshes()`: one 64-byte entry for each mesh, the faces that look out, each
@@ -340,8 +394,8 @@ timings need an unfrozen pose.
   thousand is missing, a borderline float. Measured (same build, still pose 700 blocks up, 2560x1331, 8x MSAA): CPU 5.28 -> 3.83 ms a frame (draw commands 0.98 -> 0.16, cull
   2.38 -> 1.96, recording 0.14 -> 0.31), GPU 8.07 -> 8.20 (the culling pass 0.11 ms, `gpu_cull_ms` in the log); the very same 34072 commands and 3.66M triangles. In a long
   flight over the land (overhead still) the CPU goes 10.3 -> 7.3 ms. What is left of the CPU in a heavy view is the search (2 to 3.4 ms), then mesh integration. The search is not made again when
-  nothing it depends on changed (`ChunkVisibility::search(..., allowReuse)`: the same chunk, exactly the same frustum planes, and no chunk set, opened or removed: a
-  `generation` counter): with the camera still the cull of the overhead view goes 4.2 -> 1.0 ms of CPU (RTX 3050 Ti laptop, still pose at the start of the benchmark route);
+  nothing it depends on changed (`ChunkVisibility::search(..., allowReuse)`: the same chunk, exactly the same frustum planes, and no chunk set, opened or removed; since
+  2026-10-13 the frustum may also be inside the one searched with a margin, and a chunk that comes is searched into: see "The main thread under a moving camera"): with the camera still the cull of the overhead view goes 4.2 -> 1.0 ms of CPU (RTX 3050 Ti laptop, still pose at the start of the benchmark route);
   a moving camera searches every frame as before. `cpu_check` passes false, to time the search.
 - **Reflections only where there is water** (`culling.mirrorArea`, menu "Draw the reflections only where there is water", `Engine::setMirrorCropping()`): the water mirrors the world
   through a picture drawn from the other side of its plane, and reads it at its own place on the screen turned left to right (`terrainReflection()` in `scene.slang`: `uv = (1 - x,
@@ -447,7 +501,8 @@ timings need an unfrozen pose.
   multi-viewport a window dragged past the game window's edge becomes a window of the system. In a fullscreen or borderless game window that one is behind the game's, where nothing can
   click it, and `imgui.ini` (`ViewportPos`) put it there again at every start. Now the viewports are allowed only in a windowed game window (`Engine::run()` sets it each frame from
   `Window::getMode()`), and every frame `keepWindowsReachable()` puts a window whose title bar has less than 64 pixels inside the game's window (or, with the viewports on, the screens'
-  work areas) back where all of it is inside; the menu entry puts all of them one under another. Looked at with `imgui.ini` saying a window is at x=3000 in a borderless run: the old build
+  work areas) back where all of it is inside; the menu entry puts all of them one under another. `Gui::endFrame()` calls `UpdatePlatformWindows()` in every frame, also with the viewports off (it returns at once): a frame with them on after one with them off
+  (the window's mode changed) asserted in a debug build that the frame before had not ended its platform windows (found by `GAME_TEST_CHANGES` under the layers). Looked at with `imgui.ini` saying a window is at x=3000 in a borderless run: the old build
   clamped it to a sliver of a system window at the screen's edge, the new one has it inside, and writes the new place.
 - **Key bindings** (2026-10-12; `Core/Include/Engine/KeyBindings.hpp`, `Core/Src/KeyBindings.cpp`, `Input::isActionDown()` / `wasActionPressed()`, Settings > Controls, `keys.<id>` in `settings.ini`):
   game code asks for an `Action` (`MoveForward`, `TurnLeft`, `Inventory`, `BrushWider`, `QuickSave`, `Shadows`...: the table in `KeyBindings.cpp` has each one's name in the file, group, label,

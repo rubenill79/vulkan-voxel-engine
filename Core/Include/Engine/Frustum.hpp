@@ -20,6 +20,28 @@ public:
   explicit Frustum(glm::mat4 const &viewProjection);
 
   /**
+   * @brief Build the frustum from its planes.
+   * @param planes The planes, each (a, b, c, d) with a*x + b*y + c*z + d >= 0 for points on the inside and (a, b, c) normalized.
+   */
+  explicit Frustum(std::array<glm::vec4, 6> const &planes);
+
+  /**
+   * @brief Get a frustum that holds this one and more: every plane moved out by a distance.
+   * @param margin How far, in world units.
+   * @return The larger frustum. A frustum that is turned a little, or moved a little, from this one is inside it as far as 'margin' divided by the angle.
+   */
+  Frustum widened(float margin) const;
+
+  /**
+   * @brief Check whether another frustum, as far as a distance from its eye, is inside this one (exactly: the pyramid it makes up to that distance has its
+   * corners inside every plane of this one, so all of it is).
+   * @param other The other frustum (a perspective one: its side planes meet at the eye).
+   * @param range How far from the other's eye it matters (a frustum's far plane may be a lot farther than what there is to see).
+   * @return True if everything of the other that is within the range is inside this one.
+   */
+  bool contains(Frustum const &other, float range) const;
+
+  /**
    * @brief Check whether an axis-aligned box could be at least partly on screen.
    *
    * Conservative: a box that straddles a plane counts as visible, so nothing that is on screen is ever

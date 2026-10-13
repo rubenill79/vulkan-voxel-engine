@@ -141,23 +141,6 @@ struct DrawItem {
   bool rayOnly = false;
 };
 
-/** @brief RayItem::flags: reflection rays and the lamps' shadow rays hit the mesh (DrawItem::traced). */
-constexpr uint8_t RAY_ITEM_TRACED = 1;
-/** @brief RayItem::flags: the mesh casts a shadow into the sun's rays (a DrawItem with DRAW_SHADOW). */
-constexpr uint8_t RAY_ITEM_CASTS = 2;
-
-/**
- * @brief A mesh of a chunk that the structures rays are traced against take, and that is not drawn (the GPU draws the chunk on its own, see GpuDraws): where it is and what the
- * rays do with it, as a DrawItem with `rayOnly` says, in a fraction of the size. With rays traced over a long view a frame has tens of thousands of these, and the draw
- * items (a matrix, a material, a dozen fields for the passes) are big enough for their copies to cost a part of the frame.
- */
-struct RayItem {
-  MeshRange mesh;
-  /** @brief Where the mesh is: its chunk's origin, the translation of its place. */
-  glm::vec3 position{0.0f};
-  uint8_t flags = 0;
-};
-
 /**
  * @brief What the renderer measured about its most recent frame.
  */
@@ -565,8 +548,24 @@ public:
    */
   void setRayItems(std::vector<RayItem> const *items) { rayItems = items; }
 
+  /**
+   * @brief Set the threads that the work on the frame's meshes for the rays' structures may be spread over (see RayTracing::setWorkers()).
+   * @param pool The pool, or nothing.
+   */
+  void setWorkers(ThreadPool *pool) {
+    if (rayTracing) {
+      rayTracing->setWorkers(pool);
+    }
+  }
+
   /** @brief Whether the last frame's structures were made from a list of meshes the world gave in that frame (so that a world that kept it can say it is held). */
   bool wasTracedSetBuilt() const { return tracedSetBuilt; }
+
+  /** @brief For the list the last frame made (wasTracedSetBuilt()): the squared distance from getTracedListEye() of the farthest mesh it kept, infinity when it left none out (see RayTracing::getListReach2()). */
+  float getTracedListReach2() const { return rayTracing ? rayTracing->getListReach2() : std::numeric_limits<float>::infinity(); }
+
+  /** @brief The eye the list the last frame made was made for. */
+  glm::vec3 getTracedListEye() const { return rayTracing ? rayTracing->getListEye() : glm::vec3(0.0f); }
 
   /** @brief Whether the last frame was told to keep a list of meshes and had none (the world has to give it again). */
   bool wasTracedSetLacking() const { return tracedSetLacking; }

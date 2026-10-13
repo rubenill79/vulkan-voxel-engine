@@ -1,7 +1,12 @@
 #include "Engine/RayTracing.hpp"
 
+#include "Engine/ThreadPool.hpp"
+
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <thread>
 
 #include "Engine/ModelRenderer.hpp"
 
@@ -88,6 +93,7 @@ void RayTracing::beginFrame(uint64_t number, glm::vec3 const &cameraPosition, bo
   eye = cameraPosition;
   keeping = keepMeshes && meshSetValid;
   meshSetLacking = keepMeshes && !meshSetValid;
+  items = nullptr;
   if (!keeping) {
     candidates.clear();
     meshSetValid = false;
@@ -139,6 +145,219 @@ void RayTracing::addMeshAt(MeshRange const &mesh, glm::vec3 const &position, uin
   glm::vec3 const offset = position - eye;
   candidate.distance2 = glm::dot(offset, offset);
   candidate.mask = mask;
+}
+
+void RayTracing::addItems(std::vector<RayItem> const &list, uint8_t tracedMask, bool traced, bool casts, float castReach2) {
+  if (keeping) {
+    return; // (a frame that keeps the last frame's meshes is given none)
+  }
+  items = &list;
+  itemTracedMask = tracedMask;
+  itemsTraced = traced;
+  itemsCast = casts;
+  itemCastReach2 = castReach2;
+}
+
+void RayTracing::runParallel(std::size_t count, std::function<void(std::size_t)> const &work) {
+  if (!workers || count <= 1) {
+    for (std::size_t i = 0; i < count; ++i) {
+      work(i);
+    }
+    return;
+  }
+  // The ranges are taken one after another (an atomic counter hands them out) by the calling thread and by the workers that get to it; a worker that comes late finds none left.
+  struct Job {
+    std::function<void(std::size_t)> work;
+    std::atomic<std::size_t> next{0};
+    std::atomic<std::size_t> done{0};
+    std::size_t count = 0;
+  };
+  auto job = std::make_shared<Job>();
+  job->work = work;
+  job->count = count;
+  auto const take = [job] {
+    for (;;) {
+      std::size_t const i = job->next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= job->count) {
+        return;
+      }
+      job->work(i);
+      job->done.fetch_add(1, std::memory_order_release);
+    }
+  };
+  std::size_t const helpers = std::min<std::size_t>(count - 1, workers->getThreadCount());
+  for (std::size_t i = 0; i < helpers; ++i) {
+    workers->submit(take, JobPriority::Immediate, "ray items");
+  }
+  take();
+  while (job->done.load(std::memory_order_acquire) < count) {
+    std::this_thread::yield();
+  }
+}
+
+void RayTracing::fillItemRange(ItemRange &out, std::size_t first, std::size_t last, uint32_t now) {
+  out.instances.clear();
+  out.entries.clear();
+  out.distances.clear();
+  out.places.clear();
+  out.missing.clear();
+  uint32_t const tableMask = static_cast<uint32_t>(meshTable.size()) - 1;
+  for (std::size_t i = first; i < last; ++i) {
+    // (Ahead of the walk, the table's slot: it is a memory access for each mesh.)
+    if (i + 12 < last) {
+      __builtin_prefetch(&meshTable[((*items)[i + 12].mesh.serial * 2654435761u) & tableMask]);
+    }
+    RayItem const &item = (*items)[i];
+    MeshRange const &mesh = item.mesh;
+    if (mesh.indexCount < 3 || mesh.vertexCount == 0 || mesh.serial == 0) {
+      continue;
+    }
+    // What each of the two things an item can be for makes of its mask (the one instance has both).
+    uint8_t mask = 0;
+    if ((item.flags & RAY_ITEM_TRACED) && itemsTraced) {
+      mask = itemTracedMask;
+    }
+    if ((item.flags & RAY_ITEM_CASTS) && itemsCast) {
+      glm::vec3 const away = item.position - eye;
+      if (glm::dot(away, away) <= itemCastReach2) {
+        mask = static_cast<uint8_t>(mask | RT_MASK_SHADOW);
+      }
+    }
+    if (mask == 0) {
+      continue;
+    }
+    // (As addMeshAt() makes it: the range's scale and the factor of the snorm positions on the diagonal, the place in the last column.)
+    float const factor = mesh.scale * 32767.0f;
+    VkTransformMatrixKHR const transform{{{factor, 0.0f, 0.0f, item.position.x}, {0.0f, factor, 0.0f, item.position.y}, {0.0f, 0.0f, factor, item.position.z}}};
+    glm::vec3 const offset = item.position - eye;
+    float const distance2 = glm::dot(offset, offset);
+    if (MeshSlot *found = findMesh(mesh.serial)) {
+      __atomic_store_n(&found->lastUsed, now, __ATOMIC_RELAXED); // (the same value from any thread that finds it)
+      VkAccelerationStructureInstanceKHR &instance = out.instances.emplace_back();
+      std::memset(&instance, 0, sizeof(instance));
+      instance.transform = transform;
+      instance.mask = mask;
+      instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
+      instance.accelerationStructureReference = found->address;
+      out.entries.push_back(InstanceEntry{found->vertices, found->indices, found->kind, {0.0f, 0.0f, 0.0f}});
+      out.distances.push_back(distance2);
+      out.places.push_back(found->blas);
+    } else {
+      Candidate &candidate = out.missing.emplace_back();
+      candidate.mesh = mesh;
+      candidate.model = nullptr;
+      candidate.transform = transform;
+      candidate.distance2 = distance2;
+      candidate.mask = mask;
+    }
+  }
+}
+
+void RayTracing::stageItems(uint32_t now) {
+  constexpr std::size_t RANGE = 2048;
+  std::size_t const total = items->size();
+  std::size_t const rangeCount = (total + RANGE - 1) / RANGE;
+  if (itemRanges.size() < rangeCount) {
+    itemRanges.resize(rangeCount);
+  }
+  runParallel(rangeCount, [&](std::size_t range) {
+    std::size_t const first = range * RANGE;
+    fillItemRange(itemRanges[range], first, std::min(total, first + RANGE), now);
+  });
+  // Put together in the order of the list, the instances' own numbers (the custom index: the place in the table the shaders read) the places they come to.
+  std::size_t const base = stagedInstances.size();
+  std::vector<std::size_t> offsets(rangeCount + 1, 0);
+  for (std::size_t range = 0; range < rangeCount; ++range) {
+    offsets[range + 1] = offsets[range] + itemRanges[range].instances.size();
+  }
+  stagedInstances.resize(base + offsets[rangeCount]);
+  stagedEntries.resize(base + offsets[rangeCount]);
+  stagedDistances.resize(base + offsets[rangeCount]);
+  stagedPlaces.resize(base + offsets[rangeCount]);
+  runParallel(rangeCount, [&](std::size_t range) {
+    ItemRange const &part = itemRanges[range];
+    std::size_t const at = base + offsets[range];
+    std::copy(part.instances.begin(), part.instances.end(), stagedInstances.begin() + static_cast<std::ptrdiff_t>(at));
+    std::copy(part.entries.begin(), part.entries.end(), stagedEntries.begin() + static_cast<std::ptrdiff_t>(at));
+    std::copy(part.distances.begin(), part.distances.end(), stagedDistances.begin() + static_cast<std::ptrdiff_t>(at));
+    std::copy(part.places.begin(), part.places.end(), stagedPlaces.begin() + static_cast<std::ptrdiff_t>(at));
+    for (std::size_t k = 0; k < part.instances.size(); ++k) {
+      stagedInstances[at + k].instanceCustomIndex = static_cast<uint32_t>(at + k);
+    }
+  });
+  std::size_t waitingCount = 0;
+  for (std::size_t range = 0; range < rangeCount; ++range) {
+    for (Candidate const &waiting : itemRanges[range].missing) {
+      missing.emplace_back(waiting.distance2, static_cast<uint32_t>(candidates.size()));
+      candidates.push_back(waiting);
+      ++waitingCount;
+    }
+  }
+
+  // GAME_CHECK_RT_STAGE=1: the list gone through again on this thread the way it was before it was spread over the workers (each item given to the list as one or two meshes,
+  // one after the other, the second of the same mesh joining the first), and what it comes to compared with what was made.
+  static bool const check = std::getenv("GAME_CHECK_RT_STAGE") != nullptr;
+  if (check) {
+    struct Reference {
+      MeshRange mesh;
+      glm::vec3 position;
+      uint8_t mask;
+    };
+    std::vector<Reference> reference;
+    auto add = [&](MeshRange const &mesh, glm::vec3 const &position, uint8_t mask) {
+      if (mesh.indexCount < 3 || mesh.vertexCount == 0 || mesh.serial == 0) {
+        return;
+      }
+      if (!reference.empty() && reference.back().mesh.serial == mesh.serial) {
+        reference.back().mask = static_cast<uint8_t>(reference.back().mask | mask);
+        return;
+      }
+      reference.push_back({mesh, position, mask});
+    };
+    for (RayItem const &item : *items) {
+      if ((item.flags & RAY_ITEM_TRACED) && itemsTraced) {
+        add(item.mesh, item.position, itemTracedMask);
+      }
+      if ((item.flags & RAY_ITEM_CASTS) && itemsCast) {
+        glm::vec3 const away = item.position - eye;
+        if (glm::dot(away, away) <= itemCastReach2) {
+          add(item.mesh, item.position, RT_MASK_SHADOW);
+        }
+      }
+    }
+    std::size_t at = base;
+    std::size_t waiting = 0;
+    std::size_t different = 0;
+    for (Reference const &wanted : reference) {
+      MeshSlot const *found = findMesh(wanted.mesh.serial);
+      if (!found) {
+        ++waiting;
+        continue;
+      }
+      if (at >= stagedInstances.size()) {
+        ++different;
+        break;
+      }
+      VkAccelerationStructureInstanceKHR const &made = stagedInstances[at];
+      glm::vec3 const offset = wanted.position - eye;
+      bool const same = made.mask == wanted.mask && made.accelerationStructureReference == found->address && made.instanceCustomIndex == at &&
+                        made.transform.matrix[0][3] == wanted.position.x && made.transform.matrix[1][3] == wanted.position.y &&
+                        made.transform.matrix[2][3] == wanted.position.z && made.transform.matrix[0][0] == wanted.mesh.scale * 32767.0f &&
+                        stagedDistances[at] == glm::dot(offset, offset) && stagedEntries[at].vertices == found->vertices && stagedPlaces[at] == found->blas;
+      different += same ? 0 : 1;
+      ++at;
+    }
+    if (at != stagedInstances.size() || waiting != waitingCount || different != 0) {
+      std::fprintf(stderr, "RT stage check: %zu items, %zu instances made, %zu expected, %zu waiting made, %zu expected, %zu differ\n", items->size(),
+                   stagedInstances.size() - base, at - base, waitingCount, waiting, different);
+    } else {
+      static uint32_t calls = 0;
+      if (++calls % 60 == 1) {
+        std::fprintf(stderr, "RT stage check: %zu items, %zu instances and %zu waiting, as the list gone through by one thread gives\n", items->size(),
+                     stagedInstances.size() - base, waitingCount);
+      }
+    }
+  }
 }
 
 void RayTracing::addModel(Model const &model, glm::mat4 const &transform, uint8_t mask) {
@@ -393,30 +612,50 @@ void RayTracing::stage(VkTransformMatrixKHR const &transform, uint8_t mask, floa
   stagedPlaces.push_back(place);
 }
 
-uint32_t RayTracing::compact(vk::raii::CommandBuffer const &commandBuffer, Slot &slot) {
-  // The sizes of the structures this slot's last frame built (its fence was waited on, so they are there): each one that comes to fewer units than it holds is copied
-  // into a place of its own of that size, and the instances that name it are pointed at the copy. The old one is let go of after the frames that may still use it.
+uint32_t RayTracing::compact(vk::raii::CommandBuffer const &commandBuffer, Slot &slot, bool apply) {
+  // The sizes of the structures this slot's last frame built (its fence was waited on, so they are there) are read, and each one that comes to fewer units than it holds
+  // is copied into a place of its own of that size, and the instances that name it are pointed at the copy. The old one is let go of after the frames that may still use it.
+  // The copies are made when the list of instances is made again anyway (`apply`), or after a little while: pointing the instances at them changes the top level
+  // structure, which then has to be built whole, and in a moving camera's frames that was every frame.
   uint32_t swapped = 0;
-  if (slot.compactPending.empty()) {
+  if (!slot.compactPending.empty()) {
+    uint32_t const asked = static_cast<uint32_t>(slot.compactPending.size());
+    auto [result, sizes] = slot.compactQueries.getResults<uint64_t>(0, asked, asked * sizeof(uint64_t), sizeof(uint64_t), vk::QueryResultFlagBits::e64);
+    if (result == vk::Result::eSuccess) {
+      if (compactSizes.empty()) {
+        compactSizesFrom = frameNumber;
+      }
+      for (uint32_t i = 0; i < asked; ++i) {
+        if (sizes[i] != 0) {
+          compactSizes.push_back({slot.compactPending[i].place, slot.compactPending[i].serial, sizes[i]});
+        }
+      }
+    }
+    slot.compactPending.clear();
+  }
+  if (compactSizes.empty()) {
     return 0;
   }
-  uint32_t const asked = static_cast<uint32_t>(slot.compactPending.size());
-  auto [result, sizes] = slot.compactQueries.getResults<uint64_t>(0, asked, asked * sizeof(uint64_t), sizeof(uint64_t), vk::QueryResultFlagBits::e64);
-  if (result == vk::Result::eSuccess) {
+  constexpr uint64_t WAIT_FRAMES = 30;
+  static bool const immediate = std::getenv("GAME_NO_COMPACT_DEFER") != nullptr; // (to compare: the copies are made at once)
+  bool const tight = liveBytes + liveBytes / 8 > maxBytes;
+  if (!apply && !tight && !immediate && frameNumber - compactSizesFrom < WAIT_FRAMES) {
+    return 0;
+  }
+  {
     // (What was built in the frames before is read by the copies.)
     vk::MemoryBarrier2 builtBefore{.srcStageMask = vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
                                    .srcAccessMask = vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
                                    .dstStageMask = vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
                                    .dstAccessMask = vk::AccessFlagBits2::eAccelerationStructureReadKHR};
     commandBuffer.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &builtBefore});
-    for (uint32_t i = 0; i < asked; ++i) {
-      CompactRequest const &request = slot.compactPending[i];
+    for (CompactSize const &request : compactSizes) {
       MeshSlot *held = findMesh(request.serial);
-      if (!held || held->blas != request.place || sizes[i] == 0) {
+      if (!held || held->blas != request.place) {
         continue; // (dropped since)
       }
       Blas &old = blases[request.place];
-      if ((sizes[i] + UNIT - 1) / UNIT >= old.unitCount) {
+      if ((request.bytes + UNIT - 1) / UNIT >= old.unitCount) {
         continue;
       }
       Blas small;
@@ -426,7 +665,7 @@ uint32_t RayTracing::compact(vk::raii::CommandBuffer const &commandBuffer, Slot 
       small.vertices = old.vertices;
       small.indices = old.indices;
       small.kind = old.kind;
-      allocate(small, sizes[i]);
+      allocate(small, request.bytes);
       commandBuffer.copyAccelerationStructureKHR(vk::CopyAccelerationStructureInfoKHR{.src = *old.handle,
                                                                                     .dst = *small.handle,
                                                                                     .mode = vk::CopyAccelerationStructureModeKHR::eCompact});
@@ -438,7 +677,7 @@ uint32_t RayTracing::compact(vk::raii::CommandBuffer const &commandBuffer, Slot 
       ++swapped;
     }
   }
-  slot.compactPending.clear();
+  compactSizes.clear();
   return swapped;
 }
 
@@ -446,9 +685,9 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
   Slot &slot = slots[frame];
   recordStart = std::chrono::steady_clock::now();
   makingMs = 0.0f;
-  dropOld(!keeping);
+  dropOld(false);
   // (Each frame's queries are reset before they are written; the sizes of the last use of the slot are read first.)
-  uint32_t const compacted = compact(commandBuffer, slot);
+  uint32_t const compacted = compact(commandBuffer, slot, !keeping);
   commandBuffer.resetQueryPool(*slot.compactQueries, 0, COMPACT_QUERIES);
 
   builds.clear();
@@ -507,6 +746,14 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
         missing.emplace_back(candidate.distance2, static_cast<uint32_t>(i));
       }
     }
+    if (items && !items->empty()) {
+      stageItems(now);
+    }
+    // What has not been asked for in a while is dropped now, after the ones that are in the list were marked as asked for: a list that was kept for a hundred frames or more
+    // (the camera still) had its structures marked in the frame that made it, and the walk that looks at an eighth of the table, run before the list was gone through,
+    // dropped an eighth of what the list holds in the first frame after, which then took all the frames its builds are spread over to be made again (thousands of
+    // structures: a part of the shadows and reflections left out, and the builds' CPU time, for a second or two after the camera moved).
+    dropOld(true);
   }
 
   std::size_t const sizeBeforeBuilds = stagedInstances.size();
@@ -542,11 +789,16 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
   }
 
   // More than the top level structure holds (with the models): the farthest are left out, and what waits for a structure is not wanted any more.
+  if (!keeping) {
+    listReach2 = std::numeric_limits<float>::infinity();
+    listEye = eye;
+  }
   if (stagedInstances.size() > limit) {
     listChanged = true;
     std::vector<float> sorted(stagedDistances);
     std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(limit), sorted.end());
     float const cutoff = sorted[limit];
+    listReach2 = cutoff; // (a mesh at this distance or less may be in the list: it is what a chunk's change is compared with, see World::setMeshes())
     std::size_t kept = 0;
     std::size_t const staged = stagedInstances.size();
     for (std::size_t i = 0; i < staged && kept < limit; ++i) {
@@ -602,10 +854,15 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
   // rebuilding it was a fifth of the GPU's frame with the rays far-reaching); only the models' part, as a refit, if the list is the same and the models only moved;
   // everything otherwise.
   uint64_t modelHash = 1469598103934665603ull;
+  uint64_t shapeHash = 1469598103934665603ull;
+  constexpr std::size_t TRANSFORM_WORDS = sizeof(VkTransformMatrixKHR) / sizeof(uint64_t);
   for (uint32_t i = persistentCount; i < count; ++i) {
     auto const *words = reinterpret_cast<uint64_t const *>(&stagedInstances[i]);
     for (std::size_t w = 0; w < sizeof(VkAccelerationStructureInstanceKHR) / sizeof(uint64_t); ++w) {
       modelHash = (modelHash ^ words[w]) * 1099511628211ull;
+      if (w >= TRANSFORM_WORDS) {
+        shapeHash = (shapeHash ^ words[w]) * 1099511628211ull; // (the custom index and mask, the flags, and the structure it names)
+      }
     }
     auto const *entry = reinterpret_cast<uint64_t const *>(&stagedEntries[i]);
     for (std::size_t w = 0; w < sizeof(InstanceEntry) / sizeof(uint64_t); ++w) {
@@ -616,7 +873,10 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
   uint32_t action = 2; // built whole
   if (sameList && slot.builtModelHash == modelHash && !noTopLevelSkip && !alwaysRefit) {
     action = 0;
-  } else if (sameList && (persistentCount < count || alwaysRefit) && !noTopLevelSkip) {
+  } else if (sameList && (persistentCount < count || alwaysRefit) && !noTopLevelSkip && !noRefit && slot.builtShapeHash == shapeHash) {
+    // (A refit moves what is there. An item that came or went is an instance that went from none to a structure, or back, or to another one: the structure is built
+    // whole then. The device was lost now and then, 7 seconds into the factory demo, with a read of address 0 in the shader that shades what a ray hit: an instance
+    // that the refit left active after its entry in the table was cleared would do that.)
     action = 1;
   }
   // (The instances were made in the CPU's own memory and are copied whole: they live in memory the CPU only writes, which a read is very slow from, and the fields
@@ -628,12 +888,14 @@ void RayTracing::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t f
     std::memcpy(static_cast<char *>(slot.table.map()) + std::size_t{from} * sizeof(InstanceEntry), stagedEntries.data() + from, std::size_t{count - from} * sizeof(InstanceEntry));
   }
   stats.topLevelAction = action;
+  stats.listBuilt = keeping ? 0 : 1;
   if (action != 0) {
     slot.built = true;
     slot.builtListVersion = listVersion;
     slot.builtPersistent = persistentCount;
     slot.builtCount = count;
     slot.builtModelHash = modelHash;
+    slot.builtShapeHash = shapeHash;
   }
 
   stats.instances = activeCount;

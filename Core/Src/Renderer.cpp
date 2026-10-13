@@ -970,17 +970,8 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     if (!tracedShadows || tracedLightShadows) {
       tracedMask |= RT_MASK_SHADOW;
     }
-    for (RayItem const &item : *rayItems) {
-      if ((item.flags & RAY_ITEM_TRACED) && (tracedReflections || tracedLightShadows)) {
-        rayTracing->addMeshAt(item.mesh, item.position, tracedMask);
-      }
-      if ((item.flags & RAY_ITEM_CASTS) && tracedShadows) {
-        glm::vec3 const away = item.position - eyePosition;
-        if (glm::dot(away, away) <= shadowReach2) {
-          rayTracing->addMeshAt(item.mesh, item.position, RT_MASK_SHADOW);
-        }
-      }
-    }
+    // (What is made of each, and the structures found for them, is done in record(), on the workers.)
+    rayTracing->addItems(*rayItems, tracedMask, tracedReflections || tracedLightShadows, tracedShadows, shadowReach2);
   }
 
   // The main pass draws the nearest batches first: what they cover is not shaded again for what lies behind. (A stable sort by
@@ -1015,7 +1006,10 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
     for (uint32_t const i : translucentOrder) {
       sortScratch.emplace_back(drawList[i].eyeDistance, i);
     }
-    std::ranges::stable_sort(sortScratch, [](std::pair<float, uint32_t> const &a, std::pair<float, uint32_t> const &b) { return a.first > b.first; });
+    // (The same order a stable sort gives: farthest first, and the items that are as far in the order they were in, which their numbers are.)
+    std::ranges::sort(sortScratch, [](std::pair<float, uint32_t> const &a, std::pair<float, uint32_t> const &b) {
+      return a.first > b.first || (a.first == b.first && a.second < b.second);
+    });
     for (std::size_t k = 0; k < translucentOrder.size(); ++k) {
       translucentOrder[k] = sortScratch[k].second;
     }
@@ -1033,7 +1027,7 @@ void Renderer::buildDraws(FrameData &frame, std::vector<DrawItem> const &drawLis
   for (int mirror = 0; mirror < mirrorViews.count; ++mirror) {
     auto const index = static_cast<std::size_t>(mirror);
     std::vector<MirrorTranslucent> &order = mirrorTranslucentOrder[index];
-    std::ranges::stable_sort(order, [](MirrorTranslucent const &a, MirrorTranslucent const &b) { return a.distance > b.distance; });
+    std::ranges::sort(order, [](MirrorTranslucent const &a, MirrorTranslucent const &b) { return a.distance > b.distance || (a.distance == b.distance && a.item < b.item); });
     std::vector<Batch> &list = mirrorBatches[index].translucent;
     for (MirrorTranslucent &entry : order) {
       DrawItem const &item = drawList[entry.item];

@@ -166,6 +166,17 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
   // Ray queries are used if the GPU has them (the features are asked for only then: a device made with a feature it lacks fails).
   rayTracingSupported = allowRayTracing && deviceHasRayTracing();
 
+  // What the driver can say of a lost device (VK_EXT_device_fault): used if there, to tell what faulted.
+  {
+    auto const available = physicalDevice.enumerateDeviceExtensionProperties();
+    bool const listed = std::ranges::any_of(available, [](auto const &property) { return std::strcmp(property.extensionName.data(), VK_EXT_DEVICE_FAULT_EXTENSION_NAME) == 0; });
+    if (listed) {
+      faultSupported = physicalDevice.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceFaultFeaturesEXT>()
+                           .template get<vk::PhysicalDeviceFaultFeaturesEXT>()
+                           .deviceFault == vk::True;
+    }
+  }
+
   // DLSS: the extensions NGX asks for, all of them or none (an NVIDIA GPU has them). NGX also reads buffers through their addresses.
   std::vector<std::string> dlssDeviceExtensions;
   {
@@ -231,7 +242,7 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
   vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features, vk::PhysicalDeviceVulkan12Features,
                      vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT,
                      vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR,
-                     vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>
+                     vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT, vk::PhysicalDeviceFaultFeaturesEXT>
       featureChain = {
           // vk::PhysicalDeviceFeatures2; the indirect draw features let one call draw many meshes
           // (shaderClipDistance lets the scene's vertex shader cut geometry off at a plane: the reflections in the water
@@ -262,8 +273,12 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
           {.extendedDynamicState = true},                                    // vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT
           {.accelerationStructure = vk::True},                               // vk::PhysicalDeviceAccelerationStructureFeaturesKHR
           {.rayQuery = vk::True},                                            // vk::PhysicalDeviceRayQueryFeaturesKHR
-          {.mutableDescriptorType = vk::True}                                // vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT
+          {.mutableDescriptorType = vk::True},                               // vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT
+          {.deviceFault = vk::True}                                          // vk::PhysicalDeviceFaultFeaturesEXT
       };
+  if (!faultSupported) {
+    featureChain.unlink<vk::PhysicalDeviceFaultFeaturesEXT>();
+  }
   if (!xessSupported) {
     featureChain.unlink<vk::PhysicalDeviceMutableDescriptorTypeFeaturesEXT>();
   }
@@ -272,6 +287,9 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
     featureChain.unlink<vk::PhysicalDeviceRayQueryFeaturesKHR>();
   }
   std::vector<char const *> extensions = requiredDeviceExtension;
+  if (faultSupported) {
+    extensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+  }
   if (rayTracingSupported) {
     extensions.push_back(vk::KHRAccelerationStructureExtensionName);
     extensions.push_back(vk::KHRRayQueryExtensionName);
@@ -321,6 +339,44 @@ void Device::createLogicalDevice(vk::raii::SurfaceKHR const &surface, bool allow
 
   device = vk::raii::Device(physicalDevice, deviceCreateInfo);
   queue = vk::raii::Queue(device, queueIndex, 0);
+}
+
+void Device::reportFault() const {
+  if (!faultSupported) {
+    return;
+  }
+  auto const *dispatch = device.getDispatcher();
+  if (!dispatch->vkGetDeviceFaultInfoEXT) {
+    return;
+  }
+  VkDeviceFaultCountsEXT counts{};
+  counts.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT;
+  VkResult result = dispatch->vkGetDeviceFaultInfoEXT(static_cast<VkDevice>(*device), &counts, nullptr);
+  if (result != VK_SUCCESS) {
+    std::cerr << "Device fault: the driver could not say (counts: " << result << ")" << std::endl;
+    return;
+  }
+  std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+  std::vector<VkDeviceFaultVendorInfoEXT> vendors(counts.vendorInfoCount);
+  std::vector<char> binary(static_cast<std::size_t>(counts.vendorBinarySize));
+  VkDeviceFaultInfoEXT info{};
+  info.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT;
+  info.pAddressInfos = addresses.empty() ? nullptr : addresses.data();
+  info.pVendorInfos = vendors.empty() ? nullptr : vendors.data();
+  info.pVendorBinaryData = binary.empty() ? nullptr : binary.data();
+  result = dispatch->vkGetDeviceFaultInfoEXT(static_cast<VkDevice>(*device), &counts, &info);
+  std::cerr << "Device fault: " << info.description << " (" << counts.addressInfoCount << " addresses, " << counts.vendorInfoCount << " vendor entries, "
+            << counts.vendorBinarySize << " bytes of vendor data; result " << result << ")" << std::endl;
+  static constexpr char const *TYPES[] = {"none", "read of an invalid address", "write to an invalid address", "execute at an invalid address", "instruction pointer unknown",
+                                          "instruction pointer invalid", "instruction pointer fault"};
+  for (VkDeviceFaultAddressInfoEXT const &address : addresses) {
+    auto const type = static_cast<std::size_t>(address.addressType);
+    std::cerr << "  address 0x" << std::hex << address.reportedAddress << std::dec << ": " << (type < std::size(TYPES) ? TYPES[type] : "?") << ", precision " << address.addressPrecision
+              << std::endl;
+  }
+  for (VkDeviceFaultVendorInfoEXT const &vendor : vendors) {
+    std::cerr << "  vendor: " << vendor.description << " (code " << vendor.vendorFaultCode << ", data " << vendor.vendorFaultData << ")" << std::endl;
+  }
 }
 
 void Device::createCommandPool() {

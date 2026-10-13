@@ -34,6 +34,7 @@ Engine::Engine(EngineConfig const &config)
       world(renderer.getMeshPool(), *workers), streamer(world, *workers), farTerrain(renderer.getMeshPool(), *workers),
       gui(window, context, device, renderer) {
   setCurrentThreadName("Main");
+  renderer.setWorkers(workers.get());
   std::cout << "GPU: " << device.getDeviceName() << ", " << static_cast<uint32_t>(device.getMsaaSamples()) << "x MSAA, "
             << (device.supportsRayTracing() ? "ray queries available" : "no ray queries") << std::endl;
   maxChunkMeshesPerFrame = config.maxChunkMeshesPerFrame;
@@ -327,12 +328,24 @@ void Engine::togglePerformanceLog() {
 }
 
 Engine::~Engine() {
+  renderer.setWorkers(nullptr);
   // The workers' jobs use the world and the streamer, which are destroyed before the pool would be (it was made
   // before them): stop it while they are alive.
   workers.reset();
 }
 
 void Engine::run() {
+  try {
+    runFrames();
+  } catch (vk::DeviceLostError const &error) {
+    // (The destructors that wait for the device throw it again while this one unwinds, and then only the last of them is told: say what there is to say now.)
+    std::cerr << "The device was lost: " << error.what() << std::endl;
+    device.reportFault();
+    throw;
+  }
+}
+
+void Engine::runFrames() {
   auto lastFrameTime = std::chrono::steady_clock::now();
 
   while (!window.shouldClose()) {
@@ -1177,6 +1190,7 @@ void Engine::render() {
                                 .chunksDrawn = static_cast<uint32_t>(chunkCounts.seen),
                                 .chunksHidden = static_cast<uint32_t>(chunkCounts.hidden),
                                 .chunksOccluded = static_cast<uint32_t>(chunkCounts.occluded),
+                                .searchKind = chunkCounts.search,
                                 .chunksShadowOccluded = static_cast<uint32_t>(chunkCounts.shadowOccluded),
                                 .chunksCastingShadows = static_cast<uint32_t>(chunkCounts.shadowCasters),
                                 .shadows = shadow.enabled,
@@ -1210,6 +1224,6 @@ void Engine::render() {
   if (renderer.wasTracedSetLacking() || giveTracedSetAlways) {
     world.forgetTracedSet();
   } else if (renderer.wasTracedSetBuilt()) {
-    world.confirmTracedSet();
+    world.confirmTracedSet(renderer.getTracedListEye(), renderer.getTracedListReach2());
   }
 }

@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -17,10 +19,28 @@
 #include "Engine/MeshPool.hpp"
 
 class Model;
+class ThreadPool;
 
 /** @brief The bits of an instance's mask (what a ray's mask is tested against): the shadow rays see the shadow casters, the reflection rays the surfaces they show. */
 constexpr uint8_t RT_MASK_SHADOW = 0x01;
 constexpr uint8_t RT_MASK_REFLECTION = 0x02;
+
+/** @brief RayItem::flags: reflection rays and the lamps' shadow rays hit the mesh (DrawItem::traced). */
+constexpr uint8_t RAY_ITEM_TRACED = 1;
+/** @brief RayItem::flags: the mesh casts a shadow into the sun's rays (a DrawItem with DRAW_SHADOW). */
+constexpr uint8_t RAY_ITEM_CASTS = 2;
+
+/**
+ * @brief A mesh of a chunk that the structures rays are traced against take, and that is not drawn (the GPU draws the chunk on its own, see GpuDraws): where it is and what the
+ * rays do with it, as a DrawItem with `rayOnly` says, in a fraction of the size. With rays traced over a long view a frame has tens of thousands of these, and the draw
+ * items (a matrix, a material, a dozen fields for the passes) are big enough for their copies to cost a part of the frame.
+ */
+struct RayItem {
+  MeshRange mesh;
+  /** @brief Where the mesh is: its chunk's origin, the translation of its place. */
+  glm::vec3 position{0.0f};
+  uint8_t flags = 0;
+};
 
 /**
  * @brief What the ray tracing side of the renderer holds and did in the last frame, for the debug overlay and the settings window.
@@ -46,6 +66,8 @@ struct RayTracingStats {
    * changed: the structure is updated in place), 2 built whole.
    */
   uint32_t topLevelAction = 2;
+  /** @brief 1 if the list of meshes was made this frame (and not kept from the frame before). */
+  uint32_t listBuilt = 0;
 };
 
 /**
@@ -94,6 +116,24 @@ public:
    * @param mask Which rays hit it.
    */
   void addMeshAt(MeshRange const &mesh, glm::vec3 const &position, uint8_t mask);
+
+  /**
+   * @brief Say that a list of meshes that are not drawn (RayItem) are to be hit by rays in this frame: what addMeshAt() does for each, and the structures for them found and
+   * the instances made in record(), a range of the list at a time on the workers (tens of thousands of them are a few milliseconds on one thread). The list is not copied: it has
+   * to stay as it is until record().
+   * @param items The items.
+   * @param tracedMask The mask of an item with RAY_ITEM_TRACED (reflection rays, and the lamps' shadow rays, hit it).
+   * @param traced Whether the items with RAY_ITEM_TRACED are asked for.
+   * @param casts Whether the items with RAY_ITEM_CASTS (they cast a shadow into the sun's rays) are asked for.
+   * @param castReach2 How far from the eye a caster is asked for, squared.
+   */
+  void addItems(std::vector<RayItem> const &items, uint8_t tracedMask, bool traced, bool casts, float castReach2);
+
+  /**
+   * @brief Set the threads that the work of record() on the frame's list may be spread over.
+   * @param pool The pool, or nothing to do all of it in the calling thread.
+   */
+  void setWorkers(ThreadPool *pool) { workers = pool; }
 
   /**
    * @brief Say that a mesh of the pool is to be hit by rays in this frame (and, with keepMeshes, in the frames after it, until a frame that is not kept).
@@ -147,6 +187,16 @@ public:
 
   /** @brief Whether the last frame was asked to keep the meshes of the frame before and had none: it is traced against models only, and addMesh() is needed again. */
   bool lackedMeshSet() const { return meshSetLacking; }
+
+  /**
+   * @brief How far the list that the last frame that made one holds reaches, as a squared distance from getListEye(): when there were more meshes than the top level
+   * structure takes, the farthest were left out, and this is the distance of the farthest it kept; a mesh farther than that would not be in the list if it were made
+   * again, so a chunk that changes out there leaves it as it is. Infinity when nothing was left out.
+   */
+  float getListReach2() const { return listReach2; }
+
+  /** @brief The eye the list that the last frame that made one holds was made for (the distances of getListReach2() are from it). */
+  glm::vec3 const &getListEye() const { return listEye; }
 
   /**
    * @brief Set how many structures may be built in a frame at most, and how many triangles they may hold together (see the class description).
@@ -234,6 +284,13 @@ private:
     uint32_t serial;
   };
 
+  /** @brief A compacted size that was read and is waiting to be made use of (see compact()). */
+  struct CompactSize {
+    uint32_t place;
+    uint32_t serial;
+    uint64_t bytes;
+  };
+
   /** @brief What is drawn this frame that can be hit, before it is an instance. */
   struct Candidate {
     MeshRange mesh;
@@ -274,6 +331,9 @@ private:
     uint32_t builtPersistent = 0;
     uint32_t builtCount = 0;
     uint64_t builtModelHash = 0;
+    // The same for what a refit may not change (see record()): which structure each of the models' instances names, with its mask and the rest of what is not a
+    // transform. An instance that goes from none to one, or from one to another, is not a refit's to do (the whole structure is built then).
+    uint64_t builtShapeHash = 0;
   };
 
   struct Retired {
@@ -295,15 +355,33 @@ private:
   std::unordered_map<Model const *, Blas> modelStructures;
   std::deque<Retired> retired;
   std::vector<Candidate> candidates;      // the meshes of the list (it is kept from frame to frame when asked: see beginFrame())
+  // The list of meshes that are not drawn that the frame was given (see addItems()), and how it is to be read; what each range of it comes to in record().
+  std::vector<RayItem> const *items = nullptr;
+  uint8_t itemTracedMask = 0;
+  bool itemsTraced = false;
+  bool itemsCast = false;
+  float itemCastReach2 = 0.0f;
+  struct ItemRange {
+    std::vector<VkAccelerationStructureInstanceKHR> instances;
+    std::vector<InstanceEntry> entries;
+    std::vector<float> distances;
+    std::vector<uint32_t> places;
+    std::vector<Candidate> missing; // the ones that have no structure yet
+  };
+  std::vector<ItemRange> itemRanges;
+  ThreadPool *workers = nullptr;
   std::vector<Candidate> modelCandidates; // the models of this frame
   bool meshSetValid = false;              // `candidates` is a list that record() went through
   bool keeping = false;                   // this frame goes on with the list as it is
   bool meshSetBuilt = false;
   bool meshSetLacking = false;
   uint32_t persistentCount = 0;           // how many of the staged instances are the list's (the rest, after them, are this frame's models)
+  float listReach2 = std::numeric_limits<float>::infinity(); // see getListReach2()
+  glm::vec3 listEye{0.0f};
   uint64_t listVersion = 1;               // changes whenever the list's instances (or what their structures are) do
   bool noTopLevelSkip = std::getenv("GAME_NO_TLAS_SKIP") != nullptr; // builds the top level structure whole in every frame, to compare
   bool alwaysRefit = std::getenv("GAME_TLAS_REFIT") != nullptr;       // refits it in every frame in which the list is the same (to check the refit)
+  bool noRefit = std::getenv("GAME_NO_TLAS_REFIT") != nullptr;        // never refits it (skips it when nothing changed, builds it whole otherwise)
   // Scratch, kept from one frame to the next so that nothing is allocated: the instances of the frame as they are made (and how far each is), the meshes that have
   // no structure yet (the candidate and its distance), and what is chosen to be built.
   std::vector<VkAccelerationStructureInstanceKHR> stagedInstances;
@@ -311,6 +389,9 @@ private:
   std::vector<float> stagedDistances;
   std::vector<uint32_t> stagedPlaces; // where each staged instance's structure is in `blases` (NO_PLACE: a model's), to point them at a compacted copy
   std::vector<std::pair<float, uint32_t>> missing;
+  // The compacted sizes read and not made use of yet, and the frame the oldest of them was read in.
+  std::vector<CompactSize> compactSizes;
+  uint64_t compactSizesFrom = 0;
   // What the structures alive hold, kept as they come and go rather than added up every frame.
   uint64_t liveTriangles = 0;
   uint64_t liveBytes = 0;
@@ -338,6 +419,10 @@ private:
   static constexpr uint32_t COMPACT_QUERIES = 256;
 
   MeshSlot *findMesh(uint32_t serial);
+  // Go through the frame's list of items: each one that has a structure becomes an instance (in the order of the list), each one that has none a candidate that waits.
+  void stageItems(uint32_t now);
+  void fillItemRange(ItemRange &out, std::size_t first, std::size_t last, uint32_t now);
+  void runParallel(std::size_t count, std::function<void(std::size_t)> const &work);
   MeshSlot *makeStructureForMesh(MeshRange const &mesh, uint32_t &budgetBuilds, uint64_t &budgetTriangles);
   Blas *structureForModel(Model const &model);
   void insertMesh(MeshSlot const &slot);
@@ -345,7 +430,7 @@ private:
   void allocate(Blas &blas, vk::DeviceSize size);
   void release(Blas &blas);
   void dropOld(bool sweep);
-  uint32_t compact(vk::raii::CommandBuffer const &commandBuffer, Slot &slot);
+  uint32_t compact(vk::raii::CommandBuffer const &commandBuffer, Slot &slot, bool apply);
   void stage(VkTransformMatrixKHR const &transform, uint8_t mask, float distance2, vk::DeviceAddress address, vk::DeviceAddress vertices, vk::DeviceAddress indices,
              uint32_t kind, glm::vec3 const &tint, uint32_t place);
 };

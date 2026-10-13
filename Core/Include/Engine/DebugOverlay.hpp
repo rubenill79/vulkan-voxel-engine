@@ -88,6 +88,8 @@ struct SceneCounts {
   uint32_t chunksHidden = 0;
   /** @brief How many chunks in the camera's view were skipped because a recent frame showed them behind nearer surfaces. */
   uint32_t chunksOccluded = 0;
+  /** @brief What the caves' search did in the frame: 0 none, 1 made whole, 2 added to, 3 kept as it was (see ChunkVisibility::search()). */
+  uint32_t searchKind = 0;
   /** @brief How many chunks were left out of the sun's shadow map because a recent one showed them hidden from the sun. */
   uint32_t chunksShadowOccluded = 0;
   /** @brief How many chunks were drawn into the sun's shadow map. */

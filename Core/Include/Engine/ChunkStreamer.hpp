@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -115,7 +116,82 @@ private:
   int layers = 1;
   int viewRadius = 24;
 
-  std::unordered_map<glm::ivec2, State> columns;
+  /**
+   * The columns that were asked for or are loaded, in a grid that wraps around (a column's place is its coordinates modulo the grid's side, and a place remembers which
+   * column it holds): asking whether a column is there is an array access and no walk through a hash table's nodes, and the loaded ones are also kept in a list, which is
+   * what the scan for the ones to unload goes through. Every column held is within the unload radius of some focus the streamer had, a hundred columns at most, so that two
+   * that share a place are only there when the focus jumped far; the one that is far from the new focus is given up (see update()).
+   */
+  class ColumnTable {
+  public:
+    static constexpr int SIDE = 256;
+    static constexpr uint32_t NONE = 0xFFFFFFFFu;
+
+    struct Cell {
+      int32_t x = 0;
+      int32_t y = 0;
+      State state = State::Requested;
+      bool used = false;
+      uint32_t loadedIndex = NONE; // where it is in the list of loaded ones
+    };
+
+    ColumnTable() : cells(static_cast<std::size_t>(SIDE) * SIDE) {}
+
+    static uint32_t placeOf(glm::ivec2 const &column) {
+      return static_cast<uint32_t>(column.x & (SIDE - 1)) + static_cast<uint32_t>(column.y & (SIDE - 1)) * SIDE;
+    }
+    Cell &cell(uint32_t place) { return cells[place]; }
+    Cell const &cell(uint32_t place) const { return cells[place]; }
+    /** @brief The place of a column if it is held (asked for or loaded), else NONE. */
+    uint32_t find(glm::ivec2 const &column) const {
+      uint32_t const place = placeOf(column);
+      Cell const &held = cells[place];
+      return held.used && held.x == column.x && held.y == column.y ? place : NONE;
+    }
+    /** @brief Hold a column that was asked for in its place, which is free. */
+    void insertRequested(glm::ivec2 const &column) {
+      Cell &held = cells[placeOf(column)];
+      held.x = column.x;
+      held.y = column.y;
+      held.state = State::Requested;
+      held.used = true;
+      held.loadedIndex = NONE;
+      ++count;
+    }
+    void markLoaded(uint32_t place) {
+      Cell &held = cells[place];
+      held.state = State::Loaded;
+      held.loadedIndex = static_cast<uint32_t>(loaded.size());
+      loaded.push_back(place);
+    }
+    /** @brief Let go of a column held at a place (in the list of loaded ones too). */
+    void erase(uint32_t place) {
+      Cell &held = cells[place];
+      if (held.loadedIndex != NONE) {
+        uint32_t const last = loaded.back();
+        loaded[held.loadedIndex] = last;
+        cells[last].loadedIndex = held.loadedIndex;
+        loaded.pop_back();
+      }
+      held = Cell{};
+      --count;
+    }
+    void clear() {
+      std::fill(cells.begin(), cells.end(), Cell{});
+      loaded.clear();
+      count = 0;
+    }
+    std::size_t size() const { return count; }
+    /** @brief The places of the loaded columns (what erase() and markLoaded() keep). */
+    std::vector<uint32_t> const &getLoaded() const { return loaded; }
+
+  private:
+    std::vector<Cell> cells;
+    std::vector<uint32_t> loaded;
+    std::size_t count = 0;
+  };
+
+  ColumnTable columns;
   // Column offsets from the focus, nearest first, out to the largest radius; built once.
   std::vector<glm::ivec2> offsets;
   std::vector<int> offsetDistancesSquared;
