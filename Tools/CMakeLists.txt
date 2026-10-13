@@ -52,3 +52,7 @@ endif()
 add_executable(objectives_check EXCLUDE_FROM_ALL objectives_check.cpp "${CMAKE_SOURCE_DIR}/Game/Src/Objectives.cpp")
 target_include_directories(objectives_check PRIVATE "${CMAKE_SOURCE_DIR}/Game/Src")
 target_link_libraries(objectives_check PRIVATE Core)
+
+# threadcycles: what each thread of a running process used, by the clock-tick accounting the game's Threads window reads (GetThreadTimes) and by exact cycle counts
+# (`threadcycles <pid> <seconds>`, Windows only): to tell a thread that is busy from one that is counted so.
+add_executable(threadcycles EXCLUDE_FROM_ALL threadcycles.cpp)

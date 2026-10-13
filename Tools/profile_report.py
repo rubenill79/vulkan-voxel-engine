@@ -169,3 +169,20 @@ for name in [main_name, 'Worker']:
     print(' inclusive (Game.exe functions anywhere in the sampled stack):')
     for func, c in inclusive.most_common(34):
         print('   %5.1f%%  %s' % (100.0 * c / len(busy), func[:110]))
+    # Waits: which wait call, and the nearest function of the game above it. A wait that is a yield or a sleep(0) in a loop (a driver's spin) costs a whole core
+    # although the thread is "waiting": the thread's own CPU time (the Threads window, QueryThreadCycleTime) is the check.
+    waits = [(t, f) for t, f in samples if is_wait(describe(f))]
+    if waits:
+        print(' waits: %d samples (%.0f%% of the thread)' % (len(waits), 100.0 * len(waits) / len(samples)))
+        wait_leaf = collections.Counter()
+        wait_site = collections.Counter()
+        for _, f in waits:
+            leaf_name = describe(f)
+            wait_leaf[leaf_name] += 1
+            site = next((symbols.lookup(m, o) for m, o in f if m == 'Game.exe'), '?')
+            wait_site[(leaf_name, site)] += 1
+        for func, c in wait_leaf.most_common(8):
+            print('   %5.1f%%  %s' % (100.0 * c / len(waits), func[:110]))
+        print(' waiting where (call, then the nearest function of the game):')
+        for (func, site), c in wait_site.most_common(14):
+            print('   %5.1f%%  %s  <-  %s' % (100.0 * c / len(waits), func[:36], site[:90]))

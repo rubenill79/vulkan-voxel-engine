@@ -310,5 +310,113 @@ int main(int argc, char **argv) {
                 static_cast<unsigned long long>(hash));
   }
   std::printf("all searches: hash %016llx\n", static_cast<unsigned long long>(allSearches));
+
+  // The search that goes on from what it found (chunks that came since are searched into from the chunks next to them, a camera that moved a little keeps the result):
+  // what it gives has to be what a search made whole gives (chunks that came), or more of it, never less (a camera that moved inside the margin, chunks whose
+  // regions were not known and now are).
+  {
+    constexpr float MARGIN = 16.0f;
+    int failures = 0;
+    for (Camera const &camera : cameras) {
+      glm::mat4 const view = glm::lookAt(camera.eye, camera.target, glm::vec3(0.0f, 0.0f, 1.0f));
+      glm::mat4 projection = glm::perspective(glm::radians(45.0f), 2560.0f / 1331.0f, 0.5f, 5000.0f);
+      projection[1][1] *= -1.0f;
+      Frustum const frustum(projection * view);
+      glm::ivec3 const eyeChunk = glm::ivec3(glm::floor(camera.eye / static_cast<float>(CHUNK_SIZE)));
+      if (!visibility.search(eyeChunk, frustum, false, MARGIN)) {
+        continue;
+      }
+      // What a search found over every meshed chunk: whether it reached it, and which regions.
+      auto snapshot = [&] {
+        std::vector<uint8_t> out;
+        for (std::size_t i = 0; i < list.size(); ++i) {
+          if (meshed[i]) {
+            out.push_back(visibility.isVisible(list[i].first) ? 1 : 0);
+            out.push_back(visibility.reachedRegions(list[i].first));
+          }
+        }
+        return out;
+      };
+      auto holdsAll = [](std::vector<uint8_t> const &more, std::vector<uint8_t> const &less) {
+        std::size_t missing = 0;
+        for (std::size_t i = 0; i < less.size(); i += 2) {
+          // (The regions are only asked of a chunk that is reached.)
+          if (less[i] != 0 && (more[i] == 0 || (less[i + 1] & ~more[i + 1]) != 0)) {
+            if (missing++ < 3) {
+              std::printf("   chunk %zu: reached %d regions %02x, but %d %02x\n", i / 2, less[i], less[i + 1], more[i], more[i + 1]);
+            }
+          }
+        }
+        if (missing > 0) {
+          std::printf("   %zu chunks missing\n", missing);
+        }
+        return missing == 0;
+      };
+      std::vector<std::size_t> moved;
+      for (std::size_t i = 0; i < list.size(); ++i) {
+        if (meshed[i] && i % 17 == 0 && list[i].first != eyeChunk) {
+          moved.push_back(i);
+        }
+      }
+      // 1. Chunks that come: they were not there when the search was made, and are there as they are.
+      for (std::size_t i : moved) {
+        visibility.remove(list[i].first);
+      }
+      visibility.search(eyeChunk, frustum, false, MARGIN);
+      for (std::size_t i : moved) {
+        visibility.setChunk(list[i].first, regions[i]);
+      }
+      visibility.search(eyeChunk, frustum, true, MARGIN);
+      std::vector<uint8_t> const extended = snapshot();
+      ChunkVisibility::SearchCounts counts = visibility.takeSearchCounts();
+      visibility.search(eyeChunk, frustum, false, MARGIN);
+      std::vector<uint8_t> const whole = snapshot();
+      bool const same = extended == whole;
+      // 2. Chunks that come with their regions not known, and then known.
+      for (std::size_t i : moved) {
+        visibility.remove(list[i].first);
+      }
+      visibility.search(eyeChunk, frustum, false, MARGIN);
+      for (std::size_t i : moved) {
+        visibility.setChunk(list[i].first, ChunkRegions::unknown());
+      }
+      visibility.search(eyeChunk, frustum, true, MARGIN);
+      bool const sameUnknown = snapshot() == [&] {
+        visibility.search(eyeChunk, frustum, false, MARGIN);
+        return snapshot();
+      }();
+      for (std::size_t i : moved) {
+        visibility.setChunk(list[i].first, regions[i]);
+      }
+      visibility.search(eyeChunk, frustum, true, MARGIN);
+      std::vector<uint8_t> const refined = snapshot();
+      ChunkVisibility::SearchCounts refinedCounts = visibility.takeSearchCounts();
+      visibility.search(eyeChunk, frustum, false, MARGIN);
+      std::vector<uint8_t> const refinedWhole = snapshot();
+      bool const refinedOk = holdsAll(refined, refinedWhole);
+      // 3. A camera that moved a little and turned a little.
+      glm::vec3 const eye2 = camera.eye + glm::vec3(3.0f, -2.0f, 1.5f);
+      glm::mat4 const view2 = glm::rotate(glm::mat4(1.0f), glm::radians(0.4f), glm::vec3(0.0f, 0.0f, 1.0f)) * glm::lookAt(eye2, camera.target + glm::vec3(3.0f, -2.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+      Frustum const frustum2(projection * view2);
+      glm::ivec3 const eyeChunk2 = glm::ivec3(glm::floor(eye2 / static_cast<float>(CHUNK_SIZE)));
+      bool moveOk = true;
+      uint32_t moveReused = 0;
+      if (eyeChunk2 == eyeChunk) {
+        visibility.takeSearchCounts();
+        visibility.search(eyeChunk, frustum, false, MARGIN);
+        visibility.takeSearchCounts();
+        visibility.search(eyeChunk2, frustum2, true, MARGIN);
+        moveReused = visibility.takeSearchCounts().reused;
+        std::vector<uint8_t> const kept = snapshot();
+        visibility.search(eyeChunk2, frustum2.widened(-3.0f), false, 0.0f);
+        moveOk = holdsAll(kept, snapshot());
+      }
+      std::printf("incremental %-15s %zu chunks moved: added %s (%u whole, %u extended, %u kept), refined %s (%u whole, %u extended), unknown %s, moved camera %s (%u kept)\n",
+                  camera.name, moved.size(), same ? "same" : "DIFFERENT", counts.full, counts.extended, counts.reused, refinedOk ? "superset" : "MISSING",
+                  refinedCounts.full, refinedCounts.extended, sameUnknown ? "same" : "DIFFERENT", moveOk ? "superset" : "MISSING", moveReused);
+      failures += (same ? 0 : 1) + (refinedOk ? 0 : 1) + (sameUnknown ? 0 : 1) + (moveOk ? 0 : 1);
+    }
+    std::printf("incremental search: %s\n", failures == 0 ? "ok" : "FAILED");
+  }
   return 0;
 }
