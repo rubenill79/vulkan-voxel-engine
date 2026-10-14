@@ -18,7 +18,8 @@
 struct VSOutput
 {
     float4 pos : SV_Position;
-    float2 fragLight;     // x: the ambient light's share of the surface (its occlusion), y: the sun's diffuse light's (zero: none)
+    float3 fragLight;     // x: the ambient light's share of the surface (its occlusion), y: the sun's diffuse light's (zero: none), z: how deep the water under the
+                          // top of water is, in blocks (zero: not known)
     float3 fragTint;      // the vertex's color, which tints the tile: all of it, or where the tile is opaque (see tintedTexel)
     float2 fragTexCoord;
     nointerpolation uint fragLayerFlags; // the layer of the tile (7 bits), and the FLAG_ bits
@@ -65,6 +66,14 @@ VSOutput vertMain(VSInput input)
     uint flags = cutout > 0.5 ? FLAG_CUTOUT : 0u;
     float3 shadowPosition = world.xyz;
     float3 normal = input.inLighting.xyz;
+    // The top of the water of a chunk has how deep the water is under the corner (in eighths of a block) where the x of its normal would be, and y and z of 1 to say so:
+    // its normal is straight up (the far terrain's water has a normal that is not 1 along two axes).
+    float waterDepth = 0.0;
+    if (normal.y > 0.95 && normal.z > 0.95)
+    {
+        waterDepth = normal.x * (127.0 / 8.0);
+        normal = float3(0.0, 0.0, 1.0);
+    }
     if (dot(normal, normal) > 0.01)
     {
         float3 worldNormal = normalize(input.inModelColumn0.xyz * normal.x + input.inModelColumn1.xyz * normal.y +
@@ -98,7 +107,7 @@ VSOutput vertMain(VSInput input)
 
     VSOutput output;
     output.pos = mul(globals.proj, mul(globals.view, world));
-    output.fragLight = float2(ambientShare, sunShare);
+    output.fragLight = float3(ambientShare, sunShare, waterDepth);
     output.fragTint = color;
     output.fragTexCoord = texCoord;
     output.fragLayerFlags = layer | flags;
@@ -149,6 +158,71 @@ float3 waterNormal(float3 world, float cameraDistance)
     float2 b = place * 1.7 - float2(time * 0.27, -time * 0.40) + 11.3;
     float2 tilt = (valueNoise2(a) - 0.5) + 0.6 * (valueNoise2(b) - 0.5);
     return normalize(float3(tilt * (amount * 2.0), 1.0));
+}
+
+// One net of caustics: the places where the two nearest of a scatter of moving points are as far from a place as each other (a Voronoi net: bright thin lines around
+// dark cells, as the light that a rippled surface focuses on a floor looks), from 0 to 1. `place` is in blocks; the cells are about a block across.
+float causticNet(float2 place, float time)
+{
+    float2 q = place * 0.9;
+    float2 cell = floor(q);
+    float nearest = 9.0;
+    float second = 9.0;
+    [unroll]
+    for (int j = -1; j <= 1; ++j)
+    {
+        [unroll]
+        for (int i = -1; i <= 1; ++i)
+        {
+            float2 corner = cell + float2(float(i), float(j));
+            float2 hashed = hash22(corner);
+            float2 drift = 0.5 + 0.5 * sin(time * float2(0.9, 0.8) + 6.2831853 * hashed);
+            float d = distance(corner + drift, q);
+            if (d < nearest)
+            {
+                second = nearest;
+                nearest = d;
+            }
+            else if (d < second)
+            {
+                second = d;
+            }
+        }
+    }
+    float line = saturate(1.0 - (second - nearest) * 3.2);
+    return line * line;
+}
+
+// The light that the ripples of the surface focus on the floor under shallow water, from 0 to 1: two nets drifting in different ways, so that where lines cross it is
+// brightest. `place` is on the floor, in blocks. In blocky style it is in squares of an eighth of a block (the world's own tiles are a sixteenth).
+float causticLines(float2 place, float time)
+{
+    if (globals.skyParams.w > 0.5)
+    {
+        place = (floor(place * 8.0) + 0.5) * 0.125;
+    }
+    float a = causticNet(place + float2(time * 0.25, time * 0.15), time);
+    float b = causticNet(place * 1.3 + float2(17.0 - time * 0.2, 5.0 + time * 0.3), time * 1.2 + 3.0);
+    return saturate(0.55 * a + 0.55 * b + 0.9 * a * b);
+}
+
+// How much foam lies on the water at a place, from 0 to 1, where the water is `depth` blocks deep: along the shores, in patches that come and go with the swell.
+float shoreFoam(float2 place, float depth, float time)
+{
+    float edge = 1.0 - smoothstep(0.12, 1.15, depth);
+    if (edge <= 0.0)
+    {
+        return 0.0;
+    }
+    if (globals.skyParams.w > 0.5)
+    {
+        place = (floor(place * 4.0) + 0.5) * 0.25;
+    }
+    float slow = valueNoise(place * 1.7 + float2(time * 0.33, -time * 0.21));
+    float fine = valueNoise(place * 4.3 - float2(time * 0.47, time * 0.29) + 7.7);
+    float swell = 0.6 + 0.4 * sin(time * 1.5 + slow * 9.0);
+    float patch = 0.6 * slow + 0.4 * fine;
+    return saturate((edge * 1.3 - (1.0 - patch) * 0.9) * 4.0) * swell;
 }
 
 // The direction the water mirrors when it is seen along `viewDirection` (from the camera toward it).
@@ -568,6 +642,42 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
     if (material)
     {
         color.rgb = softClip(color.rgb); // (what is brighter than the screen shows is brought down toward white, not cut off)
+    }
+    if ((flags & FLAG_MIRROR) != 0u && !opaque && (globals.waterDepth.x > 0.0 || globals.waterDepth.y > 0.0 || globals.waterDepth.z > 0.0))
+    {
+        // The depth of the water (the corners of the mesh have how deep it is under them): where it is a block or two it is clear and the bottom shows through it, and
+        // the deeper it is the less light comes back through it: it is more of a surface, and darker and bluer (red goes first), as much as all of it at ten blocks or so.
+        float depth = vertIn.fragLight.z;
+        float time = globals.cloudParams.x;
+        float gone = 1.0 - exp(-depth * 0.34);
+        float strength = globals.waterDepth.x;
+        float ripple = min(color.a / 0.62, 1.25); // (the tile's lighter ripples are a little more of a surface)
+        color.a = lerp(color.a, min(lerp(0.22, 0.95, gone) * ripple, 1.0), strength);
+        color.rgb *= lerp(float3(1.0, 1.0, 1.0), float3(0.24, 0.44, 0.74), gone * strength);
+        // The sun's light focused on the floor by the ripples. It is added to this layer, at the place the floor is seen through the water (the view's ray, bent toward
+        // the vertical as it goes in, goes down `depth` blocks), in the share the layer lets the floor show (what is added here reaches the picture times the alpha).
+        float causticsAmount = globals.waterDepth.y;
+        if (causticsAmount > 0.0 && sunAmount > 0.0 && depth > 0.0 && depth < 12.0)
+        {
+            float3 toSurface = vertIn.fragWorld - globals.cameraPosition.xyz;
+            float2 slant = clamp(toSurface.xy / max(abs(toSurface.z), 0.05) * 0.75, float2(-3.0, -3.0), float2(3.0, 3.0));
+            float lines = causticLines(vertIn.fragWorld.xy + slant * depth, time);
+            // (the light on the floor goes the way down that the sun's light goes: the deeper, the more the water takes of it)
+            float reaches = exp(-depth * 0.22);
+            float3 focused = sunLight * (sunAmount * lines * reaches * causticsAmount * 3.0);
+            color.rgb += focused * 0.6 * ((1.0 - color.a) / max(color.a, 0.15));
+        }
+        // Foam, along the shores.
+        float foamAmount = globals.waterDepth.z;
+        if (foamAmount > 0.0)
+        {
+            float foam = shoreFoam(vertIn.fragWorld.xy, depth, time) * foamAmount;
+            if (foam > 0.0)
+            {
+                color.rgb = lerp(color.rgb, float3(0.94, 0.97, 1.0) * lightFlat, foam * 0.85);
+                color.a = lerp(color.a, 1.0, foam * 0.9);
+            }
+        }
     }
     if ((flags & FLAG_MIRROR) != 0u && globals.waterParams.z > 0.5)
     {

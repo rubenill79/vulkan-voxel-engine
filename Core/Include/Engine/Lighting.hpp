@@ -77,6 +77,19 @@ struct Water {
   /** @brief How much the surface ripples, from 0 (a still mirror) to 1 (choppy). */
   float ripples = 0.5f;
   /**
+   * @brief How much the depth of the water shows in it, from 0 (as it always was: the same everywhere) to 1: water that is a block
+   * or two deep is clear and shows the bottom, and the deeper it is the darker, the bluer and the less see-through (about ten blocks
+   * of it are all there is to be). Only the water of the chunks has a depth: the far terrain's is one color.
+   */
+  float depthShading = 1.0f;
+  /**
+   * @brief How much of the sun's light the ripples focus on the floor under shallow water, as moving bright lines (0: none, 1: as much as
+   * the sun gives). It is drawn on the water's own layer, moved by where the floor is, so it needs the water's depth.
+   */
+  float caustics = 1.0f;
+  /** @brief How much foam there is along the shores, where the water is under a block deep (0: none, 1: the most). */
+  float foam = 1.0f;
+  /**
    * @brief Whether the water also mirrors the terrain (the far terrain, the chunks near, the sky and the clouds behind them),
    * by drawing the world again as the water's plane reflects it. That costs a pass for each height of water that is in view.
    * Water it isn't done for (see planes) mirrors only the sky, the clouds, the sun and the moon. Needs reflections.

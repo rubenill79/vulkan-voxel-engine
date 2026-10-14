@@ -88,6 +88,8 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 weatherSurface;
   // x: 1 if the world's surfaces are lit as materials (see Renderer::setTerrainPbr()).
   alignas(16) glm::vec4 materialParams;
+  // x: how much the depth of the water shows in it (0 to 1: see Water::depthShading), y: the caustics (Water::caustics), z: the shore foam (Water::foam).
+  alignas(16) glm::vec4 waterDepth;
   // x: 1 if the sun's shadows are traced, y: the tangent of the sun's half angle, z: how many rays at the edge of a shadow, w: how far they go (see common.slang).
   alignas(16) glm::vec4 rayTracingParams;
   // x: 1 if reflections are traced, y: how far they go.
@@ -699,6 +701,8 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .weatherHand = glm::vec4(weather.handCenter, weather.handInner, std::max(weather.handOuter, weather.handInner + 1.0f)),
         .weatherSurface = glm::vec4(std::clamp(weather.wetCover, 0.0f, 1.0f), std::clamp(weather.rainNow, 0.0f, 1.0f), 0.0f, 0.0f),
         .materialParams = glm::vec4(terrainPbr ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f),
+        .waterDepth = glm::vec4(std::clamp(water.depthShading, 0.0f, 1.0f), std::clamp(water.caustics, 0.0f, 1.0f),
+                                std::clamp(water.foam, 0.0f, 1.0f), 0.0f),
         .rayTracingParams = glm::vec4(tracedShadows ? 1.0f : 0.0f, std::tan(glm::radians(0.5f * rayOptions.sunSize)),
                                       static_cast<float>(rayOptions.shadowRays), rayOptions.distance * 2.0f + 64.0f),
         .rayTracingMore = glm::vec4(tracedReflections ? 1.0f : 0.0f, rayOptions.reflectionDistance, 0.0f, 0.0f),

@@ -95,6 +95,8 @@ struct GlobalUniforms
     float4 weatherSurface;
     // x: 1 if the world's surfaces are lit as materials (see Renderer::setTerrainPbr())
     float4 materialParams;
+    // x: how much the depth of the water shows in it (0..1; 0: as it was), y: how much light the ripples focus on the floor (0..1), z: how much foam lies on the shores (0..1)
+    float4 waterDepth;
     // x: 1 if the sun's shadows are traced with rays (and the shadow map is not drawn), y: the tangent of the half angle the sun's disc spans (how soft the edge of a
     // shadow is), z: how many rays a pixel at the edge of a shadow takes at most, w: how far a ray from a surface to the sun goes, in blocks
     float4 rayTracingParams;

@@ -143,6 +143,9 @@ void LightingController::saveSettings(Settings &out) const {
   out.setBool("water.reflections", water.reflections);
   out.setFloat("water.reflectivity", water.reflectivity);
   out.setFloat("water.ripples", water.ripples);
+  out.setFloat("water.depthShading", water.depthShading);
+  out.setFloat("water.caustics", water.caustics);
+  out.setFloat("water.foam", water.foam);
   out.setBool("water.terrain", water.terrain);
   out.setFloat("water.reflectionSize", water.resolution);
   out.setFloat("water.reflectionDistance", water.distance);
@@ -204,6 +207,9 @@ void LightingController::loadSettings(Settings const &in) {
   water.reflections = in.getBool("water.reflections", water.reflections);
   water.reflectivity = number("water.reflectivity", water.reflectivity, 0.0f, 1.0f);
   water.ripples = number("water.ripples", water.ripples, 0.0f, 1.0f);
+  water.depthShading = number("water.depthShading", water.depthShading, 0.0f, 1.0f);
+  water.caustics = number("water.caustics", water.caustics, 0.0f, 1.0f);
+  water.foam = number("water.foam", water.foam, 0.0f, 1.0f);
   water.terrain = in.getBool("water.terrain", water.terrain);
   water.resolution = number("water.reflectionSize", water.resolution, 0.25f, 1.0f);
   water.distance = number("water.reflectionDistance", water.distance, 0.0f, 640.0f);
@@ -439,6 +445,9 @@ void LightingController::drawMenu() {
       }
     }
     ImGui::SliderFloat(tr("Ripples"), &water.ripples, 0.0f, 1.0f);
+    ImGui::SliderFloat(tr("Depth shading"), &water.depthShading, 0.0f, 1.0f);
+    ImGui::SliderFloat(tr("Caustics"), &water.caustics, 0.0f, 1.0f);
+    ImGui::SliderFloat(tr("Shore foam"), &water.foam, 0.0f, 1.0f);
     ImGui::EndMenu();
   }
 }

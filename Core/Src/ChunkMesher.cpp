@@ -91,6 +91,9 @@ struct PendingFace {
   uint8_t high = 16;
   // Whether the top of water mirrors the sky: not where a see-through block (ice) lies over it, which does the mirroring.
   bool mirror = true;
+  // How deep the water is under each corner of the top of water that mirrors, in eighths of a block (the vertices carry it in the x of their normals: see
+  // emitQuad()). The same for faces that are merged, so that a sea that is deep all over is still a quad a chunk.
+  std::array<uint8_t, 4> depth{};
   // Which part of the opaque mesh it goes in: 0 for the faces that look out of the chunk, else the region it looks into, plus one
   // (see ChunkMeshes::regionParts).
   uint8_t part = 0;
@@ -98,7 +101,7 @@ struct PendingFace {
 
 bool canMerge(PendingFace const &a, PendingFace const &b) {
   return a.id == b.id && a.uniform && b.uniform && a.occlusion[0] == b.occlusion[0] && a.low == b.low && a.high == b.high &&
-         a.mirror == b.mirror &&
+         a.mirror == b.mirror && a.depth[0] == b.depth[0] &&
          a.part == b.part;
 }
 
@@ -270,10 +273,15 @@ void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ive
     if (landColored) {
       color = Vertex::packColor(type.tint * landTints.at(type.landTint, place[0][end[0]], place[1][end[1]]));
     }
+    std::array<int8_t, 4> lit = lighting[pending.occlusion[corner]];
+    if (reflective && face.normal.z > 0) {
+      // The top of water: its normal is straight up, so the x of it is where how deep the water is goes (y and z of 1 say that it is there: see scene.slang).
+      lit = {static_cast<int8_t>(pending.depth[corner]), 127, 127, lit[3]};
+    }
     mesh.vertices.push_back(Vertex::fromPacked({placeUnits[0][end[0]], placeUnits[1][end[1]], placeUnits[2][end[2]]},
                                                CORNER_UVS[corner].x > 0.5f ? spanBitsX : uint16_t{0},
-                                               CORNER_UVS[corner].y > 0.5f ? spanBitsY : uint16_t{0}, color, tile,
-                                               lighting[pending.occlusion[corner]], reflective, type.glossy, false));
+                                               CORNER_UVS[corner].y > 0.5f ? spanBitsY : uint16_t{0}, color, tile, lit, reflective,
+                                               type.glossy, false));
   }
 
   // The quad is two triangles; split it along the diagonal that joins its two brighter corners, so
@@ -536,6 +544,49 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
     }
     return fluid[id] && above != BLOCK_AIR ? 16 : height[id];
   };
+  // How deep the water is in the column of the block at (x, y, z), in sixteenths of a block from the surface of its block down to where the water stops (0 if it is
+  // not water). The layer of blocks under the chunk is the last that is known: if it is water the water goes on, and it is counted as eight blocks more.
+  // (Every corner of the top of the water asks for four columns, and the corners of the cells next to it for the same ones: each column of a layer is gone through once.)
+  constexpr int DEPTH_COLUMNS = CHUNK_SIZE + 2;
+  std::array<int16_t, DEPTH_COLUMNS * DEPTH_COLUMNS> columnDepths;
+  int columnDepthsLayer = std::numeric_limits<int>::min();
+  auto const waterDepthAt = [&](int x, int y, int z) -> int {
+    if (z != columnDepthsLayer) {
+      columnDepths.fill(-1);
+      columnDepthsLayer = z;
+    }
+    int16_t &known = columnDepths[static_cast<std::size_t>((x + 1) + DEPTH_COLUMNS * (y + 1))];
+    if (known >= 0) {
+      return known;
+    }
+    int depth = 0;
+    BlockId const top = blocks.at({x, y, z});
+    if (translucent[top] && reflective[top]) {
+      depth = heightOf(top, blocks.at({x, y, z + 1}));
+      for (int below = z - 1;; --below) {
+        if (below < -1) {
+          depth += 8 * 16;
+          break;
+        }
+        BlockId const id = blocks.at({x, y, below});
+        if (!translucent[id] || !reflective[id]) {
+          break;
+        }
+        depth += 16;
+      }
+    }
+    known = static_cast<int16_t>(depth);
+    return depth;
+  };
+  // A depth as the vertices carry it, in eighths of a block, kept to few different values so that the top of the water still merges into big quads: in halves of a block
+  // down to three blocks, in whole ones to eight and in twos after that.
+  auto const depthCode = [](int sixteenths) {
+    float const blocksDeep = static_cast<float>(sixteenths) / 16.0f;
+    float const kept = blocksDeep <= 3.0f ? std::round(blocksDeep * 2.0f) * 0.5f
+                       : blocksDeep <= 8.0f ? std::round(blocksDeep)
+                                            : std::round(blocksDeep * 0.5f) * 2.0f;
+    return static_cast<uint8_t>(std::min(127, static_cast<int>(kept * 8.0f)));
+  };
 
   // A byte for each block of the chunk and of the border around it, to leave out most of the faces that are not seen without going through
   // the block types for each one: whether the block has faces to draw at all (it is not air or a plant), whether it fills its whole space (and so
@@ -739,6 +790,24 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
         cell.low = static_cast<uint8_t>(low);
         cell.high = static_cast<uint8_t>(high);
         cell.mirror = !(reflective[id] && face.normal.z > 0 && neighbour != BLOCK_AIR);
+        cell.depth = {};
+        if (face.normal.z > 0 && translucent[id] && reflective[id] && cell.mirror) {
+          // The depth of the water at each corner: the average of the four columns that meet there (a column with no water counts as none, so that the water is
+          // shallower toward a shore), as the occlusion is.
+          auto const depthAround = [&](int stepU, int stepV) {
+            glm::ivec3 place = position;
+            place[u] += stepU;
+            place[v] += stepV;
+            return waterDepthAt(place.x, place.y, place.z);
+          };
+          int const own = depthAround(0, 0);
+          for (std::size_t corner = 0; corner < 4; ++corner) {
+            int const stepU = face.corners[corner][u] > 0.5f ? 1 : -1;
+            int const stepV = face.corners[corner][v] > 0.5f ? 1 : -1;
+            cell.depth[corner] = depthCode((own + depthAround(stepU, 0) + depthAround(0, stepV) + depthAround(stepU, stepV)) / 4);
+          }
+          cell.uniform = cell.uniform && cell.depth[0] == cell.depth[1] && cell.depth[1] == cell.depth[2] && cell.depth[2] == cell.depth[3];
+        }
         // The part of the opaque mesh: the region the face looks into, if it is one inside this chunk.
         cell.part = 0;
         if (divided && !translucent[id] && front.x >= 0 && front.y >= 0 && front.z >= 0 && front.x < CHUNK_SIZE && front.y < CHUNK_SIZE &&

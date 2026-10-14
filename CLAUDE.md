@@ -439,6 +439,27 @@ timings need an unfrozen pose.
   across the view, the rectangle is the whole screen and nothing is saved (an earlier version of this, 2026-10-02, was reverted for that). Measured on the RTX 3050 Ti laptop
   (1920x1080, 8x MSAA, view 64), a pose on the coast with the sea in the upper half of the view: `mirror_area` 0.53, the reflection pass 1.5 -> 1.0 ms and GPU busy 6.4-6.9 -> 5.7-5.8 ms,
   the picture the same (frozen-pose pictures differ by 0.05% of the pixels by more than 2, none of them at the water's edge), the search about 0.25 ms of CPU (`shadow_fit_ms`).
+- **Water depth** (2026-10-14; `Water::depthShading`, `water.depthShading` in `settings.ini`, Water menu > "Depth shading", `waterDepth` in the global uniforms): the water of the chunks
+  was one see-through tile (alpha 0.62) everywhere, so the floor of a deep sea showed through as much as a puddle's. Now the mesher (`ChunkMesher.cpp`: `waterDepthAt()`, `depthCode()`)
+  works out how deep the water is under each corner of the top of a water face (the mean of the four columns that meet there, in sixteenths of a block; a column with no water counts
+  as none, so the water thins out toward a shore; the padded blocks' last layer under the chunk counts as eight blocks more, since the water goes on), keeps it to few values (halves of a
+  block to 3, whole blocks to 8, twos after that, so the top of a sea still merges into big quads) and carries it in the **x of the vertex's normal**, with y and z of 1 to say so (a unit
+  vector cannot have both above 0.95, so the far terrain's slopes never match; the face's normal is straight up anyway). `scene.slang` `vertMain` reads it (`fragLight.z`, in blocks) and
+  the water branch of `shadeFragment()` takes `gone = 1 - exp(-0.34 depth)`: alpha from 0.22 (clear, the bottom shows) to 0.95, and the color times (0.24, 0.44, 0.74) (red goes first),
+  before the Fresnel mix with the sky or the traced reflection. `depthShading` 0 gives the old look exactly. The far terrain's water was already darker where it is deep
+  (`WorldGenerator::sampleFar()`), and is not changed. Cost (`cpu_check 40 5 -163 198 mesh`, the sea and a lake): +4.1% triangles (the shore's gradient breaks merges), +6% mesher CPU
+  (each column of a layer is gone through once: `columnDepths`; the first version scanned each column 16 times and was +56%), no GPU cost measured (one `exp` in the water's pixels).
+  Looked at (RTX 3050 Ti hidden runs, the demo over the sea and beside a lake, rays traced): the shore is clear and the water darkens and blues with depth; over the open sea the sky's
+  mirror image dominates so the difference is mild (0.01 to 0.03% of the pixels by more than 24, mean difference 2.4 to 3.1). A debug build under the validation layers: clean.
+  Also in the same water branch of `shadeFragment()` (`Water::caustics`, `Water::foam`, `waterDepth.yz`): *shore foam* (`shoreFoam()`: where the depth is under about a block, patches of
+  noise that swell and fade; seen in pictures along a lake's shore) and *caustics* (`causticLines()`: the sun's light focused by ripples on the floor, added to the water layer at the place the
+  floor is seen through it, in the share the layer lets the floor show: two Voronoi nets (`causticNet()`: bright thin lines where the two nearest of a scatter of moving points are as far
+  as each other) that drift in different ways, so that the lines cross brightest; the cells are about a block, and in blocky style the place is in eighths of a block; it shows where
+  the water is under 12 blocks deep, `exp(-0.22 depth)` weaker with depth, times the sun's light on the water, so none in a shadow). Looked at (2026-10-14, the lake of the test pose at
+  a sun azimuth that lights it, 1 block deep; the lake is in a hill's shadow at the settings' azimuth 35, where `sunAmount` is 0 and nothing shows: that is correct): the net is a
+  warm mottling of the floor, about +25 to +45 of 255 at its lines with the gain 3.0 (1.6 was too faint to see at the user's low sun, 10 degrees, whose N.L is about 0.2); the first
+  version (two ridged value noises) read as blocky smears and was replaced. Cost not measured separately (9 point hashes twice, only in water pixels of shallow water).
+
 - **Upscaling** (2026-10-12; `Core/Src/Upscaler.cpp`, `Game/Resources/Shaders/upscale.slang`, AMD's FSR 1 headers in `Game/Resources/Shaders/fsr/`, MIT):
   the scene can be drawn smaller than the window (the render scale, 33 to 100%: the picture is resolved into `Swapchain::getSceneImage()`) and is stretched to the window's size
   by `Graphics > Upscaler`: `UpscaleMode::Bilinear` (the hardware's blit, as it always was) or `UpscaleMode::Fsr1` (`graphics.upscaler = fsr1`, `graphics.upscaleSharpness`):
