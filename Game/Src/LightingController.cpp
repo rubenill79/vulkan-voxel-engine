@@ -147,6 +147,7 @@ void LightingController::saveSettings(Settings &out) const {
   out.setFloat("water.caustics", water.caustics);
   out.setFloat("water.foam", water.foam);
   out.setFloat("water.swell", water.swell);
+  out.setFloat("water.variation", water.variation);
   out.setBool("water.terrain", water.terrain);
   out.setFloat("water.reflectionSize", water.resolution);
   out.setFloat("water.reflectionDistance", water.distance);
@@ -212,6 +213,7 @@ void LightingController::loadSettings(Settings const &in) {
   water.caustics = number("water.caustics", water.caustics, 0.0f, 1.0f);
   water.foam = number("water.foam", water.foam, 0.0f, 1.0f);
   water.swell = number("water.swell", water.swell, 0.0f, 1.0f);
+  water.variation = number("water.variation", water.variation, 0.0f, 1.0f);
   water.terrain = in.getBool("water.terrain", water.terrain);
   water.resolution = number("water.reflectionSize", water.resolution, 0.25f, 1.0f);
   water.distance = number("water.reflectionDistance", water.distance, 0.0f, 640.0f);
@@ -451,6 +453,7 @@ void LightingController::drawMenu() {
     ImGui::SliderFloat(tr("Caustics"), &water.caustics, 0.0f, 1.0f);
     ImGui::SliderFloat(tr("Shore foam"), &water.foam, 0.0f, 1.0f);
     ImGui::SliderFloat(tr("Swell"), &water.swell, 0.0f, 1.0f);
+    ImGui::SliderFloat(tr("Variation"), &water.variation, 0.0f, 1.0f);
     ImGui::EndMenu();
   }
 }

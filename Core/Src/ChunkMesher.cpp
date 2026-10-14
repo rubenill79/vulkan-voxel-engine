@@ -97,6 +97,9 @@ struct PendingFace {
   // For foliage (BlockType::sways): whether each corner is free to move in the wind (no block that does not sway is one of the eight around it). The vertices carry
   // it as a hair of a normal that is off its axis (see emitQuad()), which only the tiles of swaying blocks read. The same for faces that are merged.
   std::array<bool, 4> sways{};
+  // Whether the face looks into water (the floor and walls of a lake or the sea): the vertices carry it as the sign of the occlusion byte (see emitQuad()). The same
+  // for faces that are merged.
+  bool submerged = false;
   // Which part of the opaque mesh it goes in: 0 for the faces that look out of the chunk, else the region it looks into, plus one
   // (see ChunkMeshes::regionParts).
   uint8_t part = 0;
@@ -105,7 +108,7 @@ struct PendingFace {
 bool canMerge(PendingFace const &a, PendingFace const &b) {
   return a.id == b.id && a.uniform && b.uniform && a.occlusion[0] == b.occlusion[0] && a.low == b.low && a.high == b.high &&
          a.mirror == b.mirror && a.depth[0] == b.depth[0] && a.sways[0] == b.sways[0] &&
-         a.part == b.part;
+         a.submerged == b.submerged && a.part == b.part;
 }
 
 // A row of the padded blocks' flags (CHUNK_SIZE + 2 bytes, along x) as bits: bit x + 1 of the result says whether the block at x has the flag
@@ -284,6 +287,10 @@ void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ive
     if (pending.sways[corner]) {
       // A corner of foliage that moves: a face's normal is along an axis, so a 1 (of 127) in a component that is 0 says so without changing the light.
       lit[face.normal.x != 0 ? 1 : 0] = 1;
+    }
+    if (pending.submerged) {
+      // A face under water: the occlusion byte is never negative (it is 57 to 127), so its sign says so.
+      lit[3] = static_cast<int8_t>(-lit[3]);
     }
     mesh.vertices.push_back(Vertex::fromPacked({placeUnits[0][end[0]], placeUnits[1][end[1]], placeUnits[2][end[2]]},
                                                CORNER_UVS[corner].x > 0.5f ? spanBitsX : uint16_t{0},
@@ -840,6 +847,7 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
           // merged move each of theirs by the wind's own curve, and the difference would open hairline cracks along the edge.
           cell.uniform = cell.uniform && !(free[0] || free[1] || free[2] || free[3]);
         }
+        cell.submerged = !translucent[id] && fluid[neighbour] && translucent[neighbour];
         // The part of the opaque mesh: the region the face looks into, if it is one inside this chunk.
         cell.part = 0;
         if (divided && !translucent[id] && front.x >= 0 && front.y >= 0 && front.z >= 0 && front.x < CHUNK_SIZE && front.y < CHUNK_SIZE &&

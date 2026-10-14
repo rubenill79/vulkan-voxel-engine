@@ -29,6 +29,7 @@ struct VSOutput
 };
 
 static const uint LAYER_MASK = 127u;
+static const uint FLAG_SUBMERGED = 128u; // a face that looks into water (the floor of a lake, the sea's): its tile is seen blurred and shaded block by block
 static const uint FLAG_MIRROR = 256u;  // the top of water, which mirrors the sky
 static const uint FLAG_GLOSS = 512u;   // the top of ice, which has a sheen of the sky
 static const uint FLAG_CUTOUT = 1024u; // a plant, whose tile is left out where it is see-through
@@ -128,6 +129,12 @@ VSOutput vertMain(VSInput input)
     float ambientShare = 1.0;
     float sunShare = 0.0;
     uint flags = cutout > 0.5 ? FLAG_CUTOUT : 0u;
+    // The sign of the occlusion byte (never negative as a light) says that the face looks into water.
+    float occlusionByte = input.inLighting.w;
+    if (occlusionByte < 0.0)
+    {
+        flags |= FLAG_SUBMERGED;
+    }
     float3 shadowPosition = world.xyz;
     float3 normal = input.inLighting.xyz;
     // The top of the water of a chunk has how deep the water is under the corner (in eighths of a block) where the x of its normal would be, and y and z of 1 to say so:
@@ -157,8 +164,8 @@ VSOutput vertMain(VSInput input)
             flags |= (axis * 2u + (along > 0.0 ? 1u : 0u)) << FACE_SHIFT;
         }
         float diffuse = max(dot(worldNormal, globals.sunDirection.xyz), 0.0);
-        ambientShare = input.inLighting.w;
-        sunShare = diffuse * input.inLighting.w;
+        ambientShare = abs(occlusionByte);
+        sunShare = diffuse * ambientShare;
         // Moving the point a little out of the surface before looking it up keeps it from shadowing itself.
         shadowPosition += worldNormal * globals.shadowParams.x;
     }
@@ -212,19 +219,18 @@ float2 valueNoise2(float2 p)
 // (`globals.cloudLayout.zw`), at the speed that deep water waves of their length have (a half of it: the world is blocks, not meters). `height` is from -1 to 1 and
 // `slope` is how it changes along x and y per block, both for a wave of unit height: the caller says how high that is. The shorter the wave the nearer it fades out
 // (what is far away is a few pixels across and would only shimmer). In blocky style it is in squares a quarter of a block across, like the ripples.
-static const float SWELL_LENGTH[3] = { 19.0, 12.0, 7.5 };
-static const float SWELL_TURN[3] = { 0.0, 0.7, -1.1 };   // (radians off the wind)
-static const float SWELL_SHARE[3] = { 0.55, 0.30, 0.15 };
+static const float SWELL_LENGTH[3] = { 21.0, 13.3, 8.7 };
+static const float SWELL_TURN[3] = { 0.0, 0.8, -1.2 };   // (radians off the wind)
+static const float SWELL_SHARE[3] = { 0.50, 0.32, 0.18 };
 
 void swellAt(float2 place, float time, float cameraDistance, out float height, out float2 slope)
 {
     float2 wind = globals.cloudLayout.zw;
     float speed = length(wind);
     float2 along = speed > 0.01 ? wind / speed : float2(1.0, 0.0);
-    if (globals.skyParams.w > 0.5)
-    {
-        place = (floor(place * 4.0) + 0.5) * 0.25;
-    }
+    // The places the waves are worked out at are moved by a slow noise, a few blocks, so that their crests wander and cross at no regular angle: three straight waves
+    // would make a lattice, a chessboard of the sea.
+    place += (valueNoise2(place * 0.045 + along * (time * 0.05)) - 0.5) * 14.0;
     height = 0.0;
     slope = float2(0.0, 0.0);
     // The sea is not equally rough everywhere: patches a few dozen blocks across, that drift with the wind, where the waves are higher or lower.
@@ -253,14 +259,45 @@ float swellHeight()
     return (0.10 + 0.42 * strong) * globals.waterDepth.w;
 }
 
+// How rough the sea's surface is at a place, from 0 (smooth: a still mirror) to 1 (rough: the wind has it): patches a few dozen blocks across that drift with the wind (the
+// "cat's paws" that a breeze leaves on a calm sea), from three scales of noise so that no two are alike. It is the same at every place of the world.
+float waterGust(float2 place, float time)
+{
+    float2 wind = globals.cloudLayout.zw;
+    float speed = length(wind);
+    float2 along = speed > 0.01 ? wind / speed : float2(1.0, 0.0);
+    float2 moved = place + along * (time * 0.9);
+    float broad = valueNoise(moved * 0.017 + 31.7);
+    float middle = valueNoise(float2(moved.y, -moved.x) * 0.052 + 7.3);
+    float small = valueNoise(moved * 0.15 - 19.0);
+    return smoothstep(0.22, 0.78, 0.5 * broad + 0.35 * middle + 0.15 * small);
+}
+
+// How the water's tone differs at a place, from -1 (darker, bluer, and more of the sky in it) to 1 (lighter, warmer, and less): slow patches of tens of blocks, and a
+// mottling of a few that fades out with distance (it would shimmer).
+float waterTone(float2 place, float time, float cameraDistance)
+{
+    float2 wind = globals.cloudLayout.zw;
+    float speed = length(wind);
+    float2 along = speed > 0.01 ? wind / speed : float2(1.0, 0.0);
+    float2 moved = place + along * (time * 0.3);
+    float broad = valueNoise(moved * 0.011 + 91.0);
+    float middle = valueNoise(float2(-moved.y, moved.x) * 0.043 - 12.0);
+    float small = valueNoise(place * 0.85 + float2(time * 0.05, -time * 0.03));
+    float smallShare = 1.0 - smoothstep(40.0, 260.0, cameraDistance);
+    float patches = (0.62 * broad + 0.38 * middle - 0.5) * 3.4;
+    return clamp(patches + (small - 0.5) * 1.1 * smallShare, -1.0, 1.0);
+}
+
 // The direction the top of the water faces at a place: straight up, tipped a little by ripples that drift along, fewer of
 // them the farther away it is (they would only shimmer), and by the swell. In blocky style the ripples are in little squares, a
 // quarter of a block across, that each tip their own way, like the pixels of the world's textures.
-float3 waterNormal(float3 world, float cameraDistance)
+float3 waterNormal(float3 world, float cameraDistance, float gust)
 {
     float amount = globals.waterParams.y * 0.28 * (1.0 - smoothstep(40.0, 500.0, cameraDistance));
     float time = globals.cloudParams.x;
     float2 tilt = float2(0.0, 0.0);
+    float variety = globals.waterMore.x;
     if (amount > 0.0)
     {
         float2 place = world.xy;
@@ -271,13 +308,23 @@ float3 waterNormal(float3 world, float cameraDistance)
         float2 a = place * 0.9 + float2(time * 0.35, time * 0.21);
         float2 b = place * 1.7 - float2(time * 0.27, -time * 0.40) + 11.3;
         tilt = ((valueNoise2(a) - 0.5) + 0.6 * (valueNoise2(b) - 0.5)) * (amount * 2.0);
+        if (variety > 0.0)
+        {
+            // The rough patches have ripples of their own, finer than the others, a glitter in the sun and the sky; the smooth ones are a still mirror.
+            float2 c = place * 3.7 + float2(time * 0.55, -time * 0.31) + 23.1;
+            float2 d = place * 8.3 + float2(-time * 0.72, time * 0.47) + 3.3;
+            float2 fine = (valueNoise2(c) - 0.5) + 0.5 * (valueNoise2(d) - 0.5);
+            float fineFade = 1.0 - smoothstep(30.0, 170.0, cameraDistance);
+            tilt *= lerp(1.0, 0.3 + 1.5 * gust, variety);
+            tilt += fine * (amount * 1.8 * variety * gust * gust * fineFade);
+        }
     }
     if (globals.waterDepth.w > 0.0)
     {
         float height;
         float2 slope;
         swellAt(world.xy, time, cameraDistance, height, slope);
-        tilt -= slope * swellHeight();
+        tilt -= slope * (swellHeight() * lerp(1.0, 0.55 + 0.9 * gust, variety));
     }
     if (dot(tilt, tilt) <= 0.0)
     {
@@ -328,8 +375,12 @@ float causticLines(float2 place, float time)
         place = (floor(place * 8.0) + 0.5) * 0.125;
     }
     float a = causticNet(place + float2(time * 0.25, time * 0.15), time);
-    float b = causticNet(place * 1.3 + float2(17.0 - time * 0.2, 5.0 + time * 0.3), time * 1.2 + 3.0);
-    return saturate(0.55 * a + 0.55 * b + 0.9 * a * b);
+    float b = causticNet(place * 0.62 + float2(17.0 - time * 0.2, 5.0 + time * 0.3), time * 1.2 + 3.0);
+    // The light is not the same over the whole floor: the swell focuses it in patches a few dozen blocks across that drift (and some of the floor has none), so the net does
+    // not repeat across a sea as a pattern of one size.
+    float patches = smoothstep(0.3, 0.7, valueNoise(place * 0.03 + float2(time * 0.05, -time * 0.035) + 7.7));
+    float lines = saturate(0.55 * a + 0.55 * b + 0.9 * a * b);
+    return lines * (0.12 + 0.88 * patches);
 }
 
 // How much foam lies on the water at a place, from 0 to 1, where the water is `depth` blocks deep: along the shores, in patches that come and go with the swell.
@@ -524,7 +575,7 @@ TracedSurface traceSurface(float3 origin, float3 direction, float reach)
         float4 texel = albedo.SampleLevel(float3(uv, float((a.w >> 24u) & 127u)), lod);
         albedoColor = tintedTexel(texel, tint, true).rgb;
         normal = float3(float(signedByte(a.z, 0u)), float(signedByte(a.z, 1u)), float(signedByte(a.z, 2u))) * (1.0 / 127.0);
-        occlusion = (float(signedByte(a.z, 3u)) * weights.x + float(signedByte(b.z, 3u)) * weights.y + float(signedByte(c.z, 3u)) * weights.z) * (1.0 / 127.0);
+        occlusion = (abs(float(signedByte(a.z, 3u))) * weights.x + abs(float(signedByte(b.z, 3u))) * weights.y + abs(float(signedByte(c.z, 3u))) * weights.z) * (1.0 / 127.0);
     }
     else
     {
@@ -601,14 +652,28 @@ float3 faceNormal(uint face)
 float4 shadeFragment(VSOutput vertIn, bool opaque)
 {
     uint flags = vertIn.fragLayerFlags;
-    float4 texel = albedo.Sample(float3(vertIn.fragTexCoord, float(flags & LAYER_MASK)));
+    bool submerged = (flags & FLAG_SUBMERGED) != 0u;
+    // The floor and walls under water are read two levels and a half coarser (the dark rim of each tile, which makes a grid of the sea floor, and the grain that repeats in
+    // every block, are what is smoothed away: water is not a window on a sharp floor), and each block has a shade of its own (the same tile in every block would be a chessboard).
+    float4 texel = albedo.SampleBias(float3(vertIn.fragTexCoord, float(flags & LAYER_MASK)), submerged ? 2.5 : 0.0);
+    if (submerged)
+    {
+        float2 block = floor(vertIn.fragWorld.xy) + floor(vertIn.fragWorld.z + 0.5) * 17.0;
+        texel.rgb *= 0.9 + 0.2 * hash21(block * 0.731 + float2(5.3, 1.9));
+        // The floor is not the same everywhere either: patches of a few dozen blocks that are lighter and warmer (sand) or darker and greener (weed and mud), and a finer
+        // mottling, so that the sea bed seen through shallow water is not one even color.
+        float2 bedPlace = vertIn.fragWorld.xy + vertIn.fragWorld.z * float2(3.1, 1.7);
+        float bed = valueNoise(bedPlace * 0.048 + 5.0);
+        float bedFine = valueNoise(bedPlace * 0.19 - 8.0);
+        texel.rgb *= lerp(float3(1.0, 1.0, 1.0), lerp(float3(1.12, 1.05, 0.84), float3(0.8, 0.96, 0.9), bed) * (0.86 + 0.28 * bedFine), globals.waterMore.x);
+    }
     if (opaque && (flags & FLAG_CUTOUT) != 0u && texel.a < 0.5)
     {
         discard; // (a plant, where its tile is see-through: before any of the lighting is worked out)
     }
     // The surfaces that have a material: the opaque ones that have a normal and are not water, ice or a plant, not seen in the water's mirror (where
     // they are blurred and far smaller than the picture they are in). Their light is worked out from the roughness and the metalness of the tile.
-    bool shaded = (flags & (FLAG_MIRROR | FLAG_GLOSS | FLAG_CUTOUT | FLAG_UNLIT)) == 0u;
+    bool shaded = (flags & (FLAG_MIRROR | FLAG_GLOSS | FLAG_CUTOUT | FLAG_UNLIT | FLAG_SUBMERGED)) == 0u;
     // Far away the relief of a tile is far smaller than a pixel and only sparkles: the material fades out between MATERIAL_FADE_START and MATERIAL_FADE_END.
     float materialShare = 1.0 - smoothstep(MATERIAL_FADE_START, MATERIAL_FADE_END, distance(vertIn.fragWorld, globals.cameraPosition.xyz));
     bool material = opaque && shaded && globals.materialParams.x > 0.5 && globals.mirrorClip.x < 0.5 && materialShare > 0.0;
@@ -769,6 +834,19 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
     {
         color.rgb = softClip(color.rgb); // (what is brighter than the screen shows is brought down toward white, not cut off)
     }
+    float waterVariety = globals.waterMore.x;
+    float waterToneHere = 0.0;
+    float waterGustHere = 1.0;
+    if ((flags & FLAG_MIRROR) != 0u && waterVariety > 0.0)
+    {
+        // How rough the surface is here (its ripples and its caps, below), and patches where the water is lighter and warmer or darker and bluer (the other part of its variation,
+        // also in the Fresnel mix below: how much sky shows there). The far terrain's water has them too.
+        float toneDistance = length(vertIn.fragWorld - globals.cameraPosition.xyz);
+        float fade = 1.0 - smoothstep(700.0, 2000.0, toneDistance);
+        waterGustHere = waterGust(vertIn.fragWorld.xy, globals.cloudParams.x);
+        waterToneHere = waterTone(vertIn.fragWorld.xy, globals.cloudParams.x, toneDistance) * fade * waterVariety;
+        color.rgb *= (1.0 + 0.22 * waterToneHere) * float3(1.0 + 0.10 * waterToneHere, 1.0 + 0.02 * waterToneHere, 1.0 - 0.16 * waterToneHere);
+    }
     if ((flags & FLAG_MIRROR) != 0u && !opaque && (globals.waterDepth.x > 0.0 || globals.waterDepth.y > 0.0 || globals.waterDepth.z > 0.0))
     {
         // The depth of the water (the corners of the mesh have how deep it is under them): where it is a block or two it is clear and the bottom shows through it, and
@@ -783,7 +861,9 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
             swellAt(vertIn.fragWorld.xy, time, length(vertIn.fragWorld - globals.cameraPosition.xyz), lap, lapSlope);
             depth = max(depth + lap * swellHeight() * 0.6, 0.02);
         }
-        float gone = 1.0 - exp(-depth * 0.34);
+        // (where the water is clearer the bottom shows more, and where it is murkier less: the tone's patches are that too)
+        float shadeDepth = depth > 0.0 ? depth * (1.0 - 0.5 * waterToneHere) : depth;
+        float gone = 1.0 - exp(-shadeDepth * 0.34);
         float strength = globals.waterDepth.x;
         float ripple = min(color.a / 0.62, 1.25); // (the tile's lighter ripples are a little more of a surface)
         color.a = lerp(color.a, min(lerp(0.22, 0.95, gone) * ripple, 1.0), strength);
@@ -796,6 +876,8 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
             float3 toSurface = vertIn.fragWorld - globals.cameraPosition.xyz;
             float2 slant = clamp(toSurface.xy / max(abs(toSurface.z), 0.05) * 0.75, float2(-3.0, -3.0), float2(3.0, 3.0));
             float lines = causticLines(vertIn.fragWorld.xy + slant * depth, time);
+            // (a net of cells a block across is a few pixels a cell beyond some tens of blocks: it fades out there, and only sparkles)
+            lines *= 1.0 - smoothstep(25.0, 130.0, length(toSurface));
             // (the light on the floor goes the way down that the sun's light goes: the deeper, the more the water takes of it)
             float reaches = exp(-depth * 0.22);
             float3 focused = sunLight * (sunAmount * lines * reaches * causticsAmount * 3.0);
@@ -820,9 +902,10 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         float3 toSurface = vertIn.fragWorld - globals.cameraPosition.xyz;
         float cameraDistance = length(toSurface);
         float3 viewDirection = toSurface / max(cameraDistance, 1e-4);
-        float3 normal = waterNormal(vertIn.fragWorld, cameraDistance);
+        float3 normal = waterNormal(vertIn.fragWorld, cameraDistance, waterGustHere);
         float facing = saturate(dot(-viewDirection, normal));
         float fresnel = globals.waterParams.x + (1.0 - globals.waterParams.x) * pow(1.0 - facing, 5.0);
+        fresnel = saturate(fresnel * (1.0 - 0.28 * waterToneHere));
         float3 reflection;
 #ifdef RAY_TRACING
         if (globals.rayTracingMore.x > 0.5)
@@ -891,6 +974,8 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
             float grain = valueNoise(place * 1.9 + float2(time * 0.3, -time * 0.2));
             float cap = smoothstep(lerp(0.95, 0.35, windy), lerp(1.2, 0.6, windy), crest + (grain - 0.5) * 0.9);
             cap *= deep * windy * globals.waterDepth.w * (1.0 - smoothstep(300.0, 900.0, cameraDistance));
+            // (the rough patches have most of them; the smooth ones few)
+            cap *= lerp(1.0, 0.2 + 1.6 * waterGustHere, waterVariety);
             if (cap > 0.0)
             {
                 color.rgb = lerp(color.rgb, float3(0.94, 0.97, 1.0) * lightFlat, cap * 0.85);

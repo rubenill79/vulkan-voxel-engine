@@ -145,6 +145,7 @@ void registerTranslations() {
       {"Caustics", "Cáusticas"},
       {"Shore foam", "Espuma en la orilla"},
       {"Swell", "Oleaje"},
+      {"Variation", "Variación"},
       {"File", "Archivo"},
       {"World", "Mundo"},
       {"Build", "Construir"},

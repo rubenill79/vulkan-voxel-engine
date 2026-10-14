@@ -96,6 +96,12 @@ struct Water {
    */
   float swell = 1.0f;
   /**
+   * @brief How much the water varies from place to place, from 0 (the same everywhere, as it was) to 1: patches a few dozen blocks across, that drift with the wind, where the
+   * surface is rough (a glitter of fine ripples, more white caps) or smooth (a still mirror), and patches where the water is lighter and warmer or darker and bluer and mirrors
+   * more or less of the sky. All of it is in the fragment shader.
+   */
+  float variation = 1.0f;
+  /**
    * @brief Whether the water also mirrors the terrain (the far terrain, the chunks near, the sky and the clouds behind them),
    * by drawing the world again as the water's plane reflects it. That costs a pass for each height of water that is in view.
    * Water it isn't done for (see planes) mirrors only the sky, the clouds, the sun and the moon. Needs reflections.

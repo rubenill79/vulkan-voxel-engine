@@ -90,6 +90,8 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 materialParams;
   // x: how much the depth of the water shows in it (0 to 1: see Water::depthShading), y: the caustics (Water::caustics), z: the shore foam (Water::foam), w: the swell (Water::swell).
   alignas(16) glm::vec4 waterDepth;
+  // x: how much the water varies from place to place (Water::variation).
+  alignas(16) glm::vec4 waterMore;
   // x: how much the plants sway in the wind (0 to 1: see Renderer::setPlantSway()).
   alignas(16) glm::vec4 plantParams;
   // The tiles of foliage that sways, a bit for each (see World::getSwayTiles()).
@@ -707,6 +709,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .materialParams = glm::vec4(terrainPbr ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f),
         .waterDepth = glm::vec4(std::clamp(water.depthShading, 0.0f, 1.0f), std::clamp(water.caustics, 0.0f, 1.0f),
                                 std::clamp(water.foam, 0.0f, 1.0f), std::clamp(water.swell, 0.0f, 1.0f)),
+        .waterMore = glm::vec4(std::clamp(water.variation, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f),
         .plantParams = glm::vec4(std::clamp(plantSway, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f),
         .swayTiles = glm::uvec4(swayTiles[0], swayTiles[1], swayTiles[2], swayTiles[3]),
         .rayTracingParams = glm::vec4(tracedShadows ? 1.0f : 0.0f, std::tan(glm::radians(0.5f * rayOptions.sunSize)),

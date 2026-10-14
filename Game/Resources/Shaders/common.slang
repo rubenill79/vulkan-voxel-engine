@@ -97,6 +97,8 @@ struct GlobalUniforms
     float4 materialParams;
     // x: how much the depth of the water shows in it (0..1; 0: as it was), y: how much light the ripples focus on the floor (0..1), z: how much foam lies on the shores (0..1), w: how much the sea swells (0..1)
     float4 waterDepth;
+    // x: how much the water varies from place to place (0..1; 0: the same everywhere)
+    float4 waterMore;
     // x: how much the plants sway in the wind (0..1; 0: rigid, as they were)
     float4 plantParams;
     // The tiles (layers of the world's texture) of foliage that sways, a bit for each: bit (tile & 31) of word (tile >> 5)

@@ -461,8 +461,8 @@ timings need an unfrozen pose.
   version (two ridged value noises) read as blocky smears and was replaced. Cost not measured separately (9 point hashes twice, only in water pixels of shallow water).
 
 - **Swell** (2026-10-14; `swellAt()`, `swellHeight()`, `waterNormal()` and the white caps in `scene.slang`, `Water::swell`, `water.swell` in `settings.ini`, Water menu > "Swell", `waterDepth.w`): the
-  water only rippled (`waterNormal()`: noise that drifted the same way whatever the weather), so a sea was a flat mirror. Now three long waves (19, 12 and 7.5 blocks, 0.55 / 0.30 / 0.15 of
-  the height, turned 0, 0.7 and -1.1 radians off the wind so that the crests are not parallel, at half the deep water phase speed, `sqrt(g / k)`; the shorter the sooner they fade with
+  water only rippled (`waterNormal()`: noise that drifted the same way whatever the weather), so a sea was a flat mirror. Now three long waves (21, 13.3 and 8.7 blocks, 0.50 / 0.32 / 0.18 of
+  the height, turned 0, 0.8 and -1.2 radians off the wind so that the crests are not parallel, the place they are worked out at moved by a slow noise of a few blocks so that they do not make a lattice, at half the deep water phase speed, `sqrt(g / k)`; the shorter the sooner they fade with
   distance: gone at 375, 600 and 1500 blocks, and their height is modulated by a slow noise, patches of the sea a few dozen blocks across that drift with the wind) run along the clouds' wind
   (`globals.cloudLayout.zw`) and tip the surface's normal by their slope, times a height of 0.10 blocks in a breeze to 0.52 in a wind of 30 blocks/s. Everything that takes the normal
   follows (the planar mirror's displacement, the traced reflection, the Fresnel term, the sun's glitter). In blocky style the place is in squares of a quarter of a block, as the ripples.
@@ -475,6 +475,30 @@ timings need an unfrozen pose.
   differ by more than 2, 7% by more than 24: the first version, a little stronger) and at the default wind (52%, 1.9%): bands that run along the wind across the far sea and the sun's glitter, caps in rows on the crests, foam
   patches along the shore; where the water is shallow the floor shows through and little changes. At wind 26 the glitter near a shore has dark blobs where the tipped surface mirrors the
   far shore's trees. A debug build under the validation layers: clean. The motion (time) was not watched, and not looked at with the temporal upscalers.
+
+- **The sea floor and the caustics' pattern** (2026-10-14, after "the water looks very repetitive, like a chessboard"; `FLAG_SUBMERGED`, `PendingFace::submerged`, `causticLines()` in `scene.slang`):
+  looked at close, the water was the tile of the sea floor (a dark rim on every block, the same grain in each) seen through a see-through layer, so the floor was a grid of identical squares, and
+  over it the caustics' net had one cell size and one strength everywhere. (1) The mesher marks the opaque faces that look into water (`cell.submerged`: the block in front is a fluid that is
+  translucent; part of `canMerge()`, +4 triangles in 4.84 M over the sea and a lake, the mesher's CPU the same) as the *sign of the occlusion byte* of their vertices (it is 57 to 127 as a light, never
+  negative; `vertMain` takes the sign as `FLAG_SUBMERGED` and `abs()` as the light, and the rays' reflection reads `abs()` too). (2) `shadeFragment()` reads the tile of a submerged face 2.5 levels
+  coarser (`SampleBias`: the rim and the grain are what the level takes out), shades each block by 0.9 to 1.1 of a hash of its place (so no two neighbours repeat), and gives it no material (a sea
+  floor is not a window on a sharp surface). (3) The caustics: the second net is 0.62 of the first's scale (cells of different sizes), the lines are multiplied by patches of a noise a few dozen blocks across that
+  drift with the wind (0.12 to 1: some of the floor has none), and they fade out between 25 and 130 blocks from the camera, where a cell is a few pixels. Looked at (the sea and lake pose, 2560x1331, default wind
+  and 26): no grid on the floor, caustics in patches; a debug build under the validation layers: clean. The GPU's cost was not measured (the same texture read, one hash more in the floor's pixels).
+
+- **Water variation** (2026-10-14, after "the water still looks too uniform"; `waterGust()`, `waterTone()`, `Water::variation`, `water.variation` in `settings.ini`, Water menu > "Variation",
+  `waterMore.x`): the water was the same everywhere, only more or less deep. Everything is in the fragment shader (no geometry, no memory), and `variation` 0 gives what there was.
+  (1) *Rough and smooth patches* (`waterGust()`: three scales of value noise, about 60, 20 and 7 blocks, that drift with the wind at 0.9 blocks/s; 0 smooth, 1 rough): they multiply the
+  ripples' tilt (0.3 to 1.8) and the swell's height (0.55 to 1.45), and add ripples of their own, finer (3.7 and 8.3 cycles a block, faded out between 30 and 170 blocks from the
+  camera: they would only shimmer), in the rough ones only; the white caps are most of them in the rough ones (0.2 to 1.8 times). (2) *Tone* (`waterTone()`: patches of about 90 and 23 blocks
+  and a mottling of a block that fades out between 40 and 260 blocks; -1 to 1, faded out beyond 700 to 2000): the water's color times 1 + 0.22 t, warmer and greener where it is
+  positive and bluer where negative, the depth that the shading is worked out from times 1 - 0.5 t (the bottom shows more where it is clear), and the Fresnel term times 1 - 0.28 t
+  (more or less sky in it). The far terrain's water has the tone and the ripples too, not the depth. (3) *The sea bed* (the faces that look into water: see the bullet above) is not one
+  color: patches of a few dozen blocks that go from lighter and warmer (sand) to darker and greener (weed), and a finer mottling, times `variation`. Looked at (the sea and lake pose,
+  2560x1331, default wind and 26): the patches show over the whole sea, rough ones with glitter and caps, smooth ones that mirror the sky, and the bed in warm and cool patches under
+  the shallows (47% of the pixels differ by more than 2 from variation 0 in the first version, which was too faint over the shallows and was made stronger). Cost (RTX 3060 Ti, 2560x1331,
+  the sea at wind 26, two runs each, borderless with no frame limit): the water's pass 0.84 -> 1.00 to 1.01 ms (the noise: about 14 hashes of value noise a pixel of water), the whole
+  frame 5.15 to 5.26 -> 5.22 to 5.40 ms (inside the runs' noise); a debug build under the validation layers: clean. The motion (the patches' drift) was not watched.
 
 - **Plants in the wind** (2026-10-14; `plantSway()` in `scene.slang`, `Renderer::setPlantSway()`, `graphics.plantSway` in `settings.ini`, Settings > Graphics > "Plants and trees in the wind", `plantParams` in the
   global uniforms): the plants (flowers, grass, ferns: `emitPlant()`'s crossed quads, the vertices with the cutout bit) were rigid. `vertMain` moves each of their vertices by the clouds' wind
