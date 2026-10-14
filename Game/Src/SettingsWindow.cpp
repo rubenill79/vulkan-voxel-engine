@@ -894,6 +894,11 @@ void SettingsWindow::drawGraphicsTab() {
       engine.getRenderer().setPlantSway(plantSway);
     }
   }
+  float lampGlow = engine.getRenderer().getLampGlow();
+  row(tr("Lamp glow"), tr("A soft halo around each lamp (models with a light, like the Lamp): all of it at night and a little by day."));
+  if (ImGui::SliderFloat("##lampGlow", &lampGlow, 0.0f, 1.0f, lampGlow > 0.0f ? "%.2f" : tr("Off"))) {
+    engine.getRenderer().setLampGlow(lampGlow);
+  }
 
   ImGui::SeparatorText(tr("Water and sky"));
   Water &water = lighting.getWater();

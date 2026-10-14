@@ -110,6 +110,7 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   vk::raii::ShaderModule cloudModule = createShaderModule(device, readFile(shaderDirectory / "cloud.spv"));
   vk::raii::ShaderModule skyModule = createShaderModule(device, readFile(shaderDirectory / "sky.spv"));
   vk::raii::ShaderModule precipitationModule = createShaderModule(device, readFile(shaderDirectory / "precip.spv"));
+  vk::raii::ShaderModule glowModule = createShaderModule(device, readFile(shaderDirectory / "glow.spv"));
 
   vk::PipelineShaderStageCreateInfo vertShaderStageInfo{
       .stage = vk::ShaderStageFlagBits::eVertex, .module = sceneModule, .pName = "vertMain"};
@@ -443,6 +444,38 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
       {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
   precipitationPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                              precipitationCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // The glow of the lamps: the same (no vertex input, depth tested but not written, both faces), but added to what is there instead of blended over it.
+  vk::PipelineShaderStageCreateInfo glowStages[] = {
+      {.stage = vk::ShaderStageFlagBits::eVertex, .module = glowModule, .pName = "glowVertMain"},
+      {.stage = vk::ShaderStageFlagBits::eFragment, .module = glowModule, .pName = "glowFragMain"}};
+  vk::PipelineColorBlendAttachmentState glowBlendAttachment{
+      .blendEnable = vk::True,
+      .srcColorBlendFactor = vk::BlendFactor::eOne,
+      .dstColorBlendFactor = vk::BlendFactor::eOne,
+      .colorBlendOp = vk::BlendOp::eAdd,
+      .srcAlphaBlendFactor = vk::BlendFactor::eZero,
+      .dstAlphaBlendFactor = vk::BlendFactor::eOne,
+      .alphaBlendOp = vk::BlendOp::eAdd,
+      .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                        vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
+  vk::PipelineColorBlendStateCreateInfo glowColorBlending{
+      .logicOpEnable = vk::False, .attachmentCount = 1, .pAttachments = &glowBlendAttachment};
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> glowCreateInfoChain = {
+      {.stageCount = 2,
+       .pStages = glowStages,
+       .pVertexInputState = &skyVertexInput,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &cloudRasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &translucentDepthStencil,
+       .pColorBlendState = &glowColorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  glowPipeline = vk::raii::Pipeline(device.getDevice(), nullptr, glowCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 
   if (!device.supportsWireframe()) {
     return;

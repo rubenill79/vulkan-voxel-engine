@@ -375,6 +375,15 @@ public:
   float getPlantSway() const { return plantSway; }
 
   /**
+   * @brief How strong the halos around lamps are, from 0 (none) to 1: each lamp given with addPointLight() gets a soft glow, all of it in the dark and a little by day
+   * (glow.slang).
+   */
+  void setLampGlow(float amount) { lampGlow = amount; }
+
+  /** @brief How strong the lamps' halos are. */
+  float getLampGlow() const { return lampGlow; }
+
+  /**
    * @brief Choose the most anti-aliasing samples per pixel to draw with (the highest the GPU supports that is not more than this; at least two: the scene is resolved
    * from multisampled images). It takes effect at the start of the next frame: the pictures the scene is drawn into and the pipelines are made again.
    * @param maxSamples 2, 4, 8 ...; 0 means as many as the GPU supports. While a temporal upscaler is in use (the jitter anti-aliases) the scene is drawn with 2
@@ -1046,6 +1055,7 @@ private:
   RenderStats stats;
   bool terrainPbr = true;
   float plantSway = 1.0f;
+  float lampGlow = 1.0f;
   RayTracingOptions rayOptions;
   bool usingRayTracingShaders = false; // which variant of the shaders the pipelines were made from
   bool pipelinesStale = false;         // they are made again at the start of the next frame
@@ -1128,6 +1138,7 @@ private:
   void recordMainBatches(FrameData const &frame);
   void recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Rect2D area);
   void recordPrecipitation(FrameData const &frame);
+  void recordLampGlow(FrameData const &frame);
   void recordClouds(FrameData const &frame, float eyeHeight);
   void recordSky(FrameData const &frame);
   void recordMirrors(FrameData const &frame);

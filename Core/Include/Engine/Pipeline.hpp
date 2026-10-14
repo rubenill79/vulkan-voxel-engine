@@ -171,6 +171,13 @@ public:
   vk::raii::Pipeline const &getPrecipitationPipeline() const { return precipitationPipeline; }
 
   /**
+   * @brief Get the pipeline that draws the glow of the lamps: a quad for each lamp, made by the shader from the vertex and instance numbers (see glow.slang). Added to what is
+   * there, depth tested but not written, both faces drawn.
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getGlowPipeline() const { return glowPipeline; }
+
+  /**
    * @brief Check whether the wireframe pipelines exist (the GPU can draw triangles as lines).
    * @return True if getWireframeOverlayPipeline() and getWireframeOnlyPipeline() can be used.
    */
@@ -239,6 +246,7 @@ private:
   vk::raii::Pipeline cloudPipeline = nullptr;
   vk::raii::Pipeline skyPipeline = nullptr;
   vk::raii::Pipeline precipitationPipeline = nullptr;
+  vk::raii::Pipeline glowPipeline = nullptr;
   vk::raii::Pipeline shadowPipeline = nullptr;
   vk::raii::Pipeline wireframeOverlayPipeline = nullptr;
   vk::raii::Pipeline wireframeOnlyPipeline = nullptr;

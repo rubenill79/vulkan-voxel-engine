@@ -469,6 +469,17 @@ timings need an unfrozen pose.
   pixels (not looked at under DLSS). Looked at: pictures with the sway off and on at wind 25 (4.5% of the pixels differ by more than 2, flowers moved 2 to 5 pixels along the wind); the
   motion itself (time) was not watched. A debug build under the validation layers: clean. The benchmark poses cannot put the camera low enough to see a plant's lean up close.
 
+- **Lamp glow** (2026-10-14; `Game/Resources/Shaders/glow.slang`, `Pipeline::getGlowPipeline()`, `Renderer::recordLampGlow()`, `Renderer::setLampGlow()`, `graphics.lampGlow` in `settings.ini`, Settings > Graphics >
+  "Lamp glow", `lightParams.z`): a soft halo around each lamp of the frame's light list (the same `lightPositions` / `lightColors` that light the world), so that a lamp reads as a light and not as a
+  pale ball. One camera-facing quad per lamp, made by the shader from the vertex and instance numbers (like the rain: no vertex buffer; `draw(6, frameLights.size())`), added to what is there
+  (blend One/One), depth tested and not written, after the translucent batches and before the rain and the clouds; the quad is brought 0.5 block toward the camera so that the bulb does not cut
+  its middle. Size from the lamp's radius (0.8 + 0.06 radius, 0.9 to 3 blocks, never less than 1.2% of the distance); strength by how bright the lamp is, 12% of it by day (the ambient light's
+  average between 0.06 and 0.35 is the dusk), none beyond 500 blocks, and less through haze (`airOpticalDepth`). The falloff is smooth and exactly zero at the quad's edge: a first version
+  quantized to squares in blocky style (as the sun and the moon are) and read as a pale square patch. No bloom chain: the scene is LDR on purpose, and this is what a bloom would give for the
+  lamps alone. Not drawn in the water's mirror passes or the rays' reflections (a lamp is not seen in them), and the upscalers have no motion for it beyond the camera's (it is a thing in the
+  world, so that is right). Looked at (the factory demo with the sun at 0 and the ambient at 0.05, and by day): the lamps glow at night, and by day it is barely there; a debug build under the
+  validation layers: clean. Cost not measured (32 quads at most).
+
 - **Upscaling** (2026-10-12; `Core/Src/Upscaler.cpp`, `Game/Resources/Shaders/upscale.slang`, AMD's FSR 1 headers in `Game/Resources/Shaders/fsr/`, MIT):
   the scene can be drawn smaller than the window (the render scale, 33 to 100%: the picture is resolved into `Swapchain::getSceneImage()`) and is stretched to the window's size
   by `Graphics > Upscaler`: `UpscaleMode::Bilinear` (the hardware's blit, as it always was) or `UpscaleMode::Fsr1` (`graphics.upscaler = fsr1`, `graphics.upscaleSharpness`):

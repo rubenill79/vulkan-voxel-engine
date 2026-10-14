@@ -710,7 +710,8 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
                                       static_cast<float>(rayOptions.shadowRays), rayOptions.distance * 2.0f + 64.0f),
         .rayTracingMore = glm::vec4(tracedReflections ? 1.0f : 0.0f, rayOptions.reflectionDistance, 0.0f, 0.0f),
         .lightParams = glm::vec4(static_cast<float>(frameLights.size()),
-                                 tracedLightShadows ? static_cast<float>(std::min<std::size_t>(frameLights.size(), MAX_LAMP_SHADOWS)) : 0.0f, 0.0f, 0.0f),
+                                 tracedLightShadows ? static_cast<float>(std::min<std::size_t>(frameLights.size(), MAX_LAMP_SHADOWS)) : 0.0f,
+                                 std::clamp(lampGlow, 0.0f, 1.0f), 0.0f),
         .lightPositions = lampPositions,
         .lightColors = lampColors,
         .weatherClimate = weather.climate};
@@ -1521,6 +1522,16 @@ void Renderer::recordPrecipitation(FrameData const &frame) {
   stats.drawCalls++;
 }
 
+void Renderer::recordLampGlow(FrameData const &frame) {
+  if (lampGlow <= 0.0f || frameLights.empty()) {
+    return;
+  }
+  vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getGlowPipeline());
+  commandBuffer.draw(6, static_cast<uint32_t>(frameLights.size()), 0, 0);
+  stats.drawCalls++;
+}
+
 void Renderer::recordClouds(FrameData const &frame, float eyeHeight) {
   if (!clouds.enabled || clouds.opacity <= 0.0f) {
     return;
@@ -1967,6 +1978,8 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   }
   stamp(STAMP_TRANSLUCENT_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
   if (!wireOnly) {
+    // The halos of the lamps: added over what is there, behind the rain and the clouds.
+    recordLampGlow(frame);
     // The rain falls under the clouds: seen from above them it is behind them (drawn before they are blended over it), and seen from
     // below it is in front of them.
     bool const aboveClouds = clouds.enabled && eyePosition.z > weather.top;

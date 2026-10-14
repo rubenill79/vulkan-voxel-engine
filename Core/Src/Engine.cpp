@@ -766,6 +766,7 @@ void Engine::saveSettings(Settings &out) const {
   out.setFloat("graphics.chunkFadeWidth", chunkFadeWidth);
   out.setFloat("graphics.plantDistance", world.getPlantDistance());
   out.setFloat("graphics.plantSway", renderer.getPlantSway());
+  out.setFloat("graphics.lampGlow", renderer.getLampGlow());
   out.setBool("culling.caves", world.isCaveCullingEnabled());
   out.setBool("culling.occlusion", world.isOcclusionCullingEnabled());
   out.setBool("culling.gpu", world.isGpuCullingEnabled());
@@ -812,6 +813,7 @@ void Engine::loadSettings(Settings const &in) {
   chunkFadeWidth = std::clamp(in.getFloat("graphics.chunkFadeWidth", chunkFadeWidth), 0.0f, 1024.0f);
   world.setPlantDistance(std::clamp(in.getFloat("graphics.plantDistance", world.getPlantDistance()), 0.0f, 2048.0f));
   renderer.setPlantSway(std::clamp(in.getFloat("graphics.plantSway", renderer.getPlantSway()), 0.0f, 1.0f));
+  renderer.setLampGlow(std::clamp(in.getFloat("graphics.lampGlow", renderer.getLampGlow()), 0.0f, 1.0f));
   world.setCaveCulling(in.getBool("culling.caves", world.isCaveCullingEnabled()));
   world.setOcclusionCulling(in.getBool("culling.occlusion", world.isOcclusionCullingEnabled()));
   world.setGpuCulling(in.getBool("culling.gpu", world.isGpuCullingEnabled()));
