@@ -887,6 +887,13 @@ void SettingsWindow::drawGraphicsTab() {
   if (ImGui::SliderFloat("##plants", &plantDistance, 0.0f, 1024.0f, plantDistance > 0.0f ? tr("%.0f blocks") : tr("None"))) {
     engine.getWorld().setPlantDistance(plantDistance);
   }
+  if (plantDistance > 0.0f) {
+    float plantSway = engine.getRenderer().getPlantSway();
+    row(tr("Plants in the wind"), tr("How much the plants lean and sway in the wind that drives the clouds (its speed and direction are in the Clouds menu)."));
+    if (ImGui::SliderFloat("##plantSway", &plantSway, 0.0f, 1.0f, plantSway > 0.0f ? "%.2f" : tr("Still"))) {
+      engine.getRenderer().setPlantSway(plantSway);
+    }
+  }
 
   ImGui::SeparatorText(tr("Water and sky"));
   Water &water = lighting.getWater();

@@ -366,6 +366,15 @@ public:
   bool isTerrainPbr() const { return terrainPbr; }
 
   /**
+   * @brief How much the plants (grass, ferns, flowers) lean and sway in the wind that drives the clouds (Clouds::wind), from 0 (they stand
+   * rigid) to 1. It is done in the vertex shader from the plant's height and place and the time, so it costs nothing on the CPU.
+   */
+  void setPlantSway(float amount) { plantSway = amount; }
+
+  /** @brief How much the plants sway. */
+  float getPlantSway() const { return plantSway; }
+
+  /**
    * @brief Choose the most anti-aliasing samples per pixel to draw with (the highest the GPU supports that is not more than this; at least two: the scene is resolved
    * from multisampled images). It takes effect at the start of the next frame: the pictures the scene is drawn into and the pipelines are made again.
    * @param maxSamples 2, 4, 8 ...; 0 means as many as the GPU supports. While a temporal upscaler is in use (the jitter anti-aliases) the scene is drawn with 2
@@ -1036,6 +1045,7 @@ private:
   bool debugLineDepthTest = true;
   RenderStats stats;
   bool terrainPbr = true;
+  float plantSway = 1.0f;
   RayTracingOptions rayOptions;
   bool usingRayTracingShaders = false; // which variant of the shaders the pipelines were made from
   bool pipelinesStale = false;         // they are made again at the start of the next frame

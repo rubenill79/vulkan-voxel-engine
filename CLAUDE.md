@@ -460,6 +460,15 @@ timings need an unfrozen pose.
   warm mottling of the floor, about +25 to +45 of 255 at its lines with the gain 3.0 (1.6 was too faint to see at the user's low sun, 10 degrees, whose N.L is about 0.2); the first
   version (two ridged value noises) read as blocky smears and was replaced. Cost not measured separately (9 point hashes twice, only in water pixels of shallow water).
 
+- **Plants in the wind** (2026-10-14; `plantSway()` in `scene.slang`, `Renderer::setPlantSway()`, `graphics.plantSway` in `settings.ini`, Settings > Graphics > "Plants in the wind", `plantParams` in the
+  global uniforms): the plants (flowers, grass, ferns: `emitPlant()`'s crossed quads, the vertices with the cutout bit) were rigid. `vertMain` moves each of their vertices by the clouds' wind
+  (`globals.cloudLayout.zw`: its direction, and its strength by its speed, 30 blocks/s being all of it): the height of the vertex on the plant is read from the tile's v (0 at the top, 1 at the
+  foot: the foot stays), it bends by the square of that, a gust is a wave that travels with the wind (a few seconds long) and each plant (by its block) has a flutter of its own; the plant
+  sinks a little as it leans. All of it is in the vertex shader, no CPU or memory cost, and it needs no new draw: plants are drawn only by the camera's main pass (no shadow, no reflection,
+  no rays), so no other shader has to agree. The upscalers' motion vectors know only the camera's, so a plant leaves a faint trail with DLSS/XeSS/FSR 3 at the amplitude of a few
+  pixels (not looked at under DLSS). Looked at: pictures with the sway off and on at wind 25 (4.5% of the pixels differ by more than 2, flowers moved 2 to 5 pixels along the wind); the
+  motion itself (time) was not watched. A debug build under the validation layers: clean. The benchmark poses cannot put the camera low enough to see a plant's lean up close.
+
 - **Upscaling** (2026-10-12; `Core/Src/Upscaler.cpp`, `Game/Resources/Shaders/upscale.slang`, AMD's FSR 1 headers in `Game/Resources/Shaders/fsr/`, MIT):
   the scene can be drawn smaller than the window (the render scale, 33 to 100%: the picture is resolved into `Swapchain::getSceneImage()`) and is stretched to the window's size
   by `Graphics > Upscaler`: `UpscaleMode::Bilinear` (the hardware's blit, as it always was) or `UpscaleMode::Fsr1` (`graphics.upscaler = fsr1`, `graphics.upscaleSharpness`):

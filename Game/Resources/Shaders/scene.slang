@@ -43,6 +43,32 @@ static const float MATERIAL_FADE_START = 90.0; // (blocks from the camera)
 static const float MATERIAL_FADE_END = 150.0;
 static const uint FACE_SHIFT = 13u;    // and 3 bits from here say which way the face looks: 2 * the axis (x, y, z) + 1 if it looks toward the larger numbers
 
+// How far a plant's vertex is moved by the wind, in blocks: `height` is how far up the plant the vertex is (0 at the foot, which stays, 1 at the top), `place` where the
+// plant stands. The wind is the clouds' (its direction, and how strong it is by its speed): a gust is a slow wave that travels with it, and each plant has a flutter of
+// its own, so that a field does not move as one. The plant bends (the top moves most, by the square of the height) and does not stretch (it sinks as it leans).
+float3 plantSway(float3 place, float height)
+{
+    float amount = globals.plantParams.x;
+    if (amount <= 0.0 || height <= 0.0)
+    {
+        return float3(0.0, 0.0, 0.0);
+    }
+    float2 wind = globals.cloudLayout.zw;
+    float speed = length(wind);
+    float2 along = speed > 0.01 ? wind / speed : float2(1.0, 0.0);
+    float2 across = float2(-along.y, along.x);
+    float strong = saturate(speed / 30.0);
+    float time = globals.cloudParams.x;
+    float seed = hash21(floor(place.xy)) * 6.2831853;
+    float gust = 0.5 + 0.5 * sin(dot(place.xy, along) * 0.2 - time * (0.8 + 1.6 * strong));
+    float flutter = 0.65 * sin(time * (2.0 + 1.6 * strong) + seed) + 0.35 * sin(time * 3.7 + seed * 1.7 + dot(place.xy, float2(0.9, 0.6)));
+    float lean = 0.08 + strong * (0.10 + 0.20 * gust);
+    float shake = 0.04 + 0.07 * strong;
+    float2 push = along * (lean + flutter * shake * 0.6) + across * (flutter * shake * 0.5);
+    float bend = height * height * amount;
+    return float3(push * bend, -0.5 * dot(push, push) * bend);
+}
+
 [shader("vertex")]
 VSOutput vertMain(VSInput input)
 {
@@ -57,6 +83,11 @@ VSOutput vertMain(VSInput input)
     float cutout = (layer & 128u) != 0u ? 1.0 : 0.0;
     layer = layer & 127u;
     float2 texCoord = float2(input.inPosition.w & 127, (input.inPosition.w >> 7) & 127) * 0.125;
+    if (cutout > 0.5)
+    {
+        // A plant: its picture's top is v = 0 and its foot v = 1, which says how far up the vertex is.
+        world.xyz += plantSway(world.xyz, 1.0 - texCoord.y);
+    }
 
     // Lighting: ambient plus the sun's diffuse light, both dimmed by the baked occlusion. The normal is rotated
     // by the model matrix (fine for the rotations and translations used here). A surface without a normal is
