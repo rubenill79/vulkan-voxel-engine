@@ -460,6 +460,22 @@ timings need an unfrozen pose.
   warm mottling of the floor, about +25 to +45 of 255 at its lines with the gain 3.0 (1.6 was too faint to see at the user's low sun, 10 degrees, whose N.L is about 0.2); the first
   version (two ridged value noises) read as blocky smears and was replaced. Cost not measured separately (9 point hashes twice, only in water pixels of shallow water).
 
+- **Swell** (2026-10-14; `swellAt()`, `swellHeight()`, `waterNormal()` and the white caps in `scene.slang`, `Water::swell`, `water.swell` in `settings.ini`, Water menu > "Swell", `waterDepth.w`): the
+  water only rippled (`waterNormal()`: noise that drifted the same way whatever the weather), so a sea was a flat mirror. Now three long waves (19, 12 and 7.5 blocks, 0.55 / 0.30 / 0.15 of
+  the height, turned 0, 0.7 and -1.1 radians off the wind so that the crests are not parallel, at half the deep water phase speed, `sqrt(g / k)`; the shorter the sooner they fade with
+  distance: gone at 375, 600 and 1500 blocks, and their height is modulated by a slow noise, patches of the sea a few dozen blocks across that drift with the wind) run along the clouds' wind
+  (`globals.cloudLayout.zw`) and tip the surface's normal by their slope, times a height of 0.10 blocks in a breeze to 0.52 in a wind of 30 blocks/s. Everything that takes the normal
+  follows (the planar mirror's displacement, the traced reflection, the Fresnel term, the sun's glitter). In blocky style the place is in squares of a quarter of a block, as the ripples.
+  *White caps*: on the crests (height plus a noise, over a threshold that falls as the wind rises: none under about 3 blocks/s, patches at the default 8.5, a good many at 25) of
+  water that is more than 3 to 6 blocks deep or whose depth is not known (the far sea), white as the shore's foam, opaque, up to 900 blocks. *Lapping*: the depth that the shore's clear
+  shallows and foam are worked out from moves with the swell's height (0.6 of it, where the water is under 3 blocks), so the foam line goes in and out with the waves. The surface itself
+  stays flat: the water's top faces are merged into quads of up to 16 by 16 blocks, so a vertex displacement would need them cut up (a sea's chunk is 2 triangles now; as 1 by 1 faces
+  it would be 512) or a tessellation stage; the silhouette of a wave against the shore is what that would give. Cost (RTX 3060 Ti, 2560x1331, the sea at wind 26, two runs each): the
+  water's pass 0.65 -> 0.69 to 0.70 ms, the GPU's whole frame 4.81 to 4.84 -> 4.90 to 5.00 ms. Looked at: pictures of the sea with the swell off and on at wind 26 (71% of the pixels
+  differ by more than 2, 7% by more than 24: the first version, a little stronger) and at the default wind (52%, 1.9%): bands that run along the wind across the far sea and the sun's glitter, caps in rows on the crests, foam
+  patches along the shore; where the water is shallow the floor shows through and little changes. At wind 26 the glitter near a shore has dark blobs where the tipped surface mirrors the
+  far shore's trees. A debug build under the validation layers: clean. The motion (time) was not watched, and not looked at with the temporal upscalers.
+
 - **Plants in the wind** (2026-10-14; `plantSway()` in `scene.slang`, `Renderer::setPlantSway()`, `graphics.plantSway` in `settings.ini`, Settings > Graphics > "Plants and trees in the wind", `plantParams` in the
   global uniforms): the plants (flowers, grass, ferns: `emitPlant()`'s crossed quads, the vertices with the cutout bit) were rigid. `vertMain` moves each of their vertices by the clouds' wind
   (`globals.cloudLayout.zw`: its direction, and its strength by its speed, 30 blocks/s being all of it): the height of the vertex on the plant is read from the tile's v (0 at the top, 1 at the

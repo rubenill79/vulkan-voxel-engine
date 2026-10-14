@@ -95,7 +95,7 @@ struct GlobalUniforms
     float4 weatherSurface;
     // x: 1 if the world's surfaces are lit as materials (see Renderer::setTerrainPbr())
     float4 materialParams;
-    // x: how much the depth of the water shows in it (0..1; 0: as it was), y: how much light the ripples focus on the floor (0..1), z: how much foam lies on the shores (0..1)
+    // x: how much the depth of the water shows in it (0..1; 0: as it was), y: how much light the ripples focus on the floor (0..1), z: how much foam lies on the shores (0..1), w: how much the sea swells (0..1)
     float4 waterDepth;
     // x: how much the plants sway in the wind (0..1; 0: rigid, as they were)
     float4 plantParams;

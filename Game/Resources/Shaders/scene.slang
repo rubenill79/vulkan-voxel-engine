@@ -208,26 +208,82 @@ float2 valueNoise2(float2 p)
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
 }
 
-// The direction the top of the water faces at a place: straight up, tipped a little by ripples that drift along, fewer of
-// them the farther away it is (they would only shimmer). In blocky style the ripples are in little squares, a quarter of a
-// block across, that each tip their own way, like the pixels of the world's textures.
-float3 waterNormal(float3 world, float cameraDistance)
+// The sea's swell: three long waves that the wind drives, crossing each other a little so that the crests are not straight lines. They run along the clouds' wind
+// (`globals.cloudLayout.zw`), at the speed that deep water waves of their length have (a half of it: the world is blocks, not meters). `height` is from -1 to 1 and
+// `slope` is how it changes along x and y per block, both for a wave of unit height: the caller says how high that is. The shorter the wave the nearer it fades out
+// (what is far away is a few pixels across and would only shimmer). In blocky style it is in squares a quarter of a block across, like the ripples.
+static const float SWELL_LENGTH[3] = { 19.0, 12.0, 7.5 };
+static const float SWELL_TURN[3] = { 0.0, 0.7, -1.1 };   // (radians off the wind)
+static const float SWELL_SHARE[3] = { 0.55, 0.30, 0.15 };
+
+void swellAt(float2 place, float time, float cameraDistance, out float height, out float2 slope)
 {
-    float amount = globals.waterParams.y * 0.28 * (1.0 - smoothstep(40.0, 500.0, cameraDistance));
-    if (amount <= 0.0)
-    {
-        return float3(0.0, 0.0, 1.0);
-    }
-    float time = globals.cloudParams.x;
-    float2 place = world.xy;
+    float2 wind = globals.cloudLayout.zw;
+    float speed = length(wind);
+    float2 along = speed > 0.01 ? wind / speed : float2(1.0, 0.0);
     if (globals.skyParams.w > 0.5)
     {
         place = (floor(place * 4.0) + 0.5) * 0.25;
     }
-    float2 a = place * 0.9 + float2(time * 0.35, time * 0.21);
-    float2 b = place * 1.7 - float2(time * 0.27, -time * 0.40) + 11.3;
-    float2 tilt = (valueNoise2(a) - 0.5) + 0.6 * (valueNoise2(b) - 0.5);
-    return normalize(float3(tilt * (amount * 2.0), 1.0));
+    height = 0.0;
+    slope = float2(0.0, 0.0);
+    // The sea is not equally rough everywhere: patches a few dozen blocks across, that drift with the wind, where the waves are higher or lower.
+    float patches = 0.45 + 1.1 * valueNoise(place * 0.04 + along * (time * 0.6));
+    [unroll]
+    for (int i = 0; i < 3; ++i)
+    {
+        float reach = 1500.0 / (1.0 + 1.5 * float(i));
+        float fade = 1.0 - smoothstep(reach * 0.5, reach, cameraDistance);
+        float k = 6.2831853 / SWELL_LENGTH[i];
+        float c = 0.5 * sqrt(9.8 / k);
+        float s = sin(SWELL_TURN[i]);
+        float co = cos(SWELL_TURN[i]);
+        float2 direction = float2(along.x * co - along.y * s, along.x * s + along.y * co);
+        float phase = dot(direction, place) * k - k * c * time + 2.1 * float(i);
+        float share = SWELL_SHARE[i] * fade * patches;
+        height += share * sin(phase);
+        slope += direction * (share * k * cos(phase));
+    }
+}
+
+// How high the swell is, in blocks, for a unit of its height: a breeze makes ripples of it, a gale waves that tip the surface a good way.
+float swellHeight()
+{
+    float strong = saturate(length(globals.cloudLayout.zw) / 30.0);
+    return (0.10 + 0.42 * strong) * globals.waterDepth.w;
+}
+
+// The direction the top of the water faces at a place: straight up, tipped a little by ripples that drift along, fewer of
+// them the farther away it is (they would only shimmer), and by the swell. In blocky style the ripples are in little squares, a
+// quarter of a block across, that each tip their own way, like the pixels of the world's textures.
+float3 waterNormal(float3 world, float cameraDistance)
+{
+    float amount = globals.waterParams.y * 0.28 * (1.0 - smoothstep(40.0, 500.0, cameraDistance));
+    float time = globals.cloudParams.x;
+    float2 tilt = float2(0.0, 0.0);
+    if (amount > 0.0)
+    {
+        float2 place = world.xy;
+        if (globals.skyParams.w > 0.5)
+        {
+            place = (floor(place * 4.0) + 0.5) * 0.25;
+        }
+        float2 a = place * 0.9 + float2(time * 0.35, time * 0.21);
+        float2 b = place * 1.7 - float2(time * 0.27, -time * 0.40) + 11.3;
+        tilt = ((valueNoise2(a) - 0.5) + 0.6 * (valueNoise2(b) - 0.5)) * (amount * 2.0);
+    }
+    if (globals.waterDepth.w > 0.0)
+    {
+        float height;
+        float2 slope;
+        swellAt(world.xy, time, cameraDistance, height, slope);
+        tilt -= slope * swellHeight();
+    }
+    if (dot(tilt, tilt) <= 0.0)
+    {
+        return float3(0.0, 0.0, 1.0);
+    }
+    return normalize(float3(tilt, 1.0));
 }
 
 // One net of caustics: the places where the two nearest of a scatter of moving points are as far from a place as each other (a Voronoi net: bright thin lines around
@@ -719,6 +775,14 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         // the deeper it is the less light comes back through it: it is more of a surface, and darker and bluer (red goes first), as much as all of it at ten blocks or so.
         float depth = vertIn.fragLight.z;
         float time = globals.cloudParams.x;
+        if (depth > 0.0 && depth < 3.0 && globals.waterDepth.w > 0.0)
+        {
+            // The swell raises and lowers the surface over the shore: the shallows, and the foam on them, lap in and out with it.
+            float lap;
+            float2 lapSlope;
+            swellAt(vertIn.fragWorld.xy, time, length(vertIn.fragWorld - globals.cameraPosition.xyz), lap, lapSlope);
+            depth = max(depth + lap * swellHeight() * 0.6, 0.02);
+        }
         float gone = 1.0 - exp(-depth * 0.34);
         float strength = globals.waterDepth.x;
         float ripple = min(color.a / 0.62, 1.25); // (the tile's lighter ripples are a little more of a surface)
@@ -804,6 +868,35 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         }
         color.rgb = lerp(color.rgb, reflection, sheen);
         color.a = lerp(color.a, 1.0, sheen);
+    }
+    if ((flags & FLAG_MIRROR) != 0u && globals.waterDepth.w > 0.0)
+    {
+        // White caps: on the crests of the swell over deep water (or water whose depth is not known: the far sea), where the wind blows hard enough to break them, in
+        // patches that a noise breaks up.
+        float depth = vertIn.fragLight.z;
+        float deep = depth <= 0.0 ? 1.0 : smoothstep(2.5, 6.0, depth);
+        float windy = saturate((length(globals.cloudLayout.zw) / 30.0 - 0.1) * 1.7);
+        float cameraDistance = length(vertIn.fragWorld - globals.cameraPosition.xyz);
+        if (deep > 0.0 && windy > 0.0 && cameraDistance < 900.0)
+        {
+            float time = globals.cloudParams.x;
+            float crest;
+            float2 crestSlope;
+            swellAt(vertIn.fragWorld.xy, time, cameraDistance, crest, crestSlope);
+            float2 place = vertIn.fragWorld.xy;
+            if (globals.skyParams.w > 0.5)
+            {
+                place = (floor(place * 4.0) + 0.5) * 0.25;
+            }
+            float grain = valueNoise(place * 1.9 + float2(time * 0.3, -time * 0.2));
+            float cap = smoothstep(lerp(0.95, 0.35, windy), lerp(1.2, 0.6, windy), crest + (grain - 0.5) * 0.9);
+            cap *= deep * windy * globals.waterDepth.w * (1.0 - smoothstep(300.0, 900.0, cameraDistance));
+            if (cap > 0.0)
+            {
+                color.rgb = lerp(color.rgb, float3(0.94, 0.97, 1.0) * lightFlat, cap * 0.85);
+                color.a = lerp(color.a, 1.0, cap * 0.9);
+            }
+        }
     }
     // The air between the camera and the surface: haze, mist and the shafts of light in it.
     if (globals.airParams.x > 0.5)

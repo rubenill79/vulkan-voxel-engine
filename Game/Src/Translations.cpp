@@ -144,6 +144,7 @@ void registerTranslations() {
       {"Depth shading", "Efecto de la profundidad"},
       {"Caustics", "Cáusticas"},
       {"Shore foam", "Espuma en la orilla"},
+      {"Swell", "Oleaje"},
       {"File", "Archivo"},
       {"World", "Mundo"},
       {"Build", "Construir"},

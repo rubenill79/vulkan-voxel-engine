@@ -90,6 +90,12 @@ struct Water {
   /** @brief How much foam there is along the shores, where the water is under a block deep (0: none, 1: the most). */
   float foam = 1.0f;
   /**
+   * @brief How much the sea swells, from 0 (the surface only ripples, as it did) to 1: long waves that run along the wind (Clouds::wind: the stronger it blows the
+   * higher they are) tip the surface, so that the sky's mirror image and the sun's glitter move in bands; white caps break on the crests of deep water in a strong wind; and
+   * the shore's foam and the clear shallows lap in and out with the waves. All of it is in the fragment shader (the surface itself stays flat).
+   */
+  float swell = 1.0f;
+  /**
    * @brief Whether the water also mirrors the terrain (the far terrain, the chunks near, the sky and the clouds behind them),
    * by drawing the world again as the water's plane reflects it. That costs a pass for each height of water that is in view.
    * Water it isn't done for (see planes) mirrors only the sky, the clouds, the sun and the moon. Needs reflections.
