@@ -69,6 +69,27 @@ float3 plantSway(float3 place, float height)
     return float3(push * bend, -0.5 * dot(push, push) * bend);
 }
 
+// How far a corner of foliage (leaves) is moved by the wind, in blocks, at a place: a smooth function of the place and the time and of nothing else, so that a corner that
+// faces and chunks share moves as one and nothing opens between them (the mesher left the corners next to blocks that stay where they are: logs, ground). A slow gust
+// that travels with the wind, leaning it along it, and a rustle of a few blocks' wavelength; the amount follows the wind's speed.
+float3 foliageSway(float3 place)
+{
+    float amount = globals.plantParams.x;
+    float2 wind = globals.cloudLayout.zw;
+    float speed = length(wind);
+    float2 along = speed > 0.01 ? wind / speed : float2(1.0, 0.0);
+    float2 across = float2(-along.y, along.x);
+    float strong = saturate(speed / 30.0);
+    float time = globals.cloudParams.x;
+    float gust = 0.5 + 0.5 * sin(dot(place.xy, along) * 0.1 - time * (0.7 + 1.3 * strong));
+    float rustle = sin(dot(place.xy, along * 0.7 + across * 0.5) * 1.1 + place.z * 0.5 - time * (1.8 + 1.4 * strong));
+    float rustleAcross = sin(dot(place.xy, across * 0.8 - along * 0.3) * 1.0 + place.z * 0.4 - time * (1.4 + 1.2 * strong) + 1.7);
+    float lean = 0.05 + strong * (0.07 + 0.13 * gust);
+    float shake = 0.02 + 0.05 * strong;
+    float2 push = along * (lean + rustle * shake) + across * (rustleAcross * shake);
+    return float3(push, 0.5 * shake * rustle) * amount;
+}
+
 [shader("vertex")]
 VSOutput vertMain(VSInput input)
 {
@@ -82,6 +103,18 @@ VSOutput vertMain(VSInput input)
     // The top bit of the layer says that the pixels of the tile that are under half opaque are left out (a plant).
     float cutout = (layer & 128u) != 0u ? 1.0 : 0.0;
     layer = layer & 127u;
+    // Foliage that moves: a tile that the world says sways, and a normal that is a hair off its axis (the mesher's mark for a corner that is free: see emitQuad()). The far
+    // terrain's slopes have such normals too, so the tile has to be one of the foliage's.
+    bool swaying = false;
+    if (globals.plantParams.x > 0.0)
+    {
+        float3 raw = input.inLighting.xyz;
+        float off = abs(raw.x * raw.y) + abs(raw.y * raw.z) + abs(raw.x * raw.z);
+        if (off > 0.003 && off < 0.05)
+        {
+            swaying = ((globals.swayTiles[layer >> 5u] >> (layer & 31u)) & 1u) != 0u;
+        }
+    }
     float2 texCoord = float2(input.inPosition.w & 127, (input.inPosition.w >> 7) & 127) * 0.125;
     if (cutout > 0.5)
     {
@@ -137,7 +170,13 @@ VSOutput vertMain(VSInput input)
     float4 shadowClip = mul(globals.sunViewProj, float4(shadowPosition, 1.0));
 
     VSOutput output;
-    output.pos = mul(globals.proj, mul(globals.view, world));
+    // Only the picture moves: the lighting, the shadows and the rays are worked out for the place the block is meshed at.
+    float4 drawn = world;
+    if (swaying)
+    {
+        drawn.xyz += foliageSway(world.xyz);
+    }
+    output.pos = mul(globals.proj, mul(globals.view, drawn));
     output.fragLight = float3(ambientShare, sunShare, waterDepth);
     output.fragTint = color;
     output.fragTexCoord = texCoord;

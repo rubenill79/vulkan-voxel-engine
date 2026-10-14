@@ -308,7 +308,7 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_COPPER_ORE, .sideTile = TILE_COPPER_ORE, .bottomTile = TILE_COPPER_ORE},       // COPPER_ORE
       {.topTile = TILE_COAL_ORE, .sideTile = TILE_COAL_ORE, .bottomTile = TILE_COAL_ORE},             // COAL_ORE
       {.topTile = TILE_LOG_END, .sideTile = TILE_LOG_BARK, .bottomTile = TILE_LOG_END},               // LOG
-      {.topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES, .landTint = LAND_TINT_FOLIAGE}, // LEAVES
+      {.topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES, .landTint = LAND_TINT_FOLIAGE, .sways = true}, // LEAVES
       {.topTile = TILE_GRAVEL, .sideTile = TILE_GRAVEL, .bottomTile = TILE_GRAVEL},                   // GRAVEL
       {.topTile = TILE_SANDSTONE, .sideTile = TILE_SANDSTONE, .bottomTile = TILE_SANDSTONE},          // SANDSTONE
       // The layers of the badlands: one clay, tinted.
@@ -322,17 +322,17 @@ std::vector<BlockType> makeBlockTypes() {
       {.topTile = TILE_PODZOL_TOP, .sideTile = TILE_PODZOL_SIDE, .bottomTile = TILE_DIRT},            // PODZOL
       {.topTile = TILE_CACTUS_TOP, .sideTile = TILE_CACTUS_SIDE, .bottomTile = TILE_CACTUS_TOP},      // CACTUS
       {.topTile = TILE_BIRCH_END, .sideTile = TILE_BIRCH_BARK, .bottomTile = TILE_BIRCH_END},         // BIRCH_LOG
-      {.topTile = TILE_BIRCH_LEAVES, .sideTile = TILE_BIRCH_LEAVES, .bottomTile = TILE_BIRCH_LEAVES},  // BIRCH_LEAVES
+      {.topTile = TILE_BIRCH_LEAVES, .sideTile = TILE_BIRCH_LEAVES, .bottomTile = TILE_BIRCH_LEAVES, .sways = true},  // BIRCH_LEAVES
       {.topTile = TILE_SPRUCE_END, .sideTile = TILE_SPRUCE_BARK, .bottomTile = TILE_SPRUCE_END},      // SPRUCE_LOG
-      {.topTile = TILE_SPRUCE_LEAVES, .sideTile = TILE_SPRUCE_LEAVES, .bottomTile = TILE_SPRUCE_LEAVES}, // SPRUCE_LEAVES
+      {.topTile = TILE_SPRUCE_LEAVES, .sideTile = TILE_SPRUCE_LEAVES, .bottomTile = TILE_SPRUCE_LEAVES, .sways = true}, // SPRUCE_LEAVES
       {.topTile = TILE_ACACIA_END, .sideTile = TILE_ACACIA_BARK, .bottomTile = TILE_ACACIA_END},      // ACACIA_LOG
-      {.topTile = TILE_ACACIA_LEAVES, .sideTile = TILE_ACACIA_LEAVES, .bottomTile = TILE_ACACIA_LEAVES}, // ACACIA_LEAVES
+      {.topTile = TILE_ACACIA_LEAVES, .sideTile = TILE_ACACIA_LEAVES, .bottomTile = TILE_ACACIA_LEAVES, .sways = true}, // ACACIA_LEAVES
       {.topTile = TILE_JUNGLE_END, .sideTile = TILE_JUNGLE_BARK, .bottomTile = TILE_JUNGLE_END},      // JUNGLE_LOG
       {.tint = leavesTint({0.12f, 0.52f, 0.10f}), .topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES,
-       .landTint = LAND_TINT_FOLIAGE}, // JUNGLE_LEAVES
+       .landTint = LAND_TINT_FOLIAGE, .sways = true}, // JUNGLE_LEAVES
       {.topTile = TILE_DARK_END, .sideTile = TILE_DARK_BARK, .bottomTile = TILE_DARK_END},            // DARK_LOG
       {.tint = leavesTint({0.10f, 0.30f, 0.10f}), .topTile = TILE_LEAVES, .sideTile = TILE_LEAVES, .bottomTile = TILE_LEAVES,
-       .landTint = LAND_TINT_FOLIAGE}, // DARK_LEAVES
+       .landTint = LAND_TINT_FOLIAGE, .sways = true}, // DARK_LEAVES
       {.topTile = TILE_TALL_GRASS, .sideTile = TILE_TALL_GRASS, .bottomTile = TILE_TALL_GRASS, .landTint = LAND_TINT_GRASS, .plant = true},
       {.topTile = TILE_FERN, .sideTile = TILE_FERN, .bottomTile = TILE_FERN, .landTint = LAND_TINT_FOLIAGE, .plant = true},
       {.topTile = TILE_DEAD_BUSH, .sideTile = TILE_DEAD_BUSH, .bottomTile = TILE_DEAD_BUSH, .plant = true},

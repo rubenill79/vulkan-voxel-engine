@@ -94,6 +94,9 @@ struct PendingFace {
   // How deep the water is under each corner of the top of water that mirrors, in eighths of a block (the vertices carry it in the x of their normals: see
   // emitQuad()). The same for faces that are merged, so that a sea that is deep all over is still a quad a chunk.
   std::array<uint8_t, 4> depth{};
+  // For foliage (BlockType::sways): whether each corner is free to move in the wind (no block that does not sway is one of the eight around it). The vertices carry
+  // it as a hair of a normal that is off its axis (see emitQuad()), which only the tiles of swaying blocks read. The same for faces that are merged.
+  std::array<bool, 4> sways{};
   // Which part of the opaque mesh it goes in: 0 for the faces that look out of the chunk, else the region it looks into, plus one
   // (see ChunkMeshes::regionParts).
   uint8_t part = 0;
@@ -101,7 +104,7 @@ struct PendingFace {
 
 bool canMerge(PendingFace const &a, PendingFace const &b) {
   return a.id == b.id && a.uniform && b.uniform && a.occlusion[0] == b.occlusion[0] && a.low == b.low && a.high == b.high &&
-         a.mirror == b.mirror && a.depth[0] == b.depth[0] &&
+         a.mirror == b.mirror && a.depth[0] == b.depth[0] && a.sways[0] == b.sways[0] &&
          a.part == b.part;
 }
 
@@ -277,6 +280,10 @@ void emitQuad(MeshData &mesh, Face const &face, int axis, int u, int v, glm::ive
     if (reflective && face.normal.z > 0) {
       // The top of water: its normal is straight up, so the x of it is where how deep the water is goes (y and z of 1 say that it is there: see scene.slang).
       lit = {static_cast<int8_t>(pending.depth[corner]), 127, 127, lit[3]};
+    }
+    if (pending.sways[corner]) {
+      // A corner of foliage that moves: a face's normal is along an axis, so a 1 (of 127) in a component that is 0 says so without changing the light.
+      lit[face.normal.x != 0 ? 1 : 0] = 1;
     }
     mesh.vertices.push_back(Vertex::fromPacked({placeUnits[0][end[0]], placeUnits[1][end[1]], placeUnits[2][end[2]]},
                                                CORNER_UVS[corner].x > 0.5f ? spanBitsX : uint16_t{0},
@@ -525,11 +532,13 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   std::array<bool, 256> fluid{};
   std::array<bool, 256> reflective{};
   std::array<bool, 256> plant{};
+  std::array<bool, 256> sways{};
   std::array<int, 256> height{};
   for (std::size_t id = 1; id < 256; ++id) {
     bool known = id < blockTypes.size();
     translucent[id] = known && blockTypes[id].translucent;
     plant[id] = known && blockTypes[id].plant;
+    sways[id] = known && blockTypes[id].sways;
     opaque[id] = !translucent[id] && !plant[id]; // (a plant hides nothing)
     fluid[id] = known && blockTypes[id].fluid;
     reflective[id] = known && blockTypes[id].reflective;
@@ -595,7 +604,9 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   constexpr int FILLS_BIT = 1;
   constexpr int PARTIAL_BIT = 2;
   constexpr int PLANT_BIT = 3;
+  constexpr int HOLDS_BIT = 4; // a block that stays where it is when foliage moves in the wind: not air, not a plant, not foliage
   constexpr uint8_t FILLS = 1 << FILLS_BIT;
+  constexpr uint8_t HOLDS = 1 << HOLDS_BIT;
   auto const paddedIndex = [](glm::ivec3 const &position) {
     return static_cast<std::ptrdiff_t>((position.x + 1) + PADDED * ((position.y + 1) + PADDED * (position.z + 1)));
   };
@@ -603,7 +614,8 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
   std::array<uint8_t, 256> kindOf;
   for (std::size_t id = 0; id < kindOf.size(); ++id) {
     kindOf[id] = static_cast<uint8_t>(((id != BLOCK_AIR && !plant[id] ? 1 : 0) << DRAWN_BIT) | ((full[id] ? 1 : 0) << FILLS_BIT) |
-                                      ((!translucent[id] && (fluid[id] || height[id] < 16) ? 1 : 0) << PARTIAL_BIT) | ((plant[id] ? 1 : 0) << PLANT_BIT));
+                                      ((!translucent[id] && (fluid[id] || height[id] < 16) ? 1 : 0) << PARTIAL_BIT) | ((plant[id] ? 1 : 0) << PLANT_BIT) |
+                                      ((id != BLOCK_AIR && !plant[id] && !sways[id] ? 1 : 0) << HOLDS_BIT));
   }
   std::array<uint8_t, static_cast<std::size_t>(PADDED) * PADDED * PADDED> kinds;
   {
@@ -807,6 +819,26 @@ ChunkMeshes meshPadded(PaddedBlocks const &blocks, std::span<BlockType const> bl
             cell.depth[corner] = depthCode((own + depthAround(stepU, 0) + depthAround(0, stepV) + depthAround(stepU, stepV)) / 4);
           }
           cell.uniform = cell.uniform && cell.depth[0] == cell.depth[1] && cell.depth[1] == cell.depth[2] && cell.depth[2] == cell.depth[3];
+        }
+        cell.sways = {};
+        if (sways[id]) {
+          // The corners of foliage that are free to move: those where none of the eight blocks that meet is a block that stays (air, other foliage and plants do not
+          // hold it). A lattice point is free or not for every face that has it, so the faces move as one.
+          std::array<bool, 4> free{};
+          for (std::size_t corner = 0; corner < 4; ++corner) {
+            std::ptrdiff_t const stepU = (face.corners[corner][u] > 0.5f ? 1 : -1) * strideOf(u);
+            std::ptrdiff_t const stepV = (face.corners[corner][v] > 0.5f ? 1 : -1) * strideOf(v);
+            // (The block itself is foliage: the seven others.)
+            uint8_t const around = kinds[static_cast<std::size_t>(here + stepU)] | kinds[static_cast<std::size_t>(here + stepV)] |
+                                   kinds[static_cast<std::size_t>(here + stepU + stepV)] | kinds[static_cast<std::size_t>(inFront)] |
+                                   kinds[static_cast<std::size_t>(inFront + stepU)] | kinds[static_cast<std::size_t>(inFront + stepV)] |
+                                   kinds[static_cast<std::size_t>(inFront + stepU + stepV)];
+            free[corner] = (around & HOLDS) == 0;
+          }
+          cell.sways = free;
+          // A face with a corner that moves is not merged with others: a merged quad's edge is straight between its corners, while the faces beside it that are not
+          // merged move each of theirs by the wind's own curve, and the difference would open hairline cracks along the edge.
+          cell.uniform = cell.uniform && !(free[0] || free[1] || free[2] || free[3]);
         }
         // The part of the opaque mesh: the region the face looks into, if it is one inside this chunk.
         cell.part = 0;

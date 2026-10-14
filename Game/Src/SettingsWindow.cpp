@@ -887,12 +887,11 @@ void SettingsWindow::drawGraphicsTab() {
   if (ImGui::SliderFloat("##plants", &plantDistance, 0.0f, 1024.0f, plantDistance > 0.0f ? tr("%.0f blocks") : tr("None"))) {
     engine.getWorld().setPlantDistance(plantDistance);
   }
-  if (plantDistance > 0.0f) {
-    float plantSway = engine.getRenderer().getPlantSway();
-    row(tr("Plants in the wind"), tr("How much the plants lean and sway in the wind that drives the clouds (its speed and direction are in the Clouds menu)."));
-    if (ImGui::SliderFloat("##plantSway", &plantSway, 0.0f, 1.0f, plantSway > 0.0f ? "%.2f" : tr("Still"))) {
-      engine.getRenderer().setPlantSway(plantSway);
-    }
+  float plantSway = engine.getRenderer().getPlantSway();
+  row(tr("Plants and trees in the wind"),
+      tr("How much the plants lean and the leaves of the trees sway in the wind that drives the clouds (its speed and direction are in the Clouds menu)."));
+  if (ImGui::SliderFloat("##plantSway", &plantSway, 0.0f, 1.0f, plantSway > 0.0f ? "%.2f" : tr("Still"))) {
+    engine.getRenderer().setPlantSway(plantSway);
   }
   float lampGlow = engine.getRenderer().getLampGlow();
   row(tr("Lamp glow"), tr("A soft halo around each lamp (models with a light, like the Lamp): all of it at night and a little by day."));

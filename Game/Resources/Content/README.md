@@ -22,7 +22,7 @@ made into bumps that the sun catches: its brighter pixels are higher; 1). They a
 different things about one tile are a mistake; the second is left as the first made it), and they cannot be set for one of the game's own tiles.
 
 Other settings: `tint = r g b` (numbers from 0 to 1, multiplied with the tile), `translucent`, `fluid`, `reflective`, `glossy`, `plant`,
-`placeable` (all `true` or `false`; a block that is not placeable is not in the Build menu), `height = 1..16` (sixteenths of a block: 2 is a
+`sways` (foliage that moves in the wind, like leaves: its corners that are not next to another kind of block are moved by the wind), `placeable` (all `true` or `false`; a block that is not placeable is not in the Build menu), `height = 1..16` (sixteenths of a block: 2 is a
 layer of snow), `landTint = none | grass | sand | foliage | water` (take the color of the land).
 
 A tile can also be one of the game's own: `stone`, `dirt`, `grass_top`, `glass`, `log_bark` ... (the names are in `builtInTile()` in

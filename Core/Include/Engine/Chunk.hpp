@@ -90,6 +90,12 @@ struct BlockType {
    */
   bool plant = false;
   /**
+   * @brief The block is foliage that moves in the wind (leaves): the corners of its faces are moved by the wind in the vertex shader. A corner that is next to a
+   * block that is not foliage (a log, the ground) stays where it is, so that nothing opens between them, and the shadows and the rays still see the block where it
+   * stands (the lighting is worked out for the place it is meshed at, only the picture moves).
+   */
+  bool sways = false;
+  /**
    * @brief How tall the block is, in sixteenths of a block from the bottom of its space (a layer of snow is 2). A block that is not
    * a whole block tall leaves the rest of its space free: it does not hide the faces of the blocks beside it above its height.
    * For a fluid it is how high the surface is when nothing is above it (water: 14, so that it is never a whole block tall, as in

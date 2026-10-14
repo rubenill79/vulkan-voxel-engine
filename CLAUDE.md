@@ -460,7 +460,7 @@ timings need an unfrozen pose.
   warm mottling of the floor, about +25 to +45 of 255 at its lines with the gain 3.0 (1.6 was too faint to see at the user's low sun, 10 degrees, whose N.L is about 0.2); the first
   version (two ridged value noises) read as blocky smears and was replaced. Cost not measured separately (9 point hashes twice, only in water pixels of shallow water).
 
-- **Plants in the wind** (2026-10-14; `plantSway()` in `scene.slang`, `Renderer::setPlantSway()`, `graphics.plantSway` in `settings.ini`, Settings > Graphics > "Plants in the wind", `plantParams` in the
+- **Plants in the wind** (2026-10-14; `plantSway()` in `scene.slang`, `Renderer::setPlantSway()`, `graphics.plantSway` in `settings.ini`, Settings > Graphics > "Plants and trees in the wind", `plantParams` in the
   global uniforms): the plants (flowers, grass, ferns: `emitPlant()`'s crossed quads, the vertices with the cutout bit) were rigid. `vertMain` moves each of their vertices by the clouds' wind
   (`globals.cloudLayout.zw`: its direction, and its strength by its speed, 30 blocks/s being all of it): the height of the vertex on the plant is read from the tile's v (0 at the top, 1 at the
   foot: the foot stays), it bends by the square of that, a gust is a wave that travels with the wind (a few seconds long) and each plant (by its block) has a flutter of its own; the plant
@@ -468,6 +468,22 @@ timings need an unfrozen pose.
   no rays), so no other shader has to agree. The upscalers' motion vectors know only the camera's, so a plant leaves a faint trail with DLSS/XeSS/FSR 3 at the amplitude of a few
   pixels (not looked at under DLSS). Looked at: pictures with the sway off and on at wind 25 (4.5% of the pixels differ by more than 2, flowers moved 2 to 5 pixels along the wind); the
   motion itself (time) was not watched. A debug build under the validation layers: clean. The benchmark poses cannot put the camera low enough to see a plant's lean up close.
+
+- **Trees in the wind** (2026-10-14; `BlockType::sways`, `foliageSway()` in `scene.slang`, `World::getSwayTiles()`, `Renderer::setSwayTiles()`, `swayTiles` in the global uniforms, `sways = true` in
+  `Content/blocks.ini`; the same slider and `graphics.plantSway` as the plants): the leaves are ordinary cube blocks in the opaque mesh, not cutout plants, so they needed a mark. The mesher
+  (`ChunkMesher.cpp`) works out for each corner of a face of a block with `sways` whether it is *free*: none of the eight blocks that meet at that lattice point is a block that stays
+  (`HOLDS_BIT` of the `kinds` table: not air, not a plant, not other foliage), so a corner next to a log, the ground, glass or water is pinned and nothing opens between the leaves and what holds
+  them; a lattice point is free or not for every face that has it, so the faces move as one. A free corner is marked in the vertex by a 1 (of 127) in a component of the normal that is 0
+  (a face's normal is along an axis: the light is not changed), and `vertMain` reads that only for the tiles of foliage (`globals.swayTiles`, a bit for each of the 128 layers, made by
+  `World::setBlockTypes()` from the blocks that sway: the far terrain's slopes have normals like that too, which is why the tile is looked at as well) and moves the *drawn* position by
+  `foliageSway(world)`, a function of the place and the time only (a slow gust that travels with the wind and leans the crown along it, and a rustle of a few blocks' wavelength; 0.05 to 0.25
+  blocks of lean by the wind's strength, a few hundredths of rustle). The lighting, the shadow map, the traced shadows and the reflections' structures see the leaves where they are meshed:
+  the movement is a quarter of a block at most, and the shadow of a crown does not sway with it. A face with a free corner is not merged with the faces beside it (a merged quad's edge is straight
+  between its corners, while the unmerged faces next to it move each by the wind's own curve: hairline cracks): +1.5% triangles in a spruce forest (`cpu_check 40 5 600 -200 mesh`: 4915082 ->
+  4987032), mesher CPU +5 to 8% there (1.06 to 1.12 s -> 1.12 to 1.20 s; the test of the corners is seven reads of `kinds`). The meshes' hash changes (the normals), the blocks' does not. Looked at:
+  pictures of an oak meadow and a spruce forest with the sway off and on (16% and 30% of the pixels differ by more than 2, 1.9% and 0.5% by more than 24: the crowns lean along the wind and
+  their texture slides; at full resolution no crack opens inside a crown or between it and the trunk); a debug build under the validation layers: clean. The motion itself (time) was not
+  watched, and not under the temporal upscalers (their motion vectors know only the camera's: a faint trail is expected, as for plants).
 
 - **Lamp glow** (2026-10-14; `Game/Resources/Shaders/glow.slang`, `Pipeline::getGlowPipeline()`, `Renderer::recordLampGlow()`, `Renderer::setLampGlow()`, `graphics.lampGlow` in `settings.ini`, Settings > Graphics >
   "Lamp glow", `lightParams.z`): a soft halo around each lamp of the frame's light list (the same `lightPositions` / `lightColors` that light the world), so that a lamp reads as a light and not as a

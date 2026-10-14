@@ -127,7 +127,24 @@ public:
    */
   void setBlockTypes(std::vector<BlockType> types) {
     blockTypes = std::make_shared<std::vector<BlockType> const>(std::move(types));
+    swayTiles = {};
+    for (BlockType const &type : *blockTypes) {
+      if (!type.sways) {
+        continue;
+      }
+      for (uint32_t tile : {type.topTile, type.sideTile, type.bottomTile}) {
+        if (tile < 128) {
+          swayTiles[tile >> 5] |= 1u << (tile & 31u);
+        }
+      }
+    }
   }
+
+  /**
+   * @brief Which tiles (layers of the world's texture) belong to blocks that sway in the wind (BlockType::sways): bit `tile & 31` of word `tile >> 5`. The renderer's
+   * vertex shader moves the faces of those tiles that the mesher marked.
+   */
+  std::array<uint32_t, 4> const &getSwayTiles() const { return swayTiles; }
 
   /**
    * @brief Set the material every chunk is drawn with. Its texture is an array with one layer per block
@@ -671,6 +688,7 @@ private:
   MeshPool &meshPool;
   // Shared with the meshing jobs, which read it on their own threads; replaced, never modified.
   std::shared_ptr<std::vector<BlockType> const> blockTypes = std::make_shared<std::vector<BlockType> const>();
+  std::array<uint32_t, 4> swayTiles{};
   // Shared with the meshing jobs in the same way (null: none).
   std::shared_ptr<LandTintSampler const> landTint;
   std::shared_ptr<Material const> material;

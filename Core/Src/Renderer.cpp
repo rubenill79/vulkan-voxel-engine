@@ -92,6 +92,8 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 waterDepth;
   // x: how much the plants sway in the wind (0 to 1: see Renderer::setPlantSway()).
   alignas(16) glm::vec4 plantParams;
+  // The tiles of foliage that sways, a bit for each (see World::getSwayTiles()).
+  alignas(16) glm::uvec4 swayTiles;
   // x: 1 if the sun's shadows are traced, y: the tangent of the sun's half angle, z: how many rays at the edge of a shadow, w: how far they go (see common.slang).
   alignas(16) glm::vec4 rayTracingParams;
   // x: 1 if reflections are traced, y: how far they go.
@@ -706,6 +708,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .waterDepth = glm::vec4(std::clamp(water.depthShading, 0.0f, 1.0f), std::clamp(water.caustics, 0.0f, 1.0f),
                                 std::clamp(water.foam, 0.0f, 1.0f), 0.0f),
         .plantParams = glm::vec4(std::clamp(plantSway, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f),
+        .swayTiles = glm::uvec4(swayTiles[0], swayTiles[1], swayTiles[2], swayTiles[3]),
         .rayTracingParams = glm::vec4(tracedShadows ? 1.0f : 0.0f, std::tan(glm::radians(0.5f * rayOptions.sunSize)),
                                       static_cast<float>(rayOptions.shadowRays), rayOptions.distance * 2.0f + 64.0f),
         .rayTracingMore = glm::vec4(tracedReflections ? 1.0f : 0.0f, rayOptions.reflectionDistance, 0.0f, 0.0f),

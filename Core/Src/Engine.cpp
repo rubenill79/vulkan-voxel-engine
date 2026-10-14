@@ -1217,6 +1217,7 @@ void Engine::render() {
   clouds.time = static_cast<float>((static_cast<double>(tickCount) + static_cast<double>(tickAlpha)) /
                                    static_cast<double>(ticksPerSecond));
   renderer.setClouds(clouds);
+  renderer.setSwayTiles(world.getSwayTiles());
 
   renderer.setDebugLineDepthTest(chunkBorderMode != 2);
   if (chunkBorderMode != 0) {

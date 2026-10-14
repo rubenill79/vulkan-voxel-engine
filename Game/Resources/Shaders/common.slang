@@ -99,6 +99,8 @@ struct GlobalUniforms
     float4 waterDepth;
     // x: how much the plants sway in the wind (0..1; 0: rigid, as they were)
     float4 plantParams;
+    // The tiles (layers of the world's texture) of foliage that sways, a bit for each: bit (tile & 31) of word (tile >> 5)
+    uint4 swayTiles;
     // x: 1 if the sun's shadows are traced with rays (and the shadow map is not drawn), y: the tangent of the half angle the sun's disc spans (how soft the edge of a
     // shadow is), z: how many rays a pixel at the edge of a shadow takes at most, w: how far a ray from a surface to the sun goes, in blocks
     float4 rayTracingParams;

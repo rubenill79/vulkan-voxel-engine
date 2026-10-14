@@ -353,7 +353,7 @@ Content loadContent(std::filesystem::path const &directory) {
       ok = false;
     };
     static std::set<std::string> const KNOWN = {"id",    "name",  "tile",     "top",       "side",        "bottom", "tint",
-                                                "translucent", "fluid", "reflective", "glossy", "plant", "placeable", "height", "landtint",
+                                                "translucent", "fluid", "reflective", "glossy", "plant", "sways", "placeable", "height", "landtint",
                                                 "roughness", "metallic", "relief"};
     for (auto const &[key, found] : section.values) {
       if (!KNOWN.contains(key)) {
@@ -417,6 +417,7 @@ Content loadContent(std::filesystem::path const &directory) {
     flag("reflective", block.type.reflective);
     flag("glossy", block.type.glossy);
     flag("plant", block.type.plant);
+    flag("sways", block.type.sways);
     flag("placeable", block.placeable);
     if (auto tintText = value("tint")) {
       if (std::optional<glm::vec3> color = parseColor(*tintText)) {

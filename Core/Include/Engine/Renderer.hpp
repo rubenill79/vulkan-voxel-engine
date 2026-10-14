@@ -366,10 +366,15 @@ public:
   bool isTerrainPbr() const { return terrainPbr; }
 
   /**
-   * @brief How much the plants (grass, ferns, flowers) lean and sway in the wind that drives the clouds (Clouds::wind), from 0 (they stand
-   * rigid) to 1. It is done in the vertex shader from the plant's height and place and the time, so it costs nothing on the CPU.
+   * @brief How much the plants (grass, ferns, flowers) lean and the foliage of the trees (BlockType::sways) moves in the wind that drives the clouds (Clouds::wind), from
+   * 0 (they stand rigid) to 1. It is done in the vertex shader from the vertex's place and the time, so it costs nothing on the CPU.
    */
   void setPlantSway(float amount) { plantSway = amount; }
+
+  /**
+   * @brief Say which tiles (layers of the world's texture) are foliage that sways (World::getSwayTiles()): bit `tile & 31` of word `tile >> 5`.
+   */
+  void setSwayTiles(std::array<uint32_t, 4> const &tiles) { swayTiles = tiles; }
 
   /** @brief How much the plants sway. */
   float getPlantSway() const { return plantSway; }
@@ -1055,6 +1060,7 @@ private:
   RenderStats stats;
   bool terrainPbr = true;
   float plantSway = 1.0f;
+  std::array<uint32_t, 4> swayTiles{};
   float lampGlow = 1.0f;
   RayTracingOptions rayOptions;
   bool usingRayTracingShaders = false; // which variant of the shaders the pipelines were made from
