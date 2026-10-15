@@ -68,6 +68,56 @@ public:
   vk::SurfaceFormatKHR const &getSurfaceFormat() const { return swapChainSurfaceFormat; }
 
   /**
+   * @brief Get the format of the scene's color pictures: the multisampled attachment, the picture it is resolved into (getSceneImage()), and what the pipelines that draw the
+   * scene and the water's mirrors have as their color attachment. It is the swap chain's own format while the scene is drawn as it is shown (SDR); in the HDR mode it is a
+   * float format of its own (linear light, values above 1 kept), and the scene is never resolved into the swap chain image itself: the output pass (HdrOutput) makes
+   * the swap chain's picture from it.
+   * @return The format.
+   */
+  vk::Format getSceneFormat() const { return sceneFormat; }
+
+  /**
+   * @brief Get the format the game's menus are drawn in: the SDR swap chain format (an sRGB one), whatever the mode. In the HDR mode they are drawn into a picture of
+   * their own (getUiImage()) that the output pass puts over the scene, so the GUI's pipelines are the same in both modes.
+   * @return The format.
+   */
+  vk::Format getUiFormat() const { return uiFormat; }
+
+  /**
+   * @brief Ask for the HDR mode (scRGB: a 16-bit float swap chain whose 1.0 is 80 nits) the next time the swap chain is made (recreate()). It is used only if the
+   * surface offers that format (isHdrSupported()); otherwise the swap chain stays SDR.
+   * @param enabled True for HDR.
+   */
+  void setHdrRequested(bool enabled) { hdrRequested = enabled; }
+
+  /** @brief Whether HDR was asked for (it may not be what runs: see isHdr()). */
+  bool isHdrRequested() const { return hdrRequested; }
+
+  /** @brief Whether the swap chain is the HDR one right now. */
+  bool isHdr() const { return hdrActive; }
+
+  /** @brief Whether the surface lists a format the HDR mode can use (a 16-bit float one in the extended sRGB linear color space). Known once the swap chain exists. */
+  bool isHdrSupported() const { return hdrSupported; }
+
+  /**
+   * @brief Whether the scene is resolved into a picture of its own (getSceneImage()): it is drawn smaller than the window or an upscaler needs it (isScaled()), or the
+   * HDR mode is on (the swap chain's picture is made by the output pass then).
+   */
+  bool hasSceneImage() const { return isScaled() || hdrActive; }
+
+  /**
+   * @brief The window sized float picture the upscalers make in the HDR mode, which the output pass reads (nothing in SDR).
+   * @return The image.
+   */
+  Image const &getOutputImage() const { return outputImage; }
+
+  /**
+   * @brief The window sized picture the game's menus are drawn into in the HDR mode (nothing in SDR), in getUiFormat(): cleared to nothing at the start of the pass.
+   * @return The image.
+   */
+  Image const &getUiImage() const { return uiImage; }
+
+  /**
    * @brief Get the swap chain.
    * @return The swap chain.
    */
@@ -171,6 +221,13 @@ private:
   vk::raii::SwapchainKHR swapChain = nullptr;
   std::vector<vk::Image> swapChainImages;
   vk::SurfaceFormatKHR swapChainSurfaceFormat;
+  vk::Format sceneFormat = vk::Format::eUndefined;
+  vk::Format uiFormat = vk::Format::eUndefined;
+  bool hdrRequested = false;
+  bool hdrSupported = false;
+  bool hdrActive = false;
+  Image outputImage;
+  Image uiImage;
   vk::Extent2D swapChainExtent;
   std::vector<vk::raii::ImageView> swapChainImageViews;
 

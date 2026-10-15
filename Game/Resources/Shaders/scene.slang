@@ -998,6 +998,7 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         float3 fogColor = skyGradient(normalize(vertIn.fragWorld - globals.cameraPosition.xyz));
         color.rgb = lerp(color.rgb, fogColor, fade * fade * (3.0 - 2.0 * fade));
     }
+    color.rgb = capHighlights(color.rgb);
     return color;
 }
 

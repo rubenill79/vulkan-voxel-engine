@@ -5,6 +5,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -102,6 +103,8 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 rayTracingMore;
   // x: how many lamps shine, y: how many of them (the nearest) cast shadows found with rays, zw: not used.
   alignas(16) glm::vec4 lightParams;
+  // x: how much brighter than white the lights are drawn (1 on an SDR display), y: what a highlight is brought down to, z: where that starts (see displayParams in common.slang).
+  alignas(16) glm::vec4 displayParams;
   // The lamps, the nearest first: xyz where each is and w how far it reaches, and its color (with its brightness).
   alignas(16) std::array<glm::vec4, MAX_POINT_LIGHTS> lightPositions;
   alignas(16) std::array<glm::vec4, MAX_POINT_LIGHTS> lightColors;
@@ -189,13 +192,13 @@ Renderer::Renderer(Window const &window, Context const &context, Device const &d
   if (device.supportsRayTracing()) {
     rayTracing = std::make_unique<RayTracing>(device, meshPool, MAX_FRAMES_IN_FLIGHT);
   }
-  upscaler = std::make_unique<Upscaler>(device, shaderDirectory, swapchain.getSurfaceFormat().format, MAX_FRAMES_IN_FLIGHT);
+  createUpscaler();
   dlssLibraryPresent = Dlss::isLibraryPresent();
   xessLibraryPresent = Xess::isLibraryPresent();
   fsr3LibraryPresent = Fsr3::isLibraryPresent();
   createDescriptorPool();
   mirrorScale = std::clamp(water.resolution, 0.25f, 1.0f);
-  mirrorMap.create(swapchain.getRenderExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
+  mirrorMap.create(swapchain.getRenderExtent(), mirrorScale, swapchain.getSceneFormat(), swapchain.getDepthFormat());
   createGlobalUniforms();
   createSyncObjects();
   createTimestampQueries();
@@ -379,7 +382,7 @@ void Renderer::createGlobalUniforms() {
 void Renderer::createMirrorTargets() {
   device.waitIdle(); // the pictures may be in use, if the swap chain was not recreated in a state that waited for that
   mirrorScale = std::clamp(water.resolution, 0.25f, 1.0f);
-  mirrorMap.create(swapchain.getRenderExtent(), mirrorScale, swapchain.getSurfaceFormat().format, swapchain.getDepthFormat());
+  mirrorMap.create(swapchain.getRenderExtent(), mirrorScale, swapchain.getSceneFormat(), swapchain.getDepthFormat());
   // The pictures are new: the camera's descriptor sets name them again. (The device is idle, so nothing is using them.)
   for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
     vk::DescriptorImageInfo mirrorInfo{.sampler = mirrorMap.getSampler(),
@@ -637,6 +640,15 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
     shadowOcclusion.invalidate();
   }
 
+  // What the shaders need to know about the display (displayParams in common.slang). On an SDR display the lights are drawn at white and what is brighter than the picture holds is
+  // brought down from 0.85 to 1; in the HDR mode the lights go up by the headroom (the monitor's peak over paper white, as far as the player's "Highlights" asks) and what is brighter
+  // is brought down from white toward twice the room above it, which the output pass's roll-off then takes the rest of the way to the peak. (w: 1 in the HDR mode.)
+  glm::vec4 displayParams(1.0f, 1.0f, 0.85f, 0.0f);
+  if (swapchain.isHdr()) {
+    float const headroom = getHdrHeadroom();
+    displayParams = glm::vec4(headroom, 1.0f + 2.0f * (headroom - 1.0f), 1.0f, 1.0f);
+  }
+
   // The uniforms of a camera: the real one (mirror -1), or the mirrored one of a reflection.
   auto makeUniforms = [&](glm::mat4 const &cameraView, glm::mat4 const &cameraProj, int mirror) {
     // The camera's axes in the world (the columns of the inverse view), scaled so that a ray through the picture's corner is
@@ -718,6 +730,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .lightParams = glm::vec4(static_cast<float>(frameLights.size()),
                                  tracedLightShadows ? static_cast<float>(std::min<std::size_t>(frameLights.size(), MAX_LAMP_SHADOWS)) : 0.0f,
                                  std::clamp(lampGlow, 0.0f, 1.0f), 0.0f),
+        .displayParams = displayParams,
         .lightPositions = lampPositions,
         .lightColors = lampColors,
         .weatherClimate = weather.climate};
@@ -1297,7 +1310,80 @@ void Renderer::setRayTracing(RayTracingOptions const &options) {
 }
 
 // What was asked for since the last frame and has to be made again: they are done between frames, with the GPU idle.
+// The upscaler's passes make linear float pictures in the HDR mode, the display's 8-bit values otherwise.
+void Renderer::createUpscaler() {
+  bool const hdr = swapchain.isHdr();
+  upscaler = std::make_unique<Upscaler>(device, shaderDirectory, hdr ? vk::Format::eR16G16B16A16Sfloat : swapchain.getSurfaceFormat().format, MAX_FRAMES_IN_FLIGHT, hdr);
+}
+
+std::string Renderer::getHdrProblem() const {
+  if (!hdrRequested || swapchain.isHdr()) {
+    return std::string();
+  }
+  if (!swapchain.isHdrSupported()) {
+    return "the display driver offers no HDR format (scRGB) for this window";
+  }
+  if (hdrDisplay.known && !hdrDisplay.hdrOn) {
+    return "the monitor is not in HDR mode (Windows: Settings > System > Display > Use HDR)";
+  }
+  if (!hdrOutput || !hdrOutput->isSupported()) {
+    return "the HDR output shader (hdr.spv) was not found";
+  }
+  return std::string();
+}
+
 void Renderer::applyPendingChanges() {
+  {
+    // The HDR output mode. The system is asked about the monitor now and then, and only while the mode is asked for (the question builds a DXGI factory: a few
+    // milliseconds, not for a player who does not use it): a picture made for HDR shows wrong on a monitor that is not in HDR mode (the values above white clip), so
+    // the mode follows the monitor's own HDR switch both ways.
+    using namespace std::chrono_literals;
+    auto const now = std::chrono::steady_clock::now();
+    if (hdrRequested && now - hdrDisplayChecked >= (swapchain.isHdr() ? 1500ms : 3000ms)) {
+      hdrDisplayChecked = now;
+      hdrDisplay = queryHdrDisplay(window);
+      // (GAME_HDR_DISPLAY=off pretends the monitor is not in HDR mode, to try what the game does then; =on that it is.)
+      if (char const *pretend = std::getenv("GAME_HDR_DISPLAY")) {
+        hdrDisplay.known = true;
+        hdrDisplay.hdrOn = std::strcmp(pretend, "off") != 0;
+      }
+      static bool const timed = [&] {
+        auto const took = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - now).count();
+        std::cout << "HDR: monitor " << (hdrDisplay.known ? (hdrDisplay.hdrOn ? "is in HDR mode" : "is not in HDR mode") : "not known") << ", peak " << hdrDisplay.peakNits
+                  << " nits, SDR white " << hdrDisplay.sdrWhiteNits << " nits (asking took " << took << " ms)" << std::endl;
+        return true;
+      }();
+      (void)timed;
+    }
+    bool wanted = hdrRequested && swapchain.isHdrSupported() && (!hdrDisplay.known || hdrDisplay.hdrOn);
+    if (wanted && !hdrOutput) {
+      hdrOutput = std::make_unique<HdrOutput>(device, shaderDirectory, vk::Format::eR16G16B16A16Sfloat, MAX_FRAMES_IN_FLIGHT);
+    }
+    if (wanted && !hdrOutput->isSupported()) {
+      wanted = false;
+    }
+    if (wanted != swapchain.isHdr()) {
+      device.waitIdle();
+      swapchain.setHdrRequested(wanted);
+      recreateSwapchain();
+      // Everything that was made in the scene's format is made again: the upscaler's pictures, the pipelines (below), the temporal history, and the libraries'
+      // features (they were made for the other format's pictures).
+      createUpscaler();
+      if (dlss && dlss->hasFeature()) {
+        dlss->releaseFeature();
+      }
+      if (xess && xess->hasFeature()) {
+        xess->releaseFeature();
+      }
+      if (fsr3 && fsr3->hasFeature()) {
+        fsr3->releaseFeature();
+      }
+      previousViewValid = false;
+      pipelinesStale = true;
+      std::cout << "HDR: " << (swapchain.isHdr() ? "on" : "off") << " (paper white " << getHdrPaperWhiteNits() << " nits, peak " << getHdrPeakNits() << " nits)"
+                << std::endl;
+    }
+  }
   {
     // The temporal upscalers anti-alias by themselves (the jitter puts a different sample in each pixel every frame): with them the scene is drawn with the
     // fewest samples it can be (2), which costs the GPU a good part of what the render scale saves again.
@@ -1706,7 +1792,8 @@ void Renderer::recordBackdrop(FrameData const &frame, std::vector<Batch> const &
 // Copies the swap chain image, as it is now, into a buffer that the CPU can read (saveScreenshot() does, once the frame is done).
 void Renderer::recordScreenshot(vk::raii::CommandBuffer const &commandBuffer, uint32_t imageIndex) {
   vk::Extent2D const extent = swapchain.getExtent();
-  vk::DeviceSize const bytes = vk::DeviceSize{extent.width} * extent.height * 4;
+  screenshotWasHdr = swapchain.isHdr();
+  vk::DeviceSize const bytes = vk::DeviceSize{extent.width} * extent.height * (screenshotWasHdr ? 8 : 4);
   if (screenshotBuffer.getSize() < bytes) {
     screenshotBuffer = Buffer(device, bytes, vk::BufferUsageFlagBits::eTransferDst,
                               vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
@@ -1732,10 +1819,75 @@ void Renderer::saveScreenshot() {
   // The swap chain's bytes are blue first, or red first; the file wants red first and no alpha.
   bool const blueFirst = swapchain.getSurfaceFormat().format != vk::Format::eR8G8B8A8Srgb && swapchain.getSurfaceFormat().format != vk::Format::eR8G8B8A8Unorm;
   std::vector<uint8_t> rgb(std::size_t{extent.width} * extent.height * 3);
-  for (std::size_t i = 0; i < std::size_t{extent.width} * extent.height; ++i) {
-    rgb[i * 3 + 0] = pixels[i * 4 + (blueFirst ? 2 : 0)];
-    rgb[i * 3 + 1] = pixels[i * 4 + 1];
-    rgb[i * 3 + 2] = pixels[i * 4 + (blueFirst ? 0 : 2)];
+  if (screenshotWasHdr) {
+    // scRGB, 16-bit floats (red, green, blue, alpha): what a file of 8 bits shows is the SDR picture of it, white at 1.0 (the paper white is taken off, and what is
+    // above white clips) with the sRGB curve.
+    auto const *halves = reinterpret_cast<uint16_t const *>(pixels);
+    auto halfToFloat = [](uint16_t h) {
+      uint32_t const sign = (h >> 15) & 1u;
+      uint32_t const exponent = (h >> 10) & 0x1Fu;
+      uint32_t const mantissa = h & 0x3FFu;
+      float value;
+      if (exponent == 0) {
+        value = std::ldexp(static_cast<float>(mantissa), -24);
+      } else if (exponent == 31) {
+        value = mantissa == 0 ? 65504.0f : 0.0f; // (an infinity clips; a NaN is nothing)
+      } else {
+        value = std::ldexp(static_cast<float>(mantissa | 0x400u), static_cast<int>(exponent) - 25);
+      }
+      return sign != 0 ? -value : value;
+    };
+    float const toSdr = 1.0f / std::max(screenshotPaperScale, 1e-3f);
+    auto encode = [&](uint16_t h) {
+      float const linear = std::clamp(halfToFloat(h) * toSdr, 0.0f, 1.0f);
+      float const gamma = linear <= 0.0031308f ? linear * 12.92f : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
+      return static_cast<uint8_t>(std::clamp(gamma * 255.0f + 0.5f, 0.0f, 255.0f));
+    };
+    // (How much of the picture is above white, by its brightest channel, in units of paper white: what the 8-bit file can't show.)
+    std::array<std::size_t, 5> above{};
+    float brightest = 0.0f;
+    // GAME_SHOT_HDR_MAP=1 also writes where it is, as a picture of its own (<file>.hdrmap.png): what is at or under white in a dim gray, what is above it from red (just over) through
+    // yellow to white (the headroom and over), for looking at the highlights that the 8-bit file clips.
+    bool const wantMap = std::getenv("GAME_SHOT_HDR_MAP") != nullptr;
+    std::vector<uint8_t> map(wantMap ? rgb.size() : 0);
+    float const mapTop = std::max(getHdrPeakNits() / getHdrPaperWhiteNits(), 1.5f);
+    for (std::size_t i = 0; i < std::size_t{extent.width} * extent.height; ++i) {
+      rgb[i * 3 + 0] = encode(halves[i * 4 + 0]);
+      rgb[i * 3 + 1] = encode(halves[i * 4 + 1]);
+      rgb[i * 3 + 2] = encode(halves[i * 4 + 2]);
+      float const m = std::max({halfToFloat(halves[i * 4 + 0]), halfToFloat(halves[i * 4 + 1]), halfToFloat(halves[i * 4 + 2])}) * toSdr;
+      brightest = std::max(brightest, m);
+      if (m > 1.0f) {
+        ++above[m > 4.0f ? 4 : m > 2.0f ? 3 : m > 1.5f ? 2 : m > 1.2f ? 1 : 0];
+      }
+      if (wantMap) {
+        if (m <= 1.0f) {
+          for (int c = 0; c < 3; ++c) {
+            map[i * 3 + static_cast<std::size_t>(c)] = static_cast<uint8_t>(rgb[i * 3 + static_cast<std::size_t>(c)] * 4 / 10);
+          }
+        } else {
+          float const t = std::clamp((m - 1.0f) / (mapTop - 1.0f), 0.0f, 1.0f);
+          map[i * 3 + 0] = 255;
+          map[i * 3 + 1] = static_cast<uint8_t>(std::clamp(t * 2.0f, 0.0f, 1.0f) * 255.0f);
+          map[i * 3 + 2] = static_cast<uint8_t>(std::clamp(t * 2.0f - 1.0f, 0.0f, 1.0f) * 255.0f);
+        }
+      }
+    }
+    if (wantMap) {
+      writePng(std::filesystem::path(screenshotRequest->path.string() + ".hdrmap.png"), extent.width, extent.height, map);
+    }
+    float const total = static_cast<float>(std::size_t{extent.width} * extent.height);
+    char line[320];
+    std::snprintf(line, sizeof(line), "Screenshot (HDR): above white: %.2f%% in 1-1.2, %.2f%% in 1.2-1.5, %.2f%% in 1.5-2, %.2f%% in 2-4, %.3f%% over 4; brightest %.2f x paper white\n",
+                100.0f * static_cast<float>(above[0]) / total, 100.0f * static_cast<float>(above[1]) / total, 100.0f * static_cast<float>(above[2]) / total,
+                100.0f * static_cast<float>(above[3]) / total, 100.0f * static_cast<float>(above[4]) / total, brightest);
+    std::cout << line << std::endl;
+  } else {
+    for (std::size_t i = 0; i < std::size_t{extent.width} * extent.height; ++i) {
+      rgb[i * 3 + 0] = pixels[i * 4 + (blueFirst ? 2 : 0)];
+      rgb[i * 3 + 1] = pixels[i * 4 + 1];
+      rgb[i * 3 + 2] = pixels[i * 4 + (blueFirst ? 0 : 2)];
+    }
   }
   if (writePng(screenshotRequest->path, extent.width, extent.height, rgb)) {
     std::cout << "Screenshot: " << screenshotRequest->path.string() << " (" << extent.width << "x" << extent.height << ")" << std::endl;
@@ -1906,7 +2058,10 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   // The scene is drawn this big: the window's size, or smaller (then resolved into a picture of its own and stretched into the swap chain image below).
   vk::Extent2D const renderExtent = swapchain.getRenderExtent();
   bool const scaled = swapchain.isScaled();
-  if (scaled) {
+  // (In the HDR mode the scene is never resolved into the swap chain image: the output pass makes that from the scene's picture.)
+  bool const hdr = swapchain.isHdr();
+  bool const sceneInImage = swapchain.hasSceneImage();
+  if (sceneInImage) {
     transitionImageLayout(commandBuffer, swapchain.getSceneImage().getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal, {},
                           vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                           vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
@@ -1916,7 +2071,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   vk::RenderingAttachmentInfo colorAttachmentInfo = {.imageView = swapchain.getColorImage().getImageView(),
                                                      .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
                                                      .resolveMode = vk::ResolveModeFlagBits::eAverage,
-                                                     .resolveImageView = scaled ? swapchain.getSceneImage().getImageView() : *swapchain.getImageViews()[imageIndex],
+                                                     .resolveImageView = sceneInImage ? swapchain.getSceneImage().getImageView() : *swapchain.getImageViews()[imageIndex],
                                                      .resolveImageLayout = vk::ImageLayout::eColorAttachmentOptimal,
                                                      .loadOp = vk::AttachmentLoadOp::eClear,
                                                      // Only the resolved image is used afterwards (the overlay draws
@@ -2031,10 +2186,20 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
                             renderExtent, frameViewProjection, frameProjection);
   }
   stamp(STAMP_UPSCALE_START, vk::PipelineStageFlagBits::eBottomOfPipe);
+  // Where the upscalers' last pass draws: the swap chain image, or in the HDR mode a float picture of the window's size that the output pass reads.
+  vk::ImageView const upscaleTarget = hdr ? swapchain.getOutputImage().getImageView() : *swapchain.getImageViews()[imageIndex];
+  bool const upscaledToOutput = hdr && scaled && ((temporalFrame && occlusionPass) || getUpscaleMode() == UpscaleMode::Fsr1);
+  if (upscaledToOutput) {
+    // (What the output pass of the frame before read of it is over: it is earlier in the queue.)
+    transitionImageLayout(commandBuffer, swapchain.getOutputImage().getImage(), vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
+                          vk::AccessFlagBits2::eShaderSampledRead, vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eFragmentShader,
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
+  }
   if (scaled && temporalFrame && occlusionPass) {
     // The temporal upscaler: motion vectors from the depth and the two cameras, this frame's samples blended into the history, sharpened into the swap chain image.
     vk::Format const format = swapchain.getSurfaceFormat().format;
-    bool const srgb = format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eR8G8B8A8Srgb;
+    // (RCAS writes linear values for an sRGB swap chain, which encodes them, and for the HDR mode's float picture, which keeps them.)
+    bool const srgb = hdr || format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eR8G8B8A8Srgb;
     TemporalInputs inputs;
     inputs.color = swapchain.getSceneGammaView();
     inputs.colorImage = swapchain.getSceneImage().getImage();
@@ -2077,7 +2242,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
       backend = fsr3.get();
     }
     if (backend) {
-      if (!upscaler->recordBackend(commandBuffer, frameIndex, inputs, *backend, *swapchain.getImageViews()[imageIndex], swapchain.getExtent(), upscaleSharpness, srgb)) {
+      if (!upscaler->recordBackend(commandBuffer, frameIndex, inputs, *backend, upscaleTarget, swapchain.getExtent(), upscaleSharpness, srgb)) {
         // (This frame's picture is lost: the swap chain image is as the scene left it. The built-in upscaler takes over from the next frame.)
         if (backend == dlss.get()) {
           dlssFailed = true;
@@ -2091,7 +2256,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
         }
       }
     } else {
-      upscaler->recordTemporal(commandBuffer, frameIndex, inputs, *swapchain.getImageViews()[imageIndex], swapchain.getExtent(), upscaleSharpness, srgb);
+      upscaler->recordTemporal(commandBuffer, frameIndex, inputs, upscaleTarget, swapchain.getExtent(), upscaleSharpness, srgb);
     }
     previousViewProjection = frameViewProjection;
     previousEye = eyePosition;
@@ -2099,10 +2264,10 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   } else if (scaled && getUpscaleMode() == UpscaleMode::Fsr1) {
     // The scene was drawn smaller than the window: FSR 1 makes the window's picture of it (EASU) and sharpens that into the swap chain image (RCAS).
     vk::Format const format = swapchain.getSurfaceFormat().format;
-    bool const srgb = format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eR8G8B8A8Srgb;
+    bool const srgb = hdr || format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eR8G8B8A8Srgb;
     upscaler->record(commandBuffer, frameIndex, swapchain.getSceneGammaView(), swapchain.getSceneImage().getImage(), renderExtent,
-                     *swapchain.getImageViews()[imageIndex], swapchain.getExtent(), upscaleSharpness, srgb);
-  } else if (scaled) {
+                     upscaleTarget, swapchain.getExtent(), upscaleSharpness, srgb);
+  } else if (scaled && !hdr) {
     // The scene was drawn smaller than the window: stretch it into the swap chain image (the menus are drawn over it, at the window's size).
     vk::Image const target = swapchain.getImages()[imageIndex];
     transitionImageLayout(commandBuffer, swapchain.getSceneImage().getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eTransferSrcOptimal,
@@ -2123,10 +2288,63 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   }
   stamp(STAMP_SCENE_DONE, vk::PipelineStageFlagBits::eBottomOfPipe);
 
-  if (screenshotRequest && !screenshotRequest->withOverlay) {
+  if (hdr) {
+    // The HDR mode: the menus are drawn into a picture of their own (cleared to nothing), and the output pass makes the swap chain's picture from the scene's (or the
+    // upscaler's) and theirs.
+    auto overlayStart = std::chrono::steady_clock::now();
+    vk::ImageView sourceView;
+    vk::Extent2D sourceExtent;
+    if (upscaledToOutput) {
+      transitionImageLayout(commandBuffer, swapchain.getOutputImage().getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                            vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
+      sourceView = swapchain.getOutputImage().getImageView();
+      sourceExtent = swapchain.getExtent();
+    } else {
+      // (Drawn at the window's size, or smaller and then stretched by the output pass's linear filter: the bilinear upscaler.)
+      transitionImageLayout(commandBuffer, swapchain.getSceneImage().getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                            vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
+      sourceView = swapchain.getSceneImage().getImageView();
+      sourceExtent = renderExtent;
+    }
+    (void)sourceExtent;
+
+    vk::Image const uiImage = swapchain.getUiImage().getImage();
+    transitionImageLayout(commandBuffer, uiImage, vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eShaderSampledRead,
+                          vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eFragmentShader,
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::ImageAspectFlagBits::eColor);
+    vk::RenderingAttachmentInfo uiAttachment = {.imageView = swapchain.getUiImage().getImageView(),
+                                                .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                                                .loadOp = vk::AttachmentLoadOp::eClear,
+                                                .storeOp = vk::AttachmentStoreOp::eStore,
+                                                .clearValue = vk::ClearColorValue(0.0f, 0.0f, 0.0f, 0.0f)};
+    commandBuffer.beginRendering(vk::RenderingInfo{.renderArea = {.offset = {0, 0}, .extent = swapchain.getExtent()},
+                                                   .layerCount = 1,
+                                                   .colorAttachmentCount = 1,
+                                                   .pColorAttachments = &uiAttachment});
+    // (A picture asked for without the menus is made without them, as in SDR.)
+    if (overlay && !(screenshotRequest && !screenshotRequest->withOverlay)) {
+      overlay(*commandBuffer);
+    }
+    commandBuffer.endRendering();
+    transitionImageLayout(commandBuffer, uiImage, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                          vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                          vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
+
+    float const paperWhite = getHdrPaperWhiteNits();
+    float const paperScale = paperWhite / 80.0f;
+    hdrOutput->record(commandBuffer, frameIndex, sourceView, swapchain.getUiImage().getImageView(), *swapchain.getImageViews()[imageIndex], swapchain.getExtent(),
+                      paperScale, getHdrHeadroom());
+    screenshotPaperScale = paperScale;
+    if (screenshotRequest) {
+      recordScreenshot(commandBuffer, imageIndex);
+    }
+    stats.overlayMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - overlayStart).count();
+  } else if (screenshotRequest && !screenshotRequest->withOverlay) {
     recordScreenshot(commandBuffer, imageIndex);
   }
-  if (overlay) {
+  if (!hdr && overlay) {
     auto overlayStart = std::chrono::steady_clock::now();
 
     // The scene pass resolved into the swapchain image; the overlay pass loads it, so the resolve's
@@ -2151,7 +2369,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
 
     stats.overlayMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - overlayStart).count();
   }
-  if (screenshotRequest && screenshotRequest->withOverlay) {
+  if (!hdr && screenshotRequest && screenshotRequest->withOverlay) {
     recordScreenshot(commandBuffer, imageIndex);
   }
 

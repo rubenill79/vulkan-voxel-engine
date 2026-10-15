@@ -72,6 +72,7 @@ struct Dlss::Impl {
   NVSDK_NGX_Handle *feature = nullptr;
   vk::Extent2D featureRender{0, 0};
   vk::Extent2D featureOutput{0, 0};
+  bool featureHdr = false;
   bool initialised = false;
   int preset = 0;
 
@@ -82,6 +83,7 @@ struct Dlss::Impl {
     }
     featureRender = vk::Extent2D{0, 0};
     featureOutput = vk::Extent2D{0, 0};
+    featureHdr = false;
   }
 
   ~Impl() {
@@ -192,7 +194,7 @@ void Dlss::releaseFeature() { impl->releaseFeature(); }
 bool Dlss::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const &inputs) {
   Impl &state = *impl;
   lastReset = inputs.reset;
-  if (!state.feature || state.featureRender != inputs.renderExtent || state.featureOutput != inputs.outputExtent) {
+  if (!state.feature || state.featureRender != inputs.renderExtent || state.featureOutput != inputs.outputExtent || state.featureHdr != inputs.hdr) {
     state.releaseFeature();
     NVSDK_NGX_DLSS_Create_Params create{};
     create.Feature.InWidth = inputs.renderExtent.width;
@@ -200,8 +202,12 @@ bool Dlss::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const
     create.Feature.InTargetWidth = inputs.outputExtent.width;
     create.Feature.InTargetHeight = inputs.outputExtent.height;
     create.Feature.InPerfQualityValue = qualityFor(inputs.renderExtent, inputs.outputExtent);
-    // The motion vectors are at the scene's size, made without the jitter; the color is not HDR (it is what the display shows); the exposure is NGX's to find.
+    // The motion vectors are at the scene's size, made without the jitter; the color is what the display shows (not HDR), or in the HDR mode linear light with 1 at paper white
+    // and the lights above it (IsHDR); the exposure is NGX's to find (and the picture is not exposed by anything: the pre-exposure below is 1).
     create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+    if (inputs.hdr) {
+      create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR;
+    }
     create.InEnableOutputSubrects = false;
     // The network: the same for every quality level (the render scale is the player's, and picks the level from its ratio).
     for (char const *key : {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
@@ -218,6 +224,7 @@ bool Dlss::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const
     }
     state.featureRender = inputs.renderExtent;
     state.featureOutput = inputs.outputExtent;
+    state.featureHdr = inputs.hdr;
     lastReset = true;
   }
 

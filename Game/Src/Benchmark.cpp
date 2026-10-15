@@ -41,6 +41,9 @@ Benchmark::Benchmark(Engine &engine, CameraController &camera, float scale) : en
   if (char const *freeze = std::getenv("GAME_BENCHMARK_FREEZE")) {
     freezeAt = std::max(static_cast<float>(std::atof(freeze)), 0.0f);
   }
+  if (char const *turn = std::getenv("GAME_BENCHMARK_POSE_TURN")) {
+    poseTurn = static_cast<float>(std::atof(turn));
+  }
 }
 
 void Benchmark::tick(float seconds) {
@@ -63,6 +66,9 @@ void Benchmark::tick(float seconds) {
       camera.setView(poseDistance, glm::radians(posePitch));
       camera.steer(0.0f, 0.0f, glm::radians(poseYaw));
       std::cout << "Benchmark: at the pose\n" << std::flush;
+    }
+    if (poseTurn != 0.0f && !frozen) {
+      camera.steer(0.0f, 0.0f, glm::radians(poseTurn) * seconds);
     }
     if (freezeAt > 0.0f && !frozen && time >= freezeAt) {
       frozen = true;

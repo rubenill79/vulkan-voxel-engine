@@ -85,10 +85,12 @@ public:
    * @brief Make the pipelines, if the device can (it needs nothing a Vulkan 1.3 device lacks).
    * @param device The device.
    * @param shaderDirectory Where the compiled shaders are: upscale.spv, temporal.spv.
-   * @param outputFormat The swap chain's format (what the last pass renders into).
+   * @param outputFormat The format of what the last pass renders into: the swap chain's, or the HDR mode's float picture.
    * @param framesInFlight How many frame slots the renderer has.
+   * @param linearScene True in the HDR mode: the scene's picture is linear light in a float format (values above 1 kept) instead of the display's sRGB values, so the
+   * passes' own pictures are float too and the curve is applied to what they read of it.
    */
-  Upscaler(Device const &device, std::filesystem::path const &shaderDirectory, vk::Format outputFormat, uint32_t framesInFlight);
+  Upscaler(Device const &device, std::filesystem::path const &shaderDirectory, vk::Format outputFormat, uint32_t framesInFlight, bool linearScene = false);
 
   /** @brief Whether the FSR 1 passes can be recorded. */
   bool isSupported() const { return supported; }
@@ -167,6 +169,7 @@ private:
   Image intermediate;
   vk::Extent2D intermediateExtent{0, 0};
   vk::Format intermediateFormat = vk::Format::eR8G8B8A8Unorm;
+  bool linearScene = false;
 
   // The temporal passes.
   vk::raii::DescriptorSetLayout temporalSetLayout = nullptr;

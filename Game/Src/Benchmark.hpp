@@ -12,7 +12,8 @@ class Engine;
  * height of what it looks at; pitch and yaw in degrees) the camera is put at that pose instead, not following the ground, and stays there for 14 s
  * times the scale (for taking the same picture in different builds). With GAME_BENCHMARK_FREEZE=<seconds> as well, the simulation is paused
  * that many seconds into the pose (the clouds, the ripples and the day stop), so that pictures taken in different builds can be compared
- * pixel by pixel; the run does not end by itself then.
+ * pixel by pixel; the run does not end by itself then. With GAME_BENCHMARK_POSE_TURN=<degrees a second> the camera turns on the spot at that rate while it is at the pose
+ * (a camera that moves, for looking at what the temporal upscalers do to a bright thing; not together with a freeze).
  */
 class Benchmark {
 public:
@@ -42,6 +43,7 @@ private:
   float posePitch = 0.0f;
   float poseYaw = 0.0f;
   float freezeAt = 0.0f; // seconds into the pose to pause the simulation at, or 0
+  float poseTurn = 0.0f; // degrees a second that the camera turns at the pose
   bool frozen = false;
   float quitAt = 0.0f;
 };

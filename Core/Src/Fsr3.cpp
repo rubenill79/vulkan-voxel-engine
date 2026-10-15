@@ -98,6 +98,7 @@ struct Fsr3::Impl {
   PFN_vkGetDeviceProcAddr getDeviceProcAddr = nullptr;
   ffxContext context = nullptr;
   vk::Extent2D contextOutput{0, 0};
+  bool contextHdr = false;
   std::chrono::steady_clock::time_point lastFrame{};
 
   void releaseFeature() {
@@ -106,6 +107,7 @@ struct Fsr3::Impl {
       context = nullptr;
     }
     contextOutput = vk::Extent2D{0, 0};
+    contextHdr = false;
   }
 
   ~Impl() { releaseFeature(); }
@@ -141,7 +143,7 @@ bool Fsr3::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const
   Impl &state = *impl;
   Library const &lib = *state.lib;
   bool reset = inputs.reset;
-  if (!state.context || state.contextOutput != inputs.outputExtent) {
+  if (!state.context || state.contextOutput != inputs.outputExtent || state.contextHdr != inputs.hdr) {
     state.releaseFeature();
     // The context is made for the window's size, with dynamic resolution on (the picture it is given may be any smaller size): making it costs a good many pipelines,
     // which a change of the render scale should not.
@@ -154,8 +156,10 @@ bool Fsr3::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const
     ffxCreateContextDescUpscale create{};
     create.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     create.header.pNext = &backend.header;
-    // The color is what the display shows (gamma encoded), not HDR; the exposure is FSR's to find.
-    create.flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
+    // The color is what the display shows (gamma encoded), not HDR; in the HDR mode it is linear light (1 at paper white, the lights above it): the high dynamic range flag and
+    // no color space one. The exposure is FSR's to find.
+    create.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
+    create.flags |= inputs.hdr ? FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE : FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
     if (logging) {
       create.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
       create.fpMessage = messageCallback;
@@ -169,6 +173,7 @@ bool Fsr3::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const
       return false;
     }
     state.contextOutput = inputs.outputExtent;
+    state.contextHdr = inputs.hdr;
     reset = true;
   }
 
@@ -200,7 +205,7 @@ bool Fsr3::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const
   dispatch.cameraFar = inputs.cameraFar;
   dispatch.cameraFovAngleVertical = inputs.cameraFovY;
   dispatch.viewSpaceToMetersFactor = 1.0f; // (a block is a meter)
-  dispatch.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+  dispatch.flags = inputs.hdr ? 0 : FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
   ffxReturnCode_t const result = lib.dispatch(&state.context, &dispatch.header);
   if (result != FFX_API_RETURN_OK) {
     std::cerr << "FSR 3: the dispatch failed (" << result << ")" << std::endl;

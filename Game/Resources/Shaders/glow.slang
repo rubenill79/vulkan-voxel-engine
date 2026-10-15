@@ -63,7 +63,7 @@ GlowOutput glowVertMain(uint vertexIndex : SV_VertexID, uint instanceIndex : SV_
 
     output.pos = mul(globals.proj, mul(globals.view, float4(world, 1.0)));
     output.offset = corner;
-    output.color = hue * amount;
+    output.color = hue * (amount * lightGain(1.0)); // (brighter than white where the display has room, as the lamp is)
     return output;
 }
 

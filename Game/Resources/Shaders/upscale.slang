@@ -2,6 +2,10 @@
 // (edge adaptive upsampling) from the picture the scene was drawn in, to a picture of the window's size; and RCAS (a sharpening that undoes what the
 // upsampling softened), into the swap chain image. Both work on the values as they are on the display (gamma encoded): the scene's image is read through
 // a view that does not undo the sRGB curve, and what RCAS writes is made linear again, since the swap chain's format does the encoding.
+//
+// In the HDR mode the scene is a float picture of linear light (values above 1 kept), and the passes' pictures are float too: a pass whose input is linear (`linearInput`)
+// applies the sRGB curve (extended above 1) to what it reads, so that FSR still works on perceptual values, and RCAS's output is made linear again by the same curve's
+// inverse, as it is for the sRGB swap chain.
 
 #define A_GPU 1
 #define A_HLSL 1
@@ -16,17 +20,25 @@ struct UpscaleParams
     float2 inputSize;     // the input image's size
     float2 outputSize;    // the picture it is made into
     float sharpness;      // RCAS: 0 is the sharpest, each whole number halves it
-    float srgbOutput;     // 1 if the swap chain's format applies the sRGB curve (RCAS then writes linear values)
+    float srgbOutput;     // 1 if the target is linear (the swap chain's sRGB format, or the HDR mode's float pictures): RCAS then writes linear values
+    float linearInput;    // 1 if the input is linear light (the HDR mode's scene): the curve is applied to what is read
 };
 [[vk::push_constant]] ConstantBuffer<UpscaleParams> params;
 
+// The sRGB curve, extended above 1 (what a highlight of the HDR mode's scene is, in the perceptual values FSR works on).
+float4 linearToGamma(float4 c)
+{
+    c = max(c, 0.0);
+    return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+
 #define FSR_EASU_F 1
-AF4 FsrEasuRF(AF2 p) { return inputImage.GatherRed(inputSampler, p); }
-AF4 FsrEasuGF(AF2 p) { return inputImage.GatherGreen(inputSampler, p); }
-AF4 FsrEasuBF(AF2 p) { return inputImage.GatherBlue(inputSampler, p); }
+AF4 FsrEasuRF(AF2 p) { AF4 v = inputImage.GatherRed(inputSampler, p); return params.linearInput > 0.5 ? linearToGamma(v) : v; }
+AF4 FsrEasuGF(AF2 p) { AF4 v = inputImage.GatherGreen(inputSampler, p); return params.linearInput > 0.5 ? linearToGamma(v) : v; }
+AF4 FsrEasuBF(AF2 p) { AF4 v = inputImage.GatherBlue(inputSampler, p); return params.linearInput > 0.5 ? linearToGamma(v) : v; }
 
 #define FSR_RCAS_F 1
-AF4 FsrRcasLoadF(ASU2 p) { return inputImage.Load(int3(p, 0)); }
+AF4 FsrRcasLoadF(ASU2 p) { AF4 v = inputImage.Load(int3(p, 0)); return params.linearInput > 0.5 ? linearToGamma(v) : v; }
 void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
 
 #include "fsr/ffx_fsr1.h"

@@ -8,7 +8,8 @@
 //                  leaves behind is cut off), and a blend of the two that keeps most of the history. The result is the next frame's history, and what is shown (the
 //                  sharpening pass of upscale.slang puts it in the swap chain image).
 //
-// Everything works on the values as they are on the display (gamma encoded), as FSR 1's passes do.
+// Everything works on the values as they are on the display (gamma encoded), as FSR 1's passes do. In the HDR mode the scene's picture is linear light in a float format
+// (`linearInput`): what is read of it gets the sRGB curve (extended above 1), and the history is kept in those values.
 
 struct TemporalParams
 {
@@ -18,7 +19,7 @@ struct TemporalParams
     float2 jitterNdc;    // the same in clip space (x to the right, y up)
     float4x4 reproject;  // this frame's jittered clip space (with depth) to the last frame's clip space (without its jitter)
     float reset;         // 1 when there is no history to trust: the picture is just this frame's
-    float pad0;
+    float linearInput;   // 1 when the scene's picture is linear light (the HDR mode)
     float pad1;
     float pad2;
 };
@@ -58,6 +59,18 @@ float2 motionFragMain(FullscreenOutput input) : SV_TARGET
     // Where this pixel's surface is without the jitter.
     float2 currentUv = uv - float2(params.jitterNdc.x * 0.5, -params.jitterNdc.y * 0.5);
     return previousUv - currentUv;
+}
+
+// The scene's pixel as the display's values: read through the gamma view in SDR, encoded here when the picture is linear.
+float3 loadScene(int2 k)
+{
+    float3 c = colorImage.Load(int3(k, 0)).rgb;
+    if (params.linearInput > 0.5)
+    {
+        c = max(c, 0.0);
+        c = select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
+    }
+    return c;
 }
 
 float3 toYCoCg(float3 c)
@@ -119,7 +132,7 @@ float4 taauFragMain(FullscreenOutput input) : SV_TARGET
             float2 d = samplePosition - q;
             // (A gaussian a little narrower than a pixel: narrower is sharper once the history has settled, wider is steadier in motion.)
             float w = exp(-5.0 * dot(d, d));
-            float3 c = colorImage.Load(int3(k, 0)).rgb;
+            float3 c = loadScene(k);
             sum += c * w;
             weightSum += w;
             float3 y = toYCoCg(c);

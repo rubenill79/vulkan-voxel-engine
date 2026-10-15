@@ -540,6 +540,48 @@ void SettingsWindow::drawDisplayTab() {
     engine.setBackgroundThrottle(background);
   }
 
+  ImGui::SeparatorText(tr("HDR"));
+  {
+    bool hdr = renderer.isHdrRequested();
+    bool const surfaceCan = renderer.isHdrSurfaceSupported();
+    row(tr("HDR output"), tr("The scene is drawn in linear light and shown as HDR: the sun's glint, lamps and the water's sparkle go above white, as far as the monitor can\n"
+                             "show them, and the rest is the same picture as without it. It needs a monitor that is in HDR mode (Windows: Settings > System > Display >\n"
+                             "Use HDR); on one that is not, the picture stays SDR as it was."));
+    ImGui::BeginDisabled(!surfaceCan);
+    if (ImGui::Checkbox(tr("Use HDR##hdr"), &hdr)) {
+      renderer.setHdrRequested(hdr);
+    }
+    ImGui::EndDisabled();
+    if (!surfaceCan) {
+      ImGui::TextDisabled("%s", tr("(The display driver offers no HDR format for this window.)"));
+    } else if (hdr) {
+      std::string const problem = renderer.getHdrProblem();
+      if (!problem.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), tr("HDR is not running: %s"), problem.c_str());
+      } else {
+        int paperWhite = static_cast<int>(std::lround(renderer.getHdrPaperWhite()));
+        row(tr("Paper white"), tr("How bright white is, in nits: the menus and everything that is not a highlight sit there. Automatic is 203 nits (the white that HDR video and\n"
+                                  "graphics are made for), or the system's \"SDR content brightness\" (Windows: Settings > System > Display > HDR) when that is brighter."));
+        if (ImGui::SliderInt("##hdrPaperWhite", &paperWhite, 0, 400, paperWhite > 0 ? tr("%d nits") : tr("Automatic"))) {
+          renderer.setHdrPaperWhite(static_cast<float>(paperWhite));
+        }
+        int peak = static_cast<int>(std::lround(renderer.getHdrPeak()));
+        row(tr("Peak brightness"), tr("The brightest a highlight may get, in nits. Automatic takes what the monitor says it can do; lower it if the highlights hurt or the monitor\n"
+                                      "dims itself when much of the picture is bright."));
+        if (ImGui::SliderInt("##hdrPeak", &peak, 0, 4000, peak > 0 ? tr("%d nits") : tr("From the monitor"))) {
+          renderer.setHdrPeak(static_cast<float>(peak));
+        }
+        int highlights = static_cast<int>(std::lround(renderer.getHdrHighlights() * 100.0f));
+        row(tr("Highlights"), tr("How far above white the lights go: the sun's disc and its glint on the water, the moon, the stars, the lamps and what glows. 0 keeps them\n"
+                                 "at white, as without HDR; 100% uses all the room the monitor has above paper white."));
+        if (ImGui::SliderInt("##hdrHighlights", &highlights, 0, 100, "%d%%")) {
+          renderer.setHdrHighlights(static_cast<float>(highlights) / 100.0f);
+        }
+        ImGui::TextDisabled(tr("In use: paper white %.0f nits, peak %.0f nits"), renderer.getHdrPaperWhiteNits(), renderer.getHdrPeakNits());
+      }
+    }
+  }
+
   ImGui::SeparatorText(tr("Camera"));
   float fieldOfView = camera.getFieldOfView();
   row(tr("Field of view"));

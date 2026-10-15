@@ -110,6 +110,11 @@ struct GlobalUniforms
     float4 rayTracingMore;
     // x: how many lamps shine (at most MAX_POINT_LIGHTS), y: how many of them (the nearest) cast shadows found with rays, zw: not used
     float4 lightParams;
+    // What the display can show (see lightGain() and softClip()). x: how much brighter than white the things that are lights are drawn: 1 on an SDR display, in the HDR mode what the monitor has
+    // room for above paper white (as far as the player's "Highlights" asks); y: where a highlight brighter than the picture holds is brought to (1 on SDR, in the HDR mode a little over twice the room
+    // above white; with the player's Highlights at 0 it is white, as on SDR), z: where that bringing down starts (0.85 on SDR; 1 in the HDR mode, which leaves what is under white as it
+    // is), w: 1 in the HDR mode
+    float4 displayParams;
     // The lamps, the nearest first: xyz where each is and w how far it reaches (nothing farther is lit by it), and the color of its light with its brightness
     float4 lightPositions[32];
     float4 lightColors[32];
@@ -552,6 +557,13 @@ float2 flatDirection(float2 v)
     return v * rsqrt(max(dot(v, v), 1e-8));
 }
 
+// How much brighter than white a light is drawn (the sun's disc, a lamp's bulb and halo): nothing on an SDR display, where the picture holds no more than 1 and a light is
+// white; in the HDR mode up to what the monitor has room for above paper white. `share` is how much of that a thing takes: the sun all of it, the moon and the stars part.
+float lightGain(float share)
+{
+    return 1.0 + (globals.displayParams.x - 1.0) * share;
+}
+
 // The sun's color without its brightness (which is zero at night): what its disc and its glow are tinted with.
 float3 sunHue()
 {
@@ -756,14 +768,14 @@ float3 skyBodiesOver(float3 color, float3 dir, float pixel, float gain, float vi
     float moonCover = bodyCoverage(moonOffset, pixel / moonRadius) * step(0.0, dot(dir, toMoon)) * aboveHorizon * visibility;
     if (moonCover > 0.0)
     {
-        color = lerp(color, moonSurface(moonOffset, moonRight) * gain, moonCover);
+        color = lerp(color, moonSurface(moonOffset, moonRight) * (gain * lightGain(0.6)), moonCover);
     }
 
     // The sun's disc, over everything.
     float sunRadius = globals.skyParams.x;
     float2 sunOffset = bodyOffset(dir, sun, bodyRight(sun), sunRadius);
     float sunCover = bodyCoverage(sunOffset, pixel / sunRadius) * step(0.0, dot(dir, sun)) * aboveHorizon * sunShows() * visibility;
-    return lerp(color, sunHue() * (1.35 * gain), sunCover);
+    return lerp(color, sunHue() * (1.35 * gain * lightGain(1.0)), sunCover);
 }
 
 // Everything in the sky in a direction: the gradient, the stars, the moon and the sun with their glow. `pixel` is how many
@@ -777,12 +789,15 @@ float3 skyColorAt(float3 dir, float pixel, float gain, float glowScale)
     float3 toMoon = globals.moonDirection.xyz;
     float3 color = skyGradientScaled(dir, glowScale);
     float aboveHorizon = smoothstep(-0.02, 0.04, dir.z);
+    // (The glow around the sun is brighter where the display has room for it, as the sun is: half of the sun's own gain. The sky that surfaces mirror and are lit by is baked
+    // without this, so the light does not change with the display.)
+    color += sunHue() * (sunGlowShape(dir) * glowScale * (lightGain(0.5) - 1.0));
 
     // The stars: hidden by daylight, and thinning out toward the horizon.
     float starLight = globals.skyParams.z;
     if (starLight > 0.001 && dir.z > 0.0)
     {
-        color += stars(dir, pixel) * (starLight * smoothstep(0.0, 0.15, dir.z));
+        color += stars(dir, pixel) * (starLight * smoothstep(0.0, 0.15, dir.z) * lightGain(0.5));
     }
 
     // A faint glow around the moon at night.
@@ -1052,19 +1067,32 @@ float specularAntialiasing(float a2, float3 normal)
     return saturate(a2 + min(2.0 * variance, 0.18));
 }
 
-// A color that is brighter than the screen can show (the sun's shine in a smooth surface, a glowing part) is brought down toward white instead of cut off, by its
-// brightest channel, so that its hue stays: what is under the knee is left alone.
+// A color that is brighter than the picture can hold (the sun's shine in a smooth surface, a glowing part) is brought down toward the most it holds instead of cut off, by its
+// brightest channel, so that its hue stays: what is under the knee is left alone. On an SDR display that is white (1) from 0.85 up; in the HDR mode (displayParams) it is what the
+// monitor has room for, from white up, so what is under white is the same picture as on SDR and the highlights are not squeezed into the last bit of it.
 float3 softClip(float3 color)
 {
-    const float knee = 0.85;
+    float knee = globals.displayParams.z;
+    float ceiling = globals.displayParams.y;
     float peak = max(color.r, max(color.g, color.b));
     if (peak <= knee)
     {
         return color;
     }
-    float t = (peak - knee) / (1.0 - knee);
-    float compressed = knee + (1.0 - knee) * t / (1.0 + t);
+    if (ceiling <= knee)
+    {
+        return min(color, float3(ceiling, ceiling, ceiling)); // (no room above the knee: cut off there, each channel as the 8-bit picture of an SDR display does)
+    }
+    float t = (peak - knee) / (ceiling - knee);
+    float compressed = knee + (ceiling - knee) * t / (1.0 + t);
     return color * (compressed / peak);
+}
+
+// What a surface's shader does last in the HDR mode: what is brighter than the picture holds is brought down toward its ceiling, so that one very bright sample (a mirrored sun, a
+// lamp's shine close up) does not carry a whole pixel with it when the samples of an edge are averaged. On an SDR display nothing: the 8-bit picture cuts it off as it is written.
+float3 capHighlights(float3 color)
+{
+    return globals.displayParams.w > 0.5 ? softClip(color) : color;
 }
 
 // ---- The lamps (see PointLight in the C++ code): lights that shine from a point and fade out to nothing at their radius. ----

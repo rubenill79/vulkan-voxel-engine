@@ -146,7 +146,7 @@ void ModelRenderer::createPipelines(Swapchain const &swapchain, std::filesystem:
   std::array<vk::DynamicState, 3> dynamicStates = {vk::DynamicState::eViewport, vk::DynamicState::eScissor, vk::DynamicState::eCullMode};
   vk::PipelineDynamicStateCreateInfo dynamicState{.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size()), .pDynamicStates = dynamicStates.data()};
 
-  vk::Format colorFormat = swapchain.getSurfaceFormat().format;
+  vk::Format colorFormat = swapchain.getSceneFormat();
   vk::Format depthFormat = swapchain.getDepthFormat();
   vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> sceneChain = {
       {.stageCount = 2,

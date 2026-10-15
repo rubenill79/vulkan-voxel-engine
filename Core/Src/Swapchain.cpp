@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -56,6 +57,18 @@ vk::SurfaceFormatKHR chooseSwapSurfaceFormat(std::vector<vk::SurfaceFormatKHR> c
     }
   }
   return availableFormats[0];
+}
+
+// The HDR format: 16-bit float, linear, in the extended sRGB color space (scRGB: the sRGB primaries, 1.0 is 80 nits, values above 1 and below 0 allowed). It is what
+// Windows' compositor takes for HDR from a game; the surface lists it (with the instance's VK_EXT_swapchain_colorspace) when the display can.
+std::optional<vk::SurfaceFormatKHR> chooseHdrSurfaceFormat(std::vector<vk::SurfaceFormatKHR> const &availableFormats) {
+  auto const formatIt = std::ranges::find_if(availableFormats, [](auto const &format) {
+    return format.format == vk::Format::eR16G16B16A16Sfloat && format.colorSpace == vk::ColorSpaceKHR::eExtendedSrgbLinearEXT;
+  });
+  if (formatIt != availableFormats.end()) {
+    return *formatIt;
+  }
+  return std::nullopt;
 }
 
 vk::PresentModeKHR chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const &availablePresentModes,
@@ -152,7 +165,17 @@ void Swapchain::createSwapChain(Device const &device, Context const &context, Wi
   uint32_t minImageCount = chooseSwapMinImageCount(surfaceCapabilities);
 
   std::vector<vk::SurfaceFormatKHR> availableFormats = physicalDevice.getSurfaceFormatsKHR(*surface);
-  swapChainSurfaceFormat = chooseSwapSurfaceFormat(availableFormats);
+  vk::SurfaceFormatKHR const sdrFormat = chooseSwapSurfaceFormat(availableFormats);
+  uiFormat = sdrFormat.format;
+  // The HDR mode: a float swap chain in scRGB, and the scene drawn in a float format of its own (the same one: its values are linear light, as the shaders make them).
+  std::optional<vk::SurfaceFormatKHR> const hdrFormat = chooseHdrSurfaceFormat(availableFormats);
+  vk::FormatFeatureFlags const hdrNeeds = vk::FormatFeatureFlagBits::eColorAttachment | vk::FormatFeatureFlagBits::eColorAttachmentBlend |
+                                          vk::FormatFeatureFlagBits::eSampledImage | vk::FormatFeatureFlagBits::eSampledImageFilterLinear |
+                                          vk::FormatFeatureFlagBits::eTransferSrc;
+  hdrSupported = hdrFormat.has_value() && (physicalDevice.getFormatProperties(vk::Format::eR16G16B16A16Sfloat).optimalTilingFeatures & hdrNeeds) == hdrNeeds;
+  hdrActive = hdrRequested && hdrSupported;
+  swapChainSurfaceFormat = hdrActive ? *hdrFormat : sdrFormat;
+  sceneFormat = hdrActive ? vk::Format::eR16G16B16A16Sfloat : sdrFormat.format;
 
   availablePresentModes = physicalDevice.getSurfacePresentModesKHR(*surface);
   presentMode = chooseSwapPresentMode(availablePresentModes, preferredPresentMode);
@@ -180,7 +203,8 @@ void Swapchain::createSwapChain(Device const &device, Context const &context, Wi
   swapChainImages = swapChain.getImages();
   std::cout << "Swap chain: " << swapChainImages.size() << " images of " << swapChainExtent.width << "x"
             << swapChainExtent.height << ", present mode " << vk::to_string(presentMode) << " (asked for "
-            << vk::to_string(preferredPresentMode) << ")" << std::endl;
+            << vk::to_string(preferredPresentMode) << "), " << vk::to_string(swapChainSurfaceFormat.format) << " in "
+            << vk::to_string(swapChainSurfaceFormat.colorSpace) << (hdrActive ? " (HDR)" : "") << std::endl;
 }
 
 void Swapchain::createImageViews(Device const &device) {
@@ -202,18 +226,30 @@ void Swapchain::createImageViews(Device const &device) {
 
 void Swapchain::createColorResources(Device const &device) {
   colorImage = Image(device, renderExtent.width, renderExtent.height, 1, device.getMsaaSamples(),
-                     swapChainSurfaceFormat.format, vk::ImageTiling::eOptimal,
+                     sceneFormat, vk::ImageTiling::eOptimal,
                      vk::ImageUsageFlagBits::eTransientAttachment | vk::ImageUsageFlagBits::eColorAttachment,
                      vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eColor);
-  // Drawn smaller than the window, the scene is resolved into a picture of its own, which is then stretched into the swap chain image.
-  if (isScaled()) {
+  // The HDR mode's pictures of the window's size: what the upscalers make, and the menus.
+  if (hdrActive) {
+    outputImage = Image(device, swapChainExtent.width, swapChainExtent.height, 1, vk::SampleCountFlagBits::e1, vk::Format::eR16G16B16A16Sfloat,
+                        vk::ImageTiling::eOptimal, vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
+                        vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eColor);
+    uiImage = Image(device, swapChainExtent.width, swapChainExtent.height, 1, vk::SampleCountFlagBits::e1, uiFormat, vk::ImageTiling::eOptimal,
+                    vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled, vk::MemoryPropertyFlagBits::eDeviceLocal,
+                    vk::ImageAspectFlagBits::eColor);
+  } else {
+    outputImage = Image();
+    uiImage = Image();
+  }
+  // Drawn smaller than the window, the scene is resolved into a picture of its own, which is then stretched into the swap chain image. (In the HDR mode it always is.)
+  if (hasSceneImage()) {
     // (Also sampled, by the upscaler, through a view in the format without the sRGB curve: the image can be viewed as that other format.)
-    sceneImage = Image(device, renderExtent.width, renderExtent.height, 1, vk::SampleCountFlagBits::e1, swapChainSurfaceFormat.format,
+    sceneImage = Image(device, renderExtent.width, renderExtent.height, 1, vk::SampleCountFlagBits::e1, sceneFormat,
                        vk::ImageTiling::eOptimal,
                        vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled,
                        vk::MemoryPropertyFlagBits::eDeviceLocal, vk::ImageAspectFlagBits::eColor, 1, vk::ImageViewType::e2D,
                        vk::ImageCreateFlagBits::eMutableFormat);
-    vk::Format gamma = swapChainSurfaceFormat.format;
+    vk::Format gamma = sceneFormat;
     if (gamma == vk::Format::eB8G8R8A8Srgb) {
       gamma = vk::Format::eB8G8R8A8Unorm;
     } else if (gamma == vk::Format::eR8G8B8A8Srgb) {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <vector>
 
 #include "Engine/ReadFile.hpp"
@@ -15,6 +16,7 @@ struct UpscaleParams {
   float outputSize[2];
   float sharpness; // RCAS's, in stops: 0 is the sharpest
   float srgbOutput;
+  float linearInput;
 };
 
 // Matches TemporalParams in temporal.slang.
@@ -25,13 +27,17 @@ struct TemporalParams {
   float jitterNdc[2];
   float reproject[16];
   float reset;
-  float padding[3];
+  float linearInput;
+  float padding[2];
 };
 static_assert(sizeof(TemporalParams) == 112);
 
 } // namespace
 
-Upscaler::Upscaler(Device const &device, std::filesystem::path const &shaderDirectory, vk::Format outputFormat, uint32_t framesInFlight) : device(device) {
+Upscaler::Upscaler(Device const &device, std::filesystem::path const &shaderDirectory, vk::Format outputFormat, uint32_t framesInFlight, bool linearScene)
+    : device(device), linearScene(linearScene) {
+  // (Values above 1 are kept in the HDR mode.)
+  intermediateFormat = linearScene ? vk::Format::eR16G16B16A16Sfloat : vk::Format::eR8G8B8A8Unorm;
   std::filesystem::path const file = shaderDirectory / "upscale.spv";
   if (!std::filesystem::exists(file)) {
     return;
@@ -229,9 +235,12 @@ void Upscaler::record(vk::raii::CommandBuffer const &commandBuffer, uint32_t fra
                        {static_cast<float>(outputExtent.width), static_cast<float>(outputExtent.height)},
                        // (From a share of the sharpening to RCAS's stops: all of it is 0, none of it is two stops, a quarter.)
                        (1.0f - std::clamp(sharpness, 0.0f, 1.0f)) * 2.0f,
-                       outputIsSrgb ? 1.0f : 0.0f};
+                       outputIsSrgb ? 1.0f : 0.0f,
+                       linearScene ? 1.0f : 0.0f};
   drawFullscreen(commandBuffer, intermediate.getImageView(), outputExtent, *easuPipeline, *pipelineLayout, *slot.easuSet, &params, sizeof(params),
                  vk::ShaderStageFlagBits::eFragment);
+  // (What EASU made is already the display's values, in every mode.)
+  params.linearInput = 0.0f;
 
   transitionImageLayout(commandBuffer, intermediate.getImage(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                         vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -335,6 +344,7 @@ bool Upscaler::recordTemporal(vk::raii::CommandBuffer const &commandBuffer, uint
     }
   }
   params.reset = reset ? 1.0f : 0.0f;
+  params.linearInput = linearScene ? 1.0f : 0.0f;
 
   // The motion vectors (and the scene's color made readable).
   recordMotion(commandBuffer, slot, inputs, &params, sizeof(params));
@@ -348,12 +358,13 @@ bool Upscaler::recordTemporal(vk::raii::CommandBuffer const &commandBuffer, uint
                         vk::AccessFlagBits2::eColorAttachmentWrite, vk::AccessFlagBits2::eShaderSampledRead, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                         vk::PipelineStageFlagBits2::eFragmentShader, vk::ImageAspectFlagBits::eColor);
 
-  // The sharpening pass, from the new history into the swap chain image.
+  // The sharpening pass, from the new history (the display's values) into the swap chain image.
   UpscaleParams sharpen{{params.renderSize[0], params.renderSize[1]},
                         {params.renderSize[0], params.renderSize[1]},
                         {params.outputSize[0], params.outputSize[1]},
                         (1.0f - std::clamp(sharpness, 0.0f, 1.0f)) * 2.0f,
-                        outputIsSrgb ? 1.0f : 0.0f};
+                        outputIsSrgb ? 1.0f : 0.0f,
+                        0.0f};
   drawFullscreen(commandBuffer, outputView, outputExtent, *rcasPipeline, *pipelineLayout, *slot.rcasSet, &sharpen, sizeof(sharpen),
                  vk::ShaderStageFlagBits::eFragment);
   return reset;
@@ -403,6 +414,7 @@ bool Upscaler::recordBackend(vk::raii::CommandBuffer const &commandBuffer, uint3
     }
   }
   params.reset = reset ? 1.0f : 0.0f;
+  params.linearInput = linearScene ? 1.0f : 0.0f;
   recordMotion(commandBuffer, slot, inputs, &params, sizeof(params));
 
   // The library writes its picture into a storage image (what it held was read by the last frame's sharpening pass, which is earlier in the queue).
@@ -419,6 +431,9 @@ bool Upscaler::recordBackend(vk::raii::CommandBuffer const &commandBuffer, uint3
   frameInputs.color = inputs.color;
   frameInputs.colorImage = inputs.colorImage;
   frameInputs.colorFormat = inputs.colorFormat;
+  // (GAME_NO_HDR_INPUT=1 tells the libraries the picture is LDR, as before they were told otherwise, to compare.)
+  static bool const noHdrInput = std::getenv("GAME_NO_HDR_INPUT") != nullptr;
+  frameInputs.hdr = linearScene && !noHdrInput;
   frameInputs.depth = inputs.depth;
   frameInputs.depthImage = inputs.depthImage;
   frameInputs.depthFormat = inputs.depthFormat;
@@ -447,11 +462,13 @@ bool Upscaler::recordBackend(vk::raii::CommandBuffer const &commandBuffer, uint3
     return false;
   }
 
+  // (The library's picture is in the scene's values: the display's in SDR, linear light in the HDR mode, where RCAS applies the curve to what it reads.)
   UpscaleParams sharpen{{params.renderSize[0], params.renderSize[1]},
                         {params.renderSize[0], params.renderSize[1]},
                         {params.outputSize[0], params.outputSize[1]},
                         (1.0f - std::clamp(sharpness, 0.0f, 1.0f)) * 2.0f,
-                        outputIsSrgb ? 1.0f : 0.0f};
+                        outputIsSrgb ? 1.0f : 0.0f,
+                        linearScene ? 1.0f : 0.0f};
   drawFullscreen(commandBuffer, outputView, outputExtent, *rcasPipeline, *pipelineLayout, *slot.rcasSet, &sharpen, sizeof(sharpen),
                  vk::ShaderStageFlagBits::eFragment);
   return true;

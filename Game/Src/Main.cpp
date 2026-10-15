@@ -531,12 +531,16 @@ int main(int argc, char **argv) {
     // (GAME_TEST_CHANGES=1: the settings that take effect while the game runs are changed one after the other, a second apart, as the settings window does: the
     // anti-aliasing, the shadow map's size, the texture filtering, the traced shadows on and off, the window's borders. For finding out in a build with the validation layers
     // whether what is made again between frames is made right.)
-    if (std::getenv("GAME_TEST_CHANGES")) {
+    // (GAME_TEST_CHANGES=hdr runs only the HDR output mode's steps (19 on), =1 only the first 18, anything else both.)
+    if (char const *testChanges = std::getenv("GAME_TEST_CHANGES")) {
+      std::string const testMode = testChanges;
+      int const firstStep = testMode == "hdr" ? 19 : 0;
+      int const lastStep = testMode == "1" ? 18 : 29;
       auto clock = std::make_shared<float>(0.0f);
-      auto step = std::make_shared<int>(0);
-      engine.addTickSystem([clock, step, &engine](uint64_t, float seconds) {
+      auto step = std::make_shared<int>(firstStep);
+      engine.addTickSystem([clock, step, lastStep, firstStep, &engine](uint64_t, float seconds) {
         *clock += seconds;
-        if (*clock < 3.0f + static_cast<float>(*step)) {
+        if (*step > lastStep || *clock < 3.0f + static_cast<float>(*step - firstStep)) {
           return;
         }
         Renderer &renderer = engine.getRenderer();
@@ -561,6 +565,18 @@ int main(int argc, char **argv) {
         case 16: rays.reflections = true; rays.shadows = true; renderer.setRayTracing(rays); break;
         case 17: rays.shadows = false; renderer.setRayTracing(rays); break;
         case 18: rays.reflections = false; renderer.setRayTracing(rays); break;
+        // The HDR output mode (where the monitor is in HDR mode): on, with each upscaler, through a change of window and of the pipelines, and off again.
+        case 19: renderer.setHdrRequested(true); break;
+        case 20: engine.setRenderScale(0.67f); engine.setUpscaleMode(UpscaleMode::Fsr1); break;
+        case 21: engine.setUpscaleMode(UpscaleMode::Taau); break;
+        case 22: engine.requestWindowMode(WindowMode::Borderless, DisplayMode{}); break;
+        case 23: engine.requestWindowMode(WindowMode::Windowed, DisplayMode{1600, 900, 0}); break;
+        case 24: rays.shadows = true; rays.reflections = true; renderer.setRayTracing(rays); break;
+        case 25: engine.setUpscaleMode(UpscaleMode::Dlss); break;
+        case 26: renderer.setHdrRequested(false); break;
+        case 27: engine.setUpscaleMode(UpscaleMode::Bilinear); engine.setRenderScale(1.0f); break;
+        case 28: renderer.setHdrRequested(true); break;
+        case 29: renderer.setHdrRequested(false); break;
         default: break;
         }
         std::cout << "Test change " << *step - 1 << std::endl;

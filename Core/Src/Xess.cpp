@@ -126,6 +126,7 @@ struct Xess::Impl {
   bool initialised = false;
   vk::Extent2D featureRender{0, 0};
   vk::Extent2D featureOutput{0, 0};
+  bool featureHdr = false;
   xess_quality_settings_t quality = XESS_QUALITY_SETTING_QUALITY;
 
   void releaseFeature() {
@@ -133,6 +134,7 @@ struct Xess::Impl {
     initialised = false;
     featureRender = vk::Extent2D{0, 0};
     featureOutput = vk::Extent2D{0, 0};
+    featureHdr = false;
   }
 
   ~Impl() {
@@ -214,7 +216,7 @@ bool Xess::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const
   Impl &state = *impl;
   Library const &lib = *state.lib;
   bool reset = inputs.reset;
-  if (!state.initialised || state.featureRender != inputs.renderExtent || state.featureOutput != inputs.outputExtent) {
+  if (!state.initialised || state.featureRender != inputs.renderExtent || state.featureOutput != inputs.outputExtent || state.featureHdr != inputs.hdr) {
     // The quality setting whose range of input sizes holds the picture's: the ratio of the sizes says which, and XeSS refuses a size outside the range.
     xess_2d_t const output{inputs.outputExtent.width, inputs.outputExtent.height};
     static constexpr xess_quality_settings_t SETTINGS[] = {XESS_QUALITY_SETTING_AA,
@@ -247,8 +249,9 @@ bool Xess::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const
     xess_vk_init_params_t params{};
     params.outputResolution = output;
     params.qualitySetting = state.quality;
-    // The motion vectors are at the scene's size, made without the jitter; the color is what the display shows (LDR); XeSS finds the exposure (it is 1 for LDR).
-    params.initFlags = XESS_INIT_FLAG_LDR_INPUT_COLOR;
+    // The motion vectors are at the scene's size, made without the jitter; the color is what the display shows (LDR), or in the HDR mode linear light (the flag left out: XeSS
+    // then works on it as HDR, tonemapping it for its own network). Nothing exposes the picture, so the scale given with it is 1 either way.
+    params.initFlags = inputs.hdr ? XESS_INIT_FLAG_NONE : XESS_INIT_FLAG_LDR_INPUT_COLOR;
     params.creationNodeMask = 0;
     params.visibleNodeMask = 0;
     xess_result_t const result = lib.init(state.context, &params);
@@ -261,6 +264,7 @@ bool Xess::evaluate(vk::CommandBuffer commandBuffer, TemporalBackendInputs const
     state.initialised = true;
     state.featureRender = inputs.renderExtent;
     state.featureOutput = inputs.outputExtent;
+    state.featureHdr = inputs.hdr;
     reset = true;
   }
 

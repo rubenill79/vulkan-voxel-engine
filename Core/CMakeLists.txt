@@ -69,6 +69,10 @@ target_compile_definitions(Core PUBLIC
 target_link_libraries(Core PUBLIC glfw glm imgui stb tinyobjloader zstd Vulkan::Vulkan)
 # tinygltf is only included by GltfLoader.cpp.
 target_link_libraries(Core PRIVATE tinygltf)
+# DisplayHdr.cpp asks DXGI whether the monitor is in HDR mode, how bright it gets and how bright the system shows white.
+if(WIN32)
+    target_link_libraries(Core PRIVATE dxgi)
+endif()
 
 # DLSS: the NGX library (Dependencies/ngx), when it could be set up. Dlss.cpp compiles to "not supported" without it.
 if(TARGET ngx)

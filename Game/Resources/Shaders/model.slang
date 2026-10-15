@@ -164,7 +164,7 @@ float4 modelFragMain(ModelVSOutput vertIn, bool isFront : SV_IsFrontFace) : SV_T
             color += (diffuseColor * (1.0 - F) + F * (specular * PI)) * sunLight;
         }
     }
-    color += emissive;
+    color += emissive * lightGain(1.0); // (a part that glows is a light: brighter than white where the display has room)
     color = softClip(color);
 
     // The air between the camera and the surface, and the fading of what is far away into the sky, as for the world's surfaces.

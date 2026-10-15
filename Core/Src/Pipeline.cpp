@@ -171,7 +171,7 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
                                                   .pSetLayouts = setLayouts.data()};
   pipelineLayout = vk::raii::PipelineLayout(device.getDevice(), pipelineLayoutInfo);
 
-  vk::Format colorFormat = swapchain.getSurfaceFormat().format;
+  vk::Format colorFormat = swapchain.getSceneFormat();
   vk::Format depthFormat = swapchain.getDepthFormat();
 
   vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> pipelineCreateInfoChain = {

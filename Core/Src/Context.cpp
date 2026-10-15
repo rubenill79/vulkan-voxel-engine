@@ -106,6 +106,8 @@ void Context::createInstance(std::string const &appName, bool enableValidation) 
       }
     }
   }
+  // The surface's other color spaces (scRGB, HDR10), which the HDR output mode needs the surface to list. Nothing else changes with it: the SDR formats are still there.
+  dlssInstanceExtensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
   for (std::string const &name : dlssInstanceExtensions) {
     bool const have = std::ranges::any_of(extensionProperties, [&](auto const &property) { return name == property.extensionName.data(); });
     bool const already = std::ranges::any_of(requiredExtensions, [&](char const *existing) { return name == existing; });

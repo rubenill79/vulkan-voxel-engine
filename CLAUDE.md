@@ -565,7 +565,7 @@ timings need an unfrozen pose.
   dlss | xess | fsr3`, `graphics.dlssPreset`): the vendors' temporal upscalers take the place of the built-in blend, on its inputs. `Upscaler::recordBackend()` makes the motion vectors (the
   camera's from the depth, `motionFragMain`, then the models' own drawn over them: `ModelRenderer::recordMotion()` and `modelMotionVertMain` take each visible copy's clip space matrix of this
   frame and of the last, the last found as the nearest copy of the same model within 1.5 blocks since copies have no identity, and test against the resolved depth; `GAME_NO_MODEL_MOTION=1`
-  leaves them out), hands the library the scene's gamma view (the UNORM view of the sRGB image: LDR, not HDR), the resolved depth, the vectors (in units of the picture: each library is told
+  leaves them out), hands the library the scene's gamma view (the UNORM view of the sRGB image: LDR, not HDR; in the HDR mode the linear float picture, and the library is told so: *Phase 4* under HDR output), the resolved depth, the vectors (in units of the picture: each library is told
   the render size as their scale), the jitter in pixels (right and down, as the projection was moved) and a storage image (RGBA16F, the window's size), and RCAS sharpens the result into the
   swap chain image. A library is a `TemporalBackend` (`evaluate`, `hasFeature`, `releaseFeature`): started the first time its mode is chosen, with the device idle
   (`Renderer::applyPendingChanges()`), its feature (the network and the history) let go of when another upscaler is chosen, remade when the size changes (FSR 3 only when the window's does), and a
@@ -591,6 +591,83 @@ timings need an unfrozen pose.
   the end of the occlusion pass to the end of the scene): FSR 1 0.28 ms, built-in temporal 0.31 to 0.33, DLSS transformer 1.9, DLSS convolutional 0.9, XeSS 1.95; FSR 3 1.1 (measured later, 50% of 1080p over the ray traced terrain: FSR 1 0.27, built-in temporal 0.30, DLSS convolutional 0.89, FSR 3 1.08, XeSS 1.85, DLSS transformer 4.3). The laptop
   has a slow state (on battery, or hot) in which everything costs 2 to 3 times as much: compare within a run only. Pictures (the factory demo at 50%, still pose): DLSS and XeSS keep the
   belts' items and the spinning drills clean, FSR 3 and the built-in blend leave a short trail behind the items. Validated with the layers: DLSS and XeSS no message of their own, FSR 3 the one above.
+- **HDR output** (2026-10-14/15; `Core/Include/Engine/DisplayHdr.hpp` + `Core/Src/DisplayHdr.cpp`, `HdrOutput.hpp/.cpp`, `Game/Resources/Shaders/hdr.slang`, `Swapchain::isHdr()`,
+  `Renderer::setHdrRequested()`, `display.hdr` / `display.hdrPaperWhite` / `display.hdrPeak` / `display.hdrHighlights` in `settings.ini`, Settings > Display > HDR): a *mode*, off by default, that changes nothing
+  for the player without it (the SDR path is the code that was there, with no extra pass, no polling and no extra memory: `hasSceneImage()` is `isScaled()` then). Needs a monitor
+  that is in HDR mode (Windows' own switch): `queryHdrDisplay()` (DXGI `IDXGIOutput6::GetDesc1`: the colour space says whether HDR is on and `MaxLuminance` is the peak;
+  `DISPLAYCONFIG_SDR_WHITE_LEVEL` is the "SDR content brightness", 1000 = 80 nits) is asked only while the mode is requested, every 3 s (1.5 s while it runs; 0.4 ms), and the mode
+  follows the monitor's switch both ways (a picture made for HDR on a monitor that is not clips and blows out); elsewhere than Windows `known` is false and the surface's formats
+  decide. The surface is scRGB, `R16G16B16A16_SFLOAT` + `EXTENDED_SRGB_LINEAR_EXT` (1.0 = 80 nits; the instance extension `VK_EXT_swapchain_colorspace` is enabled when it is
+  there, and SDR formats are not affected: `chooseSwapSurfaceFormat()` still picks sRGB); `Swapchain::createSwapChain()` falls back to SDR when the surface or the format features
+  (colour attachment + blend + sampled + linear filter + transfer source) are missing, and `Renderer::getHdrProblem()` says why in the settings window. *The pipeline*: the
+  scene is RGBA16F linear light (`Swapchain::getSceneFormat()`: what the world's pipelines, the models' and the mirrors' images are made for; the shaders always wrote linear and
+  the hardware's sRGB encoding did the rest in SDR, so what is <= 1 is the very picture of SDR, and a sample > 1 is kept instead of clamped before the MSAA resolve), the upscalers
+  work on perceptual values and so encode a linear input on load with the extended sRGB curve (`linearInput` in `upscale.slang` and `temporal.slang`; intermediates and history are
+  float; RCAS decodes to linear), and the output pass (`hdr.slang`, `HdrOutput`) takes the scene (or the upscaled picture, `Swapchain::getOutputImage()`) and the menus: they are
+  drawn into a picture of their own (`getUiImage()`, an SDR sRGB format, cleared to 0,0,0,0, so `Renderer::getColorFormat()` is `getUiFormat()` and ImGui's pipelines and
+  viewports never change) and composited as `scene * (1 - ui.a) + ui.rgb * paperScale`. Highlights above white are rolled off by a tanh on the brightest channel toward
+  `peak / paperWhite` (hue is kept; NaN and infinities are zeroed, the rest clamped to 64). `paperWhite` is the brighter of 203 nits and the system's SDR white level unless set (80..1000 nits, 0 = automatic;
+  Windows' SDR brightness is often at its lowest, 80 nits, which read as darker than the SDR mode: see below), `peak` the monitor's unless set (200..10000). A change (the request, the monitor's switch, the settings) goes through
+  `Renderer::applyPendingChanges()` with the device idle: swap chain, upscaler, the libraries' features and the pipelines are made again, as for the sample count. Screenshots are
+  SDR: a float16 swap chain image is divided by the paper white and encoded as sRGB8, clamped, and `Screenshot (HDR): above white: ...` says how much of the picture the file
+  could not show. Debug: `GAME_HDR_DISPLAY=off|on` pretends the monitor is not / is in HDR mode (the fallback path, or the mode on a machine without an HDR monitor),
+  `GAME_TEST_CHANGES=hdr` (steps 19 to 29: on, FSR 1, built-in temporal, borderless and back, rays, DLSS, off, bilinear at native, on, off; `=1` runs the old steps only, any
+  other value both).
+  Verified (RTX 3050 Ti laptop, a monitor in HDR mode with peak 455 nits, 2560x1331): the HDR picture of the sea against the SDR one of the same case differs in 2.0% of the pixels by
+  more than 2 and 0.4% by more than 24 (two SDR runs against each other: 1.4% and 0.08%), the 0.4% being the sun's glint, where SDR clamps each channel before the resolve and HDR
+  keeps the hue; FSR 1 and the built-in temporal upscaler at 67% differ from their SDR pictures by 4.9% and 3.6% of the pixels by more than 2 (0.4 to 0.5% by more than 24); DLSS
+  started and gave a picture that looks right (not compared); the menus composite to the same picture as SDR (paper white 200); with the monitor pretended off the swap chain stays
+  sRGB; toggling HDR on and off live, through the upscalers, a window change and the rays, under the validation layers gave only the messages that the old steps give by themselves
+  (a zero-height swap chain and a presentable image used before it was acquired, both while the window's mode changes). Cost, over the benchmark flight (130 s, bilinear, 4x MSAA, no
+  rays, run twice each, alternating): GPU 6.69 ms in SDR, 7.02 ms in HDR (the scene pass +0.12 ms, from the 8-byte samples; the rest is the output pass and the menus' picture, not
+  measured apart, and 3.5% more triangles from the way the route weighs its frames), SDR unchanged by construction, not measured against the build before.
+  *Highlights* (2026-10-15, `displayParams` in `GlobalUniforms`, `lightGain()`, `softClip()` and `capHighlights()` in `common.slang`, `Renderer::getHdrHeadroom()`,
+  `display.hdrHighlights`, Settings > Display > HDR > Highlights): the headroom is `1 + (peak / paperWhite - 1) * share` (the share is the player's slider, 100% by default, and it
+  scales the whole room: the lights' gain, the ceiling and the output pass's roll-off all use it, so at 0 the picture is the SDR one, each channel cut off at white by `hdr.slang`).
+  `displayParams` = (x: the lights' gain, y: the ceiling, z: the knee, w: 1 in HDR); on SDR it is (1, 1, 0.85, 0), which is what `softClip()` always did, and the lights' gain is
+  1, so SDR is unchanged by construction. What is a *light* is drawn `lightGain()` times brighter than white: the sun's disc (all of the headroom, in the sky and where the water
+  mirrors it: `skyBodiesOver()`, which is the glint), the moon (0.6 of it), the stars (0.5), the glow of the air around the sun (0.5, added in `skyColorAt()` only: the sky that
+  surfaces mirror and are lit by is baked without it, so the light does not change with the display), a model's emissive part (`model.slang`: the lamps' bulbs) and the lamps' halo
+  (`glow.slang`). What is not a light is *not multiplied*: the sun's and the lamps' GGX shine, the sunlit snow and the lamps' light on a surface are the same radiance as on SDR,
+  which SDR squeezed (`softClip()` from 0.85 to 1, or the 8-bit target's cut); in HDR they are let through from white up to a ceiling of `1 + 2 * (headroom - 1)` by the same
+  function (knee 1, ceiling from the uniform), and `capHighlights()` does it at the end of every chunk surface's shader, so that one very bright sample (a mirrored sun is 4 to 9
+  times white) does not carry a whole pixel with it when the samples of an edge are averaged; the output pass rolls the rest off (a ceiling at twice the room is 96% of the way to
+  the peak). Not boosted: white caps, foam and snow (they are albedo under light, not lights). Looked at (RTX 3050 Ti laptop, a monitor with peak 455 nits so headroom 2.24, the
+  sea facing the low sun, 2560x1331, `GAME_SHOT_HDR_MAP=1` writes `<screenshot>.hdrmap.png`: gray where the picture is at or under white, from red (just over) through yellow to
+  white (the headroom) above it): the disc is at 2.24 x paper white, the glint on the water yellow at 1.5 to 2 with red around it, the air's glow a red band along the horizon; with
+  Highlights at 0 the brightest is 1.00 and the picture is the SDR one within what two runs of the same case differ by (8% of the pixels by more than 2 and 0.00% by more than 24,
+  the same as the SDR run against the HDR one with the boost off before; the water and the clouds move with the clock); the factory demo at night: the lamps' bulbs and halos are
+  above white (0.16% of the picture, brightest 2.23), none with the slider at 0. FSR 1, the built-in temporal upscaler, DLSS (both models), XeSS and FSR 3 all keep the
+  highlights in a still picture (the same shares above white, 6.7 to 6.9% in 1 to 1.2 and 0.14 to 0.15% in 2 to 4, brightest 2.22 to 2.24; that was with the three libraries still told
+  the picture was LDR: see *Phase 4*). Cost not measured: one uniform (16 bytes) and a few multiplications in the sky, the glow and the models' shaders. *Not done*:
+  HDR10/PQ and `VK_EXT_hdr_metadata` are not used (scRGB only), and nothing of this has been looked at on the HDR monitor itself, only as float values and the SDR picture made of them.
+  *Phase 4* (2026-10-15; `TemporalBackendInputs::hdr`, `GAME_NO_HDR_INPUT`, `GAME_BENCHMARK_POSE_TURN`): in the HDR mode the libraries are told that the picture is HDR, as it is (linear
+  light, 1 at paper white, the lights above it), instead of the gamma encoded LDR picture of the SDR mode: DLSS gets `NVSDK_NGX_DLSS_Feature_Flags_IsHDR`, XeSS is initialised without
+  `XESS_INIT_FLAG_LDR_INPUT_COLOR`, FSR 3's context has `FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE` instead of `FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE` and its dispatch no
+  `FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB`. The flags are fixed when the feature or context is made, so each library remakes it when `hdr` differs from what it was made with
+  (`featureHdr` / `contextHdr`, next to the size). Nothing exposes the picture (pre-exposure and exposure scale are 1, the libraries find the exposure themselves, as before).
+  `GAME_NO_HDR_INPUT=1` tells them LDR as before (to compare); `GAME_BENCHMARK_POSE_TURN=<degrees a second>` turns the camera on the spot at a pose, for pictures in motion. Looked at
+  (RTX 3050 Ti laptop, the factory demo at night over the sea, lamps lit, 2560x1331, 59% of it, camera turning 3 and 10 degrees a second, DLSS transformer and convolutional, XeSS, FSR 3,
+  flags as before against new): the share of the picture above white is the same (2.4 to 2.8% in 1 to 1.2, brightest 2.24 x paper white) and the lamps' bulbs, halos and glints
+  look the same in crops; the pictures differ by 9.5 to 15.8% of the pixels by more than 2 and 0.07 to 0.78% by more than 24, where two runs of the *same* build differ by 14.0 to 14.5%
+  and 0.44 to 0.50% (the water and the clouds move with the clock), so this cannot tell the flags apart: they are set as the libraries' documentation says, and nothing was
+  seen to get better or worse. *Not looked at*: a bright thing crossing the picture (the sun's disc against a dark sky, the glint at a low sun) frame by frame, and anything on the HDR
+  monitor. Validation layers (`build-debug`, Fifo, `GAME_TEST_CHANGES=hdr` with DLSS in HDR and HDR switched off under it; XeSS and FSR 3 started with HDR off and HDR switched on
+  under them): only the swap chain messages the old steps give by themselves (a zero-height swap chain and a presentable image used before it was acquired).
+  Found with it, older than it and not changed: a camera that stands still after the world loaded keeps a *superset* of the caves' search (`ChunkVisibility::extend()` marks a chunk
+  whose regions became known as all reached, "more is drawn for a while", and nothing makes the search again while the frustum stays inside its margin): in one run 0 chunks
+  hidden and 735 drawn against 250 hidden and 598 drawn, +45% triangles and about +0.6 ms of GPU time (with HDR's own 0.3 taken off), for as long as the camera does not move; it depends on when the chunks streamed in
+  against the first search (HDR's swap chain being made again at the first frame changed that timing), so a still-pose comparison of two builds can differ for that reason alone.
+  *Darker than SDR* (reported by the player on 2026-10-15, with the monitor in HDR mode): the first version put white at the system's SDR level, which is 80 nits on that
+  machine (`HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore\<monitor>\SDRWhiteLevel` = 1000, and `DisplayConfigGetDeviceInfo` says the same: it is
+  Windows' lowest setting, not a failed query), so everything that is not above white sat at 80 nits and nothing was above it. What was measured: a desktop duplication probe (an
+  SDR window of a gray and windows with an FP16 scRGB swap chain of known values, the 8-bit duplication read back; the FP16 duplication is `DXGI_ERROR_UNSUPPORTED` on this
+  driver) shows the compositor shows an sRGB value `S` and an scRGB value 1.0 as the same white, and that an 8-bit flip-model swap chain of a program that is not registered
+  for Auto HDR is left alone; the game's own pictures, divided by the paper white, have the SDR picture's brightness to 0.5% with FSR 1, the built-in temporal upscaler, bilinear and
+  DLSS. So at 80 nits the two modes should be the same, and the SDR mode looking brighter is most likely Windows' Auto HDR (`HKCU\Software\Microsoft\DirectX\UserGpuPreferences`
+  has `AutoHDREnable=2097` for `build\Game\Game.exe`, and the global `AutoHDREnable=1`), which expands an SDR game and does not touch an HDR one. That was not verified (it needs the
+  game's window on the screen and the setting turned off in Settings > System > Display > Graphics, which was not changed). The automatic paper white is now the brighter of 203
+  nits (BT.2408's reference white for HDR graphics, what most games default to) and the system's SDR level, and the Paper white slider still goes down to 80.
 - **Graphics settings** (`Game/Src/SettingsWindow.cpp`, F10 or Graphics > Settings...): tabs Display, Controls (the keys), Graphics, Ray tracing and Advanced. Display: the window mode
   (`WindowMode`: windowed, borderless over the monitor, fullscreen; `Window::enterBorderless()`), the resolution, VSync (the present modes), a frame rate limit
   (`Core/Src/FrameLimiter.cpp`: a high resolution waitable timer on Windows, then the clock) and the field of view; a change of window or resolution is staged, applied by a

@@ -22,7 +22,9 @@
 #include "Engine/CloudMap.hpp"
 #include "Engine/Context.hpp"
 #include "Engine/Device.hpp"
+#include "Engine/DisplayHdr.hpp"
 #include "Engine/GpuDraws.hpp"
+#include "Engine/HdrOutput.hpp"
 #include "Engine/Image.hpp"
 #include "Engine/Lighting.hpp"
 #include "Engine/Material.hpp"
@@ -873,10 +875,94 @@ public:
   vk::Extent2D const &getExtent() const { return swapchain.getExtent(); }
 
   /**
-   * @brief Get the format of the swap chain images (what an overlay renders into).
+   * @brief Get the format the overlay (the GUI) renders into: the SDR swap chain format in every mode (in the HDR mode it is drawn into a picture of its own, which the
+   * output pass puts over the scene).
    * @return The color format.
    */
-  vk::Format getColorFormat() const { return swapchain.getSurfaceFormat().format; }
+  vk::Format getColorFormat() const { return swapchain.getUiFormat(); }
+
+  /**
+   * @brief Ask for the HDR output mode: the scene is drawn in linear light in a 16-bit float picture and presented as scRGB (1.0 is 80 nits), so that the sun's glint,
+   * lamps and the like go above white as far as the monitor can show them. It is used only where it can be (isHdrAvailable()): the surface lists the format, the shaders
+   * are there, and the monitor is in HDR mode; otherwise the picture stays SDR, exactly as it is without this. Applied between frames, with the device idle.
+   * @param enabled True for HDR.
+   */
+  void setHdrRequested(bool enabled) { hdrRequested = enabled; }
+
+  /** @brief Whether the HDR mode was asked for (isHdrActive() says whether it runs). */
+  bool isHdrRequested() const { return hdrRequested; }
+
+  /** @brief Whether the picture is presented as HDR right now. */
+  bool isHdrActive() const { return swapchain.isHdr(); }
+
+  /** @brief Whether the surface offers what the HDR mode needs (a float scRGB format); it says nothing about the monitor (getHdrDisplay()). */
+  bool isHdrSurfaceSupported() const { return swapchain.isHdrSupported(); }
+
+  /**
+   * @brief What the system said about HDR on the monitor the window is on, when it was last asked (only while the mode is asked for: see Renderer::applyPendingChanges()).
+   * @return The answer; `known` is false where it can't be asked.
+   */
+  HdrDisplayInfo const &getHdrDisplay() const { return hdrDisplay; }
+
+  /**
+   * @brief Why the HDR mode is not running although it was asked for, in a few words (empty when it is running or not asked for).
+   * @return The reason.
+   */
+  std::string getHdrProblem() const;
+
+  /**
+   * @brief Set how bright white is, in nits (cd/m2) in the HDR mode; the menus and everything that is not a highlight sit there. 0 takes what the system's "SDR content
+   * brightness" says, so that the game is as bright as the rest of the desktop.
+   * @param nits 0, or from 80 to 1000.
+   */
+  void setHdrPaperWhite(float nits) { hdrPaperWhiteSetting = nits <= 0.0f ? 0.0f : std::clamp(nits, 80.0f, 1000.0f); }
+
+  /** @brief Get the paper white that was asked for (0: the system's). */
+  float getHdrPaperWhite() const { return hdrPaperWhiteSetting; }
+
+  /**
+   * @brief Set the brightest the highlights may get, in nits, in the HDR mode. 0 takes what the monitor reports.
+   * @param nits 0, or from 200 to 10000.
+   */
+  void setHdrPeak(float nits) { hdrPeakSetting = nits <= 0.0f ? 0.0f : std::clamp(nits, 200.0f, 10000.0f); }
+
+  /** @brief Get the peak that was asked for (0: the monitor's). */
+  float getHdrPeak() const { return hdrPeakSetting; }
+
+  /**
+   * @brief Set how much of the room above paper white is used in the HDR mode, by the lights (the sun's disc and its glint on the water, the moon, the stars, the lamps and what
+   * glows) and by every other highlight. 0 is the SDR picture, 1 takes all the monitor's headroom.
+   * @param share 0 to 1.
+   */
+  void setHdrHighlights(float share) { hdrHighlights = std::clamp(share, 0.0f, 1.0f); }
+
+  /** @brief Get that share. */
+  float getHdrHighlights() const { return hdrHighlights; }
+
+  /**
+   * @brief The paper white in use, in nits: the setting, else the brighter of the system's SDR white and 203 (the level that HDR video and graphics are mastered
+   * to put white at, BT.2408). Windows' own SDR brightness starts at 80, which is the dimmest it goes and dim for a game: the picture that was one step of the
+   * way there (white at 80 nits, nothing above it) read as darker than the SDR mode that Windows itself brightens.
+   */
+  float getHdrPaperWhiteNits() const {
+    return hdrPaperWhiteSetting > 0.0f ? hdrPaperWhiteSetting : std::max(hdrDisplay.sdrWhiteNits, 203.0f);
+  }
+
+  /** @brief The peak in use, in nits: the setting, else what the monitor reported, else 1000; never under the paper white. */
+  float getHdrPeakNits() const {
+    float const peak = hdrPeakSetting > 0.0f ? hdrPeakSetting : (hdrDisplay.peakNits > 0.0f ? hdrDisplay.peakNits : 1000.0f);
+    return std::max(peak, getHdrPaperWhiteNits());
+  }
+
+  /**
+   * @brief The room above white that the picture uses in the HDR mode, as a multiple of white: the monitor's peak over paper white, less as far as the player's Highlights
+   * asks (1 + (that - 1) * share). Everything above white is worked out against it (the lights' gain, the ceiling, the output pass's roll-off), so with the share at 0 the picture is
+   * the SDR one.
+   */
+  float getHdrHeadroom() const {
+    float const room = std::max(getHdrPeakNits() / getHdrPaperWhiteNits(), 1.0f) - 1.0f;
+    return 1.0f + room * hdrHighlights;
+  }
 
   /**
    * @brief Get the number of swap chain images.
@@ -1071,6 +1157,16 @@ private:
   std::optional<float> pendingAnisotropy;
   std::optional<float> pendingRenderScale;
   std::unique_ptr<Upscaler> upscaler; // the spatial upscaler (FSR 1) and the temporal one
+  // The HDR output mode (see setHdrRequested()).
+  std::unique_ptr<HdrOutput> hdrOutput;
+  bool hdrRequested = false;
+  float hdrPaperWhiteSetting = 0.0f;
+  float hdrPeakSetting = 0.0f;
+  float hdrHighlights = 1.0f;
+  HdrDisplayInfo hdrDisplay;
+  std::chrono::steady_clock::time_point hdrDisplayChecked{};
+  bool screenshotWasHdr = false;       // the picture in the buffer is 16-bit floats (scRGB)
+  float screenshotPaperScale = 1.0f;   // and what paper white was then, in units of 80 nits
   // DLSS (UpscaleMode::Dlss): started the first time it is chosen (with the device idle), since it loads NVIDIA's library and makes a log folder.
   std::unique_ptr<Dlss> dlss;
   bool dlssLibraryPresent = false;
@@ -1137,6 +1233,7 @@ private:
   void recordShadowPass(FrameData const &frame);
   void recordUnusedShadowMap(FrameData const &frame);
   void rebuildPipelines();
+  void createUpscaler();
   void applyPendingChanges();
   void updateShadowDescriptors();
   void recordBatch(FrameData const &frame, Batch const &batch, Material const *&boundMaterial);

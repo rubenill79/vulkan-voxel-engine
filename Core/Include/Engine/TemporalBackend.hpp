@@ -10,10 +10,18 @@
  * DepthStencilReadOnlyOptimal for the depth), `output` General.
  */
 struct TemporalBackendInputs {
-  /** @brief The scene's picture, resolved, as the values the display shows (a UNORM view of the sRGB image); its image and the view's format. */
+  /**
+   * @brief The scene's picture, resolved; its image and the view's format. In SDR it is the values the display shows (a UNORM view of the sRGB image); in the HDR mode (`hdr`) it is
+   * linear light in a float format, where 1 is paper white and what is a light is above it.
+   */
   vk::ImageView color;
   vk::Image colorImage;
   vk::Format colorFormat = vk::Format::eUndefined;
+  /**
+   * @brief True when the color is HDR (linear, values above 1 kept) and the library has to be told so: DLSS's IsHDR, XeSS without its LDR flag, FSR 3's high dynamic range
+   * without its non linear color space. It does not change from frame to frame unless the HDR mode is switched, which makes the library's feature again.
+   */
+  bool hdr = false;
   /** @brief The scene's depth, resolved (0 near, 1 far). */
   vk::ImageView depth;
   vk::Image depthImage;
