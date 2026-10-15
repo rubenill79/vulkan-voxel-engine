@@ -2,8 +2,8 @@
 
 Draft 1, 2026-10-15. High-level scope, load-bearing decisions and phases for rebuilding the project as a general engine for
 planetary-scale voxel worlds. Nothing here is code: it is what we agree on before writing any. Where it says what exists or how the code behaves, it
-means `vibe-coded`, the previous implementation: `development` has only the first piece of the data layer so far
-(the ECS registry, section 8.2).
+means `vibe-coded`, the previous implementation: `development` has only the first pieces of the data layer so far
+(the ECS registry and the event bus, section 8.2).
 
 Status tags used throughout:
 
@@ -377,6 +377,7 @@ What exists on `development`, by phase. Update this table in the same piece of w
 | Phase | Piece | Status |
 |---|---|---|
 | 1 | ECS registry: generational entities, one sparse-set pool per component type, views over several types (`Core/Include/ECS/`, namespace `ecs`) | Written and tested 2026-10-16: 13 tests pass in Debug and Release, clean build with `-Wall -Wextra -Wpedantic -Wshadow`, and four deliberate breakages (swap-remove, generation bump, view matching, destroy) are each caught. Not yet used by a system or the editor; no event hooks, deferred commands or threading. |
+| 1 | Event bus: typed plain-struct events, RAII `Subscription`, queued delivery at one `dispatch()` (`Core/Include/Events/`, namespace `events`) | Written and tested 2026-10-16: 21 tests pass in Debug and Release (34 with the ECS), clean build with the warnings policy, and six deliberate breakages (active flag, snapshot of the listener count, subscription order, publish order, sweeping during a dispatch, unsubscribing) are each caught. One bug found by the tests while writing it: publishing an lvalue did not compile. Single-threaded; no priorities, filters or ECS hooks; every event is one allocation (a frame arena can replace it). |
 | 1 | Test harness: `TEST`/`CHECK`, one executable, CTest (`Tests/`) | Minimal. A framework is still to be chosen. Sanitizers are unavailable on this toolchain. |
 
 ---

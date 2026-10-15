@@ -10,9 +10,9 @@ planet to planet, all of it editable, with an in-engine editor, live reload, mul
 modding. The scope, the decisions and the phases are in [`Docs/ENGINE_PLAN.md`](Docs/ENGINE_PLAN.md).
 
 What's in the repository right now is the build scaffold (a `Core` static library, a `Game`
-executable and the third-party dependencies wired up) and the first piece of engine code: the
-entity-component registry in `Core/Include/ECS/`, with its tests in `Tests/`. `Game` is an empty
-`main` for now.
+executable and the third-party dependencies wired up) and the first pieces of engine code: the
+entity-component registry in `Core/Include/ECS/` and the event bus in `Core/Include/Events/`, with
+their tests in `Tests/`. `Game` is an empty `main` for now.
 
 ## Branches
 
@@ -72,7 +72,7 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches
 automatically based on that build type — no manual editing.
 
-The code so far (the ECS registry) uses none of the third-party libraries. Their wiring was checked
+The code so far (the ECS registry and the event bus) uses none of the third-party libraries. Their wiring was checked
 with a throwaway program that used all five (glm, glfw, imgui, stb_image, tinygltf), built and run,
 then removed.
 

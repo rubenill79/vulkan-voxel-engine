@@ -118,8 +118,8 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
 the build type, no manual editing needed.
 
-The code written so far (the ECS registry) uses none of the third-party libraries. To check that a dependency is wired
-up before real code uses it, add a throwaway `.cpp` that uses it, build it, and take it out again.
+The code written so far (the ECS registry and the event bus) uses none of the third-party libraries. To check that a
+dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
 locate `slangc` for shader compilation.
@@ -172,9 +172,18 @@ needed, which is with the job system. CI on Windows and Linux is the phase 1 exi
   plain nothrow-movable structs, at most one of a type per entity, that refer to other entities by handle; behaviour
   lives in systems, which are functions over a view. Not thread-safe. In debug builds adding or removing a component of
   a type a view is walking asserts; a deferred command buffer for such changes is not written yet.
+- **Events** (`Core/Include/Events/`, `Core/Src/Events/`, namespace `events`): `EventBus` and `Subscription`. An
+  event is any plain movable struct; `subscribe<E>(listener)` returns a move-only `Subscription` (RAII: destroying it
+  removes the listener, and it watches the bus weakly, so outliving it is harmless), `publish(event)` only queues, and
+  `dispatch()` delivers at one defined point of the frame: events in publish order (across types too), each to its
+  listeners in subscription order. An event published from a listener waits for the next `dispatch()`; a listener
+  unsubscribed during a dispatch is not called again in it; one subscribed during it hears only later events; calling
+  `dispatch()` from a listener asserts. Single-threaded, listeners must not throw. No priorities, filters or ECS hooks
+  (component added/removed) yet; crossing threads comes with the job system.
 - **`Tests/`**: one executable, `CoreTests`, registered with CTest, with a small harness (`Check.hpp`: `TEST(name)` and
-  `CHECK(...)`, which stays active in Release). It mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`). No test
-  framework yet; choosing one is part of phase 1. See "Testing" above for what is tested and how.
+  `CHECK(...)`, which stays active in Release). It mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/` and
+  `Tests/Events/`). No test framework yet; choosing one is part of phase 1. See "Testing" above for what is tested and
+  how.
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (an empty `main` for now). Owns
   `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
