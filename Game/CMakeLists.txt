@@ -133,6 +133,7 @@ add_slang_shader(cloud cloudVertMain cloudFragMain) # the clouds
 add_slang_shader(sky skyVertMain skyFragMain)      # the sky: gradient, sun, moon and stars
 add_slang_shader(precip precipVertMain precipFragMain) # the rain and the snow
 add_slang_shader(glow glowVertMain glowFragMain)       # the halos around lamps
+add_slang_shader(particles particlesVertMain particlesFragMain) # the smoke, the steam and the sparks of the machines
 add_slang_shader(wireframe wireVertMain wireFragMain) # the wireframe debug view
 add_slang_shader(model modelVertMain modelFragMain modelShadowVertMain modelMotionVertMain modelMotionFragMain) # glTF models: metallic-roughness materials, lit like the world
 add_slang_shader_rt(model modelVertMain modelFragMain modelShadowVertMain modelMotionVertMain modelMotionFragMain)

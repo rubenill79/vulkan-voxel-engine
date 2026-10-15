@@ -179,6 +179,13 @@ public:
   vk::raii::Pipeline const &getGlowPipeline() const { return glowPipeline; }
 
   /**
+   * @brief Get the pipeline that draws the smoke, the steam and the sparks of the machines: a quad for each particle, made by the shader from the vertex and instance
+   * numbers (see particles.slang). Blended as premultiplied color (so that a spark, whose alpha is 0, adds), depth tested but not written, both faces drawn.
+   * @return The pipeline.
+   */
+  vk::raii::Pipeline const &getParticlePipeline() const { return particlePipeline; }
+
+  /**
    * @brief Check whether the wireframe pipelines exist (the GPU can draw triangles as lines).
    * @return True if getWireframeOverlayPipeline() and getWireframeOnlyPipeline() can be used.
    */
@@ -249,6 +256,7 @@ private:
   vk::raii::Pipeline skyPipeline = nullptr;
   vk::raii::Pipeline precipitationPipeline = nullptr;
   vk::raii::Pipeline glowPipeline = nullptr;
+  vk::raii::Pipeline particlePipeline = nullptr;
   vk::raii::Pipeline shadowPipeline = nullptr;
   vk::raii::Pipeline wireframeOverlayPipeline = nullptr;
   vk::raii::Pipeline wireframeOnlyPipeline = nullptr;

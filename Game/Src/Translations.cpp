@@ -299,6 +299,8 @@ void registerTranslations() {
       {"Still", "Quietas"},
       {"Lamp glow", "Brillo de las lámparas"},
       {"A soft halo around each lamp (models with a light, like the Lamp): all of it at night and a little by day.", "Un halo suave alrededor de cada lámpara (los modelos con luz, como la Lámpara): entero de noche y un poco de día."},
+      {"Smoke and steam", "Humo y vapor"},
+      {"The smoke, steam and sparks that machines give off while they work (chimneys, vents; see `emit` in models.ini).", "El humo, el vapor y las chispas que sueltan las máquinas mientras trabajan (chimeneas, respiraderos; ver `emit` en models.ini)."},
       {"Water and sky", "Agua y cielo"},
       {"Water reflections", "Reflejos del agua"},
       {"Sky only: the water mirrors the sky, the sun, the moon and the clouds. Sky and terrain: it also mirrors the land, by drawing the world again as the water\nsees it (a pass for each height of water in view), or by rays (Ray tracing tab).", "Solo cielo: el agua refleja el cielo, el sol, la luna y las nubes. Cielo y terreno: refleja también la tierra, dibujando el mundo de nuevo como lo ve el agua\n(una pasada por cada altura de agua a la vista), o con rayos (pestaña Trazado de rayos)."},

@@ -111,6 +111,7 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
   vk::raii::ShaderModule skyModule = createShaderModule(device, readFile(shaderDirectory / "sky.spv"));
   vk::raii::ShaderModule precipitationModule = createShaderModule(device, readFile(shaderDirectory / "precip.spv"));
   vk::raii::ShaderModule glowModule = createShaderModule(device, readFile(shaderDirectory / "glow.spv"));
+  vk::raii::ShaderModule particlesModule = createShaderModule(device, readFile(shaderDirectory / "particles.spv"));
 
   vk::PipelineShaderStageCreateInfo vertShaderStageInfo{
       .stage = vk::ShaderStageFlagBits::eVertex, .module = sceneModule, .pName = "vertMain"};
@@ -483,6 +484,39 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
        .renderPass = nullptr},
       {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
   glowPipeline = vk::raii::Pipeline(device.getDevice(), nullptr, glowCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+
+  // The smoke, the steam and the sparks of the machines: the same again, blended as premultiplied color: what is there times what the particle lets through, plus the
+  // particle's color (which is already times its opacity), so that a spark with an alpha of 0 only adds.
+  vk::PipelineShaderStageCreateInfo particleStages[] = {
+      {.stage = vk::ShaderStageFlagBits::eVertex, .module = particlesModule, .pName = "particlesVertMain"},
+      {.stage = vk::ShaderStageFlagBits::eFragment, .module = particlesModule, .pName = "particlesFragMain"}};
+  vk::PipelineColorBlendAttachmentState particleBlendAttachment{
+      .blendEnable = vk::True,
+      .srcColorBlendFactor = vk::BlendFactor::eOne,
+      .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+      .colorBlendOp = vk::BlendOp::eAdd,
+      .srcAlphaBlendFactor = vk::BlendFactor::eZero,
+      .dstAlphaBlendFactor = vk::BlendFactor::eOne,
+      .alphaBlendOp = vk::BlendOp::eAdd,
+      .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                        vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
+  vk::PipelineColorBlendStateCreateInfo particleColorBlending{
+      .logicOpEnable = vk::False, .attachmentCount = 1, .pAttachments = &particleBlendAttachment};
+  vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> particleCreateInfoChain = {
+      {.stageCount = 2,
+       .pStages = particleStages,
+       .pVertexInputState = &skyVertexInput,
+       .pInputAssemblyState = &inputAssembly,
+       .pViewportState = &viewportState,
+       .pRasterizationState = &cloudRasterizer,
+       .pMultisampleState = &multisampling,
+       .pDepthStencilState = &translucentDepthStencil,
+       .pColorBlendState = &particleColorBlending,
+       .pDynamicState = &dynamicState,
+       .layout = pipelineLayout,
+       .renderPass = nullptr},
+      {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
+  particlePipeline = vk::raii::Pipeline(device.getDevice(), nullptr, particleCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
 
   if (!device.supportsWireframe()) {
     return;

@@ -803,6 +803,7 @@ void Factory::step(float seconds) {
 void Factory::draw(Renderer &renderer) {
   sync();
   drawParts(renderer);
+  drawEmitters(renderer);
   auto const &kinds = props.getKinds();
   for (uint32_t id : order) {
     Machine const &machine = machines.at(id);
@@ -872,6 +873,77 @@ void Factory::drawParts(Renderer &renderer) {
         transform = glm::translate(transform, part.axis * (part.amount * std::sin(2.0f * glm::pi<float>() * part.frequency * machine.phase)));
       }
       renderer.drawModel(*kinds[machine.partKinds[i]].model, transform);
+    }
+  }
+}
+
+// The smoke, the steam and the sparks of the machines that work: each emitter of a machine's spec is given to the renderer with the times it has run. The particles are not
+// simulated (see particles.slang): where each one is follows from those times and the clock, so all that is kept here is when a run began and when it ended.
+void Factory::drawEmitters(Renderer &renderer) {
+  // A stop shorter than this does not end a plume (the smoke goes on as if the machine had not stopped), and what is let out stays in the air for no more than the longest life.
+  static constexpr float BRIDGE = 0.6f;
+  static constexpr float LINGER = 6.0f;
+  auto const &kinds = props.getKinds();
+  auto const &all = props.all();
+  float const now = renderer.getClouds().time;
+  for (uint32_t id : order) {
+    Machine &machine = machines.at(id);
+    if (machine.propIndex >= all.size()) {
+      continue;
+    }
+    Prop const &prop = all[machine.propIndex];
+    std::vector<EmitterSpec> const &emitters = kinds[prop.kind].machine.emitters;
+    if (emitters.empty()) {
+      continue;
+    }
+    // On while it works: with fuel, if it burns any, and with power, if it draws some (a machine that waits for either stands still and gives off nothing).
+    bool const on = machine.working && machine.valid && (!machine.burns || hasFuel(machine)) && (machine.power <= 0.0f || machine.satisfaction > 0.01f);
+    if (now < machine.emitFrom) {
+      // (The world's clock went back: a world was loaded.)
+      machine.emitFrom = now;
+      machine.emitUntil = now;
+      machine.previousFrom = 1.0f;
+      machine.previousUntil = 0.0f;
+    }
+    if (on && !machine.emitting) {
+      if (machine.emitUntil >= machine.emitFrom && now - machine.emitUntil > BRIDGE) {
+        // It had run, and stopped long enough ago for the plume to have gone: keep that run, so that its tail is not cut off, and begin a new one.
+        machine.previousFrom = machine.emitFrom;
+        machine.previousUntil = machine.emitUntil;
+        machine.emitFrom = now;
+      } else if (machine.emitUntil < machine.emitFrom) {
+        machine.emitFrom = now; // (the first time)
+      }
+      machine.emitting = true;
+    } else if (!on && machine.emitting) {
+      machine.emitting = false;
+      machine.emitUntil = now;
+    }
+    if (!machine.emitting && now - machine.emitUntil > LINGER) {
+      continue; // (nothing of it is left in the air)
+    }
+    float strength = 1.0f;
+    if (machine.generates > 0.0f) {
+      strength = std::clamp(machine.load, 0.3f, 1.0f);
+    } else if (machine.power > 0.0f) {
+      strength = std::clamp(machine.satisfaction, 0.3f, 1.0f);
+    }
+    glm::mat4 const base = props.transformOf(prop);
+    for (std::size_t i = 0; i < emitters.size(); ++i) {
+      EmitterSpec const &spec = emitters[i];
+      ParticleEmitter emitter;
+      emitter.position = glm::vec3(base * glm::vec4(spec.offset, 1.0f));
+      emitter.kind = spec.kind;
+      emitter.size = spec.size;
+      emitter.rate = spec.rate;
+      emitter.start = machine.emitFrom;
+      emitter.end = machine.emitting ? 1.0e30f : machine.emitUntil;
+      emitter.previousStart = machine.previousFrom;
+      emitter.previousEnd = machine.previousUntil;
+      emitter.strength = strength;
+      emitter.scale = prop.scale * kinds[prop.kind].scale;
+      emitter.seed = id * 8u + static_cast<uint32_t>(i);
+      renderer.addEmitter(emitter);
     }
   }
 }

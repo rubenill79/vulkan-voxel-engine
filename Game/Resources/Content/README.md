@@ -143,6 +143,12 @@ role = item          # what rides on the belts; it is not placed by hand
   turns). The part is a model like any other (its file in `models/`, `placeable = false` in `models.ini` so that the Build menu does not offer it); the clock is the seconds the machine
   has worked (a generator's, at full load), so a machine that stops stops where it is, and one that works slower for lack of power moves slower. The samples have a spinning rotor on
   the miner, a piston on the press, a spool on the wire drawer and an arm on the assembler, and a fan on the generator (`Tools/factory_models.py` makes them).
+* **Smoke, steam and sparks.** `emit = smoke 0 0 1.3 rate 7 size 0.25; steam 0.3 0 0.9; sparks 0 0 0.8` makes a machine let particles out while it works: `smoke` (dark puffs that rise,
+  lean with the wind and thin out), `steam` (white, faster, gone sooner) or `sparks` (small, hot, thrown up and falling), from `x y z` in the machine's own space (before its size and
+  turn), and optionally `rate` (how many a second, 0.5 to 40; the kind has its own) and `size` (the radius a particle starts with, in blocks, up to 2). A machine lets them out while
+  it works (one that burns fuel only while it has some, one that draws power only while it has some), and what is in the air goes on after it stops. A generator's are the
+  stronger the more load it has. Settings > Graphics > "Smoke and steam" says how much of them is drawn. The samples: the smelters' chimneys, the generator's stack, the press's
+  steam and the assembler's sparks.
 * **Chests** keep everything that comes to them (point at one to read what it holds). A chest with an output (`out = front`, and `rate`, the items a second) also puts what it
   holds out on what is joined to it, one kind after the other: the sample `unloader`. One in the middle of a line is a buffer, and one at the start feeds a line from what you
   put in it.

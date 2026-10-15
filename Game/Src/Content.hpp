@@ -112,6 +112,8 @@ constexpr BlockId FIRST_CONTENT_BLOCK = 41;
  * `rate` (a chest with an output: items a second) and `port_height` (how high the ports are above the model's origin; 0.3). Any model can have a `cost` (`2 ingot + copper_ingot`:
  * what placing it takes from the player's inventory when building is not free). A model can be a lamp: `light = 1 0.8 0.5` (the color of the light it gives, three numbers from
  * 0 to 1) with `light_intensity` (how bright, 5), `light_radius` (how far it reaches, in blocks, 12) and `light_offset` (where the light is, in the model's own space: `0 0 1.25`).
+ * A machine can let out smoke, steam or sparks while it works: `emit = smoke 0 0 1.3 rate 7 size 0.25; steam 0.3 0 0.9` (the kind, where it comes out in the machine's own space, and
+ * optionally how many a second and how big a particle starts).
  *
  * A tile is named by a PNG of TILE_SIZE x TILE_SIZE pixels in the folder `tiles` (its name without ".png"), or is one of the game's own
  * (see builtInTile()). A section that has a mistake is left out, with a line in Content::problems, and the others are still loaded.

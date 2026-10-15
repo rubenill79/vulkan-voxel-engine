@@ -116,6 +116,11 @@ struct GlobalUniforms
     // above white; with the player's Highlights at 0 it is white, as on SDR), z: where that bringing down starts (0.85 on SDR; 1 in the HDR mode, which leaves what is under white as it
     // is), w: 1 in the HDR mode
     float4 displayParams;
+    // The smoke, steam and sparks of the machines (particles.slang). x: how many emitters there are (at most 64), y: how many of the particles are drawn (0..1), zw: not used
+    float4 particleParams;
+    // The emitters, the nearest first, four float4 each: xyz where and w the size (0: the kind's); x when it began, y when it ended, z the rate (0: the kind's), w how strong;
+    // x the kind, y its seed, z the scale; and x when its run before that began, y when it ended
+    float4 particleEmitters[256];
     // The lamps, the nearest first: xyz where each is and w how far it reaches (nothing farther is lit by it), and the color of its light with its brightness
     float4 lightPositions[32];
     float4 lightColors[32];

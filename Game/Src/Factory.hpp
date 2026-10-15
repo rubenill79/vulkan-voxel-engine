@@ -262,6 +262,13 @@ private:
     // The parts that move: the kind of each model of the spec's animations (none if it was not found), and how many seconds the machine has worked (what they are drawn by).
     std::vector<uint32_t> partKinds;
     float phase = 0.0f;
+    // Smoke, steam and sparks (see drawEmitters()): whether its emitters were on when it was last drawn, the renderer's clock at which the run it is in began (and at which
+    // the last one ended, which is before it began while it runs), and the run before that one (it ended before it began: none).
+    bool emitting = false;
+    float emitFrom = 0.0f;
+    float emitUntil = -1.0e9f;
+    float previousFrom = 1.0f;
+    float previousUntil = 0.0f;
     bool mining = false;
     std::vector<MineSource> sources;
     uint32_t yield = 6;
@@ -295,6 +302,7 @@ private:
   static void drawPort(Renderer &renderer, Port const &port, bool output, float brightness);
   static void drawWire(Renderer &renderer, glm::vec3 const &from, glm::vec3 const &to);
   void drawParts(Renderer &renderer);
+  void drawEmitters(Renderer &renderer);
   void sync();
   void rebuild();
   bool accept(Machine &machine, std::size_t port, uint32_t kind, bool commit);

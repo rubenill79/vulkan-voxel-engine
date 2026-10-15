@@ -211,6 +211,57 @@ std::optional<std::vector<Side>> parseSides(std::string const &text) {
   return sides;
 }
 
+// "smoke 0 0 1.3 rate 7 size 0.25; steam 0.3 0 0.9": what a machine lets out, from where (in its own space), and optionally how many a second and how big.
+std::optional<std::vector<EmitterSpec>> parseEmitters(std::string const &text) {
+  std::vector<EmitterSpec> emitters;
+  std::size_t start = 0;
+  while (true) {
+    std::size_t const semicolon = text.find(';', start);
+    std::istringstream words(text.substr(start, semicolon == std::string::npos ? std::string::npos : semicolon - start));
+    std::string kind;
+    EmitterSpec emitter;
+    if (!(words >> kind >> emitter.offset.x >> emitter.offset.y >> emitter.offset.z)) {
+      return std::nullopt;
+    }
+    kind = lower(kind);
+    if (kind == "smoke") {
+      emitter.kind = ParticleKind::Smoke;
+    } else if (kind == "steam") {
+      emitter.kind = ParticleKind::Steam;
+    } else if (kind == "sparks") {
+      emitter.kind = ParticleKind::Sparks;
+    } else {
+      return std::nullopt;
+    }
+    if (!std::isfinite(emitter.offset.x) || !std::isfinite(emitter.offset.y) || !std::isfinite(emitter.offset.z) || glm::length(emitter.offset) > 64.0f) {
+      return std::nullopt;
+    }
+    std::string word;
+    while (words >> word) {
+      float number = 0.0f;
+      if (!(words >> number) || !std::isfinite(number)) {
+        return std::nullopt;
+      }
+      word = lower(word);
+      if (word == "rate" && number >= 0.5f && number <= 40.0f) {
+        emitter.rate = number;
+      } else if (word == "size" && number > 0.0f && number <= 2.0f) {
+        emitter.size = number;
+      } else {
+        return std::nullopt;
+      }
+    }
+    emitters.push_back(emitter);
+    if (emitters.size() > 8) {
+      return std::nullopt;
+    }
+    if (semicolon == std::string::npos) {
+      return emitters;
+    }
+    start = semicolon + 1;
+  }
+}
+
 std::optional<glm::vec3> parseColor(std::string const &text) {
   std::istringstream in(text);
   glm::vec3 color;
@@ -621,6 +672,14 @@ Content loadContent(std::filesystem::path const &directory) {
           } else {
             model.machine.animations = std::move(*parts);
           }
+        } else if (key == "emit") {
+          std::optional<std::vector<EmitterSpec>> emitters = parseEmitters(found.first);
+          if (!emitters) {
+            problem(where, "emit has to be like \"smoke 0 0 1.3 rate 7 size 0.25; steam 0.3 0 0.9\" (smoke, steam or sparks, where it comes out in the machine's own space, and optionally rate: how many a second, 0.5 to 40, and size: the radius they start with, to 2 blocks; at most 8)");
+            ok = false;
+          } else {
+            model.machine.emitters = std::move(*emitters);
+          }
         } else if (key == "out_height") {
           std::optional<float> number = parseFloat(found.first);
           if (!number || *number <= 0.0f || *number > 100.0f) {
@@ -793,6 +852,10 @@ Content loadContent(std::filesystem::path const &directory) {
     }
     if (!model.machine.animations.empty() && model.machine.role != Role::Machine) {
       problem("models.ini:[" + model.id + "]", "only a model with role = machine has parts that move while it works");
+      ok = false;
+    }
+    if (!model.machine.emitters.empty() && model.machine.role != Role::Machine) {
+      problem("models.ini:[" + model.id + "]", "only a model with role = machine lets smoke, steam or sparks out while it works");
       ok = false;
     }
     if (!model.machine.fuel.empty() && model.machine.role != Role::Machine) {

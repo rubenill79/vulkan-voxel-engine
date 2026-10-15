@@ -940,6 +940,11 @@ void SettingsWindow::drawGraphicsTab() {
   if (ImGui::SliderFloat("##lampGlow", &lampGlow, 0.0f, 1.0f, lampGlow > 0.0f ? "%.2f" : tr("Off"))) {
     engine.getRenderer().setLampGlow(lampGlow);
   }
+  float particles = engine.getRenderer().getParticles();
+  row(tr("Smoke and steam"), tr("The smoke, steam and sparks that machines give off while they work (chimneys, vents; see `emit` in models.ini)."));
+  if (ImGui::SliderFloat("##particles", &particles, 0.0f, 1.0f, particles > 0.0f ? "%.2f" : tr("Off"))) {
+    engine.getRenderer().setParticles(particles);
+  }
 
   ImGui::SeparatorText(tr("Water and sky"));
   Water &water = lighting.getWater();

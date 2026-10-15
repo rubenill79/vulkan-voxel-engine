@@ -36,6 +36,7 @@
 #include "Engine/ModelRenderer.hpp"
 #include "Engine/OcclusionBuffer.hpp"
 #include "Engine/OcclusionReducer.hpp"
+#include "Engine/Particles.hpp"
 #include "Engine/Pipeline.hpp"
 #include "Engine/RayTracing.hpp"
 #include "Engine/ShadowMap.hpp"
@@ -391,6 +392,15 @@ public:
   float getLampGlow() const { return lampGlow; }
 
   /**
+   * @brief How much of the smoke, steam and sparks that the emitters given with addEmitter() let out is drawn, from 0 (none) to 1 (all of it): the share of each emitter's
+   * particles (particles.slang).
+   */
+  void setParticles(float amount) { particleAmount = amount; }
+
+  /** @brief How much of the emitters' particles is drawn. */
+  float getParticles() const { return particleAmount; }
+
+  /**
    * @brief Choose the most anti-aliasing samples per pixel to draw with (the highest the GPU supports that is not more than this; at least two: the scene is resolved
    * from multisampled images). It takes effect at the start of the next frame: the pictures the scene is drawn into and the pipelines are made again.
    * @param maxSamples 2, 4, 8 ...; 0 means as many as the GPU supports. While a temporal upscaler is in use (the jitter anti-aliases) the scene is drawn with 2
@@ -636,6 +646,14 @@ public:
    * @param light The lamp.
    */
   void addPointLight(PointLight const &light) { pointLights.push_back(light); }
+
+  /**
+   * @brief Let smoke, steam or sparks out of a point in the next frame (like addPointLight(), once a frame for as long as the emitter is there, or still has particles in
+   * the air). Nothing is simulated: where the particles are follows from the emitter's times and the clock (Clouds::time), see particles.slang. When more than
+   * MAX_PARTICLE_EMITTERS are given the ones nearest to the camera are drawn.
+   * @param emitter The emitter.
+   */
+  void addEmitter(ParticleEmitter const &emitter) { emitters.push_back(emitter); }
 
   /**
    * @brief Get the pool all meshes drawn by this renderer live in.
@@ -1148,6 +1166,7 @@ private:
   float plantSway = 1.0f;
   std::array<uint32_t, 4> swayTiles{};
   float lampGlow = 1.0f;
+  float particleAmount = 1.0f;
   RayTracingOptions rayOptions;
   bool usingRayTracingShaders = false; // which variant of the shaders the pipelines were made from
   bool pipelinesStale = false;         // they are made again at the start of the next frame
@@ -1207,6 +1226,8 @@ private:
   bool lampsActive = false;            // whether the frame has lamps: the pipelines with the lamps' code in are the ones drawn with (see Pipeline::getPipeline())
   std::vector<PointLight> pointLights; // the lamps given for the next frame (see addPointLight())
   std::vector<PointLight> frameLights; // the ones that shine in the frame being drawn: the nearest MAX_POINT_LIGHTS of them
+  std::vector<ParticleEmitter> emitters;      // the emitters given for the next frame (see addEmitter())
+  std::vector<ParticleEmitter> frameEmitters; // the ones drawn in the frame being drawn: the nearest MAX_PARTICLE_EMITTERS of them within reach
   uint64_t frameCounter = 0;
   std::filesystem::path shaderDirectory;
   std::function<void(vk::CommandBuffer)> overlay;
@@ -1242,6 +1263,7 @@ private:
   void recordBackdrop(FrameData const &frame, std::vector<Batch> const &list, vk::Rect2D area);
   void recordPrecipitation(FrameData const &frame);
   void recordLampGlow(FrameData const &frame);
+  void recordParticles(FrameData const &frame);
   void recordClouds(FrameData const &frame, float eyeHeight);
   void recordSky(FrameData const &frame);
   void recordMirrors(FrameData const &frame);

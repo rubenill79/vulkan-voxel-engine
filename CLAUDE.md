@@ -552,6 +552,33 @@ timings need an unfrozen pose.
   build under the validation layers (Fifo): clean. Not done: the lamps' *halo* is still not in the mirror (the bulb's image is the model's, or the average color when traced), the glint is
   not occluded by anything but the traced lamp shadows (without `rt.lightShadows` the light goes through walls here too), and the far terrain's water (the backdrop's pipeline) has none.
 
+- **Smoke, steam and sparks** (2026-10-15, after "what next": which machines work, and some life in the factory; `Core/Include/Engine/Particles.hpp`, `Game/Resources/Shaders/particles.slang`,
+  `Renderer::addEmitter()` / `setParticles()`, `Pipeline::getParticlePipeline()`, `Factory::drawEmitters()`, `emit` in `models.ini`, `MachineSpec::emitters`, `graphics.particles` in `settings.ini`, Settings >
+  Graphics > "Smoke and steam"): a machine with `emit = smoke 0 0 1.34; steam 0.3 0 0.9 size 0.1; sparks 0 0 0.9 rate 10` lets particles out of those places (its own space, so they turn and scale with it)
+  for as long as it works (`Factory::drawEmitters()`: working, with fuel if it burns any, with power if it draws some; what is in the air goes on after it stops; a generator's are stronger with its load).
+  *Nothing is simulated.* A particle is a camera-facing quad whose place, size and opacity are a function of its age, and its age follows from the clock (`Clouds::time`, the simulation's: it pauses
+  with it) and its number, so there is no vertex buffer, no per-particle memory and no CPU work between frames: the renderer keeps the nearest 64 emitters within 192 blocks (`ParticleEmitter`: place,
+  kind, size, rate, strength, seed, and the clock times at which it began and ended, and the run before that one), puts them in the global uniforms (`particleParams`, `particleEmitters`: four
+  float4 each) and `recordParticles()` draws `PARTICLES_PER_EMITTER` (48) instances of 6 vertices for each, after the translucent batches and the lamps' halos and before the rain and the clouds
+  (the same slot as `glow.slang`: depth tested, not written, both faces; not in the mirror passes or the traced reflections). The particle numbered n of an emitter is let out at (n + phase) / rate, the
+  newest is `floor(time * rate - phase)` and an instance's slot says how many before it this one is; it is drawn if it was let out while the emitter was on (between the start and the end, or the run
+  before) and is younger than the kind's life (smoke 5 s, 7 a second; steam 2.6 s, 12; sparks 0.8 s, 20), at most 48 in the air. Smoke rises (about 1 block/s, 8% either way, slowing; steam 2), leans with the clouds' wind
+  by its strength (`globals.cloudLayout.zw`), wanders and grows (its radius times 1 + 3.8 sqrt(age / life)) and goes from nearly black to grey, lit by the sky and a part of the sun only (dark at night, which
+  reads well against the sky; the lamps do not light it); steam is whiter, faster and gone sooner; sparks are thrown out and fall under gravity, and are *added* (alpha 0 with the pipeline's
+  premultiplied blend, One / OneMinusSrcAlpha), hot to red, as a light (`lightGain()`: above white in the HDR mode). A puff is a bell (`exp(-3.2 r^2)`) with a little value noise on it, so that those
+  that overlap make a column and not a string of discs. The player's amount thins them by each particle's own random number (the same ones always), they fade out within 3 blocks of the camera (one puff
+  must not fill the picture) and at the far end of the reach, and in haze (`airOpticalDepth`). The factory keeps for each machine the renderer's clock at which its run began and ended and the run before
+  (`Machine::emitFrom` / `emitUntil` / `previousFrom` / `previousUntil`): a stop shorter than 0.6 s is bridged (the plume goes on), a longer one keeps the old run so that its tail is not cut off, and a
+  third run within the life of the first drops the first one's tail (the only pop left). The first version drew balls with gaps between them in the press's steam: each particle's rise speed was
+  random over 0.85 to 1.35 blocks/s for smoke and 1.7 to 2.4 for steam, so the faster ones caught up with those before them (bunching, 12 a second at 2 blocks a second is 0.17 blocks apart: they should have overlapped); a
+  narrower spread (+-8%) and the bell shape give columns. Looked at (the factory demo, 2560x1331, DLSS and bilinear, by day and with the sun at 0 and the ambient at 0.05, HDR on and off): the
+  smelters' smoke leans downwind and widens, the presses' steam is two white columns, the assembler's sparks are small orange points; with the layers (`build-debug`, Fifo) no message; `Content: 35
+  models, 0 problems`. Cost (RTX 3060 Ti, rays traced, DLSS, 10 blocks from the plumes, two runs each alternating, `graphics.particles` 1 against 0): the GPU's busy time 9.081 / 9.107 against 9.066 /
+  9.094 ms (+0.014: inside the noise), the CPU side +0.01 ms; the draw is at most 64 x 48 quads, and a plume close to the camera is overdraw, which the near fade keeps small. Not done: the motion
+  itself (time) was not watched, and not under the temporal upscalers beyond a still picture (their motion vectors know only the camera's and the models': a faint trail is expected, as for plants);
+  no soft particles (a puff that meets the chimney or the ground has a hard edge: small, since a particle is small and faint where it begins); no sorting among particles or against the water's
+  translucent faces beyond the draw order; no shadows from smoke and none in the water's mirror or the traced reflections; and the particles are only for machines (`role = machine`), not for a
+  decorative model (a campfire) or for a miner's dust.
 - **Upscaling** (2026-10-12; `Core/Src/Upscaler.cpp`, `Game/Resources/Shaders/upscale.slang`, AMD's FSR 1 headers in `Game/Resources/Shaders/fsr/`, MIT):
   the scene can be drawn smaller than the window (the render scale, 33 to 100%: the picture is resolved into `Swapchain::getSceneImage()`) and is stretched to the window's size
   by `Graphics > Upscaler`: `UpscaleMode::Bilinear` (the hardware's blit, as it always was) or `UpscaleMode::Fsr1` (`graphics.upscaler = fsr1`, `graphics.upscaleSharpness`):

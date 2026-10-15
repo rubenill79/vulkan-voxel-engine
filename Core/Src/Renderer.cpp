@@ -105,6 +105,10 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 lightParams;
   // x: how much brighter than white the lights are drawn (1 on an SDR display), y: what a highlight is brought down to, z: where that starts (see displayParams in common.slang).
   alignas(16) glm::vec4 displayParams;
+  // x: how many emitters of smoke, steam and sparks there are, y: how much of their particles is drawn (see particles.slang).
+  alignas(16) glm::vec4 particleParams;
+  // The emitters, the nearest first, four vec4s each (see common.slang).
+  alignas(16) std::array<glm::vec4, MAX_PARTICLE_EMITTERS * 4> particleEmitters;
   // The lamps, the nearest first: xyz where each is and w how far it reaches, and its color (with its brightness).
   alignas(16) std::array<glm::vec4, MAX_POINT_LIGHTS> lightPositions;
   alignas(16) std::array<glm::vec4, MAX_POINT_LIGHTS> lightColors;
@@ -640,6 +644,34 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
     shadowOcclusion.invalidate();
   }
 
+  // The emitters of smoke, steam and sparks given for the frame: the ones within reach, and when there are more than the shaders take the nearest of them. (With the particles
+  // off they are not looked at.)
+  frameEmitters = std::move(emitters);
+  emitters.clear();
+  if (particleAmount <= 0.0f) {
+    frameEmitters.clear();
+  }
+  std::erase_if(frameEmitters, [&](ParticleEmitter const &emitter) {
+    glm::vec3 const away = emitter.position - eyePosition;
+    return glm::dot(away, away) > PARTICLE_REACH * PARTICLE_REACH;
+  });
+  if (frameEmitters.size() > MAX_PARTICLE_EMITTERS) {
+    std::ranges::nth_element(frameEmitters, frameEmitters.begin() + static_cast<std::ptrdiff_t>(MAX_PARTICLE_EMITTERS),
+                             [&](ParticleEmitter const &a, ParticleEmitter const &b) {
+                               return glm::distance(eyePosition, a.position) < glm::distance(eyePosition, b.position);
+                             });
+    frameEmitters.resize(MAX_PARTICLE_EMITTERS);
+  }
+  std::array<glm::vec4, MAX_PARTICLE_EMITTERS * 4> emitterData{};
+  for (std::size_t i = 0; i < frameEmitters.size(); ++i) {
+    ParticleEmitter const &emitter = frameEmitters[i];
+    emitterData[i * 4] = glm::vec4(emitter.position, emitter.size);
+    emitterData[i * 4 + 1] = glm::vec4(emitter.start, emitter.end, emitter.rate, emitter.strength);
+    emitterData[i * 4 + 2] = glm::vec4(static_cast<float>(emitter.kind), static_cast<float>(emitter.seed), emitter.scale, 0.0f);
+    emitterData[i * 4 + 3] = glm::vec4(emitter.previousStart, emitter.previousEnd, 0.0f, 0.0f);
+  }
+  glm::vec4 const particleParams(static_cast<float>(frameEmitters.size()), std::clamp(particleAmount, 0.0f, 1.0f), 0.0f, 0.0f);
+
   static bool const noLampGlint = std::getenv("GAME_NO_LAMP_GLINT") != nullptr; // (to compare: the water shows no shine of the lamps)
 
   // What the shaders need to know about the display (displayParams in common.slang). On an SDR display the lights are drawn at white and what is brighter than the picture holds is
@@ -733,6 +765,8 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
                                  tracedLightShadows ? static_cast<float>(std::min<std::size_t>(frameLights.size(), MAX_LAMP_SHADOWS)) : 0.0f,
                                  std::clamp(lampGlow, 0.0f, 1.0f), noLampGlint ? 0.0f : 1.0f),
         .displayParams = displayParams,
+        .particleParams = particleParams,
+        .particleEmitters = emitterData,
         .lightPositions = lampPositions,
         .lightColors = lampColors,
         .weatherClimate = weather.climate};
@@ -1626,6 +1660,16 @@ void Renderer::recordLampGlow(FrameData const &frame) {
   stats.drawCalls++;
 }
 
+void Renderer::recordParticles(FrameData const &frame) {
+  if (particleAmount <= 0.0f || frameEmitters.empty()) {
+    return;
+  }
+  vk::raii::CommandBuffer const &commandBuffer = frame.commandBuffer;
+  commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getParticlePipeline());
+  commandBuffer.draw(6, static_cast<uint32_t>(frameEmitters.size()) * PARTICLES_PER_EMITTER, 0, 0);
+  stats.drawCalls++;
+}
+
 void Renderer::recordClouds(FrameData const &frame, float eyeHeight) {
   if (!clouds.enabled || clouds.opacity <= 0.0f) {
     return;
@@ -2143,6 +2187,8 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
   if (!wireOnly) {
     // The halos of the lamps: added over what is there, behind the rain and the clouds.
     recordLampGlow(frame);
+    // The smoke, the steam and the sparks of the machines: blended over what is there, behind the rain and the clouds.
+    recordParticles(frame);
     // The rain falls under the clouds: seen from above them it is behind them (drawn before they are blended over it), and seen from
     // below it is in front of them.
     bool const aboveClouds = clouds.enabled && eyePosition.z > weather.top;

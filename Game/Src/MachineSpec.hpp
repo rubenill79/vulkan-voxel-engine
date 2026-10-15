@@ -7,6 +7,8 @@
 
 #include <glm/glm.hpp>
 
+#include "Engine/Particles.hpp"
+
 /**
  * @brief What a placed model does in the factory.
  */
@@ -91,6 +93,19 @@ struct PartAnimation {
 };
 
 /**
+ * @brief Smoke, steam or sparks that a machine lets out while it works (models.ini `emit`).
+ */
+struct EmitterSpec {
+  ParticleKind kind = ParticleKind::Smoke;
+  /** @brief Where the particles come out, in the machine's own space (Z up, in blocks, before the machine's size and turn). */
+  glm::vec3 offset{0.0f, 0.0f, 1.0f};
+  /** @brief How many a second (0: what the kind has). */
+  float rate = 0.0f;
+  /** @brief The radius a particle starts with, in blocks (0: what the kind has). */
+  float size = 0.0f;
+};
+
+/**
  * @brief How a model takes part in the factory, as models.ini gives it (see Content): its role and what the role needs.
  *
  * A model's ports are in the middle of the sides of its box, `portHeight` above its origin: an input takes items in, an output lets them out, the way the side
@@ -163,6 +178,8 @@ struct MachineSpec {
   float reach = 0.0f;
   /** @brief For a machine: the parts that move while it works (models.ini `animate`). */
   std::vector<PartAnimation> animations;
+  /** @brief For a machine: the smoke, steam and sparks it lets out while it works (models.ini `emit`). */
+  std::vector<EmitterSpec> emitters;
 
   /** @brief The sides that have an input port, with the role's default when `inputs` is empty. */
   std::vector<Side> inputSides() const {
