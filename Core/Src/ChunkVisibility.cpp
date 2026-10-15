@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 
 #include "Engine/Chunk.hpp"
 
@@ -165,6 +166,7 @@ void ChunkVisibility::setChunk(glm::ivec3 const &coord, ChunkRegions const &regi
   cell->known = known;
   if (refineReached) {
     cell->reached = static_cast<uint8_t>((1u << (isStart ? std::max<int>(regions.count, 1) : regions.count)) - 1u);
+    refinedSince = true;
   }
   if (known && regions.count > 0) {
     if (cell->regions == NO_REGIONS) {
@@ -246,14 +248,22 @@ bool ChunkVisibility::search(glm::ivec3 const &eye, Frustum const &frustum, bool
                           (margin > 0.0f ? searchedFrustum->contains(frustum, 0.75f * static_cast<float>(dimension * CHUNK_SIZE))
                                          : searchedFrustum->getPlanes() == frustum.getPlanes());
   if (allowReuse && sameCamera && !redoNeeded) {
-    if (changedCells.empty()) {
-      ++searchCounts.reused;
+    ++callsSinceWhole;
+    // (A chunk that was refined since keeps more of the view than the exact search finds: the search is made whole again, once, when the camera has been still a while.
+    // GAME_NO_SEARCH_SETTLE=1 keeps the superset for ever, as it was, to compare.)
+    static bool const noSettle = std::getenv("GAME_NO_SEARCH_SETTLE") != nullptr;
+    if (!refinedSince || noSettle || callsSinceWhole < REFINE_REDO_AFTER) {
+      if (changedCells.empty()) {
+        ++searchCounts.reused;
+        return true;
+      }
+      extend(start);
+      ++searchCounts.extended;
       return true;
     }
-    extend(start);
-    ++searchCounts.extended;
-    return true;
   }
+  refinedSince = false;
+  callsSinceWhole = 0;
   ++searchCounts.full;
   if (++stamp == 0) {
     for (Cell &cell : cells) {

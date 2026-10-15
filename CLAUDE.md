@@ -667,13 +667,23 @@ timings need an unfrozen pose.
   flags as before against new): the share of the picture above white is the same (2.4 to 2.8% in 1 to 1.2, brightest 2.24 x paper white) and the lamps' bulbs, halos and glints
   look the same in crops; the pictures differ by 9.5 to 15.8% of the pixels by more than 2 and 0.07 to 0.78% by more than 24, where two runs of the *same* build differ by 14.0 to 14.5%
   and 0.44 to 0.50% (the water and the clouds move with the clock), so this cannot tell the flags apart: they are set as the libraries' documentation says, and nothing was
-  seen to get better or worse. *Not looked at*: a bright thing crossing the picture (the sun's disc against a dark sky, the glint at a low sun) frame by frame, and anything on the HDR
-  monitor. Validation layers (`build-debug`, Fifo, `GAME_TEST_CHANGES=hdr` with DLSS in HDR and HDR switched off under it; XeSS and FSR 3 started with HDR off and HDR switched on
+  seen to get better or worse. The sun in motion was looked at too (the same demo by day, the sun 14 degrees up and ahead, the camera turning 6 degrees a second so that the disc
+  and its glint cross the picture, one picture 7 s in; DLSS both models, XeSS, FSR 3 and the built-in temporal upscaler, flags as before against new): the shares above white
+  are the same (8.6 to 8.7% in 1 to 1.2, 0.73 to 0.74% in 2 to 4), and the disc, its edge against the clouds and the glint's path look the same in the HDR map's crops, with no
+  trail or halo around the disc in either; one picture each, a single frame of the turn, not a run of frames. *Not looked at*: anything on the HDR monitor. Validation layers (`build-debug`, Fifo, `GAME_TEST_CHANGES=hdr` with DLSS in HDR and HDR switched off under it; XeSS and FSR 3 started with HDR off and HDR switched on
   under them): only the swap chain messages the old steps give by themselves (a zero-height swap chain and a presentable image used before it was acquired).
   Found with it, older than it and not changed: a camera that stands still after the world loaded keeps a *superset* of the caves' search (`ChunkVisibility::extend()` marks a chunk
   whose regions became known as all reached, "more is drawn for a while", and nothing makes the search again while the frustum stays inside its margin): in one run 0 chunks
   hidden and 735 drawn against 250 hidden and 598 drawn, +45% triangles and about +0.6 ms of GPU time (with HDR's own 0.3 taken off), for as long as the camera does not move; it depends on when the chunks streamed in
   against the first search (HDR's swap chain being made again at the first frame changed that timing), so a still-pose comparison of two builds can differ for that reason alone.
+  *Fixed 2026-10-15* (`ChunkVisibility::refinedSince`, `callsSinceWhole`, `REFINE_REDO_AFTER`, `GAME_NO_SEARCH_SETTLE`): a chunk that the search went into and whose regions became known now
+  sets `refinedSince`, and the search made for a camera that stays inside its margin is made whole again, once, after 24 calls (a world that is still streaming in refines all the time:
+  at most one whole search in 24 frames, 1 to 1.5 ms each); `GAME_NO_SEARCH_SETTLE=1` keeps the superset for ever, to compare. The still overhead pose over the terrain (700 blocks up,
+  2560x1331, 8x MSAA, native, rays off, RTX 3050 Ti laptop), search `kept` for ever before: 13430 chunks drawn, 2165 hidden by the search, 5.66 M triangles,
+  12.7 ms of GPU time; after: 10660 drawn, 5964 hidden, 4.09 M triangles (-28%), 11.3 ms. Checked: `cpu_check 40 1` ("incremental search: ok", with a new "settled exact after 23 calls": a
+  camera that stays still gets exactly what a search made whole gives once refinements have come; the exact searches' hashes are the same), `GAME_CHECK_ITEMS=1` over the benchmark flight at
+  half length (0 items differ, 0 chunks reached by a search made now that the kept one lacks, in 12 checks), and frozen pictures with and without it (overhead 0.03% of the pixels by
+  more than 2, low 0.18%, 0.01 and 0.02% by more than 24: a few specks).
   *Darker than SDR* (reported by the player on 2026-10-15, with the monitor in HDR mode): the first version put white at the system's SDR level, which is 80 nits on that
   machine (`HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore\<monitor>\SDRWhiteLevel` = 1000, and `DisplayConfigGetDeviceInfo` says the same: it is
   Windows' lowest setting, not a failed query), so everything that is not above white sat at 80 nits and nothing was above it. What was measured: a desktop duplication probe (an

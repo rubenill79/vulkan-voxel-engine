@@ -391,9 +391,19 @@ int main(int argc, char **argv) {
       visibility.search(eyeChunk, frustum, true, MARGIN);
       std::vector<uint8_t> const refined = snapshot();
       ChunkVisibility::SearchCounts refinedCounts = visibility.takeSearchCounts();
+      // The camera stays where it is: after a while the search is made whole again by itself, and then it holds what a search made whole gives, no more.
+      uint32_t settledAfter = 0;
+      for (uint32_t call = 1; call <= 64 && settledAfter == 0; ++call) {
+        visibility.search(eyeChunk, frustum, true, MARGIN);
+        if (visibility.takeSearchCounts().full > 0) {
+          settledAfter = call;
+        }
+      }
+      std::vector<uint8_t> const settled = snapshot();
       visibility.search(eyeChunk, frustum, false, MARGIN);
       std::vector<uint8_t> const refinedWhole = snapshot();
       bool const refinedOk = holdsAll(refined, refinedWhole);
+      bool const settledOk = settled == refinedWhole;
       // 3. A camera that moved a little and turned a little.
       glm::vec3 const eye2 = camera.eye + glm::vec3(3.0f, -2.0f, 1.5f);
       glm::mat4 const view2 = glm::rotate(glm::mat4(1.0f), glm::radians(0.4f), glm::vec3(0.0f, 0.0f, 1.0f)) * glm::lookAt(eye2, camera.target + glm::vec3(3.0f, -2.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
@@ -411,10 +421,10 @@ int main(int argc, char **argv) {
         visibility.search(eyeChunk2, frustum2.widened(-3.0f), false, 0.0f);
         moveOk = holdsAll(kept, snapshot());
       }
-      std::printf("incremental %-15s %zu chunks moved: added %s (%u whole, %u extended, %u kept), refined %s (%u whole, %u extended), unknown %s, moved camera %s (%u kept)\n",
+      std::printf("incremental %-15s %zu chunks moved: added %s (%u whole, %u extended, %u kept), refined %s (%u whole, %u extended), settled %s after %u calls, unknown %s, moved camera %s (%u kept)\n",
                   camera.name, moved.size(), same ? "same" : "DIFFERENT", counts.full, counts.extended, counts.reused, refinedOk ? "superset" : "MISSING",
-                  refinedCounts.full, refinedCounts.extended, sameUnknown ? "same" : "DIFFERENT", moveOk ? "superset" : "MISSING", moveReused);
-      failures += (same ? 0 : 1) + (refinedOk ? 0 : 1) + (sameUnknown ? 0 : 1) + (moveOk ? 0 : 1);
+                  refinedCounts.full, refinedCounts.extended, settledOk ? "exact" : "DIFFERENT", settledAfter, sameUnknown ? "same" : "DIFFERENT", moveOk ? "superset" : "MISSING", moveReused);
+      failures += (same ? 0 : 1) + (refinedOk ? 0 : 1) + (settledOk ? 0 : 1) + (sameUnknown ? 0 : 1) + (moveOk ? 0 : 1);
     }
     std::printf("incremental search: %s\n", failures == 0 ? "ok" : "FAILED");
   }

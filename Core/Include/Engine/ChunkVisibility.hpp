@@ -248,6 +248,12 @@ private:
   bool redoNeeded = false;
   std::vector<uint32_t> changedCells;
   static constexpr std::size_t MAX_CHANGED = 4096;
+  // A chunk the search went into got its regions known since: what the search holds for it (and beyond it) is more than a search made now would find, drawn for nothing
+  // until it is made again. That is done once the camera has stood within the search for `REFINE_REDO_AFTER` calls (so that the chunks of a world that is still streaming in,
+  // which refine all the time, do not make it every frame), and only the one whole search settles it.
+  bool refinedSince = false;
+  uint32_t callsSinceWhole = 0;
+  static constexpr uint32_t REFINE_REDO_AFTER = 24;
   SearchCounts searchCounts;
 
   // The cell a chunk coordinate maps to, whatever it holds (null outside the layers the grid has).
