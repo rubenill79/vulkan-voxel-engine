@@ -16,9 +16,9 @@ a decision. Its tags matter: **[D]** is decided by the owner, **[P]** is a propo
 spike, a measurement or the owner's word), **[?]** is open. Don't treat a [P] as settled, and don't reopen a [D] without
 being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends on a decision.
 
-What exists in the repository today is only the CMake scaffold: a `Core` static library and a `Game` executable, both
-without sources yet, the third-party dependencies wired up and a test harness with no tests yet. All engine code is
-still to be written, phase by phase.
+What exists in the repository today is the CMake scaffold (a `Core` static library, a `Game` executable and the
+third-party dependencies wired up) and the first piece of engine code: the entity-component registry, with its tests.
+`Game` is an empty `main`. The rest of the engine is still to be written, phase by phase.
 
 ## Branches
 
@@ -118,17 +118,16 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
 the build type, no manual editing needed.
 
-**There are no sources yet**, so configuring stops with "No SOURCES given to target: Core" (and `Game`) until the first
-`.cpp` is added to each. That is the scaffold's state, not a mistake in the CMake files; to check the wiring before
-there is real code, add a throwaway `.cpp` that uses the libraries, build it, and take it out again.
+The code written so far (the ECS registry) uses none of the third-party libraries. To check that a dependency is wired
+up before real code uses it, add a throwaway `.cpp` that uses it, build it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
 locate `slangc` for shader compilation.
 
 Submodule dependencies must be checked out: `git submodule update --init --recursive`.
 
-Tests: `ctest --test-dir build --output-on-failure` (or run `build/Tests/CoreTests`); the harness has no tests yet, and
-"Testing" below says what gets tested and how. There is no linter configured yet.
+Tests: `ctest --test-dir build --output-on-failure` (or run `build/Tests/CoreTests`); "Testing" below says what gets
+tested and how. There is no linter configured yet.
 
 ## Testing
 
@@ -167,10 +166,16 @@ needed, which is with the job system. CI on Windows and Linux is the phase 1 exi
   `imgui`, `stb`, `Vulkan::Vulkan` `PUBLIC`, so anything linking `Core` gets these transitively (`tinygltf` privately:
   only the glTF loader's `.cpp` includes its header). How the plan's layers map onto folders and libraries (one
   `Core`, or several) is not decided yet.
+- **ECS** (`Core/Include/ECS/`, `Core/Src/ECS/`, namespace `ecs`): `Entity` (32-bit index + 32-bit generation),
+  `EntityAllocator` (slots, free list, aliveness), `ComponentPool<T>` (a sparse set per component type), `Registry`
+  (`create`/`destroy`/`isAlive`, `add`/`get`/`tryGet`/`has`/`remove<T>`, `view<Ts...>()`) and `View`. Components are
+  plain nothrow-movable structs, at most one of a type per entity, that refer to other entities by handle; behaviour
+  lives in systems, which are functions over a view. Not thread-safe. In debug builds adding or removing a component of
+  a type a view is walking asserts; a deferred command buffer for such changes is not written yet.
 - **`Tests/`**: one executable, `CoreTests`, registered with CTest, with a small harness (`Check.hpp`: `TEST(name)` and
-  `CHECK(...)`, which stays active in Release). It mirrors the layers (`Tests/<Layer>/`). No test framework yet;
-  choosing one is part of phase 1. See "Testing" above for what is tested and how.
-- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp`. Owns
+  `CHECK(...)`, which stays active in Release). It mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`). No test
+  framework yet; choosing one is part of phase 1. See "Testing" above for what is tested and how.
+- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (an empty `main` for now). Owns
   `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
   guarded with `if(EXISTS ...)` (its input doesn't exist yet, so today it is skipped); the asset pipeline of the plan

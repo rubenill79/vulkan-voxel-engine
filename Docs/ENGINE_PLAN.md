@@ -2,7 +2,8 @@
 
 Draft 1, 2026-10-15. High-level scope, load-bearing decisions and phases for rebuilding the project as a general engine for
 planetary-scale voxel worlds. Nothing here is code: it is what we agree on before writing any. Where it says what exists or how the code behaves, it
-means `vibe-coded`, the previous implementation: `development` has no sources yet.
+means `vibe-coded`, the previous implementation: `development` has only the first piece of the data layer so far
+(the ECS registry, section 8.2).
 
 Status tags used throughout:
 
@@ -125,7 +126,7 @@ measurements, decision) before code depends on it. "Settle by" says what turns a
 | A2 | **Planet surface representation.** One cube-sphere voxel grid vs. local voxel grids on the tangent plane, under a far field. | **[D]** no voxel LOD (the owner: voxel LODs did not look good). Procedural base *function* + a **sparse overlay of edits**; exact voxel geometry near the player, and for the rest the far-terrain model `vibe-coded` already has (tiles sampled from the generator, the chunks dissolving into them), generalised to a sphere. How the voxels' grid maps onto the sphere is still **[P]**. | Spike S2 |
 | A3 | **What a voxel looks like.** Cubic blocks (what `vibe-coded` has: tiles, greedy meshing) vs. smooth (SDF) vs. cubic near and smooth far. | **[D]** cubic blocks (2026-10-15): the generator, the mesher and the block content carry over. Block size **[D]** 1 m (2026-10-15), with partial-height shapes (slabs, ramps) for finer steps; reopened only if spike S7 or S8 shows it is a problem (saves and content depend on it). What must not be grid-bound (roads, rails, belts, buildings) is free-form and sits beside the blocks: see A13. | Owner (block size) |
 | A4 | **Threading model.** | Work-stealing job system with priorities (ported from `vibe-coded`'s) running a task graph per frame; a render thread fed by immutable frame packets; streaming, generation and meshing as background jobs; no shared mutable state without an owner. | Spike S3 |
-| A5 | **Simulation model.** | Data-oriented ECS (archetypes), fixed-step simulation decoupled from rendering, split into **regions** that can run at full detail, at reduced detail, or be fast-forwarded analytically while nobody looks at them. This is what lets factories on other planets keep producing in the DLC. | Prototype in phase 6 |
+| A5 | **Simulation model.** | Data-oriented ECS (archetypes), fixed-step simulation decoupled from rendering, split into **regions** that can run at full detail, at reduced detail, or be fast-forwarded analytically while nobody looks at them. This is what lets factories on other planets keep producing in the DLC. The storage started on 2026-10-16 as a plain sparse-set registry (`Core/Include/ECS/`, section 8.2); archetypes stay an option behind the same API. | Prototype in phase 6 |
 | A6 | **Scripting and mod language; what "hot code" means.** | Two tiers: engine and game core in C++ (a game-logic module reloadable in development builds), everything a modder touches in a sandboxed script language (Luau or Lua 5.4; WASM as the alternative), reloadable live. | Spikes S4, S5 |
 | A7 | **Game UI framework** (ImGui stays for editor and debug). | A retained, themable, localizable, controller-navigable UI that mods can extend with documents and scripts (RmlUi is the candidate to evaluate). | Spike S6 |
 | A8 | **Render baseline.** | Vulkan 1.3 (1.4 where present), dynamic rendering, synchronization2, timeline semaphores, buffer device address, bindless; ray queries and mesh shaders optional. GPU floor to be decided from the reference machines. | Phase 2 |
@@ -375,6 +376,7 @@ What exists on `development`, by phase. Update this table in the same piece of w
 
 | Phase | Piece | Status |
 |---|---|---|
+| 1 | ECS registry: generational entities, one sparse-set pool per component type, views over several types (`Core/Include/ECS/`, namespace `ecs`) | Written and tested 2026-10-16: 13 tests pass in Debug and Release, clean build with `-Wall -Wextra -Wpedantic -Wshadow`, and four deliberate breakages (swap-remove, generation bump, view matching, destroy) are each caught. Not yet used by a system or the editor; no event hooks, deferred commands or threading. |
 | 1 | Test harness: `TEST`/`CHECK`, one executable, CTest (`Tests/`) | Minimal. A framework is still to be chosen. Sanitizers are unavailable on this toolchain. |
 
 ---
@@ -419,7 +421,7 @@ What exists on `development`, by phase. Update this table in the same piece of w
 - No code before "code it"; decisions are made in conversation and written here or in a decision record first.
 - Prototypes are throwaway and answer one question; their code is not the foundation.
 - Every phase ends with a measured, runnable result; claims of speed come with numbers (hashes before and after).
-- The engine is built on the `development` branch (reset from `master`, a scaffold with no sources); `vibe-coded` and
+- The engine is built on the `development` branch (reset from `master`); `vibe-coded` and
   `tutorial` stay untouched as references. Dependencies there: glfw, glm, imgui (docking), stb and
   tinygltf (v3.0.1, a C library with a plain C API).
 - Documentation (CLAUDE.md, this plan, the decision records) is updated in the same piece of work as the code it describes.

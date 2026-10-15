@@ -9,9 +9,10 @@ An engine for **planetary-scale voxel worlds**: seamless travel from orbit to th
 planet to planet, all of it editable, with an in-engine editor, live reload, multithreading and
 modding. The scope, the decisions and the phases are in [`Docs/ENGINE_PLAN.md`](Docs/ENGINE_PLAN.md).
 
-What's in the repository right now is only the build scaffold: a `Core` static library and a
-`Game` executable, both without sources yet, the third-party dependencies wired up and a test
-harness with no tests yet.
+What's in the repository right now is the build scaffold (a `Core` static library, a `Game`
+executable and the third-party dependencies wired up) and the first piece of engine code: the
+entity-component registry in `Core/Include/ECS/`, with its tests in `Tests/`. `Game` is an empty
+`main` for now.
 
 ## Branches
 
@@ -71,15 +72,15 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches
 automatically based on that build type — no manual editing.
 
-**There are no sources yet**, so configure stops with `No SOURCES given to target: Core` (and
-`Game`) until each has its first `.cpp`. That's the scaffold's state, not a broken CMake: the
-wiring was checked with a throwaway program that used all five libraries (glm, glfw, imgui,
-stb_image, tinygltf), built and run, then removed.
+The code so far (the ECS registry) uses none of the third-party libraries. Their wiring was checked
+with a throwaway program that used all five (glm, glfw, imgui, stb_image, tinygltf), built and run,
+then removed.
 
 **Tests** are in `Tests/`: one executable, `CoreTests`, registered with CTest, with a small harness
 (`Check.hpp`: `TEST(name)` and `CHECK(...)`, which stays active in Release). The sanitizers (ASan, UBSan) are not
-available on this MSYS2 clang install: their runtime libraries are missing, so they belong on Linux CI. It has no
-tests yet. CLAUDE.md has the testing policy.
+available on this MSYS2 clang install: their runtime libraries are missing, so the tests lean on
+live-instance counters and on checking against a plain model, and sanitizers belong on Linux CI. CLAUDE.md has the
+testing policy.
 
 ## How the CMake is wired together
 
@@ -103,7 +104,7 @@ CMakeLists.txt (root)
 
 **Why split into `Core` + `Game`:** `Core` is meant to hold the actual engine/runtime code
 (rendering, the world, simulation, etc.) as a static library. `Game` is the thin executable on top —
-a `Main.cpp` (not written yet) and `Resources/` (assets, shaders). The split exists so that other front-ends (the
+`Game/Src/main.cpp` (an empty `main` for now) and `Resources/` (assets, shaders). The split exists so that other front-ends (the
 editor, a headless tool, a test) can link `Core` without dragging in `Game`. The plan splits the
 engine into layers (L0 to L5); how they map onto libraries is not decided yet.
 
