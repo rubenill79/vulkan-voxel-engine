@@ -127,9 +127,10 @@ public:
    * @brief Get the pipeline for see-through surfaces (water, glass): like the forward pipeline, but the
    * fragment's alpha blends it with what is behind it, and it doesn't write depth (so it never hides anything
    * drawn after it). Draw it after everything opaque.
+   * @param lamps Whether the pipeline is the one that shows the lamps' shine on water and ice (LAMPS_ENABLED in scene.slang), for the frames that have lamps.
    * @return The pipeline.
    */
-  vk::raii::Pipeline const &getTranslucentPipeline() const { return translucentPipeline; }
+  vk::raii::Pipeline const &getTranslucentPipeline(bool lamps = false) const { return lamps ? translucentPipelineLamps : translucentPipeline; }
 
   /**
    * @brief Get the pipeline for the chunks that dissolve into the far terrain at the edge of the loaded world: like the forward
@@ -242,6 +243,7 @@ private:
   vk::raii::Pipeline fadePipeline = nullptr;
   vk::raii::Pipeline fadePipelineLamps = nullptr;
   vk::raii::Pipeline translucentPipeline = nullptr;
+  vk::raii::Pipeline translucentPipelineLamps = nullptr; // the same, with the lamps' code in
   vk::raii::Pipeline linePipeline = nullptr;
   vk::raii::Pipeline cloudPipeline = nullptr;
   vk::raii::Pipeline skyPipeline = nullptr;

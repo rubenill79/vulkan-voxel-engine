@@ -258,6 +258,13 @@ void Pipeline::createGraphicsPipeline(Device const &device, Swapchain const &swa
       {.colorAttachmentCount = 1, .pColorAttachmentFormats = &colorFormat, .depthAttachmentFormat = depthFormat}};
   translucentPipeline = vk::raii::Pipeline(device.getDevice(), nullptr,
                                            translucentCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>());
+  // The same with the lamps' code in: the water and the ice show the lamps' shine (see lampGlint() in common.slang). The frames that have lamps use this one.
+  vk::PipelineShaderStageCreateInfo lampsTranslucentFragStageInfo = translucentFragShaderStageInfo;
+  lampsTranslucentFragStageInfo.pSpecializationInfo = &lampsSpecialization;
+  vk::PipelineShaderStageCreateInfo lampsTranslucentShaderStages[] = {vertShaderStageInfo, lampsTranslucentFragStageInfo};
+  vk::GraphicsPipelineCreateInfo &translucentInfo = translucentCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>();
+  translucentInfo.pStages = lampsTranslucentShaderStages;
+  translucentPipelineLamps = vk::raii::Pipeline(device.getDevice(), nullptr, translucentInfo);
 
   // The shadow pipeline: only depth is written (no fragment shader, no color attachment), single sampled, and
   // both faces are drawn. The slope-scaled depth bias keeps surfaces from shadowing themselves at steep angles.

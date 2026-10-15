@@ -536,6 +536,22 @@ timings need an unfrozen pose.
   world, so that is right). Looked at (the factory demo with the sun at 0 and the ambient at 0.05, and by day): the lamps glow at night, and by day it is barely there; a debug build under the
   validation layers: clean. Cost not measured (32 quads at most).
 
+- **Lamps in the water** (2026-10-15, after "las lamparas no reflejan la luz en el agua"; `lampGlint()` in `common.slang`, `Pipeline::getTranslucentPipeline(lamps)`, `lightParams.w`, `GAME_NO_LAMP_GLINT`):
+  the lamps lit the opaque world and the models, but not the water: the water is a see-through surface, and the translucent pipeline was the one pipeline made without the lamps' code
+  (`LAMPS_ENABLED` is false there), the planar mirror's picture has no lamp glow (the halo is not drawn in mirror passes) and a traced reflection shows a lamp model as its average color
+  lit by ambient and sun only, so a lamp over the sea left no path of light on it. Now (1) the translucent pipeline is made twice like the opaque ones (`translucentPipelineLamps`, bound in
+  the frames that have lamps: `lampsActive`, in the main pass and in the mirror passes), and (2) the water's mirror branch (and the ice's) adds `lampGlint()`: for each lamp within
+  3 radii (`LAMP_GLINT_REACH`: a smooth surface throws a lamp's image to an eye far from the lamp, where the lamp does not light the water at all) a GGX lobe by the water's own rippled
+  normal (roughness 0.22; ice 0.42, flat), Fresnel with f0 0.02 (ice 0.04), the lamp's color and the inverse-square falloff (the window at the longer reach), the bulb's size
+  (`LAMP_BULB_RADIUS` 0.3) widening the lobe with Karis' energy normalization so that it is a path and not a one pixel sparkle; times `lightGain(1.0)` (it is a light's mirror image, so
+  brighter than white in the HDR mode as the sun's glint is) and divided by the layer's alpha (what the layer lets show of what is behind it is not the glint's share). Added after the
+  Fresnel mix, so it is the same in the planar and the traced paths. The nearest lamps that cast rays (`lightParams.y`) are blocked by what is in the way (only where the glint is above
+  0.003: a ray to the lamp for every water pixel was +0.33 ms; for the pixels that show it +0.05). Looked at (the night factory demo from a low pose, 2560x1331, DLSS 59%, rays traced):
+  broken vertical paths of light under each lamp on the open water beside the platform, none where the platform hides the water; from the high pose the paths are under the platform's
+  edge and hidden. Cost (RTX 3060 Ti, 6 lamps, two runs each, alternating, `GAME_NO_LAMP_GLINT=1` against not): the water's pass 0.50 -> 0.55 ms, the GPU's busy time 5.35 -> 5.43 ms. A debug
+  build under the validation layers (Fifo): clean. Not done: the lamps' *halo* is still not in the mirror (the bulb's image is the model's, or the average color when traced), the glint is
+  not occluded by anything but the traced lamp shadows (without `rt.lightShadows` the light goes through walls here too), and the far terrain's water (the backdrop's pipeline) has none.
+
 - **Upscaling** (2026-10-12; `Core/Src/Upscaler.cpp`, `Game/Resources/Shaders/upscale.slang`, AMD's FSR 1 headers in `Game/Resources/Shaders/fsr/`, MIT):
   the scene can be drawn smaller than the window (the render scale, 33 to 100%: the picture is resolved into `Swapchain::getSceneImage()`) and is stretched to the window's size
   by `Graphics > Upscaler`: `UpscaleMode::Bilinear` (the hardware's blit, as it always was) or `UpscaleMode::Fsr1` (`graphics.upscaler = fsr1`, `graphics.upscaleSharpness`):

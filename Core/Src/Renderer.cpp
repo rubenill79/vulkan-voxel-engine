@@ -101,7 +101,7 @@ struct GlobalUniforms {
   alignas(16) glm::vec4 rayTracingParams;
   // x: 1 if reflections are traced, y: how far they go.
   alignas(16) glm::vec4 rayTracingMore;
-  // x: how many lamps shine, y: how many of them (the nearest) cast shadows found with rays, zw: not used.
+  // x: how many lamps shine, y: how many of them (the nearest) cast shadows found with rays, z: the strength of the lamps' glow, w: 1 if water and ice show the lamps' shine.
   alignas(16) glm::vec4 lightParams;
   // x: how much brighter than white the lights are drawn (1 on an SDR display), y: what a highlight is brought down to, z: where that starts (see displayParams in common.slang).
   alignas(16) glm::vec4 displayParams;
@@ -640,6 +640,8 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
     shadowOcclusion.invalidate();
   }
 
+  static bool const noLampGlint = std::getenv("GAME_NO_LAMP_GLINT") != nullptr; // (to compare: the water shows no shine of the lamps)
+
   // What the shaders need to know about the display (displayParams in common.slang). On an SDR display the lights are drawn at white and what is brighter than the picture holds is
   // brought down from 0.85 to 1; in the HDR mode the lights go up by the headroom (the monitor's peak over paper white, as far as the player's "Highlights" asks) and what is brighter
   // is brought down from white toward twice the room above it, which the output pass's roll-off then takes the rest of the way to the peak. (w: 1 in the HDR mode.)
@@ -729,7 +731,7 @@ void Renderer::render(std::vector<DrawItem> const &drawList, glm::mat4 const &vi
         .rayTracingMore = glm::vec4(tracedReflections ? 1.0f : 0.0f, rayOptions.reflectionDistance, 0.0f, 0.0f),
         .lightParams = glm::vec4(static_cast<float>(frameLights.size()),
                                  tracedLightShadows ? static_cast<float>(std::min<std::size_t>(frameLights.size(), MAX_LAMP_SHADOWS)) : 0.0f,
-                                 std::clamp(lampGlow, 0.0f, 1.0f), 0.0f),
+                                 std::clamp(lampGlow, 0.0f, 1.0f), noLampGlint ? 0.0f : 1.0f),
         .displayParams = displayParams,
         .lightPositions = lampPositions,
         .lightColors = lampColors,
@@ -1743,7 +1745,7 @@ void Renderer::recordMirrors(FrameData const &frame) {
     recordBatches(frame, lists.opaque);
     modelRenderer.recordScene(commandBuffer, frameIndex, false);
     if (!lists.translucent.empty()) {
-      commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline());
+      commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline(lampsActive));
       recordBatches(frame, lists.translucent);
     }
     recordClouds(frame, mirrorViews.views[static_cast<std::size_t>(mirror)].eye.z);
@@ -2133,7 +2135,7 @@ void Renderer::recordCommandBuffer(FrameData &frame, uint32_t imageIndex, std::v
     // See-through surfaces go on top of everything opaque. The dynamic viewport and scissor and the bound
     // descriptor sets carry over: the layouts are the same. (The outlines have nothing to blend.)
     if (!wireOnly) {
-      commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline());
+      commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.getTranslucentPipeline(lampsActive));
     }
     recordBatches(frame, translucentBatches);
   }

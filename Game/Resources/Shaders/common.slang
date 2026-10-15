@@ -108,7 +108,8 @@ struct GlobalUniforms
     float4 rayTracingParams;
     // x: 1 if reflections are traced, y: how far a reflection ray goes, in blocks (what it does not hit is the sky), zw: not used
     float4 rayTracingMore;
-    // x: how many lamps shine (at most MAX_POINT_LIGHTS), y: how many of them (the nearest) cast shadows found with rays, zw: not used
+    // x: how many lamps shine (at most MAX_POINT_LIGHTS), y: how many of them (the nearest) cast shadows found with rays, z: the strength of the lamps' glow (glow.slang),
+    // w: 1 if water and ice show the lamps' shine (lampGlint())
     float4 lightParams;
     // What the display can show (see lightGain() and softClip()). x: how much brighter than white the things that are lights are drawn: 1 on an SDR display, in the HDR mode what the monitor has
     // room for above paper white (as far as the player's "Highlights" asks); y: where a highlight brighter than the picture holds is brought to (1 on SDR, in the HDR mode a little over twice the room
@@ -1160,4 +1161,73 @@ void lampLight(float3 position, float3 normal, float3 geometric, float3 toEye, f
             specular += fresnelSchlick(f0, VdotH) * (distributionGGX(NdotH, a2) * visibilitySmith(NdotL, NdotV, a2) * PI) * radiance;
         }
     }
+}
+
+// How many radii of a lamp the shine it throws on water or ice goes on for. A lamp's radius is as far as its light is worked out for a surface that scatters it (the world is
+// not lit beyond it), but a smooth surface throws the lamp's image to an eye that is far from the lamp: the bright path on the sea that leads to a lamp is seen from where the
+// lamp does not light the water at all (the point that mirrors a lamp to an eye 40 blocks away is 25 blocks from it when the eye is as high as the lamp).
+static const float LAMP_GLINT_REACH = 3.0;
+// The bulb's size, in blocks: a lamp is not a point, so the shine of a smooth surface is not an infinitely small spot (it widens the lobe in proportion to how big the bulb is
+// to the surface point, which keeps the glint from being a one pixel sparkle where the ripples line up).
+static const float LAMP_BULB_RADIUS = 0.3;
+
+// The lamps' image in a smooth surface (the top of water, or ice): the shine of every lamp the surface can mirror to the eye, by the surface's own normal (the ripples), with the
+// Fresnel term and the GGX lobe of `roughness`. It is what the surface *adds* to what it already shows (a light's mirror image: the sky and the world's are mixed in by the caller);
+// `f0` is the surface's reflectance head on (0.02 for water, 0.04 for ice). The nearest lamps (lightParams.y) are blocked by whatever is in the way, when rays are traced.
+float3 lampGlint(float3 position, float3 normal, float3 toEye, float f0, float roughness)
+{
+    float3 glint = float3(0.0, 0.0, 0.0);
+    int count = int(globals.lightParams.x + 0.5);
+    int shadowed = int(globals.lightParams.y + 0.5);
+    float NdotV = max(dot(normal, toEye), 1e-3);
+    float alpha0 = roughness * roughness;
+    for (int i = 0; i < MAX_POINT_LIGHTS; ++i)
+    {
+        if (i >= count)
+        {
+            break;
+        }
+        float4 lamp = globals.lightPositions[i];
+        float reach = lamp.w * LAMP_GLINT_REACH;
+        float3 toLamp = lamp.xyz - position;
+        float distanceSquared = dot(toLamp, toLamp);
+        if (distanceSquared >= reach * reach)
+        {
+            continue;
+        }
+        float distanceToLamp = sqrt(distanceSquared);
+        float3 toward = toLamp / max(distanceToLamp, 1e-4);
+        float NdotL = dot(normal, toward);
+        // (a lamp that is not above the surface is not mirrored by its top)
+        if (NdotL <= 0.0 || toward.z <= 0.02)
+        {
+            continue;
+        }
+        // The bulb's size widens the lobe, and the energy it spreads over is kept (Karis' normalization for a sphere light).
+        float alpha = saturate(alpha0 + LAMP_BULB_RADIUS / (2.0 * max(distanceToLamp, 1.0)));
+        float spread = alpha0 / alpha;
+        float a2 = alpha * alpha;
+        float3 H = normalize(toEye + toward);
+        float NdotH = saturate(dot(normal, H));
+        float VdotH = saturate(dot(toEye, H));
+        float fresnel = f0 + (1.0 - f0) * pow(1.0 - VdotH, 5.0);
+        float lobe = distributionGGX(NdotH, a2) * visibilitySmith(NdotL, NdotV, a2) * (PI * spread * spread);
+        float3 shine = globals.lightColors[i].rgb * (lampFalloff(distanceSquared, reach) * NdotL * fresnel * lobe);
+        // (Most of the water is far from the path of a lamp's image, where there is nothing to see: a ray to the lamp is for the pixels that show it.)
+        if (max(shine.r, max(shine.g, shine.b)) < 0.003)
+        {
+            continue;
+        }
+#ifdef RAY_TRACING
+        if (i < shadowed && distanceToLamp > LAMP_BODY + 0.05)
+        {
+            if (rayBlocked(position + float3(0.0, 0.0, 0.03), toward, distanceToLamp - LAMP_BODY))
+            {
+                continue;
+            }
+        }
+#endif
+        glint += shine;
+    }
+    return glint;
 }

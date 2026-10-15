@@ -920,6 +920,12 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         }
         color.rgb = lerp(color.rgb, reflection, fresnel);
         color.a = lerp(color.a, 1.0, fresnel);
+        if (LAMPS_ENABLED && globals.lightParams.x > 0.5 && globals.lightParams.w > 0.5)
+        {
+            // The lamps' shine on the water: each lamp's image in the ripples, a bright broken path leading to it. It is a light's mirror image (a light, so brighter than white
+            // where the display has room, as the sun's is); what the layer lets show of what is behind it is not its share, so it is divided by the layer's alpha.
+            color.rgb += lampGlint(vertIn.fragWorld, normal, -viewDirection, 0.02, 0.22) * (lightGain(1.0) / max(color.a, 0.25));
+        }
     }
     else if ((flags & FLAG_GLOSS) != 0u && globals.waterParams.z > 0.5)
     {
@@ -951,6 +957,11 @@ float4 shadeFragment(VSOutput vertIn, bool opaque)
         }
         color.rgb = lerp(color.rgb, reflection, sheen);
         color.a = lerp(color.a, 1.0, sheen);
+        if (LAMPS_ENABLED && globals.lightParams.x > 0.5 && globals.lightParams.w > 0.5)
+        {
+            // The lamps in the ice: frosted, so a wide soft sheen and not a path.
+            color.rgb += lampGlint(vertIn.fragWorld, float3(0.0, 0.0, 1.0), -viewDirection, 0.04, 0.42) * (lightGain(1.0) / max(color.a, 0.25));
+        }
     }
     if ((flags & FLAG_MIRROR) != 0u && globals.waterDepth.w > 0.0)
     {
