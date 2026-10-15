@@ -1,0 +1,234 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+The foundation of an **engine for planetary-scale voxel worlds**: seamless travel from orbit to the ground and from planet
+to planet (real planets from real data, plus procedurally generated alien worlds), all of it editable, with an in-engine
+editor, live reload of shaders, textures and data, multithreading throughout, and modding as a pillar.
+The first game on it is a third-person colony/factory builder; interplanetary travel is a future DLC, so the
+architecture has to leave room for it. Year 1 builds the engine and ends in a technical demo; gameplay is not the goal.
+
+**The plan is `Docs/ENGINE_PLAN.md`**: scope, pillars, the architecture's layers, the load-bearing decisions (A1 to A15),
+phases and spikes. Read it before proposing structure, and update it in the same piece of work as anything that changes
+a decision. Its tags matter: **[D]** is decided by the owner, **[P]** is a proposal that still has to be validated (by a
+spike, a measurement or the owner's word), **[?]** is open. Don't treat a [P] as settled, and don't reopen a [D] without
+being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends on a decision.
+
+What exists in the repository today is only the CMake scaffold: a `Core` static library and a `Game` executable, both
+without sources yet, the third-party dependencies wired up and a test harness with no tests yet. All engine code is
+still to be written, phase by phase.
+
+## Branches
+
+- **`development`** — where the engine is built. Its history starts at the root "Initial project scaffold" commit.
+- **`vibe-coded`** — the previous project, a voxel factory game (world generator, mesher, GPU-driven culling, ray tracing,
+  upscalers, HDR, a factory simulation...). It is the **reference implementation**: its algorithms are ported and its
+  measurements are the baseline (section 7 of the plan says what carries over and what is only reference), but its
+  structure is not copied, since it assumes a flat float32 world. Read it with `git show vibe-coded:<path>`; its own
+  `CLAUDE.md` holds the measurements and the debugging history. Its dependencies differ from this branch's (zstd, the
+  upscalers' SDKs, tinyobjloader), so going back to it needs `git submodule update --init --recursive`; a build folder
+  belongs to one branch.
+- **`tutorial`** — the classic Vulkan tutorial (docs.vulkan.org/tutorial/latest), complete, also on `origin/tutorial`.
+  Don't rewrite its history, and don't treat its version of this file as current: it documents a workflow
+  (fetch-and-diff chapter attachments, verbatim comment preservation) this project has moved past.
+- **`master`** — reset to a root scaffold commit of its own. See the force-push rule below.
+
+## Working with the user on this project
+
+The "Building a Simple Engine" series (docs.vulkan.org/tutorial/latest/Building_a_Simple_Engine/) was the first guide
+for this engine, before the plan existed. It does not set the order of the work, and nothing is transcribed from it: a
+chapter is still fine to read for a concept, and the tutorial's own example codebase and test assets stay unfetched
+unless we get stuck on something specific.
+
+**Decisions already made** (the plan has the reasons and the ones still open):
+- Cubic blocks of 1 m, with partial-height shapes for finer steps **[D]**. No voxel LOD: exact voxels near the player and
+  the far-terrain model (tiles sampled from the generator) far away **[D]**. Roads, rails, belts and other linear
+  infrastructure are free-form spline networks beside the blocks, not forced onto the grid **[D]**.
+- No multiplayer. Windows and Linux. Modding is a pillar, a designed and versioned surface.
+- Machines and trains in the manner of the Create mod are a wish "to be examined" (spikes S7 and S8), not a commitment.
+- **Plain headers + `.cpp` files, not C++20 modules.** The previous project was first written as modules and then
+  converted back after measuring it on this toolchain (Windows, clang + libstdc++, Ninja): a clean build took 75 s vs 10 s
+  with headers + a precompiled header; editing one low-level module rebuilt 17 files (69 s) vs ~6 s for the equivalent
+  header edit; every module that touched Vulkan embedded its own ~60 MB copy of Vulkan-Hpp (839 MB of `.pcm` in total,
+  since `import std` isn't available with libstdc++); and clangd memory-maps the build's `.pcm` files, which on Windows
+  blocks ninja from rewriting them. Don't reintroduce modules without re-measuring.
+
+**How we work** (still true from the classic-tutorial phase, plus the plan's working agreements):
+- User says "code it" / "write it" to trigger implementation, "commit it" to trigger a git commit — never write
+  application code or commit unprompted. During architecture discussion don't push toward "code it": the user sets the
+  pace, and the open questions are surfaced first.
+- Prototypes (the spikes) are throwaway and answer one question; their code is not the foundation. Every phase ends with a
+  measured, runnable result, and a claim of speed comes with numbers (hashes before and after, as `cpu_check` did).
+- Verify with an actual `cmake --build` — often a full clean reconfigure + build, plus running the exe to check for
+  validation-layer errors once there is one — before claiming something works. Never assert success without testing it.
+- Prefer `git commit --amend` over a new fixup commit when a fix belongs to a piece of work that's still effectively "in
+  progress" from the user's perspective.
+- Pure CMake/build-tooling/`.clangd` scaffolding not tied to a specific piece of engine work gets folded into the root
+  "Initial project scaffold" commit — never left scattered across unrelated commits. The documentation (`CLAUDE.md`,
+  `README.md`, the plan) is its own commit on top of the root, by the user's call, so it is not folded in. The surgical
+  procedure, used repeatedly and safely: `git branch backup-before-<description>` → isolate the scaffolding diff
+  (`git stash push --keep-index -u ...`, or a plain stash of everything else if nothing's staged) → detach HEAD to the
+  root commit (the working-tree diff carries forward automatically) → `git commit --amend` → `git rebase --onto
+  <new-root> <old-root> <branch>` to replay every later commit → `git stash pop` to restore other WIP → a full clean
+  rebuild to verify → `git branch -D` the backup branch once verified.
+- End every commit message with the `Co-Authored-By`/`Claude-Session` trailer given in the session's own system reminder.
+- **Never force-push `master`** — a hard rule, not a judgment call, even on direct request. When the remote needs updating
+  after a history rewrite, tell the user the exact command (`git push origin master --force-with-lease`) and let them run
+  it themselves. Any other branch is pushed (forced, when its history was rewritten) only when the user asks for it in
+  that moment, with `--force-with-lease` pinned to the commit the remote is expected to be at.
+- Don't reach for an interactive clarifying-question tool on open-ended architecture-polish questions — state a plan or
+  just make the reasonable call, and wait for direct correction rather than asking upfront. Foundational, hard-to-reverse
+  direction calls (like the ones above) are a different matter — worth actually asking about.
+
+**Architectural principles** (apply to whatever structure the engine ends up with):
+- Layers depend only on the ones below them in the plan's list (L0 core, L1 services, L2 render, L3 universe and world,
+  L4 editor, L5 game); a lower layer never includes a higher one, and the engine knows nothing about factories, belts or
+  recipes: those are L5 and mods.
+- A resource or method belongs in whichever unit needs only its own state.
+- Cross-cutting *per-frame* orchestration (drawing a frame, recording command buffers, transitioning resource state) stays
+  in one clearly-designated orchestrator, not scattered across resource-owning units.
+- Cross-cutting *setup-time* logic that needs two units' state stays with whichever one's constructor already receives the
+  other as a dependency, rather than inventing a third "owner."
+- A tiny helper needed identically in two unrelated places gets duplicated rather than extracted into a shared-utility file
+  for just two call sites — revisit only if a third call site appears.
+- C++ destroys members in reverse declaration order — member declaration order matters for correct teardown whenever RAII
+  wrappers depend on each other.
+
+## Build
+
+Toolchain is always MSYS2 with clang + Ninja (single-config generator), on both Windows and Linux — there is no
+MSVC/Visual-Studio-generator support to worry about. Required MSYS2 (`ucrt64`) packages: `mingw-w64-ucrt-x86_64-clang`,
+`-clang-tools-extra` (clangd), `-ninja`, `-gdb` (used by VS Code's `cppdbg` launch configs — see below), `-lldb`; its
+`bin` folder (`C:\msys64\ucrt64\bin`) has to be on `PATH`. CMake itself is installed standalone (not an MSYS2 package).
+
+```sh
+# Configure (first time / after adding source files or CMake changes to dependencies). The compiler must be given
+# explicitly: on this MSYS2 setup the default cc/c++ resolve to GCC, not clang.
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+# Build
+cmake --build build
+
+# Run from build/Game (the build puts the compiled shaders there, in Shaders/slang.spv)
+cd build/Game && ./Game.exe   # ./Game on Linux
+```
+
+Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
+the build type, no manual editing needed.
+
+**There are no sources yet**, so configuring stops with "No SOURCES given to target: Core" (and `Game`) until the first
+`.cpp` is added to each. That is the scaffold's state, not a mistake in the CMake files; to check the wiring before
+there is real code, add a throwaway `.cpp` that uses the libraries, build it, and take it out again.
+
+Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
+locate `slangc` for shader compilation.
+
+Submodule dependencies must be checked out: `git submodule update --init --recursive`.
+
+Tests: `ctest --test-dir build --output-on-failure` (or run `build/Tests/CoreTests`); the harness has no tests yet, and
+"Testing" below says what gets tested and how. There is no linter configured yet.
+
+## Testing
+
+Test what can go wrong silently and what can't be checked by eye, and nothing else. Tests live in `Tests/`, mirroring the
+layers (`Tests/<Layer>/`), and are one executable, `CoreTests`, registered with CTest.
+
+- **Unit tests** for the contracts of the low-level layers (L0 and L1: containers, ECS, events, jobs, math, serialization,
+  VFS). A new low-level piece lands with its tests: the contract, plus the failure modes that stay hidden (stale handles,
+  ordering, re-entrancy, double destruction).
+- **Golden hashes** for the generator, mesher and simulation: a fixed seed gives a fixed hash, at 1, 4 and 16 threads, on
+  both operating systems (`cpu_check`, generalised). Updating a golden value needs a stated reason.
+- **Round trips and fixtures** for saves and mod data (write then read is equal; committed old files still load), and
+  fuzzing of the loaders, once those exist.
+- **Image regression and budgets** for rendering, from phase 2: frozen poses compared with a tolerance, zero validation
+  errors in a scripted run, performance numbers tracked.
+- **Not tested:** glue code, editor layout, anything quicker to look at than to assert. No mocks of Vulkan.
+
+How it runs: CTest labels (`unit`, `golden`, `gpu`) once there is more than one kind, where the default run is `unit`
+and `golden` and GPU tests are opt-in. Both Debug and Release are run, since asserts on and off behave differently. The
+warnings bar is `-Wall -Wextra -Wpedantic -Wshadow` clean, set in CMake for our own targets (not `-Werror`: that is a CI decision). The sanitizers are not available on
+the MSYS2 clang install here (the ASan and UBSan runtime libraries are missing), so they belong on Linux CI, with TSan for
+the job system; until then tests lean on live-instance counters and on comparing against a plain model. For anything
+tricky, break the code on purpose once and see the test fail: a test that cannot fail is worth nothing.
+
+The harness (`Check.hpp`: `TEST(name)` and `CHECK(...)`, which stays active in Release) is deliberately minimal. A
+framework (doctest or Catch2) gets chosen when filters, tests that expect an assert to fire, or surviving a crash are
+needed, which is with the job system. CI on Windows and Linux is the phase 1 exit criterion of the plan.
+
+## Folder architecture
+
+- **`Docs/`**: the plan (`ENGINE_PLAN.md`) and, as they get written, the decision records (`adr/`).
+- **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
+  from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
+  the headers and the tests are: `Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`, and
+  `Tests/<Subsystem>/` tests it. Public headers live in `Core/Include` (the include dir). Links `glfw`, `glm`,
+  `imgui`, `stb`, `Vulkan::Vulkan` `PUBLIC`, so anything linking `Core` gets these transitively (`tinygltf` privately:
+  only the glTF loader's `.cpp` includes its header). How the plan's layers map onto folders and libraries (one
+  `Core`, or several) is not decided yet.
+- **`Tests/`**: one executable, `CoreTests`, registered with CTest, with a small harness (`Check.hpp`: `TEST(name)` and
+  `CHECK(...)`, which stays active in Release). It mirrors the layers (`Tests/<Layer>/`). No test framework yet;
+  choosing one is part of phase 1. See "Testing" above for what is tested and how.
+- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp`. Owns
+  `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
+  build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
+  guarded with `if(EXISTS ...)` (its input doesn't exist yet, so today it is skipped); the asset pipeline of the plan
+  (A10) replaces it. There is no step for textures or models: nothing is copied yet.
+- **`Core/Dependencies/`**: git submodules, wired up in `Core/Dependencies.cmake`:
+
+  | Library | Folder | Version | Used for |
+  |---|---|---|---|
+  | glfw | `glfw` | 3.5.1 | windowing, input |
+  | glm | `glm` | 1.0.3 | math |
+  | Dear ImGui, docking branch | `imgui-docking/imgui` | v1.93.0-docking | editor and debug UI |
+  | stb (`nothings/stb`) | `stb/stb` | tip of master (no tagged releases) | only `stb_image.h` is used |
+  | tinygltf (`syoyo/tinygltf`) | `tinygltf/tinygltf` | v3.0.1 | glTF model loading |
+
+  They live under `Core/` (not the repo root) because `Core` is what links them. `imgui-docking/CMakeLists.txt`,
+  `stb/CMakeLists.txt` and `tinygltf/CMakeLists.txt` are all hand-written by us — imgui-docking's because upstream ships
+  none at all, the latter two because upstream's own build (stb: none exists; tinygltf: tests, a fuzzer and examples)
+  isn't what we want. imgui-docking's builds core ImGui + the GLFW/Vulkan backends; stb's is just an `INTERFACE` include
+  path (nothing to compile — the one `.cpp` that needs the actual `stb_image` function bodies defines
+  `STB_IMAGE_IMPLEMENTATION` itself, see below); tinygltf's builds its one source file, `tiny_gltf_v3.c`, as a static
+  library (with `TINYGLTF3_ENABLE_FS` on and its own stb_image support off: an image comes out as encoded bytes and the
+  engine decodes it with its one stb_image).
+
+  tinygltf version 3 is a C11 library with a plain C API (`tg3_*` functions in `tiny_gltf_v3.h`), not the header-only C++
+  `tinygltf::TinyGLTF` of version 2 (the tag v2.9.7), which is what `vibe-coded`'s loader is written against: porting that
+  loader means rewriting it for the C API.
+
+## CMake wiring notes
+
+- `find_package(Vulkan REQUIRED)` is called once, in the root `CMakeLists.txt`, before `add_subdirectory(Core)`. The
+  resulting `Vulkan::Vulkan` target is therefore visible in every subdirectory added afterwards (`Core`,
+  `Core/Dependencies/imgui-docking`, ...) without repeating the call — don't re-add it there.
+- `Core/CMakeLists.txt` does `include(Dependencies.cmake)` before defining the `Core` target, so the
+  `glfw`/`glm`/`imgui`/`stb`/`tinygltf` targets exist by the time `Core` links against them. Build order is root → `Core`
+  (→ its own dependencies) → `Game`.
+- Single-config generator (Ninja) is assumed throughout; there's no `$<CONFIG>`-subdirectory handling for multi-config
+  generators (Visual Studio / Ninja Multi-Config) since they aren't used.
+- `EngineWarnings` (root `CMakeLists.txt`) is an `INTERFACE` target carrying `-Wall -Wextra -Wpedantic -Wshadow` for
+  C++. `Core`, `Game` and `CoreTests` link it `PRIVATE`, so it applies to compiling our code and is not passed on to
+  what links `Core`. The dependencies are added with `add_subdirectory(... SYSTEM)` in `Core/Dependencies.cmake`, so
+  their headers are system includes and are not held to it (today none of the five warns under these flags). A new
+  target of ours links `EngineWarnings` too. No `-Werror`.
+- `#define STB_IMAGE_IMPLEMENTATION` (which pulls in `stb_image.h`'s actual function bodies, not just declarations) lives in
+  the one `.cpp` that calls into stb_image (the texture loader; it does not exist yet on this branch). Only one TU in the
+  whole program may define it, so don't add it anywhere else. tinygltf needs no such define: version 3 is built as a
+  library of its own, and `TINYGLTF3_ENABLE_STB_IMAGE` stays off in it so that it never carries a second stb_image.
+
+## VS Code
+
+`.vscode/launch.json` needs the **CMake Tools** and **C/C++** extensions (uses
+`${command:cmake.launchTargetPath}`/`${command:cmake.launchTargetDirectory}`, resolved to whatever target/kit is currently
+selected in CMake Tools). It has two `cppdbg` entries, "Debug Game" and "Run Game", which are structurally identical —
+`cppdbg` has no per-configuration way to skip attaching `gdb`. To actually run without a debugger: select "Run Game" and
+press **Ctrl+F5** ("Run Without Debugging"), not F5 (F5 always attaches `gdb`, regardless of which entry is selected).
+There's deliberately no `tasks.json` — kept minimal on purpose.
+
+A `.clangd` config at the repo root forces C++ parsing (`-xc++`) and the right standard (`-std=gnu++26`) for any file
+clangd can't match to a `compile_commands.json` entry on its own. Headers never get their own entry (only `.cpp` files
+do), and clangd's default heuristic for guessing a header's flags — find a same-named `.cpp` — fails here since sources
+live in a separate `Src/` tree from `Include/`. Without this, headers get misparsed as C (`class` reads as an unknown
+identifier).

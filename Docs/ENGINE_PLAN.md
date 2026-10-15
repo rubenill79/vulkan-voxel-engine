@@ -1,0 +1,425 @@
+# Engine plan (working title)
+
+Draft 1, 2026-10-15. High-level scope, load-bearing decisions and phases for rebuilding the project as a general engine for
+planetary-scale voxel worlds. Nothing here is code: it is what we agree on before writing any. Where it says what exists or how the code behaves, it
+means `vibe-coded`, the previous implementation: `development` has no sources yet.
+
+Status tags used throughout:
+
+- **[D]** decided by the project owner.
+- **[P]** proposed: a leaning that still has to be validated (by a spike, a measurement, or the owner's word).
+- **[?]** open: needs an answer before it can be planned.
+
+Effort tags on features: **Y1** needed for the year-1 technical demo, **LATER** after the demo, **DLC** the interplanetary
+expansion (architecture must allow it; nothing is implemented).
+
+---
+
+## 1. Purpose and scope
+
+### 1.1 What this is [D]
+
+An engine for the next kind of game the owner wants to make: games on **planetary-scale voxel worlds**, where you go from
+planet to planet, generated or taken from real data, **with no loading screens and no scene change**, on **editable voxel
+worlds**, with realistic systems: the real solar system (and real star systems), plus procedurally generated alien worlds.
+
+The first game on it is a **colony / factory builder in third person**; later the player colonises other worlds of the
+solar system. **Interplanetary travel is a future DLC** after release, so every decision below has to leave room for it.
+
+Machines and trains are meant to feel like those of the **Create mod for Minecraft** (the owner's wish, 2026-10-15; to be examined, section 5.2): machines built from
+visible moving parts, structures built from blocks that move as one thing, trains on curved tracks. Create is itself a mod,
+so what the engine owes is the primitives it stands on (section 5.2); the content is the game layer or a mod.
+
+### 1.2 Year 1 [D]
+
+Year 1 builds the **engine**. Gameplay depth is explicitly not the goal. It ends with a **technical demo** (section 3); if
+it gets support, the project goes all in.
+
+### 1.3 Non-goals [D unless noted]
+
+- Multiplayer (no network replication, no determinism-for-the-network requirement).
+- Consoles and mobile. Targets are Windows and Linux.
+- Gameplay depth, balance, story, content volume.
+- The interplanetary game itself (DLC), a whole galaxy, and star systems beyond a handful in year 1 **[P]**.
+- Authoring tools for art (modelling, animation, painting): the engine imports glTF/PNG/etc. from the usual tools **[P]**.
+
+---
+
+## 2. Pillars and tie-breakers
+
+When two goals conflict, the lower number wins. **[P]** (the owner's own ranking should replace this one).
+
+1. **Seamless.** No loading screens, no scene changes, from orbit to the ground and from planet to planet.
+2. **Editable voxel worlds.** What the player changes is saved and stays changed, at any place on a planet.
+3. **Multithreaded and measured.** Every frame and every simulation step is designed for many cores, and every claim of
+   speed is measured (`vibe-coded` already worked this way: hashes before and after, benchmark flights).
+4. **Live iteration.** Shaders, textures, models, data, generation parameters and (within limits) code change while the game runs.
+5. **Moddable.** What a modder can do is a designed surface (an API with a version), not an accident.
+6. **Modern graphics.** Newest Vulkan features where they pay, with fallbacks only where they are cheap.
+7. **Solid foundations.** Tests, docs and decisions on record, so that year 2 is not spent paying back year 1.
+
+---
+
+## 3. The year-1 technical demo [P]
+
+What it has to show, in about five minutes, on a machine of the reference class (section 3.1):
+
+1. Start in orbit of a real body (data from NASA: ephemerides, elevation maps), atmosphere and stars rendered.
+2. **Descend to the ground without any loading** and without visible precision jitter.
+3. **Dig and build** on the surface; leave; come back; the edits are there and the save is small.
+4. Open the in-engine **editor** and change the generation parameters of an alien world; it regenerates in front of you.
+5. **Edit a shader** and a texture in an external editor and see them change live.
+6. **Load a mod** (a new block, a building, a UI panel, an automation script) while the game runs.
+7. Show the **profiler**: the work spread over the machine's cores, with frame-time budgets met.
+8. A third-person character walking on the curved surface, a small factory simulated in a region, a road and a rail laid
+   freely (curves, any angle) over the hills with something running on each (one of them a carriage built from blocks),
+   ambient audio.
+
+### 3.1 Reference machines [P]
+
+- Low: the RTX 3050 Ti laptop (4 GB VRAM: it already ran out of memory with ray-traced reflections).
+- High: the RTX 3060 Ti desktop, 2560x1440.
+
+Budgets to settle in phase 0: frame time at each (60 fps is the floor), no frame longer than X ms during the descent,
+memory ceilings for RAM and VRAM, and a time-to-first-frame.
+
+---
+
+## 4. Architecture overview [P]
+
+Layers, each depending only on the ones above it (a lower layer never includes a higher one):
+
+```
+ L0  Platform & Core      memory, jobs, log, profiler, cvars, filesystem/VFS, math (double + fixed),
+                          reflection & serialization, test harness           (no Vulkan, no window)
+ L1  Engine services      asset database + hot reload, ECS, events, input actions, localization,
+                          scripting host, audio, physics
+ L2  Render               RHI (thin Vulkan layer), render graph, shader pipeline, passes, upscalers, HDR
+ L3  Universe & World     reference frames, bodies, orbits, time, terrain streaming, voxel storage,
+                          meshing, generation graphs, simulation framework (regions, sim-LOD)
+ L4  Editor & tools       dockable editor, inspectors, generator-graph editor, profiler views, console
+                          (a separate module: the shipped game can leave it out)
+ L5  Game                 the colony/factory game, and the mod API surface it exposes
+```
+
+Rules:
+
+- The engine knows nothing about factories, belts or recipes: those are L5 and mods.
+- **Everything the editor, the save system, the mods and the hot reload touch goes through reflection and serialization**
+  (L0), so the four share one description of the data instead of four.
+- Plain headers and `.cpp` files, no C++20 modules (measured: 75 s vs 10 s clean build, see CLAUDE.md). Toolchain stays
+  clang + Ninja on Windows and Linux.
+- Per-frame orchestration lives in one place (the render graph and the frame scheduler); resources belong to whoever needs
+  only their own state (the principles already in CLAUDE.md carry over).
+
+---
+
+## 5. Load-bearing decisions
+
+These cannot be changed cheaply later. Each gets a short decision record (`Docs/adr/NNN-name.md`: question, options,
+measurements, decision) before code depends on it. "Settle by" says what turns a leaning into a decision.
+
+| ID | Question | Leaning [P] | Settle by |
+|---|---|---|---|
+| A1 | **Numeric model.** float32 at 6,371 km from the origin is 0.5 m of resolution; at 1 AU it is ~16 km. | Positions of frames in `double`; everything near the camera relative to its own frame in `float32`; render camera-relative with reverse-Z. Integer (64-bit) coordinates for voxels within a planet's frame. | Spike S1 |
+| A2 | **Planet surface representation.** One cube-sphere voxel grid vs. local voxel grids on the tangent plane, under a far field. | **[D]** no voxel LOD (the owner: voxel LODs did not look good). Procedural base *function* + a **sparse overlay of edits**; exact voxel geometry near the player, and for the rest the far-terrain model `vibe-coded` already has (tiles sampled from the generator, the chunks dissolving into them), generalised to a sphere. How the voxels' grid maps onto the sphere is still **[P]**. | Spike S2 |
+| A3 | **What a voxel looks like.** Cubic blocks (what `vibe-coded` has: tiles, greedy meshing) vs. smooth (SDF) vs. cubic near and smooth far. | **[D]** cubic blocks (2026-10-15): the generator, the mesher and the block content carry over. Block size **[D]** 1 m (2026-10-15), with partial-height shapes (slabs, ramps) for finer steps; reopened only if spike S7 or S8 shows it is a problem (saves and content depend on it). What must not be grid-bound (roads, rails, belts, buildings) is free-form and sits beside the blocks: see A13. | Owner (block size) |
+| A4 | **Threading model.** | Work-stealing job system with priorities (ported from `vibe-coded`'s) running a task graph per frame; a render thread fed by immutable frame packets; streaming, generation and meshing as background jobs; no shared mutable state without an owner. | Spike S3 |
+| A5 | **Simulation model.** | Data-oriented ECS (archetypes), fixed-step simulation decoupled from rendering, split into **regions** that can run at full detail, at reduced detail, or be fast-forwarded analytically while nobody looks at them. This is what lets factories on other planets keep producing in the DLC. | Prototype in phase 6 |
+| A6 | **Scripting and mod language; what "hot code" means.** | Two tiers: engine and game core in C++ (a game-logic module reloadable in development builds), everything a modder touches in a sandboxed script language (Luau or Lua 5.4; WASM as the alternative), reloadable live. | Spikes S4, S5 |
+| A7 | **Game UI framework** (ImGui stays for editor and debug). | A retained, themable, localizable, controller-navigable UI that mods can extend with documents and scripts (RmlUi is the candidate to evaluate). | Spike S6 |
+| A8 | **Render baseline.** | Vulkan 1.3 (1.4 where present), dynamic rendering, synchronization2, timeline semaphores, buffer device address, bindless; ray queries and mesh shaders optional. GPU floor to be decided from the reference machines. | Phase 2 |
+| A9 | **Physics and character on a sphere.** | A multithreaded library with double-precision support (Jolt is the candidate); a character controller with a variable "up" (gravity toward the body's centre). | Spike in phase 6 |
+| A10 | **Asset pipeline and virtual filesystem.** | Source assets imported into a cooked cache (stable GUIDs, dependency graph, content hashes); a VFS where a mod's files overlay the base game's. | Phase 1 |
+| A11 | **Save format.** | Versioned, chunked, compressed (zstd), edits as deltas over the procedural base, mod data namespaced, loads with missing mods reported not crashed. | Phase 5 |
+| A12 | **Time.** | One universe clock (`double` seconds since an epoch) with a time scale; orbits and rotations are analytic functions of it (Kepler elements, no N-body), so time warp is free and deterministic. | Spike S1 |
+| A13 | **Free-form roads, rails and other linear infrastructure.** Any angle, real curves, slopes, bridges and tunnels, not the grid's right-angle "L" turns; belts, pipes and power lines are the same problem. | **[D]** free-form (owner, 2026-10-15; the same call as the 2026-10-07 one that structures are free-form). **[P]** how: a network of nodes and spline edges with typed profiles (cross-section, width, minimum radius, maximum slope, clearance) given as data that a mod can add, ports to connect, free placement with optional snapping, and the terrain interaction chosen per edge: follow, fill and cut (block edits under it), bridge, tunnel. | Spike S7 |
+| A14 | **Moving structures.** Carriages, ships, lifts: anything the player builds from blocks that then moves and turns as one thing (Create's contraptions). | **[P]** the owner wants it (2026-10-15) and says it has to be examined before it is committed (spike S8). Proposal: a moving structure is a small voxel volume with its own frame (position, orientation, velocity) in the reference-frame hierarchy (A1): meshed once and moved by transform, with collision against the world's blocks and other structures, its own lighting, and *assemble / disassemble* (world blocks to structure and back) as the only operations that remesh. A train is such a structure on bogeys that follow a path edge (A13). | Spike S8 |
+| A15 | **Block shapes, models and block entities.** What a block can be besides a cube: slabs, stairs, shafts, cogwheels, a press head, in 24 orientations; blocks that hold state and animate. | **[P]** a block type has a shape (cube, partial, or a custom model from glTF) and optional entity data in packed ECS storage (never an object per block). Animated parts are instanced and driven by the clock: a rotating shaft's angle is its phase plus speed times time, so it costs nothing between changes of its network's speed (the particles' trick). | Phase 5 |
+
+### 5.0 Cubic blocks for the ground, free-form for what is built on it [D]
+
+The ground and the player's block constructions are **cubic blocks** (decided 2026-10-15). Roads, rails and the other
+networks are **not** forced onto that grid: a road may run at any angle and turn in a real curve. That asks for a kind of
+object the engine must own, not the game (A13):
+
+- **A path network**: nodes (junctions, ends) and edges that are splines (curvature and slope limited by the edge's
+  profile). The profile (cross-section mesh, width, minimum radius, maximum grade, clearance, what may cross it) is *data*, so
+  a road, a rail, a belt, a pipe and a power line are the same system with different profiles, and a mod adds one by
+  writing a profile.
+- **Terrain interaction is a choice per edge**, because a smooth surface over stepped blocks needs a rule: *follow* (the
+  surface hugs the ground within its grade), *fill and cut* (block edits under and beside it, so there is solid ground and
+  no gap), *bridge*, *tunnel*. The road's own surface is a mesh generated along the spline, so the steps of the blocks
+  under it do not show on it.
+- **Things that move on it** (trains, cars, items on a belt) are a position along an edge, not a 3D body: cheap to
+  simulate in bulk, and they can be fast-forwarded when nobody looks (A5).
+- **Placement** uses the free-form rules already decided (any position and angle; snapping is a toggle), with overlap
+  tests against the blocks and the other networks.
+- **Saved** as nodes and control points, not as blocks.
+
+### 5.1 No voxel LOD: exact voxels near, the far-terrain model far [D]
+
+The project rejected chunk LOD (built, then removed on 2026-09-25), and a planet seen from orbit cannot be exact voxel
+geometry anyway (10^21 voxels at 1 m). The owner's answer (2026-10-15): **a model like the far terrain the game has is fine;
+voxel LODs did not look good.** So there are two representations and no levels of voxel detail between them:
+
+- **Near:** exact voxel chunks, as in `vibe-coded`, with the generator's function as the base and the player's edits over it.
+- **Far:** tiles of terrain sampled from the same generator (`vibe-coded`'s `WorldGenerator::sampleFar()`: height, water, colour per
+  column), with the chunks dissolving into them at the edge of the loaded world (alpha to coverage, built in `vibe-coded`).
+
+What this asks of the engine, and what it cannot do:
+
+- The generator must offer a cheap *far sample* next to the exact one, and the two must agree (in `vibe-coded`: within 0.5 block of the
+  voxel top for ~99% of land columns; the tile's surface block agrees in 94-98%). On a sphere the tiles are a quadtree per
+  cube face instead of a flat grid.
+- **Edits are invisible in the far field.** `vibe-coded`'s far terrain comes from the generator alone (nothing in it knows about
+  edits), so a crater, a levelled colony or a tunnel through a hill shows only where the chunks are loaded. From orbit a
+  colony would not be there. The plan needs a coarse per-tile summary of edits (a height and colour delta, a "built-up"
+  mark) to be seen from far away. **[P]**, to settle in spike S2.
+- A heightfield cannot show caves, overhangs or arches: they exist only in the near field (the same as in `vibe-coded`).
+
+### 5.2 Machines and trains in the manner of Create [P: to be examined]
+
+What Create is, in terms of what the engine must provide:
+
+| Create | Engine primitive |
+|---|---|
+| Machines built from visible parts (shafts, cogwheels, belts, presses, funnels) | Block shapes and custom block models; block entities with animated parts (A15) |
+| Rotational power with speed and stress, carried along adjacent parts | The block adjacency graph and a fixed-step network solver (a library of the game layer); animation by the clock |
+| Contraptions: structures assembled from blocks that move and rotate as one | Moving structures (A14) |
+| Trains: carriages built from blocks on bogeys, on curved tracks, with signals, stations and schedules | Moving structures on path edges (A13 + A14); signals and schedules are game layer |
+| Items carried physically by belts, funnels, arms | Items as positions along path edges (A13), drawn instanced |
+
+Scope for year 1: **the primitives, not Create's content**. One moving structure assembled from blocks, a carriage of it
+running on a curved rail, a shaft and a cogwheel spinning from a network: enough to prove the engine could host something
+like Create as a mod. Signals, schedules, a stress simulation and the machines themselves are the game layer, later.
+
+Consequence for an older decision: on 2026-10-07 machines were decided to be whole glTF models, not blocky meshes. That
+stays possible (a block can be a big custom model, a smelter), but the default shifts to machines **assembled from parts**;
+both are the same primitive, a block with a model.
+
+Hard parts, honestly: everything in `vibe-coded`'s renderer assumes a static world in world space (chunk meshes, the
+ray-tracing structures, the kept shadow casters, the GPU culling table, the occlusion picture); a moving voxel body needs
+collision against the world and other bodies, lighting that changes as it moves through lit and shadowed ground, saving
+while it moves, and a frame that may itself be on a rotating planet.
+
+---
+
+## 6. Checklist by area
+
+The list that exists so that nothing basic is forgotten. Each item has a tag; the order inside an area is not a schedule.
+
+### 6.1 Core (L0)
+
+- Build system, CI on Windows and Linux, warnings policy, sanitizers where the toolchain has them. **Y1**
+- Logging, assertions, crash handling with minidumps / stack traces. **Y1**
+- Configuration and cvars, command console. **Y1**
+- Memory: arenas and per-frame allocators, tracked allocation categories. **Y1**
+- Job system (priorities, work stealing, task graph, per-frame budgets). **Y1**
+- Profiler: CPU zones and GPU timestamps, exported (`vibe-coded`'s CSV logs and sampler carry over; evaluate Tracy). **Y1**
+- Math: float, double and fixed types; counter-based deterministic RNG; hashing; noise. **Y1**
+- Reflection and serialization (binary and text), versioning of data. **Y1** (C++26 reflection when the toolchain has it;
+  until then registration macros or a generator.)
+- Virtual filesystem with mod overlay, file watching. **Y1**
+- Test harness: unit tests, golden hashes (what `cpu_check` does, generalised), image regression on frozen poses. **Y1**
+
+### 6.2 Assets and live iteration (L1)
+
+- Asset database: GUIDs, dependencies, import settings, cache. **Y1**
+- Hot reload of shaders (Slang to SPIR-V, pipelines rebuilt), textures, models, materials, data files. **Y1**
+- Texture pipeline: BCn/KTX2, mip generation, streaming of textures. **Y1**
+- glTF 2.0 import (in `vibe-coded`), skeletal animation data. **Y1** (animation for the character)
+- Hot reload of generation graphs and mod data. **Y1**
+- Hot reload of C++ game logic in development builds (Windows DLL locking and Linux `.so` handled; state lives in the ECS). **LATER** unless spike S4 says it is cheap.
+
+### 6.3 Rendering (L2)
+
+- RHI and render graph with automatic barriers and transient resources. **Y1**
+- GPU-driven rendering: culling and indirect draws (in `vibe-coded` for chunks, to be generalised). **Y1**
+- Reverse-Z, camera-relative rendering, large-world safe shaders. **Y1**
+- Atmosphere from space to ground: precomputed multiple scattering, per-body composition parameters; sky and aerial perspective. **Y1**
+- Far terrain on a sphere (tiles sampled from the generator, as `vibe-coded`'s far terrain does), blended into the exact voxel
+  near field; no voxel LOD (section 5.1). **Y1**
+- Edits seen from far away: a coarse per-tile summary so that a colony or a crater shows from orbit. **Y1**
+- Stars and the night sky from real catalogues. **Y1**
+- Shadows: cascaded maps plus ray-queried where available (in `vibe-coded`). **Y1**
+- Water and oceans on spheres, volumetric clouds. **LATER**
+- Upscalers (DLSS, XeSS, FSR 1/3, built-in temporal) and HDR output (in `vibe-coded`: port). **Y1**
+- Particles (stateless emitters in `vibe-coded`: port), decals, vegetation instancing. **LATER**
+- Global illumination suited to voxel worlds (probes / voxel cone). **LATER**
+- Debug rendering, GPU profiler views, wireframe and overdraw views. **Y1**
+
+### 6.4 Universe and world (L3)
+
+- Reference-frame hierarchy: galaxy region, star system, body, surface. **Y1**
+- Orbit propagation (Kepler elements, hierarchical), body rotation, time warp. **Y1**
+- Body database: real data (JPL/NASA) for the solar system; procedural description for alien bodies. **Y1** (Sol + one alien body)
+- Planet generation from physical parameters (mass, radius, flux, composition, tectonic seed) feeding the climate and the
+  biomes; generation as a graph of nodes evaluated on CPU and GPU, deterministic by seed. **Y1**
+- Real elevation data as the large-scale shape, amplified procedurally to 1 m detail. **Y1** (one body)
+- Voxel storage: sparse overlay over the procedural base, chunked, streamed by distance and screen-space error. **Y1**
+- Block shapes (cube, partial, custom model, 24 orientations) and block entities in packed storage, with animated instanced
+  parts (A15). **Y1**
+- Meshing and streaming of near field (the mesher and generator carry over as algorithms). **Y1**
+- Other star systems from catalogues, travel between them. **DLC**
+- Interplanetary transfers, orbital mechanics for vehicles. **DLC**
+
+### 6.5 Simulation (L3)
+
+- Fixed-step simulation, regions with levels of detail, analytic fast-forward. **Y1** (framework) / **DLC** (many planets)
+- ECS with parallel systems and a defined ordering. **Y1**
+- Spatial queries (voxel occupancy, adjacency, free-form object placement). **Y1**
+- Moving structures (A14): own frame, meshed once, collision, lighting, assemble / disassemble, save. **Y1** (one structure
+  and one carriage); assembly tools and contraption-style joints (bearings, pistons, gantries) **LATER**
+- Kinetic networks (rotation, speed, stress) over the block adjacency graph. **LATER** (game layer or a mod)
+- Path networks (A13): spline edges and junctions with typed profiles, free placement, terrain interaction (follow, fill and
+  cut, bridge, tunnel), meshes generated along the splines, things that move along an edge. **Y1** (the kit and one road and
+  one rail profile); trains, traffic and signalling **LATER**
+- Factory/logistics kit (belts, ports, recipes, power) as a library on top, not in the engine core; belts are a profile of
+  the path networks. **LATER**
+
+### 6.6 Physics, character, audio
+
+- Rigid bodies and a character controller with variable gravity; double-precision worlds. **Y1** (character) 
+- Third-person camera and build camera. **Y1**
+- Pathfinding for drones and characters. **LATER**
+- Audio: mixer, 3D positioning, streaming, "no sound in vacuum" as a rule the atmosphere drives (`vibe-coded` has no audio). **Y1** (basics)
+
+### 6.7 UI and menus
+
+- Game UI framework (see A7): HUD, main menu, settings, saves, mod manager, loading of nothing (there are no loading screens). **Y1**
+- Input actions and rebinding, gamepad (in `vibe-coded`: port), text scaling, colour-blind modes, localization (in `vibe-coded`: port). **Y1**
+
+### 6.8 Editor and tools (L4)
+
+- Docking editor, scene and world inspector from reflection, undo/redo, gizmos. **Y1**
+- Generation-graph editor with live preview on the planet. **Y1**
+- Asset browser, material view, shader error overlay, profiler and memory views, console. **Y1**
+- Benchmark and screenshot harness (in `vibe-coded`: port the ideas). **Y1**
+
+### 6.9 Modding
+
+- Mod manifest: id, version, dependencies, engine API version, load order, conflicts. **Y1**
+- Data prototypes (blocks, items, buildings, recipes, planets, generation nodes) loaded from files with patching. **Y1**
+- Script API: versioned, sandboxed (no raw OS or file access), CPU-time budget per mod per frame. **Y1** (v0)
+- UI mods (documents + scripts), automation mods (scripts reading and commanding the simulation), world-generation mods
+  (nodes and graphs). **Y1** (one of each in the demo)
+- Mod manager, sharing and workshop integration. **LATER**
+- SDK: documentation, templates, sample mods, a way to validate a mod. **Y1** (minimal)
+
+### 6.10 Quality, packaging, process
+
+- Automated tests in CI on both platforms, fuzzing of the loaders (glTF, saves, mod data). **Y1**
+- Validation layers in debug, GPU-assisted checks in a nightly job. **Y1**
+- Packaging for Windows and Linux, third-party licence audit (`vibe-coded` already ships `licenses/`). **LATER**
+- Architecture docs, decision records, a mod SDK site. **Y1**
+
+---
+
+## 7. What carries over from `vibe-coded`
+
+| Piece | Fate |
+|---|---|
+| Shaders: PBR, sky, water, swell, caustics, particles, HDR, lamps | Port, adapting to the new large-world conventions |
+| Upscaler backends (`TemporalBackend`, DLSS/XeSS/FSR 3, built-in temporal, FSR 1), HDR output | Port |
+| Job pool, profiler tools (`PerformanceLog`, `sampler`, `threadcycles`), `cpu_check` idea | Port, generalised |
+| Localization, key bindings, gamepad mapping, settings persistence | Port |
+| glTF loading, texture loading, PBR material model | Port |
+| World generator and biomes, mesher, cave-visibility search | Port as algorithms onto the new world representation |
+| Ray-tracing structure management, GPU culling and draws, shadow casters' kept regions | Reference: re-derive for the new render graph |
+| Renderer orchestration, `Engine` loop, `World`, `Props`, `Factory`, `Content` (INI) | Reference only: rewritten (they assume a flat, float32 world and cubic blocks) |
+| The factory game itself (machines, belts, objectives, demo) | Set aside; becomes the first game on the engine later, as a mod-like content layer |
+
+The `vibe-coded` branch stays as the reference implementation, as `tutorial` is for the classic tutorial.
+
+---
+
+## 8. Phases [P]
+
+Each phase ends with something that runs and is measured. Sizes are rough (months of one developer working with Claude,
+plus or minus half) and only say how the weight is distributed: they are not a calendar.
+
+| # | Phase | Contents | Exit criterion | Size |
+|---|---|---|---|---|
+| 0 | Scope and spikes | This document accepted; decision records A1 to A15 started; spikes S1 to S8; budgets; work on the `development` branch (reset from `master`) | Decisions that depend on measurements are settled | 1 |
+| 1 | Foundation, no graphics | L0 and the data layer: jobs, memory, logging, profiler, cvars, VFS, asset database, reflection, serialization, ECS, tests, CI | A headless multithreaded run produces reproducible hashes in CI on both OSes | 1.5 |
+| 2 | Graphics foundation | Window, input, RHI, render graph, shader and texture pipeline, hot reload, debug UI, GPU profiler | A test scene reloads shader, texture and model live; the frame graph is visible | 1.5 |
+| 3 | Editor and data model | Inspector from reflection, undo/redo, console, settings, localization; generation graph v1 with live preview | Change a parameter, see the terrain regenerate without a restart | 1.5 |
+| 4 | Universe and planets | Frames, orbits, time, stars, atmosphere, planetary terrain LOD | Descent from orbit to the ground with no loading and no jitter | 1.5 |
+| 5 | Voxel world at planet scale | Sparse edit overlay, local grids, meshing, streaming, saves; block shapes and entities (A15); port generator and mesher | Dig and build anywhere on a planet; save is small; reload restores it; a spinning shaft from a block entity | 2.5 |
+| 6 | Simulation, character, audio, paths, moving structures | Fixed-step regions with sim-LOD, character controller on a sphere, physics, audio basics, the path-network kit (A13), moving block structures (A14) | Walk on the curved surface; a factory region simulated on many cores; a road and a rail at any angle with a vehicle on each, one of them a carriage built from blocks | 3 |
+| 7 | Mods and game UI | Manifest, VFS overlay, data prototypes, script API v0, UI framework, mod manager | A mod written outside the repo adds a block, a building, a UI panel and an automation script, loaded live | 1.5 |
+| 8 | Demo hardening | Budgets, stability, docs, packaging on both OSes, capture | The demo of section 3 runs on both reference machines | 1 |
+
+Total about 15 months by these sizes (about 13.5 without the moving structures and block entities, A14 and A15, which are
+still to be examined), which is already over a year: the cut order if time runs short is **audio depth,
+number of real bodies, depth of the UI mods, Linux packaging polish**, in that order. Phases 4 and 5 may swap or overlap
+once spike S2 is done.
+
+### 8.1 Spikes (throwaway; each answers one question) [P]
+
+| # | Question | Done when |
+|---|---|---|
+| S1 | Do frames + double + camera-relative rendering give a jitter-free move from 1 AU to 1 m above a surface? | A flight with no visible jitter, z-fighting or time-warp drift |
+| S2 | How does the far-terrain model generalise to a sphere, and how do the voxels' grid, the dissolve and the edits' summary sit on it (A2)? | A descent from orbit to ground over an edited area, measured for frame time, seams, memory and what the far field shows of the edits |
+| S3 | Does the threading model (A4) scale, and are generation and meshing deterministic across thread counts? | Same hashes at 1, 4 and 16 threads; scaling curve |
+| S4 | What does hot reload of C++ cost to build and to keep working (A6)? | Edit, rebuild and see the change in under N seconds on Windows, with state preserved |
+| S5 | Which script runtime (Luau, Lua, WASM) for mods (A6)? | Binding cost, sandbox, per-frame budget and hot reload compared on the same small mod |
+| S6 | Which game UI framework (A7)? | The same HUD panel built in the candidates, with localization and gamepad navigation |
+| S7 | Can a spline network be laid over cubic terrain and look and behave right (A13)? | A rail and a road at arbitrary angles over hilly terrain, with embankments and a bridge, a vehicle on each, no gaps; save and reload |
+| S8 | Can a block-built structure move as one thing over the world (A14): meshing, collision, lighting, ray-traced shadows, saving? | A 1,000-block carriage on a curved rail through lit and shadowed ground, colliding with the terrain, assembled and disassembled in place, at 60 fps; save and reload while it moves |
+
+### 8.2 Progress
+
+What exists on `development`, by phase. Update this table in the same piece of work as the code.
+
+| Phase | Piece | Status |
+|---|---|---|
+| 1 | Test harness: `TEST`/`CHECK`, one executable, CTest (`Tests/`) | Minimal. A framework is still to be chosen. Sanitizers are unavailable on this toolchain. |
+
+---
+
+## 9. Risks
+
+- **Scope.** A galaxy-scale engine is years of work for a team. Mitigation: the non-goals above, the cut order, and a demo
+  that proves the hard parts rather than showing breadth.
+- **Seams between exact voxels and the far field.** The visible transition is the hardest thing in the pillar "seamless".
+  Mitigation: the dissolve blend `vibe-coded` already has is the starting point; spike S2 before anything else depends on it.
+- **The far field does not know the player's work.** Edits, caves and overhangs are not in a heightfield. Mitigation: the
+  per-tile edit summary (section 5.1), and accepting that caves exist only near.
+- **Hot reload of C++ has real limits** (ABI, static state, debug-information locks on Windows). Mitigation: the two-tier
+  design, so that live iteration does not depend on it.
+- **Realistic worlds need convincing art.** Realism in the data does not make a planet look good; the look needs
+  procedural art direction. Mitigation: pick one body first and make it look right.
+- **Modding surface creep.** Every exposed API is a promise. Mitigation: a versioned API, small at first, with
+  sample mods that are tested in CI.
+- **VRAM and memory.** The 4 GB laptop already ran out with ray tracing. Mitigation: budgets from phase 0 and a memory view in
+  the editor from phase 2.
+
+---
+
+## 10. Open questions for the owner
+
+1. **[D]** Voxel look: cubic blocks (A3), with free-form roads, rails and buildings beside them (A13). **[D]** Block size: 1 m (2026-10-15).
+2. **[D]** Exact voxels near, the far-terrain model far, no voxel LOD (section 5.1). Answered 2026-10-15.
+3. **[?]** Planet sizes: real sizes (Earth 6,371 km, so surfaces of 5x10^14 m^2), or compressed for gameplay?
+4. **[?]** Real solar system: how many bodies in the year-1 demo (Earth's Moon and Mars are the obvious ones)?
+5. **[?]** Reference hardware and minimum GPU: are the two machines of section 3.1 the right floor and ceiling?
+6. **[?]** Where does this document live from now on: the repo only, or also Notion? (The Notion roadmap of 2026-09-25 predates
+   this direction and the owner says it has lost its meaning: archive it, delete it, or keep it as history?)
+7. **[?]** Name: is there a working title for the engine?
+8. **[P]** Create-likeness (section 5.2): machines and carriages **assembled from parts by the player** (recommended, with a
+   block able to be a big model) rather than placed as finished models? And is kinetic power (shafts, gears, stress) the
+   game's power system, or only the look?
+
+---
+
+## 11. Working agreements
+
+- No code before "code it"; decisions are made in conversation and written here or in a decision record first.
+- Prototypes are throwaway and answer one question; their code is not the foundation.
+- Every phase ends with a measured, runnable result; claims of speed come with numbers (hashes before and after).
+- The engine is built on the `development` branch (reset from `master`, a scaffold with no sources); `vibe-coded` and
+  `tutorial` stay untouched as references. Dependencies there: glfw, glm, imgui (docking), stb and
+  tinygltf (v3.0.1, a C library with a plain C API).
+- Documentation (CLAUDE.md, this plan, the decision records) is updated in the same piece of work as the code it describes.

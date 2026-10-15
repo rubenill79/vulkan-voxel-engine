@@ -1,0 +1,218 @@
+# vulkan-voxel-engine
+
+Personal notes — how this project is built and wired together, so future-me doesn't have to
+re-derive it from the CMake files every time.
+
+## What this is
+
+An engine for **planetary-scale voxel worlds**: seamless travel from orbit to the ground and from
+planet to planet, all of it editable, with an in-engine editor, live reload, multithreading and
+modding. The scope, the decisions and the phases are in [`Docs/ENGINE_PLAN.md`](Docs/ENGINE_PLAN.md).
+
+What's in the repository right now is only the build scaffold: a `Core` static library and a
+`Game` executable, both without sources yet, the third-party dependencies wired up and a test
+harness with no tests yet.
+
+## Branches
+
+| Branch | What it is |
+|---|---|
+| `development` | Where the engine is built. Starts at the "Initial project scaffold" commit. |
+| `vibe-coded` | The previous project, a voxel factory game. Reference implementation: its algorithms get ported, its measurements are the baseline. Read it with `git show vibe-coded:<path>`. |
+| `tutorial` | The classic Vulkan tutorial, complete. |
+| `master` | Reset to a root scaffold commit of its own. |
+
+Each branch has its own dependencies (zstd, the upscalers' SDKs and tinyobjloader are only in
+`vibe-coded`), so a build folder belongs to one branch, and going back to `vibe-coded` needs
+`git submodule update --init --recursive`.
+
+## Prerequisites
+
+- [Vulkan SDK](https://vulkan.lunarg.com/), installed with `VULKAN_SDK` set (used both by
+  `find_package(Vulkan)` and to locate `slangc` for shader compilation).
+- [MSYS2](https://www.msys2.org/), `ucrt64` environment, with:
+  ```sh
+  pacman -S mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-clang-tools-extra \
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-gdb mingw-w64-ucrt-x86_64-lldb
+  ```
+  `clang` is the compiler, `clang-tools-extra` gives `clangd` for IDE support, `ninja` the
+  generator, and `gdb`/`lldb` are the debuggers — `gdb` is what VS Code's `cppdbg` launch configs
+  use (see `.vscode/launch.json`), don't skip it or "Debug Game" won't work. `C:\msys64\ucrt64\bin`
+  has to be on `PATH`.
+- **CMake** itself is *not* an MSYS2 package here — installed standalone
+  (`C:\Program Files\CMake`), separate from the MSYS2 install. Toolchain is always MSYS2 clang +
+  Ninja, on both Windows and Linux — no MSVC/Visual Studio generator support.
+
+## Getting the code
+
+```sh
+git clone --recurse-submodules <repo-url>
+# or, if already cloned without --recurse-submodules:
+git submodule update --init --recursive
+```
+
+## Build & run
+
+```sh
+# Configure (first time / after adding source files or CMake changes to dependencies).
+# The compilers have to be named: with MSYS2 the default cc/c++ are GCC, not clang.
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+# Build
+cmake --build build
+
+# Test: every test is in one executable (Tests/), registered with CTest
+ctest --test-dir build --output-on-failure
+
+# Run from build/Game: the build puts the compiled shaders there (Shaders/slang.spv)
+cd build/Game && ./Game.exe   # ./Game on Linux
+```
+
+Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches
+automatically based on that build type — no manual editing.
+
+**There are no sources yet**, so configure stops with `No SOURCES given to target: Core` (and
+`Game`) until each has its first `.cpp`. That's the scaffold's state, not a broken CMake: the
+wiring was checked with a throwaway program that used all five libraries (glm, glfw, imgui,
+stb_image, tinygltf), built and run, then removed.
+
+**Tests** are in `Tests/`: one executable, `CoreTests`, registered with CTest, with a small harness
+(`Check.hpp`: `TEST(name)` and `CHECK(...)`, which stays active in Release). The sanitizers (ASan, UBSan) are not
+available on this MSYS2 clang install: their runtime libraries are missing, so they belong on Linux CI. It has no
+tests yet. CLAUDE.md has the testing policy.
+
+## How the CMake is wired together
+
+Configure order, top to bottom:
+
+```
+CMakeLists.txt (root)
+├─ find_package(Vulkan REQUIRED)      # once, before anything else — see note below
+├─ add_library(EngineWarnings INTERFACE)   # -Wall -Wextra -Wpedantic -Wshadow, for our own targets
+├─ add_subdirectory(Core)             → target: Core (static lib)
+│   ├─ include(Dependencies.cmake)
+│   │   ├─ add_subdirectory(Dependencies/glfw SYSTEM)             → target: glfw
+│   │   ├─ add_subdirectory(Dependencies/glm SYSTEM)              → target: glm
+│   │   ├─ add_subdirectory(Dependencies/imgui-docking SYSTEM)    → target: imgui
+│   │   ├─ add_subdirectory(Dependencies/stb SYSTEM)              → target: stb
+│   │   └─ add_subdirectory(Dependencies/tinygltf SYSTEM)         → target: tinygltf
+│   ├─ target_link_libraries(Core PUBLIC glfw glm imgui stb Vulkan::Vulkan)
+│   └─ target_link_libraries(Core PRIVATE tinygltf EngineWarnings)
+└─ add_subdirectory(Game)             → target: Game (executable), links Core
+```
+
+**Why split into `Core` + `Game`:** `Core` is meant to hold the actual engine/runtime code
+(rendering, the world, simulation, etc.) as a static library. `Game` is the thin executable on top —
+a `Main.cpp` (not written yet) and `Resources/` (assets, shaders). The split exists so that other front-ends (the
+editor, a headless tool, a test) can link `Core` without dragging in `Game`. The plan splits the
+engine into layers (L0 to L5); how they map onto libraries is not decided yet.
+
+**Why `find_package(Vulkan REQUIRED)` only lives in the root file:** a target created by
+`find_package` in one directory scope is visible to every subdirectory added afterwards. Since the
+root file calls it before `add_subdirectory(Core)`, `Vulkan::Vulkan` is already available inside
+`Core`, `Game`, and `Core/Dependencies/imgui-docking` — calling `find_package(Vulkan)` again in
+those files would be redundant.
+
+**Warnings:** `-Wall -Wextra -Wpedantic -Wshadow` are set on an `INTERFACE` target, `EngineWarnings`
+(root `CMakeLists.txt`), that only our own targets (`Core`, `Game`, `CoreTests`) link `PRIVATE`, so the
+third-party code isn't held to them and they don't spread to whatever links `Core`. The dependencies are
+added with `add_subdirectory(... SYSTEM)` (`Core/Dependencies.cmake`) so that their headers are system
+includes and their warnings are not ours to fix; today none of the five warns under these flags. No
+`-Werror`: a new compiler version adding a warning shouldn't break the build, and that is a CI decision.
+
+**Dependency link graph:** `Core` links `glfw`, `glm`, `imgui`, `stb`, `Vulkan::Vulkan` as
+`PUBLIC`, so anything linking `Core` (i.e. `Game`) automatically inherits all of them without
+re-declaring `target_link_libraries`; `tinygltf` it links `PRIVATE`, since only the one `.cpp` that
+loads glTF files (not written yet) includes it. `imgui` itself links `glfw` +
+`Vulkan::Vulkan` `PUBLIC` because its Vulkan and GLFW *backends* (`imgui_impl_vulkan.cpp`,
+`imgui_impl_glfw.cpp`) need those headers.
+
+**Why `Core/Dependencies/` lives under `Core`, not the repo root:** `Core` is the only target that
+actually links these libraries (`Game` gets them transitively through `Core`), so `Core/CMakeLists.txt`
+does `include(Dependencies.cmake)` itself, right before defining the `Core` target (the file is
+`Core/Dependencies.cmake`, not one at the repo root). `include()` doesn't change the current source directory, so the `add_subdirectory(Dependencies/glfw)`
+paths inside it still resolve relative to `Core/`, right where the submodules live.
+
+**Dependencies are git submodules, not vendored/fetched:**
+
+| Library | Folder | Version |
+|---|---|---|
+| glfw | `Core/Dependencies/glfw` | 3.5.1 |
+| glm | `Core/Dependencies/glm` | 1.0.3 |
+| Dear ImGui (docking) | `Core/Dependencies/imgui-docking/imgui` | v1.93.0-docking |
+| stb | `Core/Dependencies/stb/stb` | tip of master |
+| tinygltf | `Core/Dependencies/tinygltf/tinygltf` | v3.0.1 |
+
+GLFW ships its own CMake, so `Dependencies.cmake` just disables its docs/tests/examples/install
+targets before adding it. GLM ships its own CMake too. **Dear ImGui does not** ship a
+CMakeLists.txt at all — `Core/Dependencies/imgui-docking/CMakeLists.txt` is hand-written by me to
+compile core ImGui plus the GLFW/Vulkan backend files as one `imgui` library target. **stb doesn't
+either** (it's a grab-bag of unrelated single-header libraries with no build system at all, and we
+only use one of them, `stb_image.h`) — `Core/Dependencies/stb/CMakeLists.txt` is hand-written too,
+but there's nothing to actually build: it's an `INTERFACE` library that just exposes
+`Core/Dependencies/stb/stb/` as an include path. **tinygltf ships one, but it's not what we
+want** — its own `CMakeLists.txt` builds tests, a fuzzer and examples, for a library that's
+really one C source file (`tiny_gltf_v3.c`, with `tiny_gltf_v3.h` and `tinygltf_json_c.h` beside
+it), so `Core/Dependencies/tinygltf/CMakeLists.txt` is hand-written too: unlike `stb`'s it builds
+that file as a static library (C11), with `TINYGLTF3_ENABLE_FS` on (files are read from disk
+with stdio) and its own stb_image support off, so that an image comes out as encoded bytes and
+the engine decodes it with the one stb_image it has. `#define STB_IMAGE_IMPLEMENTATION` (needed in
+exactly one `.cpp`, to pull in the actual function bodies rather than just declarations) lives in
+the `.cpp` that decodes textures, which doesn't exist yet on this branch.
+
+I considered just vendoring `stb_image.h` directly (a single file, no submodule) instead — that's
+the more common way to consume stb libraries, since they're explicitly designed to be dropped into
+a project as one file. Went with the submodule route instead to keep every third-party dependency
+consistent with how `glfw`/`glm`/`imgui-docking` already work, and because the whole `nothings/stb`
+repo is tiny (~6 MB) so the "pulls in a lot of unrelated headers" downside barely matters. `stb` has
+no tagged releases at all (no `git tag` on the upstream repo, ever) — the submodule just sits at
+whatever commit was the tip of `master` when it was added, same as pinning to "latest" means for any
+of the other submodules that also don't tag releases. `tinygltf`, unlike `stb`, does tag
+releases, so it's pinned to the tag `v3.0.1` — version 3, the C rewrite with a plain C API (`tg3_*`
+functions; version 2, a header-only C++ library with another API, is on the tag `v2.9.7`, which is
+what the `vibe-coded` branch uses, so porting its loader means rewriting it for the C API) —
+instead of a `master` tip. Models are glTF files; there is no OBJ loader on this branch.
+
+**Shader build step (`Game/CMakeLists.txt`):** the Slang shader
+(`Game/Resources/Shaders/shader.slang`, a single file with `vertMain`/`fragMain` entry points) is
+compiled to SPIR-V by a custom command at build time — not manually. It runs `slangc` (located via
+`VULKAN_SDK`) targeting `spirv_1_4+spvRayQueryKHR`, outputting to
+`<build-dir>/Game/Shaders/slang.spv`, next to the executable: that is why the game is run from
+`build/Game`.
+
+The step is guarded with `if(EXISTS ...)`, and the shader doesn't exist yet, so today the build only
+prints that it was skipped (without the guard ninja hard-fails the whole `Game` build over a missing
+input). The plan's asset pipeline (decision A10, with hot reload) is what replaces it. Nothing
+copies textures or models: there is nothing to copy yet.
+
+## VS Code
+
+`.vscode/launch.json` needs the **CMake Tools** and **C/C++** extensions. It has two `cppdbg`
+entries, "Debug Game" and "Run Game", which are actually identical under the hood — `cppdbg` has no
+per-configuration way to skip attaching `gdb`. To run *without* a debugger: select "Run Game" in
+the dropdown and press **Ctrl+F5** ("Run Without Debugging"), not F5 — F5 always attaches `gdb`
+regardless of which entry is selected. No `tasks.json` on purpose, kept minimal.
+
+**`.clangd`:** headers under `Core/Include`/`Game/Include` don't get their own entry in
+`compile_commands.json` — only `.cpp` files do. clangd normally guesses a header's compile flags by
+finding a same-named `.cpp` file, but that heuristic assumes header and source sit in the same
+directory, which they don't here (`Include/` vs `Src/`). Without a match, clangd falls back to
+generic flags that don't force C++, and a bare `.h` gets parsed as C — `class` shows up as "unknown
+type name". The `.clangd` file forces `-xc++ -std=gnu++26` as the fallback so that never happens,
+whichever file clangd can't otherwise match.
+
+## Project layout
+
+- **`Docs/`** — the engine plan (`ENGINE_PLAN.md`) and, as they get written, the decision records
+  (`adr/`).
+- **`Core/`** — static library, engine/runtime code. Public include dir: `Core/Include`. Sources
+  globbed recursively from `Core/Src/` (auto-picked up on reconfigure, `CONFIGURE_DEPENDS`) and grouped
+  by subsystem like the headers (`Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`,
+  and `Tests/<Subsystem>/` tests it). Also owns
+  `Core/Dependencies/` (git submodules) and `Core/Dependencies.cmake` (wires them up), since `Core`
+  is what links them.
+- **`Game/`** — executable. Sources globbed from `Game/Src/*.cpp`. Owns `Game/Resources/`.
+
+Plain headers + `.cpp` files, not C++20 modules: the previous project measured both (75 s vs 10 s
+for a clean build) and went back. See `CLAUDE.md` for that and for how the work is done here, trimmed
+down for Claude Code's context.
