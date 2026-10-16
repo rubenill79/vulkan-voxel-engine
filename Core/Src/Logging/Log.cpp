@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <map>
 #include <system_error>
+#include <thread>
 
 #include "Platform/Directories.hpp"
 #include "Platform/Thread.hpp"
@@ -360,6 +361,31 @@ void flush() {
   }
 }
 
+bool tryFlush(std::chrono::milliseconds wait) {
+  if (dispatching) {
+    return false;
+  }
+  State &s = state();
+  std::unique_lock lock(s.dispatchMutex, std::defer_lock);
+  Clock::time_point const deadline = Clock::now() + wait;
+  while (!lock.try_lock()) {
+    if (Clock::now() >= deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  for (std::shared_ptr<Sink> const &sink : s.sinks) {
+    sink->flush();
+  }
+  return true;
+}
+
+std::filesystem::path currentFile() {
+  State &s = state();
+  std::unique_lock lock(s.setupMutex, std::try_to_lock);
+  return lock.owns_lock() && s.file ? s.file->path() : std::filesystem::path();
+}
+
 ConsoleSink &console() noexcept { return *state().console; }
 
 MemorySink &recent() noexcept { return *state().recent; }
@@ -419,6 +445,14 @@ void MemorySink::write(Record const &record) {
 std::vector<MemorySink::Entry> MemorySink::entries() const {
   std::lock_guard lock(mutex);
   return {stored.begin(), stored.end()};
+}
+
+std::optional<std::vector<MemorySink::Entry>> MemorySink::tryEntries() const {
+  std::unique_lock lock(mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return std::nullopt;
+  }
+  return std::vector<Entry>(stored.begin(), stored.end());
 }
 
 std::size_t MemorySink::size() const {

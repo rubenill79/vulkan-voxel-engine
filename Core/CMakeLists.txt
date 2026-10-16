@@ -92,11 +92,14 @@ endif()
 # (Docs/adr/002-determinism.md, rule 3).
 target_compile_options(Core PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>")
 
-# Line tables in a Release build (-g1: function names and file:line, no variables or types). Without them a stack trace
-# from an optimized build has no names in it, only addresses and noise (measured with std::stacktrace); with them it is as
-# readable as Debug's. It changes no generated code, only the size of the executable. PUBLIC so that Game and the tests,
-# whose frames are the ones a report shows, carry it too.
-target_compile_options(Core PUBLIC "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:-g1>")
+# Debug info in a Release build. Without it a stack trace from an optimized build has no names in it, only addresses and
+# noise (measured with std::stacktrace); with it the trace is as readable as Debug's. Line tables alone (-g1) are not
+# enough: they give the right file and line, but no function entries, so the standard library falls back to the symbol table
+# and names a function with internal linkage after some other symbol (measured: "register_frame_ctor" for every static
+# function of the crash test program), and a wrong name is worse than none. It changes no generated code, only the size of
+# the executable (the crash test program is 7.1 MB with -g); a shipped game would keep the debug info
+# in a separate file. PUBLIC so that Game and the tests, whose frames are the ones a report shows, carry it too.
+target_compile_options(Core PUBLIC "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:-g>")
 
 # tinygltf privately: only the glTF loader's .cpp includes its header, and what it reads reaches the
 # rest of the engine as the engine's own types.

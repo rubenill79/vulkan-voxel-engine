@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "Assert/Assert.hpp"
+#include "Crash/Crash.hpp"
 #include "Platform/Thread.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
@@ -192,6 +193,7 @@ void JobSystem::workerMain(unsigned index, bool lowerPriority) {
   currentSystem = this;
   currentWorkerIndex = index;
   platform::setCurrentThreadName(self.name);
+  crash::prepareCurrentThread(); // so that a stack overflow in a job is reported
   if (lowerPriority) {
     platform::lowerCurrentThreadPriority();
   }

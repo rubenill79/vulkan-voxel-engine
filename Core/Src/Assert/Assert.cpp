@@ -23,8 +23,8 @@ char const *kindName(Kind kind) noexcept { return kind == Kind::Check ? "ENGINE_
 #if defined(ENGINE_HAS_STACKTRACE) && ENGINE_HAS_STACKTRACE
 
 // The frames of the machinery itself are noise at the top of a report: the first frame that is the caller's is where
-// the report should start. They are told by name (full debug info gives `assertion::stackTrace`) and by file (line tables
-// alone, the `-g1` of a Release build, give `stackTrace` without its namespace, but still the file).
+// the report should start. They are told by name (`assertion::stackTrace`) and by file (the source file of the frame, which
+// is there even where the name is not).
 bool isMachinery(std::stacktrace_entry const &entry, std::string_view description) {
   if (description.starts_with("assertion::") || description.starts_with("logging::")) {
     return true;

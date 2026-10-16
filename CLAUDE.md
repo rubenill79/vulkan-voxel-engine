@@ -19,8 +19,8 @@ being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends o
 What exists in the repository today is the CMake scaffold (a `Core` static library, a `Game` executable and the
 third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus,
 the resource cache, the job system, the virtual file system, the math layer (hashing, random numbers, exact
-functions, noise), and the assertions and the log, with their tests. `Game` is an empty `main`. The rest of the engine is still to be written, phase by
-phase.
+functions, noise), the assertions, the log and the crash handler, with their tests. `Game` is an empty `main`. The rest of the engine is still to be
+written, phase by phase.
 
 ## Branches
 
@@ -127,8 +127,8 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 ```
 
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
-the build type, no manual editing needed. A Release build carries line tables (`-g1`, a PUBLIC option of `Core`) so that
-the stack trace of a failed assertion has names in it; see "Assert" under "Folder architecture".
+the build type, no manual editing needed. A Release build carries debug info (`-g`, a PUBLIC option of `Core`) so that
+the stack trace of a failed assertion and a crash report have names in them; see "Assert" under "Folder architecture".
 
 The code written so far (the ECS registry, the event bus, the resource cache, the job system and the virtual file
 system) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
@@ -188,6 +188,11 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
   `Tests/VFS/`); junctions, which Windows allows, are tested. The tests that need a sparse file of 5 GiB skip the same
   way on a file system that cannot make one. A test that cannot even be compiled on one system
   (`#if !defined(_WIN32)`) is worse, since it is not listed at all: the file system test of names Windows cannot hold.
+- A crash is tested in a child process: `Tests/CrashHelper/` (its own executable, built before `CoreTests`, whose path is
+  compiled in as `ENGINE_CRASH_HELPER`) crashes on purpose in each way a program can, and the test reads the report
+  folder it leaves (the text, the stack, the dump's streams) through `support::runProcess`, with a 60 s limit. These tests
+  run for real on both systems. Under ThreadSanitizer and AddressSanitizer (the Linux sanitizer jobs) they say `skipped`
+  and return, since those runtimes take the signals for themselves; the plain Linux jobs run them.
 
 **`FmaTests`** (`Tests/Fma/`, x86 only) is the safety net under the rule "no fused multiply-add": the tests of `Tests/Math/`
 compiled a second time with `-mfma -O2` (the optimization is forced in every build type, because clang does not fuse at
@@ -211,10 +216,14 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 254
-tests passing (253 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
-flags under `-Werror`. Not checked, because it cannot be here: anything on Linux (it has never been built, so expect the
-first run to fail somewhere), ThreadSanitizer, the MSYS2 Vulkan packages and the Ubuntu package names. To see it run
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 284
+tests passing (283 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (40 files) passes `clang -fsyntax-only` for
+x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
+folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
+ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
+anything that needs Linux to *link or run* (nothing of it has ever been built, so expect the first run to fail
+somewhere), ThreadSanitizer, the MSYS2 Vulkan packages and the Ubuntu package names. To see it run
 before a merge, push a throwaway branch with its name added to `branches` in the file, and take the name out again
 before merging. CI on Windows and Linux is the phase 1 exit criterion of the plan; the reproducible-hash test that
 criterion also asks for waits for a generator.
@@ -331,9 +340,11 @@ criterion also asks for waits for a generator.
   failure inside the handler aborts at once. All of Core uses these macros, not `<cassert>`, and the header depends on
   nothing else of the engine. Stack traces are `std::stacktrace`, which libstdc++ keeps in a library of its own
   (`stdc++exp`; `Core/CMakeLists.txt` finds it by trying to link, and defines `ENGINE_HAS_STACKTRACE`; without it a failure
-  says it has no stack). A Release build carries `-g1` (line tables) for the same purpose: measured, an optimized build
-  without them gives a stack of addresses and noise with no names; with them it reads like Debug's. It costs size only
-  (the test executable went from 3.3 to 9.6 MB), and one line in `Core/CMakeLists.txt` takes it out. Not tested: that a
+  says it has no stack). A Release build carries `-g` for the same purpose: measured, an optimized build
+  without debug info gives a stack of addresses and noise with no names; with it the stack reads like Debug's. Line tables
+  alone (`-g1`, which this started as) are not enough: file and line are right, but a function with internal linkage is
+  named after some other symbol (`register_frame_ctor`), which the crash tests caught in Release. It costs size only (the
+  crash test program: 7.1 MB with `-g`; `CoreTests` 33.8 MB), and one line in `Core/CMakeLists.txt` changes it. Not tested: that a
   failure inside the handler aborts (it ends the program), and anything on Linux.
 - **Logging** (`Core/Include/Logging/Log.hpp`, `Core/Src/Logging/Log.cpp`, namespace `logging`): one global log, because a
   line must be writable from anywhere, a graphics driver's thread and a failing assertion included. A **channel** is a
@@ -355,13 +366,46 @@ criterion also asks for waits for a generator.
   closes and puts the previous handler back. A line written from inside a sink is dropped and counted (`droppedCount`)
   instead of deadlocking, and a sink must not add or remove sinks. Each line carries the time since the first use, the
   level, the channel, the thread's name (`platform::setCurrentThreadName`, else `thread-N`) and the text. Never an input to
-  deterministic code. Not there yet: a crash handler (minidump on Windows, signals on Linux: the next piece), cvars for
-  the levels (they are set by `setLevel`, `applyLevelSpec` and the environment for now), log rotation by size, colours on
-  the console, a structured (JSON) sink.
+  deterministic code. For the crash handler there are reads that give up instead of waiting for a lock that the crashed
+  thread may hold: `tryFlush(wait)`, `currentFile()` and `MemorySink::tryEntries()`. Not there yet: cvars for the levels
+  (they are set by `setLevel`, `applyLevelSpec` and the environment for now), log rotation by size, colours on the
+  console, a structured (JSON) sink.
+- **Crash** (`Core/Include/Crash/Crash.hpp`, `Core/Src/Crash/`, namespace `crash`): what happens when the program dies
+  without being asked to. The game's `main` calls `crash::install(Options{application, directory, buildId, keepReports})`
+  (`logging::initialize` does not); a crash then leaves a **report folder**, `<application>-<date>-<time>` in
+  `<state folder>/crashes` (a name that is taken gets `-02`, `-03`...), with `crash.txt` (the cause, the build id, the
+  compiler, the system, the thread, the stack of the thread that crashed with function, file and line, the last 512 lines of
+  the log, and a note on whatever went wrong while reporting) and, on Windows, `crash.dmp`, a small minidump
+  (`MiniDumpWithThreadInfo`: the stacks, registers and modules of every thread, no heap; about 55 KB, or 2 MB for a stack
+  overflow, whose stack is the evidence; `lldb -c crash.dmp program.exe` opens it). **Nothing is sent anywhere** (the
+  owner's call, 2026-10-16: no network for the moment), and the newest `keepReports` (10) are kept. A crash is an
+  unhandled exception (invalid access, division by zero, illegal instruction, stack overflow), `std::terminate` (the report
+  says what was thrown) or `abort`, which is what a failed `ENGINE_CHECK` ends in (the Fatal line in the log has the
+  expression; the stack in the report starts at the code that called `abort`, not at the handler's own frames).
+  *Windows:* the exception filter and the `SIGABRT` and terminate handlers only claim the crash (one report, whatever
+  the number of crashing threads) and hand it to a thread made at `install`, which has a whole stack of its own, so a
+  stack overflow can be reported; that thread writes the dump first and then the text, and the crashed thread waits for it
+  for 30 s at most; a crash inside the reporting thread ends the process at once, with the dump already on disk. The
+  stack is walked by hand from the crashed thread's context (`RtlVirtualUnwind`) because `std::stacktrace` can only walk
+  the stack of the thread that asks. *Linux:* `sigaction` with `SA_ONSTACK` and an alternate stack per thread
+  (`prepareCurrentThread`, which the job system's workers call); the handler makes the folder and writes a short
+  `crash.txt` with only async-signal-safe calls (frames as module and offset), wakes a thread that writes the full report
+  over it (through a temporary file renamed on top, so the short one stays if the full one is never finished), waits for
+  it for 30 s at most, and raises the signal again with its default action so that the operating system still makes its
+  core dump (there is no `crash.dmp`; the core is the dump). A frame is named with the build's debug info
+  (`symbolize`): Debug and Release both carry it (`-g`); a frame without a source file, in a system
+  library, is `module+offset` and not the nearest symbol, which would be wrong. Best effort: memory that the crash itself
+  corrupted can spoil a report, and a crash that happens while the log's lock is held is reported without being written to
+  the log (the report says so). Public building blocks, for the tests and for a reporter later: `Report`, `formatReport`,
+  `pruneReports`, `symbolize`, `utcStamp`. **The Linux half has been compiled against Ubuntu 24.04's headers (glibc 2.39,
+  libstdc++ 14) with `clang -fsyntax-only`, never linked or run.** Not tested: that `prepareCurrentThread` on Windows (a
+  32 KiB stack reserve) is needed (the stack-overflow tests pass without it), the exactness of the first frame (an
+  address, not a return address) and a crash while a thread holds the memory sink's own lock.
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
   engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` (which also remembers the name per
   thread, up to 31 bytes, for `currentThreadName`: the log reads it on every line) and `lowerCurrentThreadPriority`, with
-  a Windows and a Linux branch (the Linux one has never been built: that is for the Linux CI); `Directories.hpp`:
+  a Windows and a Linux branch (the Linux one compiles against Linux headers but has never been linked or run: that is
+  for the Linux CI); `Directories.hpp`:
   `userStateDirectory(application)`, where logs and crash reports go (`%LOCALAPPDATA%\<app>`; `$XDG_STATE_HOME/<app>` or
   `~/.local/state/<app>`; the temporary folder if the system gives nothing; never created by asking); and `FileSystem.hpp`:
   `listDirectory`, one directory with each entry's kind (file, folder, link), size and modification stamp, stopping
@@ -370,12 +414,14 @@ criterion also asks for waits for a generator.
   cannot make symbolic links at all), so recognising links needs the reparse tag. `listDirectoryPortable` is the same
   with `std::filesystem` alone, what runs elsewhere, compiled everywhere so a test holds the two against each other.
 - **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/` and
-  `Tests/Fma/`, which has a `main()` of its own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
+  `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
-  `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/` and `Tests/Logging/`; helpers the
+  `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/` and `Tests/Crash/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
-  takes no room). `Tests/Dependencies/doctest` is a git submodule,
+  takes no room; `Support/Process.hpp` runs a program and says how it ended). `Tests/CrashHelper/` is not part of
+  `CoreTests`: it is a program of its own that crashes on purpose, in thirteen ways, and the tests of `Tests/Crash/` start
+  it as a child process and read the report it leaves (a test cannot crash itself). `Tests/Dependencies/doctest` is a git submodule,
   wired up in `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies
   `main`): only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above
   for what is tested and how.

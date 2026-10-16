@@ -16,8 +16,9 @@ resource cache in `Core/Include/Resources/`, the job system in `Core/Include/Job
 file system (the game's files as layers, where a mod's folder goes on top of the base game's) in
 `Core/Include/VFS/`, and the math layer (hashing, random numbers, exact functions and noise that give the
 same bits on every machine) in `Core/Include/Math/`, and the assertions (`ENGINE_ASSERT`, `ENGINE_CHECK`, with stack
-traces) and the log (channels, sinks, a file per run, a way in for the Vulkan validation layer) in `Core/Include/Assert/`
-and `Core/Include/Logging/`, with their tests in `Tests/`. `Game` is an empty `main` for now.
+traces), the log (channels, sinks, a file per run, a way in for the Vulkan validation layer) and the crash handler (a
+report folder with the stack and the last log lines, and on Windows a small minidump) in `Core/Include/Assert/`,
+`Core/Include/Logging/` and `Core/Include/Crash/`, with their tests in `Tests/`. `Game` is an empty `main` for now.
 
 ## Branches
 

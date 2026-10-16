@@ -1,10 +1,14 @@
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -84,6 +88,57 @@ public:
 
 private:
   Channel channel;
+};
+
+// Counts how often it is flushed.
+class CountingSink final : public logging::Sink {
+public:
+  void write(logging::Record const &) override {}
+  void flush() override { ++flushes; }
+  std::atomic<int> flushes{0};
+};
+
+// Stops inside `write`, with the log's lock held, until it is let go (or two seconds have passed, so that a test that
+// fails does not hang).
+class BlockingSink final : public logging::Sink {
+public:
+  void write(logging::Record const &record) override {
+    if (record.message != "block the sink") {
+      return;
+    }
+    std::unique_lock lock(mutex);
+    inside = true;
+    changed.notify_all();
+    changed.wait_for(lock, std::chrono::seconds(2), [this] { return released; });
+  }
+
+  void waitUntilInside() {
+    std::unique_lock lock(mutex);
+    changed.wait_for(lock, std::chrono::seconds(2), [this] { return inside; });
+  }
+
+  void release() {
+    std::lock_guard lock(mutex);
+    released = true;
+    changed.notify_all();
+  }
+
+private:
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool inside = false;
+  bool released = false;
+};
+
+// Asks, from inside `write`, whether the log can be flushed.
+class AskingSink final : public logging::Sink {
+public:
+  void write(logging::Record const &record) override {
+    if (record.message == "ask the log") {
+      answer = logging::tryFlush(std::chrono::milliseconds(0)) ? 1 : 0;
+    }
+  }
+  std::atomic<int> answer{-1};
 };
 
 } // namespace
@@ -415,8 +470,10 @@ TEST_CASE("the_run_log_is_started_in_a_folder_and_only_the_newest_files_are_kept
   Channel const channel{"test.run"};
   logging::info(channel, "a line of this run");
   CHECK(assertion::handler() != before);
+  CHECK(logging::currentFile() == path); // what a crash report names
   logging::shutdown();
   CHECK(assertion::handler() == before);
+  CHECK(logging::currentFile().empty());
 
   std::string const text = readFile(path);
   CHECK(text.find("app started ") != std::string::npos);
@@ -553,4 +610,66 @@ TEST_CASE("validation_messages_from_a_driver_thread_are_kept_whole_and_counted")
   CHECK(validation.count(Level::Warning) == 1);
   CHECK(validation.count(Level::Info) == 0);
   validation.resetLevel();
+}
+
+TEST_CASE("tryflush_flushes_every_sink_and_says_so") {
+  auto sink = std::make_shared<CountingSink>();
+  logging::ScopedSink const scope{sink};
+  CHECK(logging::tryFlush(std::chrono::milliseconds(100)));
+  CHECK(sink->flushes == 1);
+  CHECK(logging::tryFlush(std::chrono::milliseconds(0))); // the lock is free: no waiting is needed
+  CHECK(sink->flushes == 2);
+}
+
+TEST_CASE("tryflush_gives_up_after_its_time_while_another_thread_is_inside_a_sink") {
+  auto blocking = std::make_shared<BlockingSink>();
+  auto counting = std::make_shared<CountingSink>();
+  logging::ScopedSink const blockingScope{blocking};
+  logging::ScopedSink const countingScope{counting};
+  Channel const channel{"test.tryflush.blocked"};
+
+  std::thread writer([&] { logging::info(channel, "block the sink"); });
+  blocking->waitUntilInside();
+
+  auto const start = std::chrono::steady_clock::now();
+  bool const flushed = logging::tryFlush(std::chrono::milliseconds(100));
+  auto const waited = std::chrono::steady_clock::now() - start;
+  CHECK_FALSE(flushed);
+  CHECK(counting->flushes == 0); // nothing was flushed behind the lock's back
+  CHECK(waited >= std::chrono::milliseconds(90)); // it did wait for the time it was given
+  CHECK(waited < std::chrono::milliseconds(1500)); // and not for the sink
+
+  blocking->release();
+  writer.join();
+  CHECK(logging::tryFlush(std::chrono::milliseconds(1000)));
+  CHECK(counting->flushes == 1);
+}
+
+TEST_CASE("tryflush_from_inside_a_sink_gives_up_at_once") {
+  auto asking = std::make_shared<AskingSink>();
+  logging::ScopedSink const scope{asking};
+  Channel const channel{"test.tryflush.inside"};
+  logging::info(channel, "ask the log");
+  CHECK(asking->answer == 0);
+}
+
+TEST_CASE("tryentries_gives_the_lines_that_entries_gives") {
+  MemorySink sink(3);
+  CHECK(sink.tryEntries().has_value());
+  CHECK(sink.tryEntries()->empty());
+  for (int i = 0; i < 5; ++i) {
+    std::string const text = std::format("line {}", i);
+    sink.write({Level::Info, static_cast<std::uint64_t>(i), 1.0 + i, "chan", "thread", text});
+  }
+  std::optional<std::vector<MemorySink::Entry>> const tried = sink.tryEntries();
+  REQUIRE(tried.has_value());
+  std::vector<MemorySink::Entry> const all = sink.entries();
+  REQUIRE(tried->size() == 3);
+  REQUIRE(all.size() == 3);
+  for (std::size_t i = 0; i < 3; ++i) {
+    CHECK((*tried)[i].message == all[i].message);
+    CHECK((*tried)[i].sequence == all[i].sequence);
+  }
+  CHECK(tried->front().message == "line 2"); // the ring kept the last three
+  CHECK(tried->back().message == "line 4");
 }

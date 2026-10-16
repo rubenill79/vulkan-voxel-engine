@@ -288,6 +288,9 @@ public:
   void write(Record const &record) override;
 
   std::vector<Entry> entries() const;
+
+  /** @brief `entries`, or nothing if another thread holds the sink right now: a crash handler must not wait. */
+  std::optional<std::vector<Entry>> tryEntries() const;
   std::size_t size() const;
   void clear();
 
@@ -308,6 +311,17 @@ bool removeSink(Sink const *sink);
 
 /** @brief Flush every sink. */
 void flush();
+
+/**
+ * @brief `flush`, but giving up if the log's lock cannot be had within `wait`.
+ *
+ * For a crash handler: the thread that crashed may be holding the lock (it crashed inside a sink), and waiting for it
+ * would hang the report. False if it gave up, in which case nothing was flushed and writing to the log would hang too.
+ */
+bool tryFlush(std::chrono::milliseconds wait);
+
+/** @brief The file of this run's log (`initialize`), or empty if there is none or the setup is busy. Never waits. */
+std::filesystem::path currentFile();
 
 /** @brief Adds a sink for a scope: a test that wants to read what a piece of code logs. */
 class ScopedSink {
