@@ -156,7 +156,8 @@ TEST_CASE("below_64_has_these_values_and_stays_in_range") {
   CHECK(one.below(std::uint64_t{1}) == 0ull);
   math::Stream wide(2);
   for (int i = 0; i < 1000; ++i) {
-    CHECK(wide.below(~0ull) < ~0ull);
+    // Not ~0ull: on Linux that is another type than uint64_t, and the call is ambiguous.
+    CHECK(wide.below(~std::uint64_t{0}) < ~std::uint64_t{0});
   }
 }
 
