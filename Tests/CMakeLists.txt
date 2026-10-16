@@ -9,8 +9,9 @@
 include(Dependencies.cmake)
 
 file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
-# The glob walks the whole folder, which includes doctest's own sources and examples.
-list(FILTER TEST_SOURCES EXCLUDE REGEX "/Dependencies/")
+# The glob walks the whole folder, which includes doctest's own sources and examples, and Tests/Fma/, which has a
+# main() of its own (see below).
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/(Dependencies|Fma)/")
 
 add_executable(CoreTests ${TEST_SOURCES})
 
@@ -24,3 +25,24 @@ target_include_directories(CoreTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 # which keeps a test that hangs from hanging the whole run, and what CMake Tools' Test Explorer lists.
 # The timeout is generous: it is there to stop a deadlock, not to police speed.
 doctest_discover_tests(CoreTests PROPERTIES TIMEOUT 120)
+
+# The safety net for "no fused multiply-add" (Docs/adr/002-determinism.md, rule 3): the tests of Math/ built a second time
+# with -mfma, so that the compiler may fuse a*b+c wherever its rules allow. Core carries -ffp-contract=off to everything
+# that links it, so nothing may be fused and every pinned value has to be the same as in CoreTests; remove the option from
+# Core/CMakeLists.txt and this fails. x86 only: on ARM a fused instruction is part of the base architecture, so CoreTests
+# already runs with it available and needs no second build. It is one CTest entry (the executable has its own main(), which
+# also reports "skipped", exit code 77, on a CPU without FMA).
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" ENGINE_PROCESSOR)
+if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
+    file(GLOB FMA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Math/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Fma/*.cpp")
+    add_executable(FmaTests ${FMA_SOURCES})
+    target_link_libraries(FmaTests PRIVATE Core EngineWarnings doctest::doctest)
+    target_include_directories(FmaTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    # -O2 in every build type: the compiler fuses only when it optimizes, so at -O0 (Debug) this program would pass
+    # whatever Core's options say.
+    target_compile_options(FmaTests PRIVATE -mfma -O2)
+    # The one file that may fuse, to prove that this build can (Tests/Fma/FmaMain.cpp compares it with the engine's rule).
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/Fma/Fused.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=fast")
+    add_test(NAME fma_build_of_the_math_tests COMMAND FmaTests)
+    set_tests_properties(fma_build_of_the_math_tests PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+endif()

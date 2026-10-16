@@ -1,0 +1,174 @@
+# ADR 002: Determinism, the same numbers everywhere
+
+Status: the guarantee is **[D]** (the owner, 2026-10-16: "yes identical everywhere"). The rules, the layout of the math
+layer and the tests below are **[P]** until the first golden hashes pass on both operating systems in CI. The math layer
+was written on 2026-10-16 and passes on Windows (see "Verification", at the end); the Linux run has not happened. The
+plan's tags apply: **[D]** decided by the owner, **[P]** a proposal, **[?]** open. It settles A16 of the plan, and the
+math item of section 6.1.
+
+## Question
+
+What has to come out bit for bit the same, on which machines, and what does the engine give up to get it?
+
+## Why "the same on one machine" is not enough
+
+The world is a procedural base function plus a sparse overlay of edits (A2), and a save stores only the edits (A11). So
+the base is regenerated every time a save is loaded, and a save only means what it meant if the regenerated base is
+exactly the one the edits were made against. That has to hold:
+
+- across **operating systems** (a save, a mod's test world or a bug report moves from Windows to Linux);
+- across **thread counts** (the jobs system already promises this for `parallelFor`; the numbers inside have to keep
+  it);
+- across **builds and CPUs** (a different compiler flag, an `-march` or an ARM machine must not move a single block);
+- across **versions**, until a generator version is deliberately bumped (the version is stored, so an old save keeps
+  its old generator).
+
+A difference that shows up in one input out of ten thousand is the dangerous kind: terrain looks right, a hash over a
+few chunks matches, and a block is wrong somewhere in a saved world. There is no multiplayer (section 1.3), so this is
+not about keeping machines in step. It is about saves, golden hashes and reproducible bug reports.
+
+## What is covered, and what is not
+
+**Covered, called deterministic code:** world generation and noise, meshing on the CPU, the fixed-step simulation, the
+hashing and random numbers they use, and anything that is saved or hashed.
+
+**Not covered:** rendering, particles, audio, the camera, the UI, animation, anything that is looked at and not saved.
+Those may use any function they like.
+
+**A consequence to accept [?]:** the generation graph of section 6.4 is written "evaluated on CPU and GPU". A GPU does
+not give the same float results as another vendor's GPU, let alone as the CPU. So a GPU evaluation can only be a
+**preview**, and the CPU result is the truth that is saved and hashed, unless a node is written in integers only.
+
+## Rules for deterministic code
+
+1. **Only exact operations on floats:** `+ - * /`, `sqrt`, `floor`, `ceil`, `trunc`, `round`, `fabs`, `min`, `max`,
+   comparisons, conversions between float, double and integers, `ldexp`. IEEE 754 requires these to be correctly
+   rounded, so every conforming machine gives the same bits. Compile-time evaluation by the compiler is exact too.
+2. **No C library math functions** (`sin cos tan asin acos atan atan2 exp exp2 log log2 log10 pow cbrt hypot sinh` and
+   the rest) and nothing built on them: `glm::pow`, `glm::exp`, and so on. The standard does not ask for correctly
+   rounded results and no implementation promises to match another. The engine has its own versions in `math::`,
+   written with the exact operations of rule 1. Nor glm's SIMD paths, which use `_mm_rsqrt_ps` (an approximation, whose
+   bits are left to the CPU) in `normalize` and in a low-precision `sqrt`; they are on only with `GLM_FORCE_INTRINSICS`
+   or an `-march` that turns them on, and deterministic code does not turn them on.
+3. **No fused multiply-add.** `-ffp-contract=off` on every target that compiles deterministic code, as a PUBLIC option
+   of `Core` (header code is compiled by whoever includes it). Never `-ffast-math`, never `-ffp-contract=fast`.
+   `std::fma` is exact and allowed where it is wanted. A `#pragma clang fp contract(off)` is not used: it does not hold
+   against `fast` (see the evidence), and one at the top of a header would also reach every file that includes it. What
+   keeps the option in place is a test: `FmaTests` (decision 4 below) fails if it is removed.
+4. **No reassociation.** Sums are made in a defined order: a loop in index order, or per fixed piece of a `parallelFor`
+   combined in piece order. No OpenMP reductions, no `std::reduce`.
+5. **Integers have a width and no surprises:** `int32_t` and `int64_t`, never `long` (32 bits on Windows, 64 on Linux).
+   Hashes use unsigned arithmetic (signed overflow is undefined). Division and remainder of negative coordinates use
+   `floorDiv` and `floorMod`, because `/` truncates toward zero and a chunk coordinate is wrong for every negative
+   voxel. A `double` is converted to an integer through a checked `floorToInt64`, never a bare cast.
+6. **No dependence on anything unspecified:** the order of an unordered container, an address, a thread id, the time,
+   `std::hash`, an unstable `std::sort` of equal keys, and the `std::` random distributions (their algorithms differ
+   between standard libraries). Randomness is `math::` only.
+7. **Floats are not hashed by their bytes** unless they are canonical: `-0.0` and `+0.0` compare equal and hash apart,
+   and a NaN has many bit patterns. A golden hash covers integers (block ids, quantised vertex positions) where it can.
+8. **The floating-point environment is the default** (round to nearest, no flush-to-zero). A library that changes it
+   on a thread would change results; the tests check it at the start of a run.
+
+## Evidence (measured here, 2026-10-16, MSYS2 clang 22, Windows)
+
+| Question | Result |
+|---|---|
+| Does fusing change `a*b+c`? | With `-mfma`, 5,290,809 of 20,000,000 random triples (26.5%) came out different. In the default build, none: the baseline x86-64 target has no fused instruction, so the problem is invisible here and appears on a CPU, a flag or an ARM machine that has one |
+| Does `#pragma clang fp contract(off)` stop it? | Under the default `-ffp-contract=on`, yes (0 differences). Under `-ffp-contract=fast` (what `-ffast-math` implies), **no**: the same 5,290,809. So the pragma alone is not a defence, and the global option is what protects |
+| Does an unoptimized build fuse? | **No.** At `-O0` clang left `a*b+c` as two operations even with `-mfma -ffp-contract=fast` (0 of 10,000 differed); at `-O2` about 26% did. So a Debug build says nothing about fusing, and the FMA test program is compiled with `-O2` whatever the build type |
+| Is the C library's `expf` correctly rounded? | No: 1 in about 11,000 random inputs (1,637 to 1,749 of 20,000,000 in two builds) differs from the correctly rounded float |
+| And `powf(x, 2.2f)`, the generator's colour gamma? | The same order: 1 in about 12,000 (1,655 to 1,666 of 20,000,000) |
+
+Another C library has its own set of misrounded inputs, so two systems would disagree on some of them. That was not
+measured, because there is no Linux machine here: it is the reason for the rule, not a result.
+
+What `vibe-coded`'s generator needs (`Game/Src/WorldGenerator.cpp`, 1,564 lines): only **two** kinds of non-exact call,
+`exp` (the weight of a biome in the blend) and `pow` (the colour gamma of 2.2 in four places, and the mountain lift's
+sharpness). Everything else in it, and all of its noise (`Game/Src/Noise.hpp`), is `+ - * /`, `floor`, `sqrt` and
+comparisons. So the port is small, and most of it is exact already.
+
+## The math layer (`Core/Include/Math/`, `Core/Src/Math/`, namespace `math`; L0) [P]
+
+- **`Hash`**: the 32-bit scramble and the position hashes of `vibe-coded`'s noise, **formulas unchanged**, so a seed
+  gives the same lattice of gradients and the ported terrain can be compared with the old one up to float error;
+  a 64-bit mixer (the splitmix64 finalizer); `combine`; and an incremental byte hash, **xxHash64** (`Hasher64`), for the
+  golden hashes (small, fast, with published test vectors; `cpu_check`'s FNV-1a was a byte at a time). The position
+  hashes take 64-bit coordinates: for any coordinate that fits an `int32_t` they are exactly the old 32-bit ones, beyond
+  it the high half is mixed in, so the lattice does not repeat every 2^32 cells. Floats are hashed through
+  `canonicalBits`/`addFloat`, which make `-0.0` and every NaN single values.
+- **`Random`**: counter-based, so a value is a function of `(seed, stream, counter)` and needs no shared state, which is
+  what a `parallelFor` over chunks wants. A small stateful `Stream` on top for sequential draws. Conversions to `[0, 1)`
+  in `float` (24 bits) and `double` (53 bits). A bounded integer without bias (multiply-high). No normal distribution
+  yet: it needs `log` and `cos`.
+- **`Exact`**: `exp`, `exp2`, `log2`, `pow` for `float` first, written with polynomials and range reduction from the
+  exact operations, in `double` and rounded once to `float` at the end; `sin`, `cos`, `atan2` and the `double` versions
+  when something needs them (orbits, A12, do not have to be bit-identical, so they wait). The result is the correctly
+  rounded `float` except for an input whose exact answer lies within about 1e-13 (relative) of the middle between two
+  floats, where it may be the neighbour: the stated bound is 0.5001 ULP, and the tests hold it to that.
+- **`Noise`**: gradient noise in 2D and 3D, `fractal`, `ridged`, ported from `vibe-coded`. The change that matters for a
+  planet: the position is a **`double`**, the lattice cell is an `int64` from `floorToInt64`, and only the fraction
+  inside the cell is a `float`. `vibe-coded`'s `float` positions have a resolution of 4 m at 40,000 km from the origin,
+  which would stair-step the terrain. For a position a `float` can hold, the port gives the very bits of the old code
+  (the tests carry values taken from it). A position beyond about +-2^63 cells saturates: not noise, but the same
+  everywhere, and no undefined behaviour.
+- **`Integer`**: `floorDiv`, `floorMod`, `floorToInt64`, for the voxel coordinates of A1.
+- **Small shared pieces** `mix`, `smoothstep`, `clamp`, `smootherStep`, defined here and not taken from glm, so the
+  formula of a deterministic function is in one place and is under test.
+- **Fixed-point types are not written yet.** The plan lists "float, double and fixed" and A1 asks for 64-bit integer
+  voxel coordinates, which `Integer` covers. A fractional fixed-point type waits for spike S1 to show a need.
+
+## What the owner has to decide
+
+The owner said "code it" (2026-10-16) after being given the recommended answer to each of these, so they were taken as
+recommended. They stay open to change: say so if one should.
+
+1. **Noise kernel [P]:** `double` position, `int64` cell, `float` fraction (keeps `vibe-coded`'s speed, a `float` after
+   the split), or `double` all through (simpler to reason about, slower to vectorise). Recommended: the first.
+2. **Golden-hash algorithm [P]:** xxHash64 (recommended) or keep FNV-1a.
+3. **The generation graph on the GPU is a preview only [?]**, the CPU result being the truth (see above). Recommended
+   yes.
+4. **A test build with FMA forced on [P]:** a second small test executable compiled with `-mfma` that must reproduce the
+   same golden values, so that a broken flag shows up here, on a machine that has FMA, and not on the first user's.
+   Recommended yes; it skips itself on a CPU without FMA.
+
+## Consequences and costs
+
+- The generator and the mesher get a few more instructions where they used `pow` and `exp`. Not measured yet; the
+  hot loops (noise, interpolation) are exact operations that cost what they cost now.
+- `-ffp-contract=off` is public on `Core`, so the renderer's CPU code loses fusing on a machine that has it. Small, and
+  the GPU does the heavy float work.
+- Every function in rule 2's list is off limits in deterministic code, including through a library. A new dependency
+  that does float math in that code needs checking first.
+- A numeric change in deterministic code is a change of the world: it moves the golden values and needs a stated reason,
+  and a released generator is versioned instead of changed.
+
+## Verification
+
+Done on 2026-10-16, Windows, MSYS2 clang 22, Debug and Release, fresh configure with `-Werror`: 59 tests for the layer
+(216 in `CoreTests` with the others), plus the FMA program.
+
+1. **Published vectors.** xxHash64 against the reference library (Python `xxhash` 4.0.1): 20 lengths from 0 to 1000 at
+   three seeds, and four texts. SplitMix64's first outputs for seed 0, and the values of a stream of a seed against a
+   second implementation written in Python. The 32-bit finalizer against MurmurHash3's published `fmix32(1)`.
+2. **Pinned values.** The position hashes (the old code's values for `int32_t` coordinates, and values beyond 2^32 that show the
+   lattice does not repeat); noise samples from `vibe-coded`'s code, bit for bit; the bits of `exp`, `exp2`, `log2`,
+   `pow`, and of the two series inside them; and a golden hash of a 256 x 256 field of 5-octave noise computed by
+   `parallelFor`, `0xf5ef946c1d7a6018`, the same at 0, 1, 4 and 16 workers and at three piece sizes. The same field made by
+   the old code and hashed with the reference library in Python gives that value too. **The same constants are compiled
+   into every run, so the Linux CI job is the cross-OS check, and until it has passed the guarantee is held by
+   construction (rules 1 to 8) and by the FMA program, not shown.**
+3. **Accuracy of `Exact`.** About 21 million random inputs against a `long double` reference during development, and
+   hundreds of thousands in the tests: under 0.5001 ULP. The series inside are held to 1e-15 against `long double`, since
+   a float-level bound cannot see a slip that small.
+4. **The FMA program** (`Tests/Fma/`): the tests of `Tests/Math/` built with `-mfma -O2`, which must give the same values.
+   With `-ffp-contract=off` removed from `Core`, three tests fail (tried). It is built with `-O2` in every build type,
+   because clang does not fuse at `-O0`; a test of its own shows the build can fuse.
+5. **Mutation.** 51 deliberate breakages of the math code, one at a time (a constant, a shift, a sign, `std::exp` put back,
+   the combine order, the hash made signed, big-endian reads...): 50 are caught. The first run caught 43; the other eight
+   were weak tests or invalid mutants, and are now covered: an unbiased-integer test that looked at thirds of the range
+   (the bias hides inside each third; the residue mod 3 shows it), no test of the exact overflow point (`50859008^5` is
+   between the largest float and the overflow point), and a float-level accuracy bound that could not see a small slip
+   in a series (now a double-precision test and pinned bits). **The one not caught** is a signed `cell + 1` that wraps
+   silently on x86: only UBSan sees it, so it is the Linux sanitizer job's to catch.
+6. **Not done:** a scan of the deterministic code for the banned calls, run as a test (it should come with the first
+   real generator code); the run on Linux.

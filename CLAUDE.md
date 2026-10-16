@@ -18,8 +18,9 @@ being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends o
 
 What exists in the repository today is the CMake scaffold (a `Core` static library, a `Game` executable and the
 third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus,
-the resource cache, the job system and the virtual file system, with their tests. `Game` is an empty `main`. The rest of the engine is still to
-be written, phase by phase.
+the resource cache, the job system, the virtual file system and the math layer (hashing, random numbers, exact
+functions, noise), with their tests. `Game` is an empty `main`. The rest of the engine is still to be written, phase by
+phase.
 
 ## Branches
 
@@ -49,6 +50,11 @@ unless we get stuck on something specific.
   infrastructure are free-form spline networks beside the blocks, not forced onto the grid **[D]**.
 - No multiplayer. Windows and Linux. Modding is a pillar, a designed and versioned surface.
 - Machines and trains in the manner of the Create mod are a wish "to be examined" (spikes S7 and S8), not a commitment.
+- **The same numbers everywhere [D]** (2026-10-16): deterministic code (generation, noise, CPU meshing, the simulation,
+  hashing, random numbers, anything saved or hashed) gives the same bits on Windows and Linux, at any thread count and
+  with any compiler setting. The rules (exact float operations only, none of the C library's math functions, no fused
+  multiply-add, fixed-order sums) are in `Docs/adr/002-determinism.md`; don't use `std::pow`, `std::exp`, `glm::pow` or
+  `std::` random distributions in that code.
 - **Plain headers + `.cpp` files, not C++20 modules.** The previous project was first written as modules and then
   converted back after measuring it on this toolchain (Windows, clang + libstdc++, Ninja): a clean build took 75 s vs 10 s
   with headers + a precompiled header; editing one low-level module rebuilt 17 files (69 s) vs ~6 s for the equivalent
@@ -134,7 +140,8 @@ tested and how. There is no linter configured yet.
 ## Testing
 
 Test what can go wrong silently and what can't be checked by eye, and nothing else. Tests live in `Tests/`, mirroring the
-layers (`Tests/<Layer>/`), and are one executable, `CoreTests`, registered with CTest.
+layers (`Tests/<Layer>/`), and are one executable, `CoreTests`, registered with CTest (plus `FmaTests`, a second build of
+the math tests: see below).
 
 - **Unit tests** for the contracts of the low-level layers (L0 and L1: containers, ECS, events, jobs, math, serialization,
   VFS). A new low-level piece lands with its tests: the contract, plus the failure modes that stay hidden (stale handles,
@@ -173,6 +180,15 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
   way on a file system that cannot make one. A test that cannot even be compiled on one system
   (`#if !defined(_WIN32)`) is worse, since it is not listed at all: the file system test of names Windows cannot hold.
 
+**`FmaTests`** (`Tests/Fma/`, x86 only) is the safety net under the rule "no fused multiply-add": the tests of `Tests/Math/`
+compiled a second time with `-mfma -O2` (the optimization is forced in every build type, because clang does not fuse at
+`-O0` and a Debug run would prove nothing), which must give the same pinned values and golden hashes as `CoreTests`. It
+passes only because `Core` carries `-ffp-contract=off` as a PUBLIC option: take that out and three tests fail (tried).
+A test of its own shows the build can fuse (a file compiled with `-ffp-contract=fast` differs from the engine's rule on
+about a quarter of random `a*b+c`), so a pass means something. It is one CTest entry (`fma_build_of_the_math_tests`, with
+its own `main()`), and it exits with code 77, which CTest shows as skipped, on a CPU without FMA. On ARM a fused
+instruction is part of the base architecture, so `CoreTests` already runs with it and this program is not built.
+
 **CI** (`.github/workflows/ci.yml`) runs **only when something is merged into `master`**: a push to it. There is no
 pull-request trigger and no manual one, by the owner's call (2026-10-16): the repository is private and the Actions
 minutes are limited, and nothing runs on `development`. The jobs:
@@ -186,8 +202,8 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 157
-tests passing, and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 217
+tests passing (216 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
 flags under `-Werror`. Not checked, because it cannot be here: anything on Linux (it has never been built, so expect the
 first run to fail somewhere), ThreadSanitizer, the MSYS2 Vulkan packages and the Ubuntu package names. To see it run
 before a merge, push a throwaway branch with its name added to `branches` in the file, and take the name out again
@@ -197,7 +213,7 @@ criterion also asks for waits for a generator.
 ## Folder architecture
 
 - **`Docs/`**: the plan (`ENGINE_PLAN.md`) and, as they get written, the decision records (`adr/`; so far
-  `001-modding-security.md`, proposed).
+  `001-modding-security.md`, proposed, and `002-determinism.md`, whose guarantee is decided and whose rules are proposed).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
@@ -278,6 +294,23 @@ criterion also asks for waits for a generator.
   for what a mod loads (the asset layer's), confinement at read time, archive
   sources, writing (saves and the cooked cache own their writes), asynchronous I/O, native file watchers, asset ids
   (the asset database mints them from paths).
+- **Math** (`Core/Include/Math/`, `Core/Src/Math/Hash.cpp`, namespace `math`): the numbers of deterministic code, the same
+  bits on every machine (`Docs/adr/002-determinism.md` has the rules and the measurements). Header-only except xxHash64.
+  `Integer.hpp`: `floorDiv`, `floorMod` (a negative voxel is in the chunk before zero; `/` and `%` get it wrong) and
+  `floorToInt64` (a checked floor: it saturates, and a NaN is 0). `Scalar.hpp`: `min`, `max`, `clamp`, `mix`,
+  `smoothstep`, `smootherStep`, glm's formulas (tested bit for bit against glm). `Hash.hpp`: `scramble`, the
+  `hash(x, y[, z], seed)` of the first noise code on 64-bit coordinates (the same lattice for any `int32_t` coordinate,
+  mixed beyond it so it does not repeat every 2^32 cells), `mix64`, `combine`, `canonicalBits` (`-0.0` and every NaN made
+  one value) and `Hasher64`, xxHash64 for golden hashes (integers are fed as little-endian bytes, floats only through
+  `addFloat`). `Random.hpp`: counter-based SplitMix64, so `draw(seed, stream, counter)` is a pure function that needs no
+  shared state, and `Stream` is a counter on top of it (`next`, `nextFloat`, `nextDouble`, an unbiased `below(bound)`,
+  `seek`); write `below(6u)`, since a plain `int` is ambiguous. `Exact.hpp`: `exp`, `exp2`, `log2`, `pow` for `float`,
+  worked in `double` from exact operations and rounded once, so correctly rounded except an input within 1e-13 of a tie
+  (under 0.5001 ULP); `pow` takes finite arguments only. `Noise.hpp`: `gradient` (2D and 3D), `fractal` and `ridged`,
+  ported from `vibe-coded` with a `double` position, an `int64_t` lattice cell and a `float` fraction, the very bits of the
+  old code wherever a `float` could hold the position. `Core` carries `-ffp-contract=off` as a PUBLIC compile option,
+  because these headers are compiled by whoever includes them. Not there yet: `sin`, `cos`, `atan2`, a normal
+  distribution, `double` versions of `Exact`, fixed-point types.
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
   engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` and `lowerCurrentThreadPriority`, with
   a Windows and a Linux branch (the Linux one has never been built: that is for the Linux CI); and `FileSystem.hpp`:
@@ -286,9 +319,10 @@ criterion also asks for waits for a generator.
   on Windows because libstdc++ there takes a junction for a plain folder and walks into it (found with a probe; it
   cannot make symbolic links at all), so recognising links needs the reparse tag. `listDirectoryPortable` is the same
   with `std::filesystem` alone, what runs elsewhere, compiled everywhere so a test holds the two against each other.
-- **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/`) and
-  registered with CTest as one entry per `TEST_CASE` (doctest). It mirrors the layers (`Tests/<Layer>/`, so far
-  `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`, `Tests/VFS/` and `Tests/Platform/`; helpers the
+- **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/` and
+  `Tests/Fma/`, which has a `main()` of its own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
+  mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
+  `Tests/VFS/`, `Tests/Platform/` and `Tests/Math/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room). `Tests/Dependencies/doctest` is a git submodule,

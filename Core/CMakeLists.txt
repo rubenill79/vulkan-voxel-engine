@@ -54,6 +54,13 @@ find_package(Threads REQUIRED)
 # PUBLIC so Game inherits these libraries transitively just by linking Core.
 target_link_libraries(Core PUBLIC glfw glm imgui stb Vulkan::Vulkan Threads::Threads)
 
+# No fused multiply-add: a*b+c rounds twice, as IEEE 754 defines it, and not once as a fused instruction does, so the
+# numbers of deterministic code (Math/, the generator, the mesher) are the same on a CPU that has the instruction and on
+# one that does not. PUBLIC because the headers of Math/ are compiled by whoever includes them. Measured: with FMA on,
+# 26% of ordinary a*b+c results change. Never -ffast-math or -ffp-contract=fast for a target that links Core
+# (Docs/adr/002-determinism.md, rule 3).
+target_compile_options(Core PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>")
+
 # tinygltf privately: only the glTF loader's .cpp includes its header, and what it reads reaches the
 # rest of the engine as the engine's own types.
 # EngineWarnings (root CMakeLists.txt) privately too: our warning flags apply to compiling Core, and are
