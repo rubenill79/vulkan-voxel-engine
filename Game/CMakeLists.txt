@@ -14,7 +14,6 @@ target_include_directories(Game PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Include/")
 target_link_libraries(Game PRIVATE Core EngineWarnings)
 
 # Slang shaders
-find_program(SLANGC_EXECUTABLE slangc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
 
 # Single-config generator only (Ninja): the executable lands directly in CMAKE_CURRENT_BINARY_DIR.
 set(GAME_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
@@ -26,6 +25,9 @@ set(SLANG_SHADER_OUTPUT "${GAME_OUTPUT_DIR}/Shaders/slang.spv")
 # nothing to compile, and without this guard ninja hard-fails the whole Game build over a missing
 # input file.
 if(EXISTS ${SLANG_SHADER_SOURCE})
+    # slangc comes with the Vulkan SDK. It is only looked for when there is a shader to compile, so that a machine
+    # that has no shader to build (CI, today) does not need the whole SDK.
+    find_program(SLANGC_EXECUTABLE slangc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
     add_custom_command(
         OUTPUT ${SLANG_SHADER_OUTPUT}
         COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_OUTPUT_DIR}/Shaders"

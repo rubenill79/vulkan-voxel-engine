@@ -80,9 +80,13 @@ glfw, imgui, stb_image, tinygltf), built and run, then removed.
 
 **Tests** are in `Tests/`: one executable, `CoreTests`, written with [doctest](https://github.com/doctest/doctest)
 (a submodule under `Tests/Dependencies/`; `CHECK(...)` stays active in Release) and registered with CTest as one entry
-per test, each with its own timeout. The sanitizers (ASan, UBSan) are not available on this MSYS2 clang install: their
-runtime libraries are missing, so the tests lean on live-instance counters and on checking against a plain model, and
-sanitizers belong on Linux CI. CLAUDE.md has the testing policy.
+per test, each with its own timeout. The sanitizers are not available on this MSYS2 clang install (their runtime
+libraries are missing), so the tests lean on live-instance counters and on checking against a plain model here, and the
+sanitizers (ThreadSanitizer, AddressSanitizer, UBSan) run in CI on Linux. CLAUDE.md has the testing policy.
+
+**CI** is a GitHub Actions workflow (`.github/workflows/ci.yml`) that builds and tests on Windows and Linux, and runs
+the tests under the sanitizers on Linux. It runs only when something is merged into `master`, not on every push.
+It is written and has not run yet.
 
 ## How the CMake is wired together
 
@@ -121,7 +125,8 @@ those files would be redundant.
 third-party code isn't held to them and they don't spread to whatever links `Core`. The dependencies are
 added with `add_subdirectory(... SYSTEM)` (`Core/Dependencies.cmake`) so that their headers are system
 includes and their warnings are not ours to fix; today none of the five warns under these flags. No
-`-Werror`: a new compiler version adding a warning shouldn't break the build, and that is a CI decision.
+`-Werror` by default: a new compiler version adding a warning shouldn't break the build on someone's machine. CI turns
+it on (`-DENGINE_WARNINGS_AS_ERRORS=ON`).
 
 **Dependency link graph:** `Core` links `glfw`, `glm`, `imgui`, `stb`, `Vulkan::Vulkan` as
 `PUBLIC`, so anything linking `Core` (i.e. `Game`) automatically inherits all of them without

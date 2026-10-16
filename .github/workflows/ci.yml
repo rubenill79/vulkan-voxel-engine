@@ -1,0 +1,175 @@
+# Continuous integration: build and test on Windows and Linux, and run the tests under the sanitizers on Linux.
+#
+# It runs ONLY when something is merged into the main branch (a push to master), on purpose: the repository is
+# private and Actions minutes are limited, and the engine is built on `development`, where nothing runs. There is
+# no pull_request trigger and no manual one. To see a run before a merge, push a throwaway branch with its name
+# added to `branches` below, and take the name out again before merging.
+#
+# The toolchain follows the project's: clang, Ninja, libstdc++, C++26, and CMake 4.0 or newer. Warnings are errors
+# here (ENGINE_WARNINGS_AS_ERRORS) and nowhere else. The third-party actions are pinned to a commit, not a tag.
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+# One run at a time per branch; a second merge waits for the first instead of cancelling it, so every merge
+# gets a result.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.config }})
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        with:
+          msystem: UCRT64
+          update: true
+          # The Vulkan SDK is not needed: the headers and the loader from MSYS2 are enough for find_package(Vulkan).
+          install: >-
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-vulkan-headers
+            mingw-w64-ucrt-x86_64-vulkan-loader
+
+      - name: Versions
+        run: |
+          cmake --version
+          clang++ --version
+          ninja --version
+
+      - name: Configure
+        run: >-
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          -DENGINE_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 120 -j 2
+
+  linux:
+    name: Linux (${{ matrix.config }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Install the toolchain and the libraries GLFW and Vulkan need
+        run: |
+          set -euo pipefail
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 22
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config libstdc++-14-dev libvulkan-dev \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+            libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev
+          # CMake 4.0 or newer is required, and Ubuntu's own is older.
+          python3 -m venv /tmp/cmake-venv
+          /tmp/cmake-venv/bin/pip install --quiet cmake
+          echo "/tmp/cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Versions
+        run: |
+          cmake --version
+          clang++-22 --version
+          ninja --version
+
+      - name: Configure
+        run: >-
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+          -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22
+          -DENGINE_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 120 -j 2
+
+  # The tests again, built with a sanitizer. They are not available on the MSYS2 toolchain, which is the main reason
+  # for Linux here: ThreadSanitizer for the job system and the virtual file system's locking, AddressSanitizer and
+  # UndefinedBehaviorSanitizer for everything. Debug, so that asserts are on. The first error stops the run.
+  sanitizers:
+    name: Linux (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ThreadSanitizer
+            flags: -fsanitize=thread
+          - name: AddressSanitizer and UBSan
+            flags: -fsanitize=address,undefined
+    env:
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+      ASAN_OPTIONS: detect_stack_use_after_return=1:strict_string_checks=1
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Install the toolchain and the libraries GLFW and Vulkan need
+        run: |
+          set -euo pipefail
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 22
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config libstdc++-14-dev libvulkan-dev libclang-rt-22-dev \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+            libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev
+          python3 -m venv /tmp/cmake-venv
+          /tmp/cmake-venv/bin/pip install --quiet cmake
+          echo "/tmp/cmake-venv/bin" >> "$GITHUB_PATH"
+          # ThreadSanitizer cannot map its memory when the kernel randomises addresses over too many bits.
+          sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Configure
+        run: >-
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22
+          -DENGINE_WARNINGS_AS_ERRORS=ON
+          "-DCMAKE_C_FLAGS=${{ matrix.flags }} -fno-sanitize-recover=all -fno-omit-frame-pointer -O1"
+          "-DCMAKE_CXX_FLAGS=${{ matrix.flags }} -fno-sanitize-recover=all -fno-omit-frame-pointer -O1"
+          "-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.flags }}"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 300 -j 2

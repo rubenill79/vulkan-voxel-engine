@@ -15,12 +15,17 @@ find_package(Vulkan REQUIRED)
 # Warnings policy. The flags live on an INTERFACE target that only our own targets (Core, Game, CoreTests)
 # link, PRIVATE, so third-party code (glm, imgui, glfw, ...) is not held to them, and they don't spread to
 # whatever links Core. The dependencies are added with SYSTEM (Core/Dependencies.cmake), so their headers
-# stay quiet when our code includes them. Not -Werror: a new compiler version that adds a warning should
-# not break the build; turning warnings into errors is a CI decision.
+# stay quiet when our code includes them. Not -Werror by default: a new compiler version that adds a warning
+# should not break the build on someone's machine. CI turns it on (the workflow passes this option), so a
+# warning that reaches the main branch fails the run.
+option(ENGINE_WARNINGS_AS_ERRORS "Treat warnings in our own code as errors (CI does)" OFF)
 add_library(EngineWarnings INTERFACE)
 target_compile_options(EngineWarnings INTERFACE
     "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic;-Wshadow>"
 )
+if(ENGINE_WARNINGS_AS_ERRORS)
+    target_compile_options(EngineWarnings INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-Werror>")
+endif()
 
 # Core: engine/runtime code as a static library, also owns the third-party dependencies
 # (GLFW, GLM, ImGui, stb, tinygltf) since it's the one that links them — see Core/CMakeLists.txt.

@@ -149,9 +149,11 @@ layers (`Tests/<Layer>/`), and are one executable, `CoreTests`, registered with 
 
 How it runs: CTest labels (`unit`, `golden`, `gpu`) once there is more than one kind, where the default run is `unit`
 and `golden` and GPU tests are opt-in. Both Debug and Release are run, since asserts on and off behave differently. The
-warnings bar is `-Wall -Wextra -Wpedantic -Wshadow` clean, set in CMake for our own targets (not `-Werror`: that is a CI decision). The sanitizers are not available on
-the MSYS2 clang install here (the ASan and UBSan runtime libraries are missing), so they belong on Linux CI, with TSan for
-the job system; until then tests lean on live-instance counters and on comparing against a plain model. For anything
+warnings bar is `-Wall -Wextra -Wpedantic -Wshadow` clean, set in CMake for our own targets (not `-Werror` by default;
+CI passes `-DENGINE_WARNINGS_AS_ERRORS=ON`). The sanitizers are not available on
+the MSYS2 clang install here (the ASan and UBSan runtime libraries are missing, and TSan does not exist for the Windows
+target at all), so they run in CI on Linux; here the tests lean on live-instance counters and on comparing against a
+plain model. For anything
 tricky, break the code on purpose once and see the test fail: a test that cannot fail is worth nothing.
 
 The framework is **doctest** (v2.5.3, a submodule under `Tests/Dependencies/doctest`, adopted 2026-10-16 with the job
@@ -171,12 +173,32 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
   way on a file system that cannot make one. A test that cannot even be compiled on one system
   (`#if !defined(_WIN32)`) is worse, since it is not listed at all: the file system test of names Windows cannot hold.
 
-CI on Windows and Linux is the phase 1 exit criterion of the plan.
+**CI** (`.github/workflows/ci.yml`) runs **only when something is merged into `master`**: a push to it. There is no
+pull-request trigger and no manual one, by the owner's call (2026-10-16): the repository is private and the Actions
+minutes are limited, and nothing runs on `development`. The jobs:
+- **Windows**, Debug and Release: MSYS2 UCRT64 with clang, Ninja and CMake from MSYS2, and the Vulkan headers and loader
+  from MSYS2 (the Vulkan SDK is not installed);
+- **Linux**, Debug and Release: Ubuntu 24.04, clang 22 from apt.llvm.org with libstdc++ 14, CMake from PyPI (the project
+  needs 4.0 and Ubuntu's is older), `libvulkan-dev` and the X11 and Wayland development packages GLFW builds against;
+- **Linux under ThreadSanitizer**, and **under AddressSanitizer with UBSan**: Debug, the whole suite, the first error
+  stops the run (`-fno-sanitize-recover=all`).
+
+All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
+a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
+**Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 157
+tests passing, and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`. Not checked, because it cannot be here: anything on Linux (it has never been built, so expect the
+first run to fail somewhere), ThreadSanitizer, the MSYS2 Vulkan packages and the Ubuntu package names. To see it run
+before a merge, push a throwaway branch with its name added to `branches` in the file, and take the name out again
+before merging. CI on Windows and Linux is the phase 1 exit criterion of the plan; the reproducible-hash test that
+criterion also asks for waits for a generator.
 
 ## Folder architecture
 
 - **`Docs/`**: the plan (`ENGINE_PLAN.md`) and, as they get written, the decision records (`adr/`; so far
   `001-modding-security.md`, proposed).
+- **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
   the headers and the tests are: `Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`, and
@@ -315,7 +337,7 @@ CI on Windows and Linux is the phase 1 exit criterion of the plan.
   C++. `Core`, `Game` and `CoreTests` link it `PRIVATE`, so it applies to compiling our code and is not passed on to
   what links `Core`. The dependencies are added with `add_subdirectory(... SYSTEM)` in `Core/Dependencies.cmake`, so
   their headers are system includes and are not held to it (today none of the five warns under these flags). A new
-  target of ours links `EngineWarnings` too. No `-Werror`.
+  target of ours links `EngineWarnings` too. No `-Werror` unless `-DENGINE_WARNINGS_AS_ERRORS=ON`, which CI passes.
 - `#define STB_IMAGE_IMPLEMENTATION` (which pulls in `stb_image.h`'s actual function bodies, not just declarations) lives in
   the one `.cpp` that calls into stb_image (the texture loader; it does not exist yet on this branch). Only one TU in the
   whole program may define it, so don't add it anywhere else. tinygltf needs no such define: version 3 is built as a
