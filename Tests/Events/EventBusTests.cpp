@@ -4,7 +4,7 @@
 #include <utility>
 #include <vector>
 
-#include "Check.hpp"
+#include <doctest/doctest.h>
 #include "Events/EventBus.hpp"
 
 namespace {
@@ -49,7 +49,7 @@ template <typename E> Subscription listen(EventBus &bus, int listener, int type,
 
 } // namespace
 
-TEST(nothing_is_delivered_before_dispatch) {
+TEST_CASE("nothing_is_delivered_before_dispatch") {
   EventBus bus;
   int calls = 0;
   Subscription subscription = bus.subscribe<Ping>([&](Ping const &) { ++calls; });
@@ -66,7 +66,7 @@ TEST(nothing_is_delivered_before_dispatch) {
   CHECK(calls == 1);
 }
 
-TEST(listeners_are_called_in_subscription_order) {
+TEST_CASE("listeners_are_called_in_subscription_order") {
   EventBus bus;
   std::vector<int> order;
   Subscription a = bus.subscribe<Ping>([&](Ping const &) { order.push_back(1); });
@@ -79,7 +79,7 @@ TEST(listeners_are_called_in_subscription_order) {
   CHECK((order == std::vector<int>{1, 2, 3}));
 }
 
-TEST(events_are_delivered_in_publish_order_across_types) {
+TEST_CASE("events_are_delivered_in_publish_order_across_types") {
   EventBus bus;
   std::vector<Record> log;
   Subscription ping = listen<Ping>(bus, 1, 0, log);
@@ -94,7 +94,7 @@ TEST(events_are_delivered_in_publish_order_across_types) {
   CHECK((log == std::vector<Record>{{1, 0, 10}, {2, 1, 20}, {1, 0, 30}, {2, 1, 40}}));
 }
 
-TEST(a_listener_only_hears_its_own_type) {
+TEST_CASE("a_listener_only_hears_its_own_type") {
   EventBus bus;
   int pings = 0;
   int pongs = 0;
@@ -110,7 +110,7 @@ TEST(a_listener_only_hears_its_own_type) {
   CHECK(pongs == 1);
 }
 
-TEST(an_event_nobody_listens_to_is_dropped) {
+TEST_CASE("an_event_nobody_listens_to_is_dropped") {
   EventBus bus;
   bus.publish(Ping{1});
   bus.publish(Other{2});
@@ -126,7 +126,7 @@ TEST(an_event_nobody_listens_to_is_dropped) {
   CHECK(bus.pendingCount() == 0);
 }
 
-TEST(events_can_be_published_as_lvalues_const_or_not) {
+TEST_CASE("events_can_be_published_as_lvalues_const_or_not") {
   EventBus bus;
   std::vector<int> seen;
   Subscription subscription = bus.subscribe<Ping>([&](Ping const &event) { seen.push_back(event.value); });
@@ -141,7 +141,7 @@ TEST(events_can_be_published_as_lvalues_const_or_not) {
   CHECK((seen == std::vector<int>{1, 2}));
 }
 
-TEST(destroying_a_subscription_removes_the_listener) {
+TEST_CASE("destroying_a_subscription_removes_the_listener") {
   EventBus bus;
   int calls = 0;
   {
@@ -156,7 +156,7 @@ TEST(destroying_a_subscription_removes_the_listener) {
   CHECK(calls == 1);
 }
 
-TEST(reset_removes_the_listener_and_can_be_repeated) {
+TEST_CASE("reset_removes_the_listener_and_can_be_repeated") {
   EventBus bus;
   int calls = 0;
   Subscription subscription = bus.subscribe<Ping>([&](Ping const &) { ++calls; });
@@ -170,7 +170,7 @@ TEST(reset_removes_the_listener_and_can_be_repeated) {
   CHECK(calls == 0);
 }
 
-TEST(an_event_published_before_unsubscribing_is_not_delivered_afterwards) {
+TEST_CASE("an_event_published_before_unsubscribing_is_not_delivered_afterwards") {
   EventBus bus;
   int calls = 0;
   Subscription subscription = bus.subscribe<Ping>([&](Ping const &) { ++calls; });
@@ -182,7 +182,7 @@ TEST(an_event_published_before_unsubscribing_is_not_delivered_afterwards) {
   CHECK(calls == 0);
 }
 
-TEST(publish_inside_a_listener_waits_for_the_next_dispatch) {
+TEST_CASE("publish_inside_a_listener_waits_for_the_next_dispatch") {
   EventBus bus;
   std::vector<int> seen;
   Subscription subscription = bus.subscribe<Ping>([&](Ping const &event) {
@@ -205,7 +205,7 @@ TEST(publish_inside_a_listener_waits_for_the_next_dispatch) {
   CHECK(bus.pendingCount() == 0);
 }
 
-TEST(a_listener_that_always_republishes_cannot_loop_a_dispatch) {
+TEST_CASE("a_listener_that_always_republishes_cannot_loop_a_dispatch") {
   EventBus bus;
   int calls = 0;
   Subscription subscription = bus.subscribe<Ping>([&](Ping const &event) {
@@ -220,7 +220,7 @@ TEST(a_listener_that_always_republishes_cannot_loop_a_dispatch) {
   CHECK(bus.pendingCount() == 1);
 }
 
-TEST(unsubscribing_another_listener_during_a_dispatch_takes_effect_at_once) {
+TEST_CASE("unsubscribing_another_listener_during_a_dispatch_takes_effect_at_once") {
   EventBus bus;
   std::vector<int> calls;
   Subscription second;
@@ -240,7 +240,7 @@ TEST(unsubscribing_another_listener_during_a_dispatch_takes_effect_at_once) {
   CHECK(!second.isActive());
 }
 
-TEST(a_listener_can_unsubscribe_itself_and_is_destroyed_after_the_dispatch) {
+TEST_CASE("a_listener_can_unsubscribe_itself_and_is_destroyed_after_the_dispatch") {
   EventBus bus;
   std::weak_ptr<int> watcher;
   Subscription subscription;
@@ -267,7 +267,7 @@ TEST(a_listener_can_unsubscribe_itself_and_is_destroyed_after_the_dispatch) {
   CHECK(watcher.expired());
 }
 
-TEST(a_listener_subscribed_during_a_dispatch_hears_only_later_events) {
+TEST_CASE("a_listener_subscribed_during_a_dispatch_hears_only_later_events") {
   EventBus bus;
   std::vector<Subscription> late;
   std::vector<int> lateSeen;
@@ -287,7 +287,7 @@ TEST(a_listener_subscribed_during_a_dispatch_hears_only_later_events) {
   CHECK((lateSeen == std::vector<int>{2, 3}));
 }
 
-TEST(subscribing_to_a_new_type_during_a_dispatch_works) {
+TEST_CASE("subscribing_to_a_new_type_during_a_dispatch_works") {
   EventBus bus;
   std::vector<Subscription> late;
   std::vector<int> seen;
@@ -305,7 +305,7 @@ TEST(subscribing_to_a_new_type_during_a_dispatch_works) {
   CHECK((seen == std::vector<int>{10, 20}));
 }
 
-TEST(a_moved_subscription_keeps_the_listener) {
+TEST_CASE("a_moved_subscription_keeps_the_listener") {
   EventBus bus;
   int calls = 0;
   Subscription original = bus.subscribe<Ping>([&](Ping const &) { ++calls; });
@@ -320,7 +320,7 @@ TEST(a_moved_subscription_keeps_the_listener) {
   CHECK(calls == 1);
 }
 
-TEST(assigning_over_a_subscription_removes_its_old_listener) {
+TEST_CASE("assigning_over_a_subscription_removes_its_old_listener") {
   EventBus bus;
   int oldCalls = 0;
   int newCalls = 0;
@@ -335,7 +335,7 @@ TEST(assigning_over_a_subscription_removes_its_old_listener) {
   CHECK(newCalls == 1);
 }
 
-TEST(a_subscription_that_outlives_the_bus_is_harmless) {
+TEST_CASE("a_subscription_that_outlives_the_bus_is_harmless") {
   std::weak_ptr<int> watcher;
   Subscription subscription;
   {
@@ -351,7 +351,7 @@ TEST(a_subscription_that_outlives_the_bus_is_harmless) {
   subscription.reset();
 }
 
-TEST(a_moved_bus_keeps_its_listeners_and_subscriptions) {
+TEST_CASE("a_moved_bus_keeps_its_listeners_and_subscriptions") {
   EventBus first;
   int calls = 0;
   Subscription subscription = first.subscribe<Ping>([&](Ping const &) { ++calls; });
@@ -370,7 +370,7 @@ TEST(a_moved_bus_keeps_its_listeners_and_subscriptions) {
   CHECK(calls == 1);
 }
 
-TEST(move_only_events_and_listeners_work) {
+TEST_CASE("move_only_events_and_listeners_work") {
   EventBus bus;
   int sum = 0;
   Subscription subscription = bus.subscribe<Payload>([&sum, owned = std::make_unique<int>(3)](Payload const &event) {
@@ -387,7 +387,7 @@ TEST(move_only_events_and_listeners_work) {
 // A random mix of subscribing, unsubscribing (by reset and by destruction), publishing and dispatching,
 // checked against a plain model: the calls the bus makes must be exactly the ones the rules predict, in
 // the same order.
-TEST(randomized_operations_match_a_plain_model) {
+TEST_CASE("randomized_event_bus_operations_match_a_plain_model") {
   struct Live {
     int id;
     int type;

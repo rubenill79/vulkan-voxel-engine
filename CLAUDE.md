@@ -154,9 +154,17 @@ the MSYS2 clang install here (the ASan and UBSan runtime libraries are missing),
 the job system; until then tests lean on live-instance counters and on comparing against a plain model. For anything
 tricky, break the code on purpose once and see the test fail: a test that cannot fail is worth nothing.
 
-The harness (`Check.hpp`: `TEST(name)` and `CHECK(...)`, which stays active in Release) is deliberately minimal. A
-framework (doctest or Catch2) gets chosen when filters, tests that expect an assert to fire, or surviving a crash are
-needed, which is with the job system. CI on Windows and Linux is the phase 1 exit criterion of the plan.
+The framework is **doctest** (v2.5.3, a submodule under `Tests/Dependencies/doctest`, adopted 2026-10-16 with the job
+system). A test is a `TEST_CASE("name")` block; `CHECK(...)` stays active in Release and does not stop the test,
+`REQUIRE(...)` does. Every test case is its own CTest entry (found by asking the built executable, so a new test needs no
+CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone, and
+`build/Tests/CoreTests --test-case="*cache*"` runs a subset. The rules that come with it:
+- Test names are unique: CTest runs a test by name, so a duplicate makes every entry of that name run all of them.
+- Asserts are thread-safe, so a job may `CHECK`. It never uses `REQUIRE`: that throws, and a throw out of a `noexcept`
+  job ends the program.
+- A test waits for every job it started before it ends, and uses subcases only from its own thread.
+
+CI on Windows and Linux is the phase 1 exit criterion of the plan.
 
 ## Folder architecture
 
@@ -193,10 +201,12 @@ needed, which is with the job system. CI on Windows and Linux is the phase 1 exi
   the new load fails; call it at a sync point. A loader may acquire other resources; a dependency cycle fails every load
   on it. Data is shared and read-only, at a stable address until reloaded or freed. Single-threaded; asynchronous
   loading comes with the job system. Every `Ref` must be gone before its cache (members declared in that order).
-- **`Tests/`**: one executable, `CoreTests`, registered with CTest, with a small harness (`Check.hpp`: `TEST(name)` and
-  `CHECK(...)`, which stays active in Release). It mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`,
-  `Tests/Events/` and `Tests/Resources/`). No test framework yet; choosing one is part of phase 1. See "Testing" above
-  for what is tested and how.
+- **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/`) and
+  registered with CTest as one entry per `TEST_CASE` (doctest). It mirrors the layers (`Tests/<Layer>/`, so far
+  `Tests/ECS/`, `Tests/Events/` and `Tests/Resources/`). `Tests/Dependencies/doctest` is a git submodule, wired up in
+  `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies `main`):
+  only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above for
+  what is tested and how.
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (an empty `main` for now). Owns
   `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is

@@ -13,3 +13,6 @@
 [submodule "Core/Dependencies/tinygltf/tinygltf"]
 	path = Core/Dependencies/tinygltf/tinygltf
 	url = https://github.com/syoyo/tinygltf.git
+[submodule "Tests/Dependencies/doctest"]
+	path = Tests/Dependencies/doctest
+	url = https://github.com/doctest/doctest.git

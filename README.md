@@ -77,11 +77,11 @@ The code so far (the ECS registry, the event bus and the resource cache) uses no
 libraries. Their wiring was checked with a throwaway program that used all five (glm, glfw, imgui,
 stb_image, tinygltf), built and run, then removed.
 
-**Tests** are in `Tests/`: one executable, `CoreTests`, registered with CTest, with a small harness
-(`Check.hpp`: `TEST(name)` and `CHECK(...)`, which stays active in Release). The sanitizers (ASan, UBSan) are not
-available on this MSYS2 clang install: their runtime libraries are missing, so the tests lean on
-live-instance counters and on checking against a plain model, and sanitizers belong on Linux CI. CLAUDE.md has the
-testing policy.
+**Tests** are in `Tests/`: one executable, `CoreTests`, written with [doctest](https://github.com/doctest/doctest)
+(a submodule under `Tests/Dependencies/`; `CHECK(...)` stays active in Release) and registered with CTest as one entry
+per test, each with its own timeout. The sanitizers (ASan, UBSan) are not available on this MSYS2 clang install: their
+runtime libraries are missing, so the tests lean on live-instance counters and on checking against a plain model, and
+sanitizers belong on Linux CI. CLAUDE.md has the testing policy.
 
 ## How the CMake is wired together
 

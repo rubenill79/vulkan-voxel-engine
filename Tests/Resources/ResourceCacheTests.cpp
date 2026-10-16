@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "Check.hpp"
+#include <doctest/doctest.h>
 #include "Resources/ResourceCache.hpp"
 
 namespace {
@@ -91,7 +91,7 @@ bool mentions(std::string const &text, char const *part) { return text.find(part
 
 } // namespace
 
-TEST(acquire_loads_once_and_shares_the_data) {
+TEST_CASE("acquire_loads_once_and_shares_the_data") {
   Source source;
   source.files[1] = "one";
   {
@@ -117,7 +117,7 @@ TEST(acquire_loads_once_and_shares_the_data) {
   CHECK(Blob::live == 0);
 }
 
-TEST(different_ids_are_different_resources) {
+TEST_CASE("different_ids_are_different_resources") {
   Source source;
   source.files[1] = "one";
   source.files[2] = "two";
@@ -134,7 +134,7 @@ TEST(different_ids_are_different_resources) {
   CHECK(cache.size() == 2);
 }
 
-TEST(the_same_id_in_caches_of_different_types_is_two_resources) {
+TEST_CASE("the_same_id_in_caches_of_different_types_is_two_resources") {
   Source source;
   source.files[1] = "one";
   BlobCache blobs(source.loader());
@@ -154,7 +154,7 @@ TEST(the_same_id_in_caches_of_different_types_is_two_resources) {
   CHECK(number.get()->value == 10);
 }
 
-TEST(the_last_release_keeps_the_data_cached) {
+TEST_CASE("the_last_release_keeps_the_data_cached") {
   Source source;
   source.files[1] = "one";
   BlobCache cache(source.loader());
@@ -174,7 +174,7 @@ TEST(the_last_release_keeps_the_data_cached) {
   CHECK(cache.unreferencedCount() == 0);
 }
 
-TEST(releasing_the_last_ref_kills_every_older_handle_at_once) {
+TEST_CASE("releasing_the_last_ref_kills_every_older_handle_at_once") {
   Source source;
   source.files[1] = "one";
   BlobCache cache(source.loader());
@@ -200,7 +200,7 @@ TEST(releasing_the_last_ref_kills_every_older_handle_at_once) {
   CHECK(cache.tryGet(again.handle()) == again.get());
 }
 
-TEST(collect_frees_only_what_nobody_references) {
+TEST_CASE("collect_frees_only_what_nobody_references") {
   Source source;
   source.files[1] = "one";
   source.files[2] = "two";
@@ -227,7 +227,7 @@ TEST(collect_frees_only_what_nobody_references) {
   CHECK(second.get()->text == "two");
 }
 
-TEST(a_freed_slot_is_reused_and_the_old_handles_stay_dead) {
+TEST_CASE("a_freed_slot_is_reused_and_the_old_handles_stay_dead") {
   Source source;
   source.files[1] = "one";
   source.files[2] = "two";
@@ -250,7 +250,7 @@ TEST(a_freed_slot_is_reused_and_the_old_handles_stay_dead) {
   CHECK(!cache.isAlive(Handle<Blob>{999, 0}));
 }
 
-TEST(handles_compare_and_hash) {
+TEST_CASE("handles_compare_and_hash") {
   Source source;
   source.files[1] = "one";
   source.files[2] = "two";
@@ -271,7 +271,7 @@ TEST(handles_compare_and_hash) {
   CHECK(ids.size() == 2);
 }
 
-TEST(ref_copies_moves_and_assignments_keep_the_counts) {
+TEST_CASE("ref_copies_moves_and_assignments_keep_the_counts") {
   Source source;
   source.files[1] = "one";
   source.files[2] = "two";
@@ -305,7 +305,7 @@ TEST(ref_copies_moves_and_assignments_keep_the_counts) {
   CHECK(cache.useCount(AssetId{1}) == 0);
 }
 
-TEST(an_empty_ref_behaves_like_a_failed_one) {
+TEST_CASE("an_empty_ref_behaves_like_a_failed_one") {
   Ref<Blob> empty;
   CHECK(empty.isEmpty());
   CHECK(empty.get() == nullptr);
@@ -320,7 +320,7 @@ TEST(an_empty_ref_behaves_like_a_failed_one) {
   CHECK(copy.isEmpty());
 }
 
-TEST(a_failed_load_is_cached_and_reported) {
+TEST_CASE("a_failed_load_is_cached_and_reported") {
   Source source;
   BlobCache cache(source.loader());
 
@@ -339,7 +339,7 @@ TEST(a_failed_load_is_cached_and_reported) {
   CHECK(cache.useCount(AssetId{7}) == 2);
 }
 
-TEST(reload_retries_a_failed_load) {
+TEST_CASE("reload_retries_a_failed_load") {
   Source source;
   BlobCache cache(source.loader());
   Ref<Blob> ref = cache.acquire(AssetId{7});
@@ -359,7 +359,7 @@ TEST(reload_retries_a_failed_load) {
   CHECK(cache.isAlive(handle));
 }
 
-TEST(reload_replaces_the_data_in_place) {
+TEST_CASE("reload_replaces_the_data_in_place") {
   Source source;
   source.files[1] = "old";
   BlobCache cache(source.loader());
@@ -382,7 +382,7 @@ TEST(reload_replaces_the_data_in_place) {
   CHECK(Blob::live == 1); // the old data is gone
 }
 
-TEST(a_failed_reload_keeps_the_old_data) {
+TEST_CASE("a_failed_reload_keeps_the_old_data") {
   Source source;
   source.files[1] = "good";
   BlobCache cache(source.loader());
@@ -405,7 +405,7 @@ TEST(a_failed_reload_keeps_the_old_data) {
   CHECK(ref.error().empty());
 }
 
-TEST(reload_drops_a_resource_nobody_references) {
+TEST_CASE("reload_drops_a_resource_nobody_references") {
   Source source;
   source.files[1] = "one";
   BlobCache cache(source.loader());
@@ -425,7 +425,7 @@ TEST(reload_drops_a_resource_nobody_references) {
   CHECK(source.loads.size() == 2);
 }
 
-TEST(a_loader_can_acquire_other_resources_while_the_cache_grows) {
+TEST_CASE("a_loader_can_acquire_other_resources_while_the_cache_grows") {
   ResourceCache<Node> *self = nullptr;
   ResourceCache<Node> nodes([&self](AssetId id) -> std::expected<Node, std::string> {
     Ref<Node> child;
@@ -454,7 +454,7 @@ TEST(a_loader_can_acquire_other_resources_while_the_cache_grows) {
   CHECK(nodes.useCount(AssetId{40}) == 2); // the test's Ref and node 39's child
 }
 
-TEST(collect_frees_dependencies_that_only_the_freed_resources_held) {
+TEST_CASE("collect_frees_dependencies_that_only_the_freed_resources_held") {
   ResourceCache<Node> *self = nullptr;
   ResourceCache<Node> nodes([&self](AssetId id) -> std::expected<Node, std::string> {
     Ref<Node> child;
@@ -479,7 +479,7 @@ TEST(collect_frees_dependencies_that_only_the_freed_resources_held) {
   CHECK(Node::live == 0);
 }
 
-TEST(a_dependency_in_another_cache_is_released_with_its_owner) {
+TEST_CASE("a_dependency_in_another_cache_is_released_with_its_owner") {
   Source source;
   source.files[1] = "texture";
   BlobCache blobs(source.loader());
@@ -508,7 +508,7 @@ TEST(a_dependency_in_another_cache_is_released_with_its_owner) {
   CHECK(blobs.useCount(AssetId{2}) == 0); // the loader's Ref went with its failure
 }
 
-TEST(a_dependency_cycle_fails_instead_of_recursing) {
+TEST_CASE("a_dependency_cycle_fails_instead_of_recursing") {
   std::vector<std::uint64_t> loads;
   ResourceCache<Node> *self = nullptr;
   ResourceCache<Node> nodes([&](AssetId id) -> std::expected<Node, std::string> {
@@ -544,7 +544,7 @@ TEST(a_dependency_cycle_fails_instead_of_recursing) {
   CHECK(nodes.size() == 0);
 }
 
-TEST(reloading_a_resource_from_its_own_loader_does_nothing) {
+TEST_CASE("reloading_a_resource_from_its_own_loader_does_nothing") {
   ResourceCache<Number> *self = nullptr;
   int loads = 0;
   bool reloaded = true;
@@ -561,7 +561,7 @@ TEST(reloading_a_resource_from_its_own_loader_does_nothing) {
   CHECK(loads == 1);
 }
 
-TEST(a_throwing_loader_is_a_failed_load) {
+TEST_CASE("a_throwing_loader_is_a_failed_load") {
   ResourceCache<Number> numbers([](AssetId id) -> std::expected<Number, std::string> {
     if (id.value == 1) {
       throw std::runtime_error("boom");
@@ -589,7 +589,7 @@ TEST(a_throwing_loader_is_a_failed_load) {
 // A random mix of acquiring, releasing, copying, collecting, reloading and changing the files, checked
 // against a plain model after every step: what is cached, the counts, the data, the versions, which
 // handles are dead, how many loads happened and how many instances are alive.
-TEST(randomized_operations_match_a_plain_model) {
+TEST_CASE("randomized_cache_operations_match_a_plain_model") {
   constexpr int idCount = 12;
   struct Entry {
     bool cached = false;

@@ -8,7 +8,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "Check.hpp"
+#include <doctest/doctest.h>
 #include "ECS/Registry.hpp"
 
 namespace {
@@ -65,7 +65,7 @@ template <typename... Ts> std::size_t countView(Registry &registry) {
 
 } // namespace
 
-TEST(create_gives_distinct_live_handles) {
+TEST_CASE("create_gives_distinct_live_handles") {
   Registry registry;
   std::unordered_set<Entity> seen;
   std::vector<Entity> entities;
@@ -84,7 +84,7 @@ TEST(create_gives_distinct_live_handles) {
   CHECK(!entities.front().isNull());
 }
 
-TEST(a_destroyed_handle_stays_dead_when_its_slot_is_reused) {
+TEST_CASE("a_destroyed_handle_stays_dead_when_its_slot_is_reused") {
   Registry registry;
   Entity const first = registry.create();
   registry.destroy(first);
@@ -104,7 +104,7 @@ TEST(a_destroyed_handle_stays_dead_when_its_slot_is_reused) {
   CHECK(!registry.isAlive(second));
 }
 
-TEST(a_stale_handle_cannot_reach_the_components_of_the_slot_s_new_entity) {
+TEST_CASE("a_stale_handle_cannot_reach_the_components_of_the_slot_s_new_entity") {
   Registry registry;
   Entity const old = registry.create();
   registry.add<Position>(old, 1.0f, 2.0f);
@@ -122,7 +122,7 @@ TEST(a_stale_handle_cannot_reach_the_components_of_the_slot_s_new_entity) {
   CHECK(registry.get<Position>(fresh).x == 9.0f);
 }
 
-TEST(add_get_has_and_remove) {
+TEST_CASE("add_get_has_and_remove") {
   Registry registry;
   Entity const entity = registry.create();
   CHECK(!registry.has<Position>(entity));
@@ -130,7 +130,8 @@ TEST(add_get_has_and_remove) {
   CHECK(!registry.remove<Position>(entity));
 
   Position &added = registry.add<Position>(entity, 3.0f, 4.0f);
-  CHECK(added.x == 3.0f && added.y == 4.0f);
+  CHECK(added.x == 3.0f);
+  CHECK(added.y == 4.0f);
   registry.add<Name>(entity, Name{"crane"});
   registry.add<Marker>(entity);
 
@@ -156,7 +157,7 @@ TEST(add_get_has_and_remove) {
   CHECK(registry.isAlive(entity));
 }
 
-TEST(removing_components_keeps_the_others_intact) {
+TEST_CASE("removing_components_keeps_the_others_intact") {
   // Every removal order exercises a different swap in the packed array.
   for (int removedFirst = 0; removedFirst < 5; ++removedFirst) {
     for (int removedSecond = 0; removedSecond < 5; ++removedSecond) {
@@ -185,7 +186,7 @@ TEST(removing_components_keeps_the_others_intact) {
   }
 }
 
-TEST(a_view_returns_exactly_the_entities_that_have_all_the_types) {
+TEST_CASE("a_view_returns_exactly_the_entities_that_have_all_the_types") {
   Registry registry;
   std::vector<Entity> entities;
   for (int i = 0; i < 60; ++i) {
@@ -224,7 +225,7 @@ TEST(a_view_returns_exactly_the_entities_that_have_all_the_types) {
   CHECK(countView<Position, Velocity, Name>(registry) == 0);
 }
 
-TEST(a_view_hands_out_live_references) {
+TEST_CASE("a_view_hands_out_live_references") {
   Registry registry;
   for (int i = 0; i < 10; ++i) {
     registry.add<Position>(registry.create(), static_cast<float>(i), 0.0f);
@@ -238,7 +239,7 @@ TEST(a_view_hands_out_live_references) {
   }
 }
 
-TEST(a_view_over_a_type_nobody_has_is_empty) {
+TEST_CASE("a_view_over_a_type_nobody_has_is_empty") {
   Registry registry;
   Entity const entity = registry.create();
   registry.add<Position>(entity);
@@ -247,7 +248,7 @@ TEST(a_view_over_a_type_nobody_has_is_empty) {
   CHECK(countView<Position>(registry) == 1);
 }
 
-TEST(components_of_other_types_can_be_added_while_a_view_runs) {
+TEST_CASE("components_of_other_types_can_be_added_while_a_view_runs") {
   Registry registry;
   for (int i = 0; i < 100; ++i) {
     registry.add<Position>(registry.create());
@@ -260,7 +261,7 @@ TEST(components_of_other_types_can_be_added_while_a_view_runs) {
   CHECK(countView<Position, Velocity>(registry) == 100);
 }
 
-TEST(destroy_removes_every_component) {
+TEST_CASE("destroy_removes_every_component") {
   Registry registry;
   Entity const kept = registry.create();
   Entity const doomed = registry.create();
@@ -281,7 +282,7 @@ TEST(destroy_removes_every_component) {
   CHECK(registry.has<Position>(kept));
 }
 
-TEST(non_trivial_components_are_constructed_and_destroyed_exactly_once) {
+TEST_CASE("non_trivial_components_are_constructed_and_destroyed_exactly_once") {
   CHECK(Tracked::live == 0);
   {
     Registry registry;
@@ -311,7 +312,7 @@ TEST(non_trivial_components_are_constructed_and_destroyed_exactly_once) {
   CHECK(Tracked::live == 0);
 }
 
-TEST(a_registry_can_be_moved) {
+TEST_CASE("a_registry_can_be_moved") {
   Registry first;
   Entity const entity = first.create();
   first.add<Position>(entity, 5.0f, 6.0f);
@@ -322,7 +323,7 @@ TEST(a_registry_can_be_moved) {
   CHECK(countView<Position>(second) == 1);
 }
 
-TEST(randomized_operations_match_a_plain_model) {
+TEST_CASE("randomized_registry_operations_match_a_plain_model") {
   struct Model {
     std::optional<float> position;
     std::optional<float> velocity;
