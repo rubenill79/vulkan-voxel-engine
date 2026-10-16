@@ -18,7 +18,7 @@ being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends o
 
 What exists in the repository today is the CMake scaffold (a `Core` static library, a `Game` executable and the
 third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus,
-the resource cache and the job system, with their tests. `Game` is an empty `main`. The rest of the engine is still to
+the resource cache, the job system and the virtual file system, with their tests. `Game` is an empty `main`. The rest of the engine is still to
 be written, phase by phase.
 
 ## Branches
@@ -119,8 +119,8 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
 the build type, no manual editing needed.
 
-The code written so far (the ECS registry, the event bus, the resource cache and the job system) uses none of the
-third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+The code written so far (the ECS registry, the event bus, the resource cache, the job system and the virtual file
+system) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
 it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
@@ -163,6 +163,12 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
 - Asserts are thread-safe, so a job may `CHECK`. It never uses `REQUIRE`: that throws, and a throw out of a `noexcept`
   job ends the program.
 - A test waits for every job it started before it ends, and uses subcases only from its own thread.
+- doctest cannot skip a test at run time. A test that needs something this machine may refuse (a symbolic link on
+  Windows needs administrator rights) says `MESSAGE("skipped: ...")` and returns, which counts as a pass without
+  checking anything. Run `CoreTests -s` and look for those messages before trusting a green run on a new machine. The
+  skips on the Windows development machine: the two tests of symbolic links to files (`Tests/Platform/` and
+  `Tests/VFS/`); junctions, which Windows allows, are tested. A test that cannot even be compiled on one system
+  (`#if !defined(_WIN32)`) is worse, since it is not listed at all: the file system test of names Windows cannot hold.
 
 CI on Windows and Linux is the phase 1 exit criterion of the plan.
 
@@ -214,12 +220,43 @@ CI on Windows and Linux is the phase 1 exit criterion of the plan.
   pool drops the queued jobs (their groups count them as finished) and waits for the running ones. `sampleStats()`
   gives per-worker and per-label numbers for the overlay. Not there yet: work stealing (one mutex over the queues, to
   be replaced only if spike S3 shows contention), a task graph with dependencies, per-frame budgets, cancellation.
+- **VFS** (`Core/Include/VFS/`, `Core/Src/VFS/`, namespace `vfs`): `Vfs`, the game's files as one tree built from
+  layers. A layer is a `Source` under a name: `directorySource(path)` (a folder on disk) or `MemorySource` (for tests
+  and generated data). The base game is the first layer and a mod's folder is mounted on top; where both have a path the
+  top one wins. **[D]** (2026-10-16) Mods are folders in year 1 (no archive source), and a mod can add files and replace
+  the base game's but never delete one. Paths are virtual (`Path.hpp`): names joined by `/`, case-sensitive, nothing
+  rewritten, valid only if every system the engine runs on can store them (no `..`, `\`, `:`, trailing dot or space,
+  none of Windows' reserved device names, UTF-8 only). What exists is decided by an index made at `mount` and `rescan`,
+  and every lookup is an exact match against it, never a question to the operating system, so `Grass.png` is not
+  `grass.png` on Windows either (`caseCollisions()` finds a mod that got it wrong); listings and walks are sorted by
+  byte, because the order a directory comes in differs between systems. `read`, `stat`, `exists`, `isDirectory`,
+  `list`, `walk` and `layersOf(path)` (every layer that has a file, top first: what data patching reads).
+  `mount`, `unmount` and `rescan` return a `Report` whose `changes` are seen through all the layers together (an edit
+  to a file that a higher layer hides is no change), so loading a mod live and reloading an edited file are one path
+  for the caller. Watching is `rescan()`: a scan compared by size and modification stamp (a rewrite of the same size
+  inside the clock's tick goes unseen); native notifications could replace it behind the same call. A folder layer is
+  confined: a symbolic link or a junction in it is skipped, reported (`Skipped`, reason `Link`) and not followed.
+  Only junctions are tested (Windows needs administrator rights to make a symbolic link, and Linux was never built);
+  the check is made when the folder is scanned, not when a file is read; and only those two kinds of reparse point
+  count as links. A layer that cannot be rescanned keeps its last index.
+  Reads can be called from any thread, also while another thread mounts, unmounts or rescans (a shared lock; the
+  scanning itself runs without it); those three wait for each other. Not there yet: limits (a huge
+  file or a layer of millions of files is not refused, so a mod can still make a read throw or a scan crawl), a say in
+  which paths a mod may replace (the mod manager's policy, with the modding security decision record), archive
+  sources, writing (saves and the cooked cache own their writes), asynchronous I/O, native file watchers, asset ids
+  (the asset database mints them from paths).
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
   engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` and `lowerCurrentThreadPriority`, with
-  a Windows and a Linux branch (the Linux one has never been built: that is for the Linux CI).
+  a Windows and a Linux branch (the Linux one has never been built: that is for the Linux CI); and `FileSystem.hpp`:
+  `listDirectory`, one directory with each entry's kind (file, folder, link), size and modification stamp. It is native
+  on Windows because libstdc++ there takes a junction for a plain folder and walks into it (found with a probe; it
+  cannot make symbolic links at all), so recognising links needs the reparse tag. `listDirectoryPortable` is the same
+  with `std::filesystem` alone, what runs elsewhere, compiled everywhere so a test holds the two against each other.
 - **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/`) and
   registered with CTest as one entry per `TEST_CASE` (doctest). It mirrors the layers (`Tests/<Layer>/`, so far
-  `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/` and `Tests/Jobs/`). `Tests/Dependencies/doctest` is a git submodule,
+  `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`, `Tests/VFS/` and `Tests/Platform/`; helpers the
+  tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
+  as `"Support/TempDir.hpp"`). `Tests/Dependencies/doctest` is a git submodule,
   wired up in `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies
   `main`): only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above
   for what is tested and how.

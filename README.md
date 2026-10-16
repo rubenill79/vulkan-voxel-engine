@@ -12,8 +12,9 @@ modding. The scope, the decisions and the phases are in [`Docs/ENGINE_PLAN.md`](
 What's in the repository right now is the build scaffold (a `Core` static library, a `Game`
 executable and the third-party dependencies wired up) and the first pieces of engine code: the
 entity-component registry in `Core/Include/ECS/`, the event bus in `Core/Include/Events/`, the
-resource cache in `Core/Include/Resources/` and the job system in `Core/Include/Jobs/`, with their
-tests in `Tests/`. `Game` is an empty `main` for now.
+resource cache in `Core/Include/Resources/`, the job system in `Core/Include/Jobs/` and the virtual
+file system (the game's files as layers, where a mod's folder goes on top of the base game's) in
+`Core/Include/VFS/`, with their tests in `Tests/`. `Game` is an empty `main` for now.
 
 ## Branches
 
@@ -73,8 +74,8 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches
 automatically based on that build type — no manual editing.
 
-The code so far (the ECS registry, the event bus, the resource cache and the job system) uses none of
-the third-party libraries. Their wiring was checked with a throwaway program that used all five (glm,
+The code so far (the ECS registry, the event bus, the resource cache, the job system and the virtual
+file system) uses none of the third-party libraries. Their wiring was checked with a throwaway program that used all five (glm,
 glfw, imgui, stb_image, tinygltf), built and run, then removed.
 
 **Tests** are in `Tests/`: one executable, `CoreTests`, written with [doctest](https://github.com/doctest/doctest)

@@ -16,6 +16,9 @@ add_executable(CoreTests ${TEST_SOURCES})
 
 target_link_libraries(CoreTests PRIVATE Core EngineWarnings doctest::doctest_with_main)
 
+# Helpers the tests share (Tests/Support/) are included as "Support/X.hpp".
+target_include_directories(CoreTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
 # One CTest entry per TEST_CASE, found by asking the built executable for its list (a post-build step, so a
 # new test needs no CMake re-run). That is what gives each test its own pass/fail and its own timeout,
 # which keeps a test that hangs from hanging the whole run, and what CMake Tools' Test Explorer lists.
