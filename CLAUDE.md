@@ -17,9 +17,9 @@ spike, a measurement or the owner's word), **[?]** is open. Don't treat a [P] as
 being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends on a decision.
 
 What exists in the repository today is the CMake scaffold (a `Core` static library, a `Game` executable and the
-third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus and
-the resource cache, with their tests. `Game` is an empty `main`. The rest of the engine is still to be written, phase
-by phase.
+third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus,
+the resource cache and the job system, with their tests. `Game` is an empty `main`. The rest of the engine is still to
+be written, phase by phase.
 
 ## Branches
 
@@ -119,8 +119,8 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
 the build type, no manual editing needed.
 
-The code written so far (the ECS registry, the event bus and the resource cache) uses none of the third-party
-libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+The code written so far (the ECS registry, the event bus, the resource cache and the job system) uses none of the
+third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
 it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
@@ -173,9 +173,9 @@ CI on Windows and Linux is the phase 1 exit criterion of the plan.
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
   the headers and the tests are: `Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`, and
   `Tests/<Subsystem>/` tests it. Public headers live in `Core/Include` (the include dir). Links `glfw`, `glm`,
-  `imgui`, `stb`, `Vulkan::Vulkan` `PUBLIC`, so anything linking `Core` gets these transitively (`tinygltf` privately:
-  only the glTF loader's `.cpp` includes its header). How the plan's layers map onto folders and libraries (one
-  `Core`, or several) is not decided yet.
+  `imgui`, `stb`, `Vulkan::Vulkan`, `Threads::Threads` `PUBLIC`, so anything linking `Core` gets these transitively
+  (`tinygltf` privately: only the glTF loader's `.cpp` includes its header). How the plan's layers map onto folders and
+  libraries (one `Core`, or several) is not decided yet.
 - **ECS** (`Core/Include/ECS/`, `Core/Src/ECS/`, namespace `ecs`): `Entity` (32-bit index + 32-bit generation),
   `EntityAllocator` (slots, free list, aliveness), `ComponentPool<T>` (a sparse set per component type), `Registry`
   (`create`/`destroy`/`isAlive`, `add`/`get`/`tryGet`/`has`/`remove<T>`, `view<Ts...>()`) and `View`. Components are
@@ -189,7 +189,7 @@ CI on Windows and Linux is the phase 1 exit criterion of the plan.
   listeners in subscription order. An event published from a listener waits for the next `dispatch()`; a listener
   unsubscribed during a dispatch is not called again in it; one subscribed during it hears only later events; calling
   `dispatch()` from a listener asserts. Single-threaded, listeners must not throw. No priorities, filters or ECS hooks
-  (component added/removed) yet; crossing threads comes with the job system.
+  (component added/removed) yet; publishing from jobs is not wired up (the bus is single-threaded).
 - **Resources** (`Core/Include/Resources/`, header-only, namespace `resources`): `ResourceCache<T>`, the CPU side of
   loaded assets. One cache per resource type, owned by whichever system needs it (no global manager), built from a
   loader function `AssetId -> std::expected<T, std::string>`, so it needs no files and no GPU. `acquire(id)` returns an
@@ -199,14 +199,30 @@ CI on Windows and Linux is the phase 1 exit criterion of the plan.
   guess, to be measured with a real loader. A failed load is cached too (`state()` is `Failed`, `error()` says why).
   `reload(id)` replaces the data in place (handles and Refs stay valid, `version()` goes up) and keeps the old data if
   the new load fails; call it at a sync point. A loader may acquire other resources; a dependency cycle fails every load
-  on it. Data is shared and read-only, at a stable address until reloaded or freed. Single-threaded; asynchronous
-  loading comes with the job system. Every `Ref` must be gone before its cache (members declared in that order).
+  on it. Data is shared and read-only, at a stable address until reloaded or freed. Single-threaded; loading on the job
+  system is not written yet. Every `Ref` must be gone before its cache (members declared in that order).
+- **Jobs** (`Core/Include/Jobs/`, `Core/Src/Jobs/`, namespace `jobs`): `JobSystem`, a fixed set of worker threads over
+  shared queues with three priorities (a more urgent queued job always starts first, in submission order within a
+  level). Three ways to use it: `submit(job)`, fire and forget (the result comes back through something thread safe,
+  with a version stamp so a stale one is ignored); `submit(group, job)` and `wait(group)` with a caller-owned `JobGroup`
+  (no allocation); and `parallelFor(count, grain, body)`. The pieces of a `parallelFor` depend only on `count` and
+  `grain`, never on the number of workers, so a result built per piece and combined in piece order is bit-identical at
+  1, 4 or 16 threads: the golden hashes rest on this. A thread that waits runs queued jobs at least as urgent as the
+  least urgent job of its group, so a job can wait for jobs (a nested `parallelFor`) on a pool with one worker or none;
+  zero workers is valid and is the reference single-thread run (`runQueued()` runs the jobs nobody waits for). Jobs are
+  `noexcept` (a throw ends the program); a job's captures are destroyed before it counts as finished; destroying the
+  pool drops the queued jobs (their groups count them as finished) and waits for the running ones. `sampleStats()`
+  gives per-worker and per-label numbers for the overlay. Not there yet: work stealing (one mutex over the queues, to
+  be replaced only if spike S3 shows contention), a task graph with dependencies, per-frame budgets, cancellation.
+- **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
+  engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` and `lowerCurrentThreadPriority`, with
+  a Windows and a Linux branch (the Linux one has never been built: that is for the Linux CI).
 - **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/`) and
   registered with CTest as one entry per `TEST_CASE` (doctest). It mirrors the layers (`Tests/<Layer>/`, so far
-  `Tests/ECS/`, `Tests/Events/` and `Tests/Resources/`). `Tests/Dependencies/doctest` is a git submodule, wired up in
-  `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies `main`):
-  only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above for
-  what is tested and how.
+  `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/` and `Tests/Jobs/`). `Tests/Dependencies/doctest` is a git submodule,
+  wired up in `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies
+  `main`): only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above
+  for what is tested and how.
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (an empty `main` for now). Owns
   `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is

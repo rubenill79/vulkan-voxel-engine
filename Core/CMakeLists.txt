@@ -47,8 +47,12 @@ target_compile_definitions(Core PUBLIC
     GLM_ENABLE_EXPERIMENTAL
 )
 
+# Threads::Threads: the job system uses std::thread, which on Linux needs the threads library on the link line
+# (-pthread) and on Windows needs nothing. PUBLIC so whatever links Core and starts threads of its own gets it too.
+find_package(Threads REQUIRED)
+
 # PUBLIC so Game inherits these libraries transitively just by linking Core.
-target_link_libraries(Core PUBLIC glfw glm imgui stb Vulkan::Vulkan)
+target_link_libraries(Core PUBLIC glfw glm imgui stb Vulkan::Vulkan Threads::Threads)
 
 # tinygltf privately: only the glTF loader's .cpp includes its header, and what it reads reaches the
 # rest of the engine as the engine's own types.
