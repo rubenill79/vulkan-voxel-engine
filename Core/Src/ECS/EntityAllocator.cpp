@@ -1,6 +1,6 @@
 #include "ECS/EntityAllocator.hpp"
 
-#include <cassert>
+#include "Assert/Assert.hpp"
 
 namespace ecs {
 
@@ -10,7 +10,7 @@ Entity EntityAllocator::create() {
     index = freeIndices.back();
     freeIndices.pop_back();
   } else {
-    assert(slots.size() < Entity::nullIndex && "out of entity slots");
+    ENGINE_ASSERT(slots.size() < Entity::nullIndex, "out of entity slots");
     index = static_cast<std::uint32_t>(slots.size());
     slots.emplace_back();
   }
@@ -20,7 +20,7 @@ Entity EntityAllocator::create() {
 }
 
 void EntityAllocator::release(Entity entity) {
-  assert(isAlive(entity) && "release() of a dead or null entity");
+  ENGINE_ASSERT(isAlive(entity), "release() of a dead or null entity");
   Slot &slot = slots[entity.index];
   slot.alive = false;
   ++slot.generation;
@@ -33,7 +33,7 @@ bool EntityAllocator::isAlive(Entity entity) const noexcept {
 }
 
 Entity EntityAllocator::handleAt(std::uint32_t index) const noexcept {
-  assert(index < slots.size() && slots[index].alive);
+  ENGINE_ASSERT(index < slots.size() && slots[index].alive);
   return Entity{.index = index, .generation = slots[index].generation};
 }
 

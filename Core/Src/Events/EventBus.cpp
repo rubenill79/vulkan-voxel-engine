@@ -1,6 +1,6 @@
 #include "Events/EventBus.hpp"
 
-#include <cassert>
+#include "Assert/Assert.hpp"
 
 namespace events {
 
@@ -33,7 +33,7 @@ void BusState::unsubscribe(std::size_t channel, std::uint64_t id) noexcept {
 }
 
 void BusState::dispatch() {
-  assert(dispatching == 0 && "dispatch() called from inside a listener");
+  ENGINE_ASSERT(dispatching == 0, "dispatch() called from inside a listener");
   if (dispatching != 0) {
     return;
   }

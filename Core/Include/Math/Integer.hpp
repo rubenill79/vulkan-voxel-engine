@@ -1,10 +1,11 @@
 #pragma once
 
-#include <cassert>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <limits>
+
+#include "Assert/Assert.hpp"
 
 namespace math {
 
@@ -19,7 +20,7 @@ namespace math {
  * @return The quotient, so that `floorDiv(a, b) * b + floorMod(a, b) == a`.
  */
 template <std::signed_integral T> constexpr T floorDiv(T a, T b) noexcept {
-  assert(b != 0);
+  ENGINE_ASSERT(b != 0);
   if (b == T(-1)) {
     return a == std::numeric_limits<T>::min() ? std::numeric_limits<T>::max() : T(-a);
   }
@@ -37,7 +38,7 @@ template <std::signed_integral T> constexpr T floorDiv(T a, T b) noexcept {
  * `b` must not be 0.
  */
 template <std::signed_integral T> constexpr T floorMod(T a, T b) noexcept {
-  assert(b != 0);
+  ENGINE_ASSERT(b != 0);
   if (b == T(-1)) {
     return 0; // (and `a % -1` is undefined for the smallest `a`)
   }

@@ -1,5 +1,7 @@
 #include "Platform/Thread.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <string>
 
 #if defined(_WIN32)
@@ -39,7 +41,7 @@ SetDescription findSetThreadDescription() {
 
 } // namespace
 
-void setCurrentThreadName(std::string_view name) {
+static void applyThreadName(std::string_view name) {
   static SetDescription const setDescription = findSetThreadDescription();
   if (setDescription) {
     // Names are ASCII in practice; a wider character is passed through as it is rather than converted.
@@ -52,7 +54,7 @@ void lowerCurrentThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD
 
 #elif defined(__linux__)
 
-void setCurrentThreadName(std::string_view name) {
+static void applyThreadName(std::string_view name) {
   pthread_setname_np(pthread_self(), std::string(name.substr(0, 15)).c_str());
 }
 
@@ -63,10 +65,29 @@ void lowerCurrentThreadPriority() {
 
 #else
 
-void setCurrentThreadName(std::string_view) {}
+static void applyThreadName(std::string_view) {}
 
 void lowerCurrentThreadPriority() {}
 
 #endif
+
+namespace {
+
+// The thread's name as the engine knows it: a fixed buffer per thread, so that reading it takes no lock and no system
+// call (the log asks for it on every line).
+constexpr std::size_t nameCapacity = 31;
+thread_local char rememberedName[nameCapacity + 1] = {};
+thread_local std::size_t rememberedLength = 0;
+
+} // namespace
+
+std::string_view currentThreadName() noexcept { return {rememberedName, rememberedLength}; }
+
+void setCurrentThreadName(std::string_view name) {
+  rememberedLength = std::min(name.size(), nameCapacity);
+  std::copy_n(name.data(), rememberedLength, rememberedName);
+  rememberedName[rememberedLength] = '\0';
+  applyThreadName(name);
+}
 
 } // namespace platform

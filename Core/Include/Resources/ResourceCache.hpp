@@ -1,7 +1,6 @@
 #pragma once
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -14,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "Assert/Assert.hpp"
 #include "Resources/AssetId.hpp"
 #include "Resources/Handle.hpp"
 
@@ -93,7 +93,7 @@ public:
   T const *get() const noexcept { return cache != nullptr ? cache->tryGet(target) : nullptr; }
 
   T const &operator*() const noexcept {
-    assert(get() != nullptr);
+    ENGINE_ASSERT(get() != nullptr);
     return *get();
   }
 
@@ -190,7 +190,7 @@ public:
    */
   ~ResourceCache() {
     collect();
-    assert(totalRefs == 0 && "a ResourceCache was destroyed while Refs to it were alive");
+    ENGINE_ASSERT(totalRefs == 0, "a ResourceCache was destroyed while Refs to it were alive");
   }
 
   ResourceCache(ResourceCache const &) = delete;
@@ -257,7 +257,7 @@ public:
    * @return How many resources were freed.
    */
   std::size_t collect() {
-    assert(loadStack.empty() && "collect() called from inside a loader");
+    ENGINE_ASSERT(loadStack.empty(), "collect() called from inside a loader");
     if (!loadStack.empty()) {
       return 0;
     }
@@ -358,7 +358,7 @@ private:
   }
 
   void retain(Handle<T> handle) noexcept {
-    assert(find(handle) != nullptr);
+    ENGINE_ASSERT(find(handle) != nullptr);
     ++slots[handle.index].refs;
     ++totalRefs;
   }
@@ -367,7 +367,7 @@ private:
    * One Ref less. At zero the generation goes up, so every handle dies, but the data stays for a later acquire.
    */
   void release(Handle<T> handle) noexcept {
-    assert(find(handle) != nullptr && slots[handle.index].refs > 0);
+    ENGINE_ASSERT(find(handle) != nullptr && slots[handle.index].refs > 0);
     Slot &slot = slots[handle.index];
     --totalRefs;
     if (--slot.refs == 0) {
@@ -380,7 +380,7 @@ private:
    */
   std::uint32_t createSlot(AssetId id) {
     bool const reuse = !freeSlots.empty();
-    assert(reuse || slots.size() < Handle<T>::nullIndex);
+    ENGINE_ASSERT(reuse || slots.size() < Handle<T>::nullIndex);
     std::uint32_t const index = reuse ? freeSlots.back() : static_cast<std::uint32_t>(slots.size());
     if (!reuse) {
       // Room for every slot in the free list up front, so that freeing a slot never allocates.
@@ -423,7 +423,7 @@ private:
    */
   void freeSlot(std::uint32_t index) noexcept {
     Slot &slot = slots[index];
-    assert(slot.refs == 0 && !slot.busy);
+    ENGINE_ASSERT(slot.refs == 0 && !slot.busy);
     byId.erase(slot.id);
     slot.used = false;
     slot.state = ResourceState::Loading;
@@ -452,7 +452,7 @@ private:
    */
   void markCycle(std::uint32_t index) {
     auto position = std::find(loadStack.begin(), loadStack.end(), index);
-    assert(position != loadStack.end());
+    ENGINE_ASSERT(position != loadStack.end());
     for (; position != loadStack.end(); ++position) {
       slots[*position].cycle = true;
     }

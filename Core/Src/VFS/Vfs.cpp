@@ -1,12 +1,12 @@
 #include "VFS/Vfs.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <format>
 #include <iterator>
 #include <optional>
 #include <utility>
 
+#include "Assert/Assert.hpp"
 #include "VFS/Path.hpp"
 
 namespace vfs {
@@ -118,7 +118,7 @@ std::vector<Change> Vfs::diff(Index const &before, Index const &after) {
 
 Vfs::Layer const &Vfs::layerById(LayerId id) const {
   auto const it = std::ranges::find(stack, id, &Layer::id);
-  assert(it != stack.end() && "an index entry names a layer that is not mounted");
+  ENGINE_ASSERT(it != stack.end(), "an index entry names a layer that is not mounted");
   return *it;
 }
 

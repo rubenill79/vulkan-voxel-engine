@@ -18,8 +18,8 @@ being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends o
 
 What exists in the repository today is the CMake scaffold (a `Core` static library, a `Game` executable and the
 third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus,
-the resource cache, the job system, the virtual file system and the math layer (hashing, random numbers, exact
-functions, noise), with their tests. `Game` is an empty `main`. The rest of the engine is still to be written, phase by
+the resource cache, the job system, the virtual file system, the math layer (hashing, random numbers, exact
+functions, noise), and the assertions and the log, with their tests. `Game` is an empty `main`. The rest of the engine is still to be written, phase by
 phase.
 
 ## Branches
@@ -102,6 +102,10 @@ unless we get stuck on something specific.
   for just two call sites — revisit only if a third call site appears.
 - C++ destroys members in reverse declaration order — member declaration order matters for correct teardown whenever RAII
   wrappers depend on each other.
+- Engine code states its conditions with `ENGINE_ASSERT` (a programmer's mistake, debug builds) and `ENGINE_CHECK`
+  (always on: input from files and mods, state that must not go on), never `<cassert>`, and says what it does through the
+  log (`logging::info(channel, ...)`), never `printf` or `std::cout`. Don't call a logging function while holding a lock
+  that a sink or an assertion handler could need, and don't let a check fire while one of the log's own locks is held.
 
 ## Build
 
@@ -123,7 +127,8 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 ```
 
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
-the build type, no manual editing needed.
+the build type, no manual editing needed. A Release build carries line tables (`-g1`, a PUBLIC option of `Core`) so that
+the stack trace of a failed assertion has names in it; see "Assert" under "Folder architecture".
 
 The code written so far (the ECS registry, the event bus, the resource cache, the job system and the virtual file
 system) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
@@ -172,6 +177,10 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
 - Asserts are thread-safe, so a job may `CHECK`. It never uses `REQUIRE`: that throws, and a throw out of a `noexcept`
   job ends the program.
 - A test waits for every job it started before it ends, and uses subcases only from its own thread.
+- A test reads what code logs through a `MemorySink` held by a `logging::ScopedSink`, and sees a failed assertion with an
+  `assertion::ScopedHandler` (the handler returns, so the code goes on). Channel names in tests are unique (`test.<what>`),
+  because channels live as long as the program. The test program silences the console sink once (in
+  `Tests/Logging/LogTests.cpp`), so that the warnings and errors tests write on purpose do not fill the output.
 - doctest cannot skip a test at run time. A test that needs something this machine may refuse (a symbolic link on
   Windows needs administrator rights) says `MESSAGE("skipped: ...")` and returns, which counts as a pass without
   checking anything. Run `CoreTests -s` and look for those messages before trusting a green run on a new machine. The
@@ -202,8 +211,8 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 217
-tests passing (216 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 254
+tests passing (253 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
 flags under `-Werror`. Not checked, because it cannot be here: anything on Linux (it has never been built, so expect the
 first run to fail somewhere), ThreadSanitizer, the MSYS2 Vulkan packages and the Ubuntu package names. To see it run
 before a merge, push a throwaway branch with its name added to `branches` in the file, and take the name out again
@@ -311,9 +320,50 @@ criterion also asks for waits for a generator.
   old code wherever a `float` could hold the position. `Core` carries `-ffp-contract=off` as a PUBLIC compile option,
   because these headers are compiled by whoever includes them. Not there yet: `sin`, `cos`, `atan2`, a normal
   distribution, `double` versions of `Exact`, fixed-point types.
+- **Assert** (`Core/Include/Assert/Assert.hpp`, `Core/Src/Assert/Assert.cpp`, namespace `assertion`): `ENGINE_ASSERT(cond[,
+  message])` is for the programmer's mistakes and exists only without `NDEBUG` (then the condition is not even
+  evaluated, as with `assert`); `ENGINE_CHECK(cond[, message])` is always on, for state that must not go on in any build
+  and for what came from a file or a mod. The message is evaluated only when the condition fails, so it can be a
+  `std::format`. A failure goes to the **handler**: the default writes the expression, the place, the message and a stack
+  trace to `stderr` and aborts, and `logging::initialize` puts one in front that writes it to the log first. `ScopedHandler`
+  swaps it for a test that wants to see a failure and go on; a handler that returns lets the program carry on past the
+  macro, so code that an always-on check guards (an index, a null sink) returns after it, as the log's own checks do. A
+  failure inside the handler aborts at once. All of Core uses these macros, not `<cassert>`, and the header depends on
+  nothing else of the engine. Stack traces are `std::stacktrace`, which libstdc++ keeps in a library of its own
+  (`stdc++exp`; `Core/CMakeLists.txt` finds it by trying to link, and defines `ENGINE_HAS_STACKTRACE`; without it a failure
+  says it has no stack). A Release build carries `-g1` (line tables) for the same purpose: measured, an optimized build
+  without them gives a stack of addresses and noise with no names; with them it reads like Debug's. It costs size only
+  (the test executable went from 3.3 to 9.6 MB), and one line in `Core/CMakeLists.txt` takes it out. Not tested: that a
+  failure inside the handler aborts (it ends the program), and anything on Linux.
+- **Logging** (`Core/Include/Logging/Log.hpp`, `Core/Src/Logging/Log.cpp`, namespace `logging`): one global log, because a
+  line must be writable from anywhere, a graphics driver's thread and a failing assertion included. A **channel** is a
+  named part of the program (`Channel const channel{"vfs"}`; the same name is the same channel from any file) with its own
+  level threshold (`trace` to `fatal`, `off`), checked before the line is formatted, so a held-back `trace` costs one
+  atomic load and never formats its arguments. `logging::info(channel, "x = {}", x)` and the other levels use
+  `std::format`, checked at compile time; **`write(channel, level, text)` takes the text as it is and never reads it as
+  a format string**, which is the entry for the Vulkan validation layer's callback (text already made, any thread, braces
+  and percent signs intact, the channel `vulkan.validation`). Every line that gets through a threshold is counted per
+  channel and level (`Channel::count`, `totalCount`), so a scripted run can end by asking whether there were validation
+  errors. A line goes to every **sink**, one at a time and in order under one lock, so a sink needs no locking of its own
+  and sees the same order as every other: `ConsoleSink` (standard error), `FileSink` (flushed at once from `Warning` and
+  otherwise once a second), `MemorySink` (the last N lines, readable from any thread: the editor's console, a crash
+  report, a test). A console and a ring of 512 lines exist from the first use, so nothing needs setting up to log;
+  `initialize(Options)` adds this run's file, `<application>-<date>-<time>.log` in `platform::userStateDirectory(app) /
+  "logs"` unless a directory is given (a second run in the same second gets `-2`; older files go beyond `keepFiles`),
+  reads `ENGINE_LOG` as a level spec (`debug,render=trace,jobs=off`, also `applyLevelSpec`), and installs the assertion
+  handler that writes the failure as a `Fatal` line on the channel `assert`, flushes, and aborts; `shutdown()` flushes,
+  closes and puts the previous handler back. A line written from inside a sink is dropped and counted (`droppedCount`)
+  instead of deadlocking, and a sink must not add or remove sinks. Each line carries the time since the first use, the
+  level, the channel, the thread's name (`platform::setCurrentThreadName`, else `thread-N`) and the text. Never an input to
+  deterministic code. Not there yet: a crash handler (minidump on Windows, signals on Linux: the next piece), cvars for
+  the levels (they are set by `setLevel`, `applyLevelSpec` and the environment for now), log rotation by size, colours on
+  the console, a structured (JSON) sink.
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
-  engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` and `lowerCurrentThreadPriority`, with
-  a Windows and a Linux branch (the Linux one has never been built: that is for the Linux CI); and `FileSystem.hpp`:
+  engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` (which also remembers the name per
+  thread, up to 31 bytes, for `currentThreadName`: the log reads it on every line) and `lowerCurrentThreadPriority`, with
+  a Windows and a Linux branch (the Linux one has never been built: that is for the Linux CI); `Directories.hpp`:
+  `userStateDirectory(application)`, where logs and crash reports go (`%LOCALAPPDATA%\<app>`; `$XDG_STATE_HOME/<app>` or
+  `~/.local/state/<app>`; the temporary folder if the system gives nothing; never created by asking); and `FileSystem.hpp`:
   `listDirectory`, one directory with each entry's kind (file, folder, link), size and modification stamp, stopping
   after `maxEntries + 1` entries so that a folder of millions is not read to the end. It is native
   on Windows because libstdc++ there takes a junction for a plain folder and walks into it (found with a probe; it
@@ -322,7 +372,7 @@ criterion also asks for waits for a generator.
 - **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/` and
   `Tests/Fma/`, which has a `main()` of its own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
-  `Tests/VFS/`, `Tests/Platform/` and `Tests/Math/`; helpers the
+  `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/` and `Tests/Logging/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room). `Tests/Dependencies/doctest` is a git submodule,

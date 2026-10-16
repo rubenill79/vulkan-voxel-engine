@@ -1,8 +1,8 @@
 #pragma once
 
-#include <cassert>
 #include <cstdint>
 
+#include "Assert/Assert.hpp"
 #include "Math/Hash.hpp"
 
 namespace math {
@@ -83,7 +83,7 @@ public:
    * @param bound More than 0.
    */
   constexpr std::uint32_t below(std::uint32_t bound) noexcept {
-    assert(bound > 0);
+    ENGINE_ASSERT(bound > 0);
     std::uint32_t x = static_cast<std::uint32_t>(next() >> 32);
     std::uint64_t product = static_cast<std::uint64_t>(x) * bound;
     std::uint32_t low = static_cast<std::uint32_t>(product);
@@ -100,7 +100,7 @@ public:
 
   /** @brief As above for a 64-bit bound. @param bound More than 0. */
   constexpr std::uint64_t below(std::uint64_t bound) noexcept {
-    assert(bound > 0);
+    ENGINE_ASSERT(bound > 0);
     std::uint64_t high = 0;
     std::uint64_t low = multiply(next(), bound, high);
     if (low < bound) {

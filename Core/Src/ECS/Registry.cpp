@@ -1,11 +1,11 @@
 #include "ECS/Registry.hpp"
 
-#include <cassert>
+#include "Assert/Assert.hpp"
 
 namespace ecs {
 
 void Registry::destroy(Entity entity) {
-  assert(isAlive(entity) && "destroy() of a dead or null entity");
+  ENGINE_ASSERT(isAlive(entity), "destroy() of a dead or null entity");
   if (!isAlive(entity)) {
     return;
   }

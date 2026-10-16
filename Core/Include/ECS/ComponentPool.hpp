@@ -1,12 +1,13 @@
 #pragma once
 
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include "Assert/Assert.hpp"
 
 namespace ecs {
 
@@ -51,8 +52,8 @@ public:
    * @return The new component.
    */
   template <typename... Args> T &emplace(std::uint32_t entityIndex, Args &&...args) {
-    assert(iterating == 0 && "adding a component to a pool that a view is iterating");
-    assert(!contains(entityIndex) && "the entity already has a component of this type");
+    ENGINE_ASSERT(iterating == 0, "adding a component to a pool that a view is iterating");
+    ENGINE_ASSERT(!contains(entityIndex), "the entity already has a component of this type");
     if (entityIndex >= sparse.size()) {
       sparse.resize(std::size_t{entityIndex} + 1, absent);
     }
@@ -71,7 +72,7 @@ public:
     if (!contains(entityIndex)) {
       return;
     }
-    assert(iterating == 0 && "removing a component from a pool that a view is iterating");
+    ENGINE_ASSERT(iterating == 0, "removing a component from a pool that a view is iterating");
     std::size_t const position = sparse[entityIndex];
     std::size_t const last = dense.size() - 1;
     if (position != last) {
@@ -97,12 +98,12 @@ public:
    * @param entityIndex Slot index of the entity.
    */
   T &get(std::uint32_t entityIndex) noexcept {
-    assert(contains(entityIndex));
+    ENGINE_ASSERT(contains(entityIndex));
     return components[sparse[entityIndex]];
   }
 
   T const &get(std::uint32_t entityIndex) const noexcept {
-    assert(contains(entityIndex));
+    ENGINE_ASSERT(contains(entityIndex));
     return components[sparse[entityIndex]];
   }
 
@@ -139,7 +140,7 @@ public:
    * @brief Called by a view that stops walking this pool.
    */
   void endIteration() noexcept {
-    assert(iterating > 0);
+    ENGINE_ASSERT(iterating > 0);
     --iterating;
   }
 

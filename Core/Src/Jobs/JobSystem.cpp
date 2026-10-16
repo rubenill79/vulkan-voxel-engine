@@ -1,12 +1,12 @@
 #include "Jobs/JobSystem.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <chrono>
 #include <iterator>
 #include <string_view>
 #include <utility>
 
+#include "Assert/Assert.hpp"
 #include "Platform/Thread.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
@@ -64,7 +64,7 @@ void runRanges(ParallelState &state) noexcept {
 } // namespace
 
 JobGroup::~JobGroup() {
-  assert(pending.load() == 0 && "a JobGroup was destroyed with jobs still pending: wait for it first");
+  ENGINE_ASSERT(pending.load() == 0, "a JobGroup was destroyed with jobs still pending: wait for it first");
 }
 
 void JobSystem::Account::add(char const *label, std::uint64_t nanoseconds) {
@@ -102,7 +102,7 @@ void JobSystem::shutdown() {
   std::array<std::deque<Queued>, 3> dropped;
   {
     std::lock_guard lock(mutex);
-    assert(waiters == 0 && "a JobSystem was destroyed while a thread was waiting in it");
+    ENGINE_ASSERT(waiters == 0, "a JobSystem was destroyed while a thread was waiting in it");
     stopping = true;
     for (std::size_t i = 0; i < queues.size(); ++i) {
       dropped[i].swap(queues[i]);

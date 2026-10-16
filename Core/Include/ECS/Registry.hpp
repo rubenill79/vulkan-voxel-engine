@@ -1,13 +1,13 @@
 #pragma once
 
 #include <atomic>
-#include <cassert>
 #include <cstddef>
 #include <memory>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "Assert/Assert.hpp"
 #include "ECS/ComponentPool.hpp"
 #include "ECS/Entity.hpp"
 #include "ECS/EntityAllocator.hpp"
@@ -90,7 +90,7 @@ public:
    * @return The new component.
    */
   template <typename T, typename... Args> T &add(Entity entity, Args &&...args) {
-    assert(isAlive(entity) && "add() on a dead or null entity");
+    ENGINE_ASSERT(isAlive(entity), "add() on a dead or null entity");
     return pool<T>().emplace(entity.index, std::forward<Args>(args)...);
   }
 
@@ -100,16 +100,16 @@ public:
    * @param entity A live entity that has a component of this type.
    */
   template <typename T> T &get(Entity entity) {
-    assert(isAlive(entity) && "get() on a dead or null entity");
+    ENGINE_ASSERT(isAlive(entity), "get() on a dead or null entity");
     ComponentPool<T> *found = findPool<T>();
-    assert(found != nullptr && found->contains(entity.index) && "the entity has no component of this type");
+    ENGINE_ASSERT(found != nullptr && found->contains(entity.index), "the entity has no component of this type");
     return found->get(entity.index);
   }
 
   template <typename T> T const &get(Entity entity) const {
-    assert(isAlive(entity) && "get() on a dead or null entity");
+    ENGINE_ASSERT(isAlive(entity), "get() on a dead or null entity");
     ComponentPool<T> const *found = findPool<T>();
-    assert(found != nullptr && found->contains(entity.index) && "the entity has no component of this type");
+    ENGINE_ASSERT(found != nullptr && found->contains(entity.index), "the entity has no component of this type");
     return found->get(entity.index);
   }
 
