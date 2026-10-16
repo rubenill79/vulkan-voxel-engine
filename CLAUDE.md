@@ -231,7 +231,7 @@ criterion also asks for waits for a generator.
 ## Folder architecture
 
 - **`Docs/`**: the plan (`ENGINE_PLAN.md`) and, as they get written, the decision records (`adr/`; so far
-  `001-modding-security.md`, proposed, and `002-determinism.md`, whose guarantee is decided and whose rules are proposed).
+  `001-modding-security.md`, proposed, `002-determinism.md`, whose guarantee is decided and whose rules are proposed, and `003-reflection-and-serialization.md`, proposed, three questions for the owner open).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
