@@ -28,6 +28,7 @@ using vfs::Error;
 using vfs::ErrorCode;
 using vfs::FileInfo;
 using vfs::FileStat;
+using vfs::Limits;
 using vfs::ListEntry;
 using vfs::MemorySource;
 using vfs::Report;
@@ -106,28 +107,48 @@ public:
   std::shared_ptr<MemorySource> inner = std::make_shared<MemorySource>();
   std::atomic<bool> failing{false};
 
-  std::expected<vfs::Scan, Error> scan() const override {
+  std::expected<vfs::Scan, Error> scan(vfs::Limits const &limits) const override {
     if (failing) {
       return std::unexpected(Error{ErrorCode::Io, "the disk is gone"});
     }
-    return inner->scan();
+    return inner->scan(limits);
   }
 
-  std::expected<std::vector<std::byte>, Error> read(std::string_view path) const override { return inner->read(path); }
+  std::expected<std::vector<std::byte>, Error> read(std::string_view path, std::uint64_t maxSize) const override {
+    return inner->read(path, maxSize);
+  }
 };
 
 // A source that lists its files, and what it skipped, backwards, as an operating system is free to.
 class BackwardsSource final : public Source {
 public:
-  std::expected<vfs::Scan, Error> scan() const override {
+  std::expected<vfs::Scan, Error> scan(vfs::Limits const &) const override {
     vfs::Scan scan;
     scan.files = {{"z.txt", FileInfo{1, 1}}, {"m/n.txt", FileInfo{2, 1}}, {"a.txt", FileInfo{3, 1}}};
     scan.skipped = {{"zz", SkipReason::Link}, {"mm", SkipReason::Unreadable}, {"aa", SkipReason::Link}};
     return scan;
   }
 
-  std::expected<std::vector<std::byte>, Error> read(std::string_view) const override {
+  std::expected<std::vector<std::byte>, Error> read(std::string_view, std::uint64_t) const override {
     return std::unexpected(Error{ErrorCode::NotFound, "nothing to read"});
+  }
+};
+
+// A source that remembers what the file system asked of it, to see which limits are passed down.
+class SpySource final : public Source {
+public:
+  std::shared_ptr<MemorySource> inner = std::make_shared<MemorySource>();
+  mutable Limits scannedWith;
+  mutable std::uint64_t readWith = 0;
+
+  std::expected<vfs::Scan, Error> scan(Limits const &limits) const override {
+    scannedWith = limits;
+    return inner->scan(limits);
+  }
+
+  std::expected<std::vector<std::byte>, Error> read(std::string_view path, std::uint64_t maxSize) const override {
+    readWith = maxSize;
+    return inner->read(path, maxSize);
   }
 };
 
@@ -912,4 +933,198 @@ TEST_CASE("randomized_vfs_operations_match_a_plain_model") {
       verify(files, layers);
     }
   }
+}
+
+TEST_CASE("a_layer_is_untrusted_unless_it_is_told_otherwise") {
+  Vfs files;
+
+  auto plain = std::make_shared<SpySource>();
+  plain->inner->setText("a.txt", "a");
+  mountOk(files, "plain", plain);
+  CHECK(plain->scannedWith == Limits::untrusted());
+  CHECK(readText(files, "a.txt") == "a");
+  CHECK(plain->readWith == Limits::untrusted().maxFileSize);
+
+  auto custom = std::make_shared<SpySource>();
+  custom->inner->setText("b.txt", "b");
+  must(files.mount("custom", custom, Limits{.maxFileSize = 1000, .maxEntries = 20, .maxDepth = 5}));
+  CHECK(custom->scannedWith == Limits{.maxFileSize = 1000, .maxEntries = 20, .maxDepth = 5});
+  CHECK(readText(files, "b.txt") == "b");
+  CHECK(custom->readWith == 1000);
+
+  auto trusted = std::make_shared<SpySource>();
+  trusted->inner->setText("c.txt", "c");
+  must(files.mount("trusted", trusted, Limits::trusted()));
+  CHECK(trusted->scannedWith == Limits::trusted());
+  CHECK(readText(files, "c.txt") == "c");
+  CHECK(trusted->readWith == Limits::trusted().maxFileSize);
+
+  // The presets say what they are for.
+  CHECK(Limits::untrusted().maxFileSize < Limits::trusted().maxFileSize);
+  CHECK(Limits::untrusted().maxEntries < Limits::trusted().maxEntries);
+  CHECK(Limits::untrusted().maxDepth < Limits::trusted().maxDepth);
+}
+
+TEST_CASE("a_file_over_the_size_limit_is_left_out_and_reported") {
+  Vfs files;
+  mountOk(files, "base", memory({{"big.bin", "base: this one is long"}, {"keep.bin", "base: keep"}}));
+
+  // Ten bytes are allowed: "0123456789" is exactly that, "0123456789a" is one over.
+  auto mod = memory({{"big.bin", "0123456789a"}, {"keep.bin", "0123456789"}, {"small.txt", "x"}});
+  Report const report = must(files.mount("mod", mod, Limits{.maxFileSize = 10}));
+
+  REQUIRE(report.skipped.size() == 1);
+  CHECK(report.skipped[0].layer == "mod");
+  CHECK(report.skipped[0].path == "big.bin");
+  CHECK(report.skipped[0].reason == SkipReason::TooLarge);
+
+  // The file that is too big does not exist in the mod, so the base game's shows through.
+  CHECK(readText(files, "big.bin") == "base: this one is long");
+  CHECK(readText(files, "keep.bin") == "0123456789");
+  CHECK(readText(files, "small.txt") == "x");
+  CHECK(describe(report.changes) == Lines{"~keep.bin", "+small.txt"});
+  CHECK(files.layersOf("big.bin").size() == 1);
+}
+
+TEST_CASE("a_file_that_grows_past_the_limit_is_refused_when_it_is_read_and_left_out_by_the_next_scan") {
+  auto source = memory({{"grow.bin", "tiny"}, {"stay.txt", "stay"}});
+  Vfs files;
+  must(files.mount("mod", source, Limits{.maxFileSize = 10}));
+
+  source->setText("grow.bin", "now much longer than ten bytes");
+  CHECK(files.exists("grow.bin")); // the index has not been told yet
+  auto refused = files.read("grow.bin");
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code == ErrorCode::LimitExceeded);
+  CHECK(readText(files, "stay.txt") == "stay"); // the other files are not affected
+
+  Report const grown = files.rescan();
+  CHECK(describe(grown.changes) == Lines{"-grow.bin"});
+  REQUIRE(grown.skipped.size() == 1);
+  CHECK(grown.skipped[0].reason == SkipReason::TooLarge);
+
+  source->setText("grow.bin", "small");
+  CHECK(describe(files.rescan().changes) == Lines{"+grow.bin"});
+  CHECK(readText(files, "grow.bin") == "small");
+}
+
+TEST_CASE("each_layer_is_held_to_its_own_limits") {
+  auto base = memory({{"a.bin", "0123456789012345678901234567890123456789"}});
+  auto mod = memory({{"b.bin", "tiny"}});
+  Vfs files;
+  must(files.mount("base", base, Limits::trusted()));
+  must(files.mount("mod", mod, Limits{.maxFileSize = 10}));
+
+  mod->setText("b.bin", "0123456789012345678901234567890123456789"); // 40 bytes, over the mod's limit
+  CHECK(failureOf(files.read("b.bin")) == ErrorCode::LimitExceeded);
+  CHECK(readText(files, "a.bin").size() == 40); // the same size, in the layer that has no limit
+}
+
+TEST_CASE("a_layer_with_too_many_entries_is_refused") {
+  Limits const ten{.maxEntries = 10};
+  auto numbered = [](int count) {
+    auto source = std::make_shared<MemorySource>();
+    for (int i = 0; i < count; ++i) {
+      source->setText("file" + std::to_string(i) + ".txt", "x");
+    }
+    return source;
+  };
+
+  Vfs files;
+  auto refused = files.mount("big", numbered(11), ten);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code == ErrorCode::LimitExceeded);
+  CHECK(refused.error().message.find("big") != std::string::npos);
+  CHECK(files.layers().empty()); // nothing was mounted, not even part of it
+
+  must(files.mount("exact", numbered(10), ten)); // the limit itself is allowed
+  CHECK(files.fileCount() == 10);
+}
+
+TEST_CASE("what_a_layer_skips_counts_as_entries_too") {
+  // Names that break the rules are not files, but they cost a scan and a report, so they count against the layer.
+  auto source = std::make_shared<MemorySource>();
+  for (int i = 0; i < 5; ++i) {
+    source->setText("ok" + std::to_string(i) + ".txt", "x");
+    source->setText("bad:" + std::to_string(i), "x");
+  }
+  Vfs files;
+  Report const report = must(files.mount("ten", source, Limits{.maxEntries = 10}));
+  CHECK(report.skipped.size() == 5);
+
+  source->setText("one more.txt", "x");
+  auto refused = files.mount("eleven", source, Limits{.maxEntries = 10});
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code == ErrorCode::LimitExceeded);
+
+  // A source can also hand over what it skipped itself (a folder source does, for links and unreadable things): three
+  // files and three skipped make six entries.
+  CHECK(failureOf(files.mount("six", std::make_shared<BackwardsSource>(), Limits{.maxEntries = 5})) ==
+        ErrorCode::LimitExceeded);
+  must(files.mount("six", std::make_shared<BackwardsSource>(), Limits{.maxEntries = 6}));
+}
+
+TEST_CASE("a_layer_that_grows_past_its_entries_keeps_what_it_had_and_catches_up_when_it_shrinks") {
+  auto source = std::make_shared<MemorySource>();
+  for (int i = 0; i < 5; ++i) {
+    source->setText("file" + std::to_string(i) + ".txt", "x");
+  }
+  Vfs files;
+  must(files.mount("mod", source, Limits{.maxEntries = 8}));
+
+  for (int i = 5; i < 12; ++i) {
+    source->setText("file" + std::to_string(i) + ".txt", "x");
+  }
+  Report const grown = files.rescan();
+  REQUIRE(grown.errors.size() == 1);
+  CHECK(grown.errors[0].layer == "mod");
+  CHECK(grown.errors[0].error.code == ErrorCode::LimitExceeded);
+  CHECK(grown.changes.empty());
+  CHECK(files.fileCount() == 5); // the layer is as it was at its last good scan
+
+  for (int i = 3; i < 12; ++i) {
+    source->remove("file" + std::to_string(i) + ".txt");
+  }
+  Report const shrunk = files.rescan();
+  CHECK(shrunk.errors.empty());
+  CHECK(describe(shrunk.changes) == Lines{"-file3.txt", "-file4.txt"});
+}
+
+TEST_CASE("a_path_nested_too_deeply_is_left_out_and_reported") {
+  auto mod = memory(
+      {{"a.txt", "1"}, {"a/b.txt", "2"}, {"a/b/c.txt", "3"}, {"a/b/c/d.txt", "4"}, {"w/x/y/z/v.txt", "5"}});
+  Vfs files;
+  Report const report = must(files.mount("mod", mod, Limits{.maxDepth = 3}));
+
+  CHECK(paths(must(files.walk())) == Lines{"a.txt", "a/b.txt", "a/b/c.txt"});
+  REQUIRE(report.skipped.size() == 2);
+  CHECK(report.skipped[0].path == "a/b/c/d.txt");
+  CHECK(report.skipped[0].reason == SkipReason::TooDeep);
+  CHECK(report.skipped[1].path == "w/x/y/z/v.txt");
+  CHECK(report.skipped[1].reason == SkipReason::TooDeep);
+}
+
+TEST_CASE("a_trusted_layer_has_no_limits") {
+  std::string deep = "d0";
+  for (int i = 1; i < 50; ++i) {
+    deep += "/d" + std::to_string(i);
+  }
+  deep += "/file.txt";
+
+  auto source = std::make_shared<MemorySource>();
+  source->setText(deep, "deep");
+  for (int i = 0; i < 300; ++i) {
+    source->setText("many" + std::to_string(i) + ".txt", "x");
+  }
+
+  Vfs files;
+  Report const untrusted = must(files.mount("mod", source));
+  CHECK(untrusted.skipped.size() == 1); // too deep for a mod
+  CHECK_FALSE(files.exists(deep));
+  must(files.unmount("mod"));
+
+  Report const trusted = must(files.mount("base", source, Limits::trusted()));
+  CHECK(trusted.skipped.empty());
+  CHECK(readText(files, deep) == "deep");
+  CHECK(files.fileCount() == 301);
 }

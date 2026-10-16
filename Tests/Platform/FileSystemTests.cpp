@@ -1,5 +1,8 @@
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -188,4 +191,49 @@ TEST_CASE("a_symbolic_link_to_a_file_is_reported_as_a_link") {
   REQUIRE(find(entries, "filelink.txt") != nullptr);
   CHECK(find(entries, "filelink.txt")->kind == EntryKind::Link);
   CHECK(find(entries, "real.txt")->kind == EntryKind::File);
+}
+
+TEST_CASE("a_file_of_several_gigabytes_is_listed_with_its_whole_size") {
+  support::TempDir dir;
+  // Past 4 GiB, so that the high half of the size matters: a size kept in 32 bits would come out as 1 GiB + 123.
+  constexpr std::uint64_t size = (std::uint64_t{5} << 30) + 123;
+  if (!dir.makeSparseFile("huge.bin", size)) {
+    MESSAGE("skipped: this file system would not make a sparse file of 5 GiB");
+    return;
+  }
+
+  std::vector<DirectoryEntry> const native = listed(dir.path());
+  REQUIRE(native.size() == 1);
+  CHECK(native[0].kind == EntryKind::File);
+  CHECK(native[0].size == size);
+
+  auto portable = listDirectoryPortable(dir.path());
+  REQUIRE(portable.has_value());
+  REQUIRE(portable->size() == 1);
+  CHECK((*portable)[0].size == size);
+}
+
+TEST_CASE("a_listing_stops_one_entry_past_what_it_was_allowed") {
+  support::TempDir dir;
+  for (int i = 0; i < 50; ++i) {
+    REQUIRE(dir.write("f" + std::to_string(i) + ".txt", "x"));
+  }
+
+  using Lister = std::expected<std::vector<DirectoryEntry>, std::string> (*)(fs::path const &, std::size_t);
+  for (Lister const lister : {static_cast<Lister>(listDirectory), static_cast<Lister>(listDirectoryPortable)}) {
+    // Over the allowance, it reads just one entry more than allowed: enough to tell, and no more.
+    for (std::size_t const allowed : {std::size_t{0}, std::size_t{1}, std::size_t{20}, std::size_t{49}}) {
+      CAPTURE(allowed);
+      auto result = lister(dir.path(), allowed);
+      REQUIRE(result.has_value());
+      CHECK(result->size() == allowed + 1);
+    }
+    // At or under it, everything.
+    for (std::size_t const allowed : {std::size_t{50}, std::size_t{51}, std::size_t{100000}}) {
+      CAPTURE(allowed);
+      auto result = lister(dir.path(), allowed);
+      REQUIRE(result.has_value());
+      CHECK(result->size() == 50);
+    }
+  }
 }

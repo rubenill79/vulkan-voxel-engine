@@ -23,6 +23,11 @@ char foldCase(char c) noexcept { return (c >= 'A' && c <= 'Z') ? static_cast<cha
 
 bool startsWith(std::string_view text, std::string_view prefix) noexcept { return text.starts_with(prefix); }
 
+// How many names a valid path has: "a/b/c.txt" has three.
+std::size_t pathDepth(std::string_view path) noexcept {
+  return static_cast<std::size_t>(std::ranges::count(path, '/')) + 1;
+}
+
 Error noFile(std::string_view path, bool isDirectory) {
   if (isDirectory) {
     return Error{ErrorCode::NotAFile, std::format("'{}' is a directory, not a file", path)};
@@ -39,10 +44,19 @@ Error noDirectory(std::string_view path, bool isFile) {
 
 } // namespace
 
-std::expected<Vfs::Scanned, Error> Vfs::scanLayer(std::string const &name, Source const &source) {
-  auto scan = source.scan();
+std::expected<Vfs::Scanned, Error> Vfs::scanLayer(std::string const &name, Source const &source,
+                                                  Limits const &limits) {
+  auto scan = source.scan(limits);
   if (!scan) {
     return std::unexpected(std::move(scan.error()));
+  }
+
+  // A source is asked to stop early, but this is the check that counts: the source may not know the limits, or not
+  // care.
+  if (scan->files.size() + scan->skipped.size() > limits.maxEntries) {
+    return std::unexpected(
+        Error{ErrorCode::LimitExceeded,
+              std::format("the layer has more than the {} entries a layer may have", limits.maxEntries)});
   }
 
   Scanned result;
@@ -52,6 +66,14 @@ std::expected<Vfs::Scanned, Error> Vfs::scanLayer(std::string const &name, Sourc
   for (SourceFile &file : scan->files) {
     if (!pathProblem(file.path).empty()) {
       result.skipped.push_back({name, std::move(file.path), SkipReason::InvalidPath});
+      continue;
+    }
+    if (pathDepth(file.path) > limits.maxDepth) {
+      result.skipped.push_back({name, std::move(file.path), SkipReason::TooDeep});
+      continue;
+    }
+    if (file.info.size > limits.maxFileSize) {
+      result.skipped.push_back({name, std::move(file.path), SkipReason::TooLarge});
       continue;
     }
     result.files.insert_or_assign(std::move(file.path), file.info);
@@ -100,7 +122,7 @@ Vfs::Layer const &Vfs::layerById(LayerId id) const {
   return *it;
 }
 
-std::expected<Report, Error> Vfs::mount(std::string name, std::shared_ptr<Source> source) {
+std::expected<Report, Error> Vfs::mount(std::string name, std::shared_ptr<Source> source, Limits limits) {
   if (name.empty()) {
     return std::unexpected(Error{ErrorCode::InvalidArgument, "a layer needs a name"});
   }
@@ -113,7 +135,7 @@ std::expected<Report, Error> Vfs::mount(std::string name, std::shared_ptr<Source
     return std::unexpected(Error{ErrorCode::LayerExists, std::format("a layer named '{}' is already mounted", name)});
   }
 
-  auto scanned = scanLayer(name, *source);
+  auto scanned = scanLayer(name, *source, limits);
   if (!scanned) {
     return std::unexpected(
         Error{scanned.error().code, std::format("cannot mount '{}': {}", name, scanned.error().message)});
@@ -132,7 +154,7 @@ std::expected<Report, Error> Vfs::mount(std::string name, std::shared_ptr<Source
   report.skipped = std::move(scanned->skipped);
 
   std::unique_lock const install(lock);
-  stack.push_back(Layer{id, std::move(name), std::move(source), std::move(scanned->files)});
+  stack.push_back(Layer{id, std::move(name), std::move(source), limits, std::move(scanned->files)});
   effective = std::move(merged);
   return report;
 }
@@ -169,7 +191,7 @@ Report Vfs::rescan() {
   std::vector<std::optional<LayerFiles>> fresh(stack.size());
   bool anyChange = false;
   for (std::size_t i = 0; i < stack.size(); ++i) {
-    auto scanned = scanLayer(stack[i].name, *stack[i].source);
+    auto scanned = scanLayer(stack[i].name, *stack[i].source, stack[i].limits);
     if (!scanned) {
       report.errors.push_back({stack[i].name, std::move(scanned.error())});
       continue;
@@ -248,6 +270,7 @@ std::expected<std::vector<std::byte>, Error> Vfs::read(std::string_view path) co
   }
 
   std::shared_ptr<Source> source;
+  std::uint64_t maxSize = 0;
   {
     std::shared_lock const readers(lock);
     auto const it = effective.find(path);
@@ -255,10 +278,12 @@ std::expected<std::vector<std::byte>, Error> Vfs::read(std::string_view path) co
       std::string prefix;
       return std::unexpected(noFile(path, openDirectory(path, prefix).has_value()));
     }
-    source = layerById(it->second.layer).source;
+    Layer const &layer = layerById(it->second.layer);
+    source = layer.source;
+    maxSize = layer.limits.maxFileSize;
   }
   // The bytes come from disk, outside the lock: a slow read must not hold up a mount, or the readers behind it.
-  return source->read(path);
+  return source->read(path, maxSize);
 }
 
 std::expected<Vfs::Index::const_iterator, Error> Vfs::openDirectory(std::string_view directory,

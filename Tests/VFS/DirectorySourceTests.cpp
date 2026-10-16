@@ -1,5 +1,6 @@
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <string>
@@ -19,6 +20,7 @@ using vfs::ChangeKind;
 using vfs::Error;
 using vfs::ErrorCode;
 using vfs::FileStat;
+using vfs::Limits;
 using vfs::Report;
 using vfs::SkipReason;
 using vfs::Vfs;
@@ -337,4 +339,158 @@ TEST_CASE("a_relative_folder_keeps_pointing_where_it_did_when_the_source_was_mad
   CHECK(report.errors.empty());
   CHECK(report.changes.empty());
   CHECK(readText(files, "a.txt") == "a");
+}
+
+TEST_CASE("a_folder_that_is_itself_a_link_can_be_mounted") {
+  // A developer links a mod's folder into the mods directory. The rule is about what is inside a layer, not the layer.
+  support::TempDir dir;
+  REQUIRE(dir.write("real/a.txt", "a"));
+  REQUIRE(dir.write("real/sub/b.txt", "b"));
+  if (!dir.linkDirectory("mods/mymod", dir.at("real"))) {
+    MESSAGE("skipped: this system would not make a link to a folder");
+    return;
+  }
+
+  Vfs files;
+  Report const report = must(files.mount("mod", vfs::directorySource(dir.at("mods/mymod"))));
+  CHECK(report.skipped.empty());
+  CHECK(paths(must(files.walk())) == Lines{"a.txt", "sub/b.txt"});
+  CHECK(readText(files, "a.txt") == "a");
+  CHECK(readText(files, "sub/b.txt") == "b");
+  CHECK(files.rescan().changes.empty());
+}
+
+TEST_CASE("a_link_back_to_the_folder_or_above_it_does_not_loop") {
+  support::TempDir dir;
+  REQUIRE(dir.write("layer/real.txt", "real"));
+  REQUIRE(dir.write("layer/sub/ok.txt", "ok"));
+  bool const toItself = dir.linkDirectory("layer/loop", dir.at("layer"));
+  bool const toAbove = dir.linkDirectory("layer/sub/up", dir.path());
+  if (!toItself || !toAbove) {
+    MESSAGE("skipped: this system would not make a link to a folder");
+    return;
+  }
+
+  Vfs files;
+  Report const report = must(files.mount("mod", vfs::directorySource(dir.at("layer"))));
+
+  // Followed, either of them would repeat the folder inside itself again and again.
+  CHECK(paths(must(files.walk())) == Lines{"real.txt", "sub/ok.txt"});
+  REQUIRE(report.skipped.size() == 2);
+  CHECK(report.skipped[0].path == "loop");
+  CHECK(report.skipped[0].reason == SkipReason::Link);
+  CHECK(report.skipped[1].path == "sub/up");
+  CHECK(report.skipped[1].reason == SkipReason::Link);
+  CHECK(files.rescan().changes.empty());
+}
+
+TEST_CASE("a_file_of_several_gigabytes_is_left_out_of_a_mod_and_never_read") {
+  support::TempDir dir;
+  constexpr std::uint64_t size = std::uint64_t{5} << 30;
+  REQUIRE(dir.write("small.txt", "small"));
+  if (!dir.makeSparseFile("huge.bin", size)) {
+    MESSAGE("skipped: this file system would not make a sparse file of 5 GiB");
+    return;
+  }
+
+  // A mod's limits: the file is reported and does not exist, so no read can ever be asked to hold it.
+  Vfs mod;
+  Report const report = must(mod.mount("mod", vfs::directorySource(dir.path())));
+  CHECK(paths(must(mod.walk())) == Lines{"small.txt"});
+  REQUIRE(report.skipped.size() == 1);
+  CHECK(report.skipped[0].path == "huge.bin");
+  CHECK(report.skipped[0].reason == SkipReason::TooLarge);
+  CHECK(failureOf(mod.read("huge.bin")) == ErrorCode::NotFound);
+
+  // A layer that allows it lists the file with its whole size. (Nothing here reads it: that would be 5 GiB of memory.)
+  Vfs trusted;
+  must(trusted.mount("base", vfs::directorySource(dir.path()), Limits::trusted()));
+  CHECK(must(trusted.stat("huge.bin")).info.size == size);
+}
+
+TEST_CASE("a_file_that_becomes_huge_after_the_scan_is_refused_before_any_memory_is_set_aside") {
+  support::TempDir dir;
+  REQUIRE(dir.write("grow.bin", "tiny"));
+  Vfs files;
+  must(files.mount("mod", vfs::directorySource(dir.path()), Limits{.maxFileSize = 1 << 20}));
+  CHECK(readText(files, "grow.bin") == "tiny");
+
+  fs::remove(dir.at("grow.bin"));
+  if (!dir.makeSparseFile("grow.bin", std::uint64_t{5} << 30)) {
+    MESSAGE("skipped: this file system would not make a sparse file of 5 GiB");
+    return;
+  }
+
+  // The index still says 4 bytes. Without the check this would try to read 5 GiB.
+  auto refused = files.read("grow.bin");
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code == ErrorCode::LimitExceeded);
+  // And it is the size limit that said no, not an allocation that happened to fail.
+  CHECK(refused.error().message.find("allowed") != std::string::npos);
+
+  Report const report = files.rescan();
+  CHECK(describe(report.changes) == Lines{"-grow.bin"});
+  REQUIRE(report.skipped.size() == 1);
+  CHECK(report.skipped[0].reason == SkipReason::TooLarge);
+}
+
+TEST_CASE("a_folder_with_too_many_entries_is_refused") {
+  support::TempDir dir;
+  for (int i = 0; i < 300; ++i) {
+    REQUIRE(dir.write("flat/f" + std::to_string(i) + ".txt", "x"));
+  }
+  Vfs files;
+  auto refused = files.mount("flat", vfs::directorySource(dir.at("flat")), Limits{.maxEntries = 100});
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code == ErrorCode::LimitExceeded);
+  CHECK(files.layers().empty());
+
+  // The count is for the whole layer, not for each folder in it: no folder has more than 40 entries, and the files
+  // alone (120) are under the limit, so only the three folders, added to them, take it over.
+  for (int folder = 0; folder < 3; ++folder) {
+    for (int i = 0; i < 40; ++i) {
+      REQUIRE(dir.write("nested/d" + std::to_string(folder) + "/f" + std::to_string(i) + ".txt", "x"));
+    }
+  }
+  CHECK(failureOf(files.mount("nested", vfs::directorySource(dir.at("nested")), Limits{.maxEntries = 122})) ==
+        ErrorCode::LimitExceeded); // 120 files and 3 folders
+  must(files.mount("nested", vfs::directorySource(dir.at("nested")), Limits{.maxEntries = 123}));
+  CHECK(files.fileCount() == 120);
+}
+
+TEST_CASE("folders_count_as_entries_and_the_limit_itself_is_allowed") {
+  support::TempDir dir;
+  for (int i = 0; i < 120; ++i) {
+    REQUIRE(dir.makeDirectory("empty/e" + std::to_string(i)));
+  }
+  Vfs files;
+  CHECK(failureOf(files.mount("empty", vfs::directorySource(dir.at("empty")), Limits{.maxEntries = 100})) ==
+        ErrorCode::LimitExceeded);
+
+  for (int i = 0; i < 100; ++i) {
+    REQUIRE(dir.write("exact/f" + std::to_string(i) + ".txt", "x"));
+  }
+  must(files.mount("exact", vfs::directorySource(dir.at("exact")), Limits{.maxEntries = 100}));
+  REQUIRE(dir.write("exact/one-more.txt", "x"));
+  Report const report = files.rescan();
+  REQUIRE(report.errors.size() == 1);
+  CHECK(report.errors[0].error.code == ErrorCode::LimitExceeded);
+  CHECK(files.fileCount() == 100);
+}
+
+TEST_CASE("a_folder_nested_too_deeply_is_not_entered") {
+  support::TempDir dir;
+  REQUIRE(dir.write("f1.txt", "1"));
+  REQUIRE(dir.write("a/f2.txt", "2"));
+  REQUIRE(dir.write("a/b/f3.txt", "3"));
+  REQUIRE(dir.write("a/b/c/f4.txt", "4"));
+  REQUIRE(dir.write("a/b/c/d/f5.txt", "5"));
+
+  Vfs files;
+  Report const report = must(files.mount("mod", vfs::directorySource(dir.path()), Limits{.maxDepth = 3}));
+  CHECK(paths(must(files.walk())) == Lines{"a/b/f3.txt", "a/f2.txt", "f1.txt"});
+  // The folder whose files would all be too deep is reported once, and what is below it is not even listed.
+  REQUIRE(report.skipped.size() == 1);
+  CHECK(report.skipped[0].path == "a/b/c");
+  CHECK(report.skipped[0].reason == SkipReason::TooDeep);
 }

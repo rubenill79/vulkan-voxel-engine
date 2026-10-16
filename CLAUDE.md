@@ -167,14 +167,16 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
   Windows needs administrator rights) says `MESSAGE("skipped: ...")` and returns, which counts as a pass without
   checking anything. Run `CoreTests -s` and look for those messages before trusting a green run on a new machine. The
   skips on the Windows development machine: the two tests of symbolic links to files (`Tests/Platform/` and
-  `Tests/VFS/`); junctions, which Windows allows, are tested. A test that cannot even be compiled on one system
+  `Tests/VFS/`); junctions, which Windows allows, are tested. The tests that need a sparse file of 5 GiB skip the same
+  way on a file system that cannot make one. A test that cannot even be compiled on one system
   (`#if !defined(_WIN32)`) is worse, since it is not listed at all: the file system test of names Windows cannot hold.
 
 CI on Windows and Linux is the phase 1 exit criterion of the plan.
 
 ## Folder architecture
 
-- **`Docs/`**: the plan (`ENGINE_PLAN.md`) and, as they get written, the decision records (`adr/`).
+- **`Docs/`**: the plan (`ENGINE_PLAN.md`) and, as they get written, the decision records (`adr/`; so far
+  `001-modding-security.md`, proposed).
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
   the headers and the tests are: `Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`, and
@@ -235,20 +237,30 @@ CI on Windows and Linux is the phase 1 exit criterion of the plan.
   to a file that a higher layer hides is no change), so loading a mod live and reloading an edited file are one path
   for the caller. Watching is `rescan()`: a scan compared by size and modification stamp (a rewrite of the same size
   inside the clock's tick goes unseen); native notifications could replace it behind the same call. A folder layer is
-  confined: a symbolic link or a junction in it is skipped, reported (`Skipped`, reason `Link`) and not followed.
+  confined: a symbolic link or a junction in it is skipped, reported (`Skipped`, reason `Link`) and not followed
+  (the folder itself may be a link, and a link back to the folder or above it is skipped, not looped on).
   Only junctions are tested (Windows needs administrator rights to make a symbolic link, and Linux was never built);
   the check is made when the folder is scanned, not when a file is read; and only those two kinds of reparse point
   count as links. A layer that cannot be rescanned keeps its last index.
+  A layer is also limited (`Limits`, in `Types.hpp`): `mount(name, source, limits)` takes `Limits::untrusted()` unless
+  it is given `Limits::trusted()`, which the base game and the editor's files are to use. A file over `maxFileSize` or
+  a path deeper than `maxDepth` is left out and reported (`TooLarge`, `TooDeep`); a layer with more than `maxEntries`
+  entries (directories and skipped things count) is refused whole, in a rescan reported in `errors` while it keeps its
+  last index; a source stops scanning as soon as it is over, and a file that grew after the scan is refused by `read`
+  (`LimitExceeded`) before any memory is set aside for it. The numbers (64 MiB, 100,000, 32) are proposals, not
+  measurements. A name over 255 bytes breaks the path rules. The whole security picture is
+  `Docs/adr/001-modding-security.md` (proposed).
   Reads can be called from any thread, also while another thread mounts, unmounts or rescans (a shared lock; the
-  scanning itself runs without it); those three wait for each other. Not there yet: limits (a huge
-  file or a layer of millions of files is not refused, so a mod can still make a read throw or a scan crawl), a say in
-  which paths a mod may replace (the mod manager's policy, with the modding security decision record), archive
+  scanning itself runs without it); those three wait for each other. Not there yet: a say in
+  which paths a mod may replace (the mod manager's policy, with the modding security decision record), a total budget
+  for what a mod loads (the asset layer's), confinement at read time, archive
   sources, writing (saves and the cooked cache own their writes), asynchronous I/O, native file watchers, asset ids
   (the asset database mints them from paths).
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
   engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` and `lowerCurrentThreadPriority`, with
   a Windows and a Linux branch (the Linux one has never been built: that is for the Linux CI); and `FileSystem.hpp`:
-  `listDirectory`, one directory with each entry's kind (file, folder, link), size and modification stamp. It is native
+  `listDirectory`, one directory with each entry's kind (file, folder, link), size and modification stamp, stopping
+  after `maxEntries + 1` entries so that a folder of millions is not read to the end. It is native
   on Windows because libstdc++ there takes a junction for a plain folder and walks into it (found with a probe; it
   cannot make symbolic links at all), so recognising links needs the reparse tag. `listDirectoryPortable` is the same
   with `std::filesystem` alone, what runs elsewhere, compiled everywhere so a test holds the two against each other.
@@ -256,7 +268,8 @@ CI on Windows and Linux is the phase 1 exit criterion of the plan.
   registered with CTest as one entry per `TEST_CASE` (doctest). It mirrors the layers (`Tests/<Layer>/`, so far
   `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`, `Tests/VFS/` and `Tests/Platform/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
-  as `"Support/TempDir.hpp"`). `Tests/Dependencies/doctest` is a git submodule,
+  as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
+  takes no room). `Tests/Dependencies/doctest` is a git submodule,
   wired up in `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies
   `main`): only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above
   for what is tested and how.

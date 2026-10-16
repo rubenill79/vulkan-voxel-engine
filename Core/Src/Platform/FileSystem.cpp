@@ -1,5 +1,6 @@
 #include "Platform/FileSystem.hpp"
 
+#include <cstddef>
 #include <format>
 #include <system_error>
 
@@ -26,7 +27,8 @@ std::string toUtf8(fs::path const &path) {
 
 } // namespace
 
-std::expected<std::vector<DirectoryEntry>, std::string> listDirectoryPortable(fs::path const &directory) {
+std::expected<std::vector<DirectoryEntry>, std::string> listDirectoryPortable(fs::path const &directory,
+                                                                              std::size_t maxEntries) {
   std::error_code error;
   fs::directory_iterator it(directory, error);
   if (error) {
@@ -65,6 +67,9 @@ std::expected<std::vector<DirectoryEntry>, std::string> listDirectoryPortable(fs
       entry.kind = EntryKind::Other;
     }
     entries.push_back(std::move(entry));
+    if (entries.size() > maxEntries) {
+      break;
+    }
 
     it.increment(error);
     if (error) {
@@ -102,7 +107,8 @@ bool wideToUtf8(wchar_t const *text, std::string &out) {
 
 } // namespace
 
-std::expected<std::vector<DirectoryEntry>, std::string> listDirectory(fs::path const &directory) {
+std::expected<std::vector<DirectoryEntry>, std::string> listDirectory(fs::path const &directory,
+                                                                      std::size_t maxEntries) {
   std::wstring pattern = directory.native();
   if (!pattern.empty() && pattern.back() != L'\\' && pattern.back() != L'/') {
     pattern += L'\\';
@@ -117,6 +123,7 @@ std::expected<std::vector<DirectoryEntry>, std::string> listDirectory(fs::path c
   }
 
   std::vector<DirectoryEntry> entries;
+  bool stopped = false;
   do {
     wchar_t const *name = data.cFileName;
     if (name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'))) {
@@ -144,11 +151,15 @@ std::expected<std::vector<DirectoryEntry>, std::string> listDirectory(fs::path c
     entry.modified = static_cast<std::int64_t>((static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) |
                                                data.ftLastWriteTime.dwLowDateTime);
     entries.push_back(std::move(entry));
+    if (entries.size() > maxEntries) {
+      stopped = true;
+      break;
+    }
   } while (FindNextFileW(find, &data));
 
   DWORD const last = GetLastError();
   FindClose(find);
-  if (last != ERROR_NO_MORE_FILES) {
+  if (!stopped && last != ERROR_NO_MORE_FILES) {
     return std::unexpected(std::format("cannot list '{}': Windows error {}", toUtf8(directory), last));
   }
   return entries;
@@ -156,8 +167,9 @@ std::expected<std::vector<DirectoryEntry>, std::string> listDirectory(fs::path c
 
 #else
 
-std::expected<std::vector<DirectoryEntry>, std::string> listDirectory(fs::path const &directory) {
-  return listDirectoryPortable(directory);
+std::expected<std::vector<DirectoryEntry>, std::string> listDirectory(fs::path const &directory,
+                                                                      std::size_t maxEntries) {
+  return listDirectoryPortable(directory, maxEntries);
 }
 
 #endif

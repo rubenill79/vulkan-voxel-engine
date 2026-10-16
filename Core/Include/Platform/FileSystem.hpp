@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -51,9 +53,14 @@ struct DirectoryEntry {
  * On Windows it is one native enumeration per directory, which hands over the size and time of every entry at once.
  * Elsewhere it is listDirectoryPortable().
  *
+ * @param maxEntries Stops reading after `maxEntries + 1` entries: a folder with millions of files is not read to the
+ * end and held in memory just to be refused. A caller that gets more than `maxEntries` back knows the directory has
+ * more than it allows, and not how many more.
  * @return The entries, or what went wrong (the directory is missing, or cannot be read).
  */
-std::expected<std::vector<DirectoryEntry>, std::string> listDirectory(std::filesystem::path const &directory);
+std::expected<std::vector<DirectoryEntry>, std::string>
+listDirectory(std::filesystem::path const &directory,
+              std::size_t maxEntries = std::numeric_limits<std::size_t>::max());
 
 /**
  * @brief The same as listDirectory(), written with std::filesystem alone.
@@ -61,6 +68,8 @@ std::expected<std::vector<DirectoryEntry>, std::string> listDirectory(std::files
  * It is what runs where there is no native version, and it is compiled everywhere so that a test can hold the two
  * against each other on a Windows machine. Its one difference there: a junction comes out as a directory.
  */
-std::expected<std::vector<DirectoryEntry>, std::string> listDirectoryPortable(std::filesystem::path const &directory);
+std::expected<std::vector<DirectoryEntry>, std::string>
+listDirectoryPortable(std::filesystem::path const &directory,
+                      std::size_t maxEntries = std::numeric_limits<std::size_t>::max());
 
 } // namespace platform

@@ -1,8 +1,13 @@
 #pragma once
 
+#include <cstddef>
 #include <string_view>
 
 namespace vfs {
+
+/** @brief The longest a name may be, in bytes of UTF-8: what Linux file systems hold (Windows holds 255 UTF-16 units,
+ * and a name of 255 bytes is never more than that). */
+inline constexpr std::size_t maxNameLength = 255;
 
 /**
  * @brief Check one name (a single step of a path).
@@ -10,7 +15,8 @@ namespace vfs {
  * A virtual path is something that every operating system the engine runs on can store, so that a mod made on one
  * works on the other. A name therefore must not be empty, "." or "..", must not contain a control character or one of
  * `< > : " / \ | ? *`, must not end with a space or a dot, must not be one that Windows reserves for devices (CON, PRN,
- * AUX, NUL, COM1 to COM9, LPT1 to LPT9, with any extension), and must be valid UTF-8.
+ * AUX, NUL, COM1 to COM9, LPT1 to LPT9, with any extension), must be valid UTF-8, and must not be longer than
+ * `maxNameLength` bytes.
  *
  * @return Why the name is not acceptable, or an empty string if it is.
  */

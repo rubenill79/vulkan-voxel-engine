@@ -121,7 +121,33 @@ TEST_CASE("every_refusal_says_why") {
   CHECK(pathProblem("x.") == "a name ends with a space or a dot");
   CHECK(pathProblem("con").starts_with("a name is one that Windows reserves"));
   CHECK(pathProblem("\xFF") == "a name is not valid UTF-8");
+  CHECK(pathProblem(std::string(256, 'a')) == "a name is longer than 255 bytes");
   CHECK(pathProblem("fine/path.txt").empty());
+}
+
+TEST_CASE("a_name_is_at_most_255_bytes_not_characters") {
+  CHECK(nameProblem(std::string(255, 'a')).empty());
+  CHECK_FALSE(nameProblem(std::string(256, 'a')).empty());
+  CHECK_FALSE(nameProblem(std::string(100000, 'a')).empty());
+
+  // The limit is in bytes: Linux holds 255 of them, so a name of 85 three-byte characters (255 bytes) is fine and one
+  // more character (258 bytes) is not, though Windows would take it.
+  std::string euros;
+  for (int i = 0; i < 85; ++i) {
+    euros += "\xE2\x82\xAC";
+  }
+  REQUIRE(euros.size() == 255);
+  CHECK(nameProblem(euros).empty());
+  CHECK_FALSE(nameProblem(euros + "\xE2\x82\xAC").empty());
+
+  // It is each name that is limited, not the path: a path of many names can be longer than 255.
+  std::string path;
+  for (int i = 0; i < 10; ++i) {
+    path += (i == 0 ? "" : "/") + std::string(100, 'd');
+  }
+  CHECK(path.size() > 255);
+  CHECK(pathProblem(path).empty());
+  CHECK_FALSE(pathProblem(path + "/" + std::string(256, 'f')).empty());
 }
 
 TEST_CASE("a_name_is_one_step_of_a_path") {

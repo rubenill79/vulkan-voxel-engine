@@ -72,6 +72,13 @@ public:
   }
 
   /**
+   * Make a file of `size` bytes that takes (almost) no room on disk, for the tests of what a huge file does. On Windows
+   * the file is marked sparse first; where that or the size is not possible (a file system without sparse files, or
+   * not enough room) this returns false and the test that needed it has nothing to check. Never read it whole.
+   */
+  bool makeSparseFile(std::string_view relative, std::uint64_t size) const;
+
+  /**
    * Make `relative` a link to the folder `target`: a symbolic link, or on Windows a junction (a symbolic link there
    * needs administrator rights, a junction does not, and the engine treats both the same). False if the system would
    * not make it, in which case the test that needed it has nothing to check.

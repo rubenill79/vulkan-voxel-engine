@@ -81,6 +81,9 @@ std::string_view nameProblem(std::string_view name) noexcept {
   if (name.empty()) {
     return "a name is empty";
   }
+  if (name.size() > maxNameLength) {
+    return "a name is longer than 255 bytes";
+  }
   if (name == "." || name == "..") {
     return "'.' and '..' are not allowed";
   }

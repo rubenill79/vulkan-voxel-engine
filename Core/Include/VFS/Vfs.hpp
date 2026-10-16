@@ -74,10 +74,14 @@ public:
    * @brief Put a source on top of the layers.
    * @param name What to call the layer: a mod's id. Not empty, and not in use.
    * @param source Where its files come from. It is scanned now.
+   * @param limits What the layer may make the file system do (see `Limits`). A layer is untrusted unless it is given
+   * `Limits::trusted()`, which is for the base game and the editor.
    * @return What the new layer changed: its files that are new, and those that now hide a file below. An error if the
-   * name is taken or empty, or the source cannot be scanned (then nothing is mounted).
+   * name is taken or empty, the source cannot be scanned, or the layer has more entries than its limits allow (then
+   * nothing is mounted).
    */
-  std::expected<Report, Error> mount(std::string name, std::shared_ptr<Source> source);
+  std::expected<Report, Error> mount(std::string name, std::shared_ptr<Source> source,
+                                     Limits limits = Limits::untrusted());
 
   /**
    * @brief Take a layer away.
@@ -89,7 +93,8 @@ public:
   /**
    * @brief Scan every layer again and report what changed.
    *
-   * A layer that cannot be scanned (its folder was deleted) keeps its last index and is reported in `errors`.
+   * A layer that cannot be scanned (its folder was deleted, or it now has more entries than its limits allow) keeps
+   * its last index and is reported in `errors`.
    * Two files that differ in size or modification stamp are different; a file rewritten with the same size inside
    * the file system's clock tick is not noticed.
    */
@@ -107,7 +112,8 @@ public:
   /** @brief What is known about a file: which layer wins, and its size and stamp. */
   std::expected<FileStat, Error> stat(std::string_view path) const;
 
-  /** @brief Read a whole file, from the layer that wins. */
+  /** @brief Read a whole file, from the layer that wins. A file over its layer's `maxFileSize` is refused
+   * (`LimitExceeded`) before any memory is set aside for it, even if it has grown since the scan. */
   std::expected<std::vector<std::byte>, Error> read(std::string_view path) const;
 
   /**
@@ -148,6 +154,7 @@ private:
     LayerId id = 0;
     std::string name;
     std::shared_ptr<Source> source;
+    Limits limits;
     LayerFiles files;
   };
 
@@ -171,7 +178,7 @@ private:
     std::vector<Skipped> skipped;
   };
 
-  static std::expected<Scanned, Error> scanLayer(std::string const &name, Source const &source);
+  static std::expected<Scanned, Error> scanLayer(std::string const &name, Source const &source, Limits const &limits);
   static Index merge(std::vector<LayerView> const &bottomToTop);
   static std::vector<Change> diff(Index const &before, Index const &after);
 

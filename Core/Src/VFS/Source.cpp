@@ -1,7 +1,9 @@
 #include "VFS/Source.hpp"
 
+#include <cstdint>
 #include <format>
 #include <fstream>
+#include <new>
 #include <utility>
 
 #include "Platform/FileSystem.hpp"
@@ -22,6 +24,12 @@ fs::path fromUtf8(std::string_view text) {
   return fs::path(std::u8string(reinterpret_cast<char8_t const *>(text.data()), text.size()));
 }
 
+Error tooManyEntries(fs::path const &root, Limits const &limits) {
+  return Error{ErrorCode::LimitExceeded,
+               std::format("the folder '{}' has more than the {} entries a layer may have", toUtf8(root),
+                           limits.maxEntries)};
+}
+
 class DirectorySource final : public Source {
 public:
   explicit DirectorySource(fs::path folder) : root(std::move(folder)) {
@@ -32,7 +40,7 @@ public:
     }
   }
 
-  std::expected<Scan, Error> scan() const override {
+  std::expected<Scan, Error> scan(Limits const &limits) const override {
     std::error_code error;
     fs::file_status const status = fs::status(root, error);
     if (error || !fs::exists(status)) {
@@ -42,33 +50,55 @@ public:
       return std::unexpected(Error{ErrorCode::Io, std::format("'{}' is not a folder", toUtf8(root))});
     }
 
+    // A directory waiting to be listed, and how many names its own path has (the root has none).
+    struct Pending {
+      std::string path;
+      std::size_t depth = 0;
+    };
+
     Scan result;
-    std::vector<std::string> pending{std::string()};
+    std::size_t entries = 0;
+    std::vector<Pending> pending{Pending{}};
     while (!pending.empty()) {
-      std::string const directory = std::move(pending.back());
+      Pending const directory = std::move(pending.back());
       pending.pop_back();
 
-      auto listing = platform::listDirectory(directory.empty() ? root : root / fromUtf8(directory));
+      // Ask for one entry more than the layer has left to spend, which is enough to know it is over, and no more.
+      std::size_t const room = limits.maxEntries - entries;
+      auto listing = platform::listDirectory(directory.path.empty() ? root : root / fromUtf8(directory.path), room);
       if (!listing) {
-        if (directory.empty()) {
+        if (directory.path.empty()) {
           return std::unexpected(Error{ErrorCode::Io, listing.error()});
         }
-        result.skipped.push_back({directory, SkipReason::Unreadable});
+        result.skipped.push_back({directory.path, SkipReason::Unreadable});
         continue;
       }
+      if (listing->size() > room) {
+        return std::unexpected(tooManyEntries(root, limits));
+      }
+      entries += listing->size();
 
       for (platform::DirectoryEntry &entry : *listing) {
-        std::string path = directory.empty() ? entry.name : directory + '/' + entry.name;
+        std::string path = directory.path.empty() ? entry.name : directory.path + '/' + entry.name;
         if (!entry.validName || !nameProblem(entry.name).empty()) {
           result.skipped.push_back({std::move(path), SkipReason::InvalidPath});
           continue;
         }
         switch (entry.kind) {
         case platform::EntryKind::File:
-          result.files.push_back({std::move(path), FileInfo{entry.size, entry.modified}});
+          if (directory.depth + 1 > limits.maxDepth) {
+            result.skipped.push_back({std::move(path), SkipReason::TooDeep});
+          } else {
+            result.files.push_back({std::move(path), FileInfo{entry.size, entry.modified}});
+          }
           break;
         case platform::EntryKind::Directory:
-          pending.push_back(std::move(path));
+          // A directory this deep could only hold files that are too deep: do not even list it.
+          if (directory.depth + 2 > limits.maxDepth) {
+            result.skipped.push_back({std::move(path), SkipReason::TooDeep});
+          } else {
+            pending.push_back({std::move(path), directory.depth + 1});
+          }
           break;
         case platform::EntryKind::Link:
           result.skipped.push_back({std::move(path), SkipReason::Link});
@@ -82,7 +112,7 @@ public:
     return result;
   }
 
-  std::expected<std::vector<std::byte>, Error> read(std::string_view path) const override {
+  std::expected<std::vector<std::byte>, Error> read(std::string_view path, std::uint64_t maxSize) const override {
     // Never reached with a path the virtual file system has not checked, but a source is a public interface.
     if (std::string_view const problem = pathProblem(path); !problem.empty()) {
       return std::unexpected(Error{ErrorCode::InvalidPath, std::format("'{}': {}", path, problem)});
@@ -104,11 +134,25 @@ public:
     }
     stream.seekg(0, std::ios::beg);
 
-    std::vector<std::byte> bytes(static_cast<std::size_t>(size));
-    if (size > 0 && !stream.read(reinterpret_cast<char *>(bytes.data()), size)) {
-      return std::unexpected(Error{ErrorCode::Io, std::format("cannot read '{}' in '{}'", path, toUtf8(root))});
+    // The file may be much bigger than it was at the scan. Refuse it before setting memory aside for it.
+    if (static_cast<std::uint64_t>(size) > maxSize) {
+      return std::unexpected(Error{ErrorCode::LimitExceeded,
+                                   std::format("'{}' in '{}' has {} bytes, more than the {} allowed", path,
+                                               toUtf8(root), size, maxSize)});
     }
-    return bytes;
+
+    try {
+      std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+      if (size > 0 && !stream.read(reinterpret_cast<char *>(bytes.data()), size)) {
+        return std::unexpected(Error{ErrorCode::Io, std::format("cannot read '{}' in '{}'", path, toUtf8(root))});
+      }
+      return bytes;
+    } catch (std::bad_alloc const &) {
+      // A trusted layer has no limit, so the file can still be more than this machine can hold.
+      return std::unexpected(
+          Error{ErrorCode::LimitExceeded,
+                std::format("not enough memory to read '{}' in '{}' ({} bytes)", path, toUtf8(root), size)});
+    }
   }
 
 private:
@@ -140,7 +184,7 @@ bool MemorySource::remove(std::string_view path) {
   return true;
 }
 
-std::expected<Scan, Error> MemorySource::scan() const {
+std::expected<Scan, Error> MemorySource::scan(Limits const &) const {
   std::lock_guard const lock(mutex);
   Scan result;
   result.files.reserve(files.size());
@@ -150,11 +194,16 @@ std::expected<Scan, Error> MemorySource::scan() const {
   return result;
 }
 
-std::expected<std::vector<std::byte>, Error> MemorySource::read(std::string_view path) const {
+std::expected<std::vector<std::byte>, Error> MemorySource::read(std::string_view path, std::uint64_t maxSize) const {
   std::lock_guard const lock(mutex);
   auto const it = files.find(path);
   if (it == files.end()) {
     return std::unexpected(Error{ErrorCode::NotFound, std::format("no file '{}' in memory", path)});
+  }
+  if (it->second.bytes.size() > maxSize) {
+    return std::unexpected(Error{ErrorCode::LimitExceeded,
+                                 std::format("'{}' in memory has {} bytes, more than the {} allowed", path,
+                                             it->second.bytes.size(), maxSize)});
   }
   return it->second.bytes;
 }
