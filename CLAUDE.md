@@ -17,8 +17,9 @@ spike, a measurement or the owner's word), **[?]** is open. Don't treat a [P] as
 being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends on a decision.
 
 What exists in the repository today is the CMake scaffold (a `Core` static library, a `Game` executable and the
-third-party dependencies wired up) and the first piece of engine code: the entity-component registry, with its tests.
-`Game` is an empty `main`. The rest of the engine is still to be written, phase by phase.
+third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus and
+the resource cache, with their tests. `Game` is an empty `main`. The rest of the engine is still to be written, phase
+by phase.
 
 ## Branches
 
@@ -118,8 +119,9 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
 the build type, no manual editing needed.
 
-The code written so far (the ECS registry and the event bus) uses none of the third-party libraries. To check that a
-dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build it, and take it out again.
+The code written so far (the ECS registry, the event bus and the resource cache) uses none of the third-party
+libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
 locate `slangc` for shader compilation.
@@ -180,10 +182,21 @@ needed, which is with the job system. CI on Windows and Linux is the phase 1 exi
   unsubscribed during a dispatch is not called again in it; one subscribed during it hears only later events; calling
   `dispatch()` from a listener asserts. Single-threaded, listeners must not throw. No priorities, filters or ECS hooks
   (component added/removed) yet; crossing threads comes with the job system.
+- **Resources** (`Core/Include/Resources/`, header-only, namespace `resources`): `ResourceCache<T>`, the CPU side of
+  loaded assets. One cache per resource type, owned by whichever system needs it (no global manager), built from a
+  loader function `AssetId -> std::expected<T, std::string>`, so it needs no files and no GPU. `acquire(id)` returns an
+  owning `Ref<T>` (first call loads, later ones share); `Handle<T>` (index + generation) is the non-owning form, safe in
+  components. The last release does not free: it bumps the generation, so every handle dies at once, and the data stays
+  cached for a cheap re-acquire until `collect()` (which cascades) frees it; whether that beats freeing at once is a
+  guess, to be measured with a real loader. A failed load is cached too (`state()` is `Failed`, `error()` says why).
+  `reload(id)` replaces the data in place (handles and Refs stay valid, `version()` goes up) and keeps the old data if
+  the new load fails; call it at a sync point. A loader may acquire other resources; a dependency cycle fails every load
+  on it. Data is shared and read-only, at a stable address until reloaded or freed. Single-threaded; asynchronous
+  loading comes with the job system. Every `Ref` must be gone before its cache (members declared in that order).
 - **`Tests/`**: one executable, `CoreTests`, registered with CTest, with a small harness (`Check.hpp`: `TEST(name)` and
-  `CHECK(...)`, which stays active in Release). It mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/` and
-  `Tests/Events/`). No test framework yet; choosing one is part of phase 1. See "Testing" above for what is tested and
-  how.
+  `CHECK(...)`, which stays active in Release). It mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`,
+  `Tests/Events/` and `Tests/Resources/`). No test framework yet; choosing one is part of phase 1. See "Testing" above
+  for what is tested and how.
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (an empty `main` for now). Owns
   `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
