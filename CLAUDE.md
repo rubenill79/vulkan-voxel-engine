@@ -19,8 +19,9 @@ being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends o
 What exists in the repository today is the CMake scaffold (a `Core` static library, a `Game` executable and the
 third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus,
 the resource cache, the job system, the virtual file system, the math layer (hashing, random numbers, exact
-functions, noise), the assertions, the log and the crash handler, with their tests. `Game` is an empty `main`. The rest of the engine is still to be
-written, phase by phase.
+functions, noise), the assertions, the log, the crash handler and the serialization layer (descriptors of data types,
+the `Value` tree, JSON with comments, typed conversion with versions and migrations), with their tests. `Game` is an
+empty `main`. The rest of the engine is still to be written, phase by phase.
 
 ## Branches
 
@@ -130,8 +131,9 @@ Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLi
 the build type, no manual editing needed. A Release build carries debug info (`-g`, a PUBLIC option of `Core`) so that
 the stack trace of a failed assertion and a crash report have names in them; see "Assert" under "Folder architecture".
 
-The code written so far (the ECS registry, the event bus, the resource cache, the job system and the virtual file
-system) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+The code written so far (the ECS registry, the event bus, the resource cache, the job system, the virtual file
+system, the math layer, the log, the crash handler and the serialization layer, apart from its header `GlmTypes.hpp`,
+which describes glm's vectors) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
 it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
@@ -216,9 +218,9 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 284
-tests passing (283 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
-flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (40 files) passes `clang -fsyntax-only` for
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 384
+tests passing (383 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (51 files) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
 ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
@@ -231,7 +233,9 @@ criterion also asks for waits for a generator.
 ## Folder architecture
 
 - **`Docs/`**: the plan (`ENGINE_PLAN.md`) and, as they get written, the decision records (`adr/`; so far
-  `001-modding-security.md`, proposed, `002-determinism.md`, whose guarantee is decided and whose rules are proposed, and `003-reflection-and-serialization.md`, proposed, three questions for the owner open).
+  `001-modding-security.md`, proposed, `002-determinism.md`, whose guarantee is decided and whose rules are proposed, and
+  `003-reflection-and-serialization.md`, whose three questions were taken as answered with the recommendations when
+  the owner said "code it" (2026-10-17) and whose text half is written).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
@@ -413,13 +417,62 @@ criterion also asks for waits for a generator.
   on Windows because libstdc++ there takes a junction for a plain folder and walks into it (found with a probe; it
   cannot make symbolic links at all), so recognising links needs the reparse tag. `listDirectoryPortable` is the same
   with `std::filesystem` alone, what runs elsewhere, compiled everywhere so a test holds the two against each other.
+- **Serialization** (`Core/Include/Serialization/`, `Core/Src/Serialization/`, namespace `serialization`; the contract is
+  `Docs/adr/003-reflection-and-serialization.md`): how the engine knows what is inside its data, and writes it to text
+  and reads it back. **Descriptors** (`Type.hpp`): `typeOf<T>()` is a `constexpr TypeDesc` (kinds Bool, Int, UInt, Float,
+  String, Enum, Struct, Sequence, FixedArray, Optional, Map) for the built-in types, `std::string`, `std::vector`,
+  `std::array`, `std::optional`, `std::map<std::string, T>`, enums described with `ENGINE_ENUM(Type, "name",
+  ENGINE_ENUMERATOR(A), ...)`, and structs described with `ENGINE_TYPE(Type, "stable.name", version, ENGINE_FIELD(a),
+  ENGINE_FIELD(b).range(0, 1).unit("m").tooltip(key).color().hidden().readOnly().renamedFrom("old"))` written right
+  after the struct in its namespace (found by ADL). A described struct is an aggregate with public members and no base
+  class that has members; a member left out of the list fails the build (the count is read off a structured binding
+  pack on the return type of a function that is never called, since `T{}` cannot be made at compile time when a member
+  is a `std::map`); no characters, `long double` or `std::vector<bool>`. Descriptors reach each other through function
+  pointers, so a struct may contain itself; one non-template walker reads and writes any of them, which is why a type
+  costs 2.2 ms of compiling (measured, 8 fields). `Leaf<T>` gives a type a layout of its own; `GlmTypes.hpp` does it for
+  glm's vectors (`[x, y, z]`) and quaternions (`[x, y, z, w]`). **`Value`** (`Value.hpp`): the common form (Null, Bool,
+  Int, UInt only above `int64_t`'s range, Real always finite, String, Array, Object with its keys in order); equality
+  is identity (`0.0` differs from `-0.0`); a value read from text knows its byte offset. **JSON** (`Json.hpp`):
+  `parseJson(text, ParseLimits)` reads JSON with comments, trailing commas and a byte order mark; numbers are strict
+  (an integer keeps its 64 bits, a number out of the range of a `double` is an error, never an infinity or a zero); a
+  key twice in an object, invalid UTF-8, a lone surrogate, `\u0000` and a raw control character in a string are errors;
+  `ParseLimits::untrusted()` (16 MiB, depth 64, 1,000,000 values, strings of 1 MiB) is the default and `trusted()` only
+  keeps the depth (256, which no limit can raise: the parser is recursive); `writeJson` gives the shortest text that
+  reads back to the same bits, a real always with a `.0` or an exponent, arrays of scalars on one line while they fit in
+  100 columns. **Typed conversion** (`Convert.hpp`): `fromValue<T>` / `readObject` read *into* an object (a field
+  missing from the document keeps its value, so a partial document is a patch and a fresh object gets the struct's
+  defaults; a sequence or map in the document replaces the whole container), `toValue<T>` / `writeObject` make a
+  `Value`, `loadJson<T>` and `dumpJson<T>` do both steps. The rules are strict: an integer must fit the field's width,
+  goes into a `float` or `double` only when held exactly (up to 2^24, 2^53), a real never goes into an integer field, an
+  enum is its value's name, a fixed array needs exactly its length, a float too large for `float` is an error. A float
+  is written as the shortest text of its own digits when that reads back as the same `float`, else as the exact double;
+  NaN and infinity are errors when writing. Problems are collected, not thrown: a `ReadReport` keeps the first 20
+  `Issue`s (path like `$.drops[2].count`, byte offset, `format(issue, file, text)` gives `file:14:9: error: path:
+  message`) and counts the rest; an unknown key is a warning (keys starting with `$` are the format's own), a field
+  found under a former name (`renamedFrom`, up to three) is read, and the current name wins if both are there. Versions:
+  a struct is written with `"$version"`; a higher one on reading is an error, a lower one is migrated by the
+  `TypeRegistry`'s functions over the `Value`, one version at a time, each struct by its own version; a missing one is
+  taken as current. The read also has a memory budget (`ReadOptions::maxBytes`, 256 MiB for containers) and a depth
+  limit (64). **`TypeRegistry`** (`Registry.hpp`, one made by the application, no global): `add<T>()` registers a type
+  and every struct and enum reachable from it, all or nothing, refusing a name used by two types, a name outside
+  `[A-Za-z][A-Za-z0-9_.:-]{0,127}`, a field name starting with `$` or used twice (a former name included), a field
+  outside the struct and version 0, with the reason on the log channel `serialization`; `find`, `all` (sorted by
+  name), `addMigration(type, fromVersion, fn)`. Reads are for any thread once adding is over. Not there yet: the binary
+  format and its schema table, the JSON Schema generator, reading and writing one value by path (the editor's undo),
+  types declared by a mod at run time, the entity, asset and blob kinds, keeping the data of a mod that is not installed.
+  Measured (Release, 20,000 structs of 55 values, 1.1 million values, 21 MB of text): typed to `Value` 90 ns per value,
+  `Value` to text 62, text to `Value` 130 (145 MB/s), `Value` to typed 41: text for settings and mod data, not for bulk
+  data.
 - **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/` and
   `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
-  `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/` and `Tests/Crash/`; helpers the
+  `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/` and
+  `Tests/Serialization/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
-  takes no room; `Support/Process.hpp` runs a program and says how it ended). `Tests/CrashHelper/` is not part of
+  takes no room; `Support/Process.hpp` runs a program and says how it ended; `Support/RandomValue.hpp` makes random
+  documents and `Support/SerializationFixtures.hpp` has the described types the serialization tests share).
+  `Tests/CrashHelper/` is not part of
   `CoreTests`: it is a program of its own that crashes on purpose, in thirteen ways, and the tests of `Tests/Crash/` start
   it as a child process and read the report it leaves (a test cannot crash itself). `Tests/Dependencies/doctest` is a git submodule,
   wired up in `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies
