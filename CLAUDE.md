@@ -20,8 +20,8 @@ What exists in the repository today is the CMake scaffold (a `Core` static libra
 third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus,
 the resource cache, the job system, the virtual file system, the math layer (hashing, random numbers, exact
 functions, noise), the assertions, the log, the crash handler and the serialization layer (descriptors of data types,
-the `Value` tree, JSON with comments, typed conversion with versions and migrations), with their tests. `Game` is an
-empty `main`. The rest of the engine is still to be written, phase by phase.
+the `Value` tree, JSON with comments, typed conversion with versions and migrations) and the cvars with their command
+console, with their tests. `Game` is an empty `main`. The rest of the engine is still to be written, phase by phase.
 
 ## Branches
 
@@ -132,8 +132,8 @@ the build type, no manual editing needed. A Release build carries debug info (`-
 the stack trace of a failed assertion and a crash report have names in them; see "Assert" under "Folder architecture".
 
 The code written so far (the ECS registry, the event bus, the resource cache, the job system, the virtual file
-system, the math layer, the log, the crash handler and the serialization layer, apart from its header `GlmTypes.hpp`,
-which describes glm's vectors) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+system, the math layer, the log, the crash handler, the serialization layer, apart from its header `GlmTypes.hpp`,
+which describes glm's vectors, and the cvars) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
 it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
@@ -218,9 +218,9 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 384
-tests passing (383 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
-flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (51 files) passes `clang -fsyntax-only` for
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 454
+tests passing (453 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (57 files) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
 ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
@@ -463,11 +463,51 @@ criterion also asks for waits for a generator.
   Measured (Release, 20,000 structs of 55 values, 1.1 million values, 21 MB of text): typed to `Value` 90 ns per value,
   `Value` to text 62, text to `Value` 130 (145 MB/s), `Value` to typed 41: text for settings and mod data, not for bulk
   data.
+- **Cvars and console** (`Core/Include/Cvar/`, `Core/Src/Cvar/`, namespace `cvar`): the engine's settings, one
+  `cvar::Registry` made by the application (no global) that holds named, typed values. `registry.define<T>("area.name",
+  default, Meta("help text").withUnit("m").withRange(0, 10).restartOnly().asReadOnly().asHidden().unsaved())` returns a
+  `Cvar<T>` handle (`T` is anything `serialization::typeOf` describes, enums included); `handle.get()` is a lock-free
+  atomic read for arithmetic and enum types, and a copy under a small mutex for strings and vectors, so any thread may
+  read. A name is two or more dot-separated lower case segments (letters, digits, `_`; at most 96 bytes). Everything else
+  (`define`, `set`, `reset`, loading, the console) belongs to the **owner thread**, the one that made the registry
+  (`ENGINE_ASSERT`; `adoptCurrentThread()` hands it over): that is a deviation from "any thread may set a cvar", chosen
+  so that a change and the event that announces it stay in one order. A value lives in four **layers**, lowest first:
+  `Default` (the code), `Base`, `User` (what `set` writes) and `Override` (the command line and the environment); the
+  effective value is that of the highest layer that has one, and `reset(name, layer)` removes a layer's value. Text is
+  read through the serialization descriptors (a bool is `true`/`false`/`1`/`0`, an enum its name, a string unquoted or in
+  JSON quotes), so what a `set` accepts is what a file accepts, and the value is checked against the type and the range
+  (integer bounds under 2^53) before anything changes (the message writes its numbers with `formatNumber`: `100000`,
+  where `std::format` of a `double` gives `1e+05`); a value given before its cvar is defined waits and is applied by
+  `define`. A **restart** cvar changes `wanted` but not `active` once `finishStartup()` has been called (`Info` shows
+  both and `pendingRestart`). A change is announced as `cvar::Changed{name, pendingRestart}` on the `events::EventBus`
+  the registry was given (at that bus's `dispatch()`; no bus, no event); there are no per-cvar callbacks. **Files:** a
+  flat JSON-with-comments object, `{"$version": 1, "log.level": "debug"}`; `loadDocument(layer, text, LoadOptions{file,
+  onlyPrefix, limits, maxEntries})` replaces that layer (the file is the layer; a name missing from it is removed, an
+  unknown name waits, and `onlyPrefix` is what a mod's file will use to touch only its own names), `dumpLayer(layer)`
+  writes only the values that differ from the layers below and leaves out `saved = false` cvars, and keeps the names it
+  does not know, so a setting of a mod that is not installed survives. `applyAssignments("a=b;c=d")` is the command
+  line's form and `applyEnvironment()` reads the variable `ENGINE_CVARS` (the log's own `ENGINE_LOG` stays the log's:
+it sets the default of `log.level`); a problem is a
+  line in a `Report`, never an exception. There is no file or directory handling here (the caller reads and writes the
+  text, through the VFS or not). **Console** (`Console.hpp`): `execute(line)` returns `CommandResult{ok, text}`; words
+  are split on spaces, tabs and line ends, an argument with spaces is in double quotes (`\"` and `\\` are the only
+  escapes), a word that starts with `//` begins a comment, a line is at most 8192 bytes and commands nest at most 16
+  deep. Built in: `help [name]`, `list [-a] [prefix]` (`-a` shows hidden), `get`, `set`, `reset`, `toggle`, and a bare
+  cvar name shows it (`log.level`) or sets it (`log.level debug`); `addCommand(name, usage, help, handler)` adds the
+  program's own. **`CoreCvars`** (`CoreCvars.hpp`) defines the first seven, the pattern for the rest: `log.level` (live:
+  applied at the next `dispatch()` through `logging::setDefaultLevel`, and the log's level names are its enum names),
+  `log.keep_files` and `crash.keep_reports` (restart, 1 to 1000), `jobs.workers` (restart, 0 to 256, 0 meaning
+  `JobSystem::recommendedWorkerCount()`) and `vfs.mod_max_file_size` (1 to 2^50), `vfs.mod_max_entries` (1 to 10^9),
+  `vfs.mod_max_depth` (1 to 255), the limits a mod's folder is mounted with, read when it is mounted (`modLimits()`;
+  the defaults are `vfs::Limits::untrusted()`). Nothing calls them yet: `Game`'s `main` is empty, so no program
+  builds a registry, loads files or passes the values on to the log, the crash handler or the job system. Not there yet:
+  the editor's console window and settings page, cvars declared by mods, a per-system command set, cvars that a thread
+  other than the owner may write, and a binary form.
 - **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/` and
   `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
-  `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/` and
-  `Tests/Serialization/`; helpers the
+  `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
+  `Tests/Serialization/` and `Tests/Cvar/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room; `Support/Process.hpp` runs a program and says how it ended; `Support/RandomValue.hpp` makes random

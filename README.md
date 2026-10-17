@@ -20,7 +20,9 @@ traces), the log (channels, sinks, a file per run, a way in for the Vulkan valid
 report folder with the stack and the last log lines, and on Windows a small minidump) in `Core/Include/Assert/`,
 `Core/Include/Logging/` and `Core/Include/Crash/`, and the description and serialization of data (a struct says what it
 is made of with a few macros, and is written to and read from JSON with comments, with versions, old names and
-migrations) in `Core/Include/Serialization/`, with their tests in `Tests/`. `Game` is an empty `main` for now.
+migrations) in `Core/Include/Serialization/`, and the engine's settings (named, typed cvars in layers, with ranges,
+restart-only values, a file format, a command-line form and a text console) in `Core/Include/Cvar/`, with their tests in
+`Tests/`. `Game` is an empty `main` for now.
 
 ## Branches
 
@@ -81,8 +83,8 @@ Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLi
 automatically based on that build type — no manual editing.
 
 The code so far (the ECS registry, the event bus, the resource cache, the job system, the virtual
-file system, the math layer, the assertions, the log, the crash handler and the serialization layer, apart from its
-one header `GlmTypes.hpp`, which describes glm's vectors) uses none of the third-party libraries. Their wiring was checked with a throwaway program that used all five (glm,
+file system, the math layer, the assertions, the log, the crash handler, the serialization layer, apart from its
+one header `GlmTypes.hpp`, which describes glm's vectors, and the cvars) uses none of the third-party libraries. Their wiring was checked with a throwaway program that used all five (glm,
 glfw, imgui, stb_image, tinygltf), built and run, then removed.
 
 **Tests** are in `Tests/`: one executable, `CoreTests`, written with [doctest](https://github.com/doctest/doctest)
