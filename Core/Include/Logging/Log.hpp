@@ -355,6 +355,18 @@ struct Options {
 };
 
 /**
+ * @brief Delete the oldest log files of this application so that at most `keep` are left.
+ *
+ * `initialize` does this when it starts a file, with its `keepFiles`. A program that only learns the number later (it
+ * comes from its settings, which are read after the log has started) calls this itself. Only files named
+ * `<application>-*.log` in `directory` count, the newest by name are kept (the names carry the date), other files stay,
+ * and a directory that does not exist has no logs. Unlike `initialize` it does not keep one back: `keep` may be 0.
+ *
+ * @return How many were deleted.
+ */
+std::size_t pruneFiles(std::filesystem::path const &directory, std::string const &application, std::size_t keep);
+
+/**
  * @brief Start a run's file log, and make failed assertions end up in the log before the program stops.
  *
  * Also reads the environment variable `ENGINE_LOG` as a level spec (`applyLevelSpec`), so that a level can be changed

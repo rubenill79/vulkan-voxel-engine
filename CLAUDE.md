@@ -20,8 +20,10 @@ What exists in the repository today is the CMake scaffold (a `Core` static libra
 third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus,
 the resource cache, the job system, the virtual file system, the math layer (hashing, random numbers, exact
 functions, noise), the assertions, the log, the crash handler and the serialization layer (descriptors of data types,
-the `Value` tree, JSON with comments, typed conversion with versions and migrations) and the cvars with their command
-console, with their tests. `Game` is an empty `main`. The rest of the engine is still to be written, phase by phase.
+the `Value` tree, JSON with comments, typed conversion with versions and migrations), the cvars with their command
+console and the headless application skeleton that starts these pieces in order, with their tests. `Game` is a headless
+`main` that makes that application (`--console` reads commands from standard input). The rest of the engine is still to
+be written, phase by phase.
 
 ## Branches
 
@@ -125,6 +127,8 @@ cmake --build build
 
 # Run from build/Game (the build puts the compiled shaders there, in Shaders/slang.spv)
 cd build/Game && ./Game.exe   # ./Game on Linux
+
+# Headless, for now: ./Game.exe --help lists the options; ./Game.exe --console reads commands (help, status, save, quit...)
 ```
 
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
@@ -133,7 +137,7 @@ the stack trace of a failed assertion and a crash report have names in them; see
 
 The code written so far (the ECS registry, the event bus, the resource cache, the job system, the virtual file
 system, the math layer, the log, the crash handler, the serialization layer, apart from its header `GlmTypes.hpp`,
-which describes glm's vectors, and the cvars) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+which describes glm's vectors, the cvars and the application skeleton) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
 it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
@@ -218,9 +222,9 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 454
-tests passing (453 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
-flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (57 files) passes `clang -fsyntax-only` for
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 479
+tests passing (478 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (61 files) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
 ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
@@ -364,7 +368,8 @@ criterion also asks for waits for a generator.
   otherwise once a second), `MemorySink` (the last N lines, readable from any thread: the editor's console, a crash
   report, a test). A console and a ring of 512 lines exist from the first use, so nothing needs setting up to log;
   `initialize(Options)` adds this run's file, `<application>-<date>-<time>.log` in `platform::userStateDirectory(app) /
-  "logs"` unless a directory is given (a second run in the same second gets `-2`; older files go beyond `keepFiles`),
+  "logs"` unless a directory is given (a second run in the same second gets `-2`; older files go beyond `keepFiles`; `pruneFiles(directory, application, keep)` does
+  that deleting by itself, for a program that learns the number after the log has started),
   reads `ENGINE_LOG` as a level spec (`debug,render=trace,jobs=off`, also `applyLevelSpec`), and installs the assertion
   handler that writes the failure as a `Fatal` line on the channel `assert`, flushes, and aborts; `shutdown()` flushes,
   closes and puts the previous handler back. A line written from inside a sink is dropped and counted (`droppedCount`)
@@ -499,15 +504,40 @@ it sets the default of `log.level`); a problem is a
   `log.keep_files` and `crash.keep_reports` (restart, 1 to 1000), `jobs.workers` (restart, 0 to 256, 0 meaning
   `JobSystem::recommendedWorkerCount()`) and `vfs.mod_max_file_size` (1 to 2^50), `vfs.mod_max_entries` (1 to 10^9),
   `vfs.mod_max_depth` (1 to 255), the limits a mod's folder is mounted with, read when it is mounted (`modLimits()`;
-  the defaults are `vfs::Limits::untrusted()`). Nothing calls them yet: `Game`'s `main` is empty, so no program
-  builds a registry, loads files or passes the values on to the log, the crash handler or the job system. Not there yet:
+  the defaults are `vfs::Limits::untrusted()`). `app::Application` (next) builds the registry, loads the files and passes
+  the values on to the log, the crash handler, the job system and the mods' mounts. Not there yet:
   the editor's console window and settings page, cvars declared by mods, a per-system command set, cvars that a thread
   other than the owner may write, and a binary form.
+- **App** (`Core/Include/App/`, `Core/Src/App/`, namespace `app`): the engine's low-level pieces started in the right
+  order and held together; headless, it knows no window and no graphics. `parseCommandLine(arguments)` reads `--cvar
+  name=value` (repeatable, joined with `;` into the text `applyAssignments` reads), `--mod <folder>` (repeatable),
+  `--state <folder>`, `--console`, `--help` and `-h`, each as `--name value` or `--name=value`; a value cannot start with
+  `--`; the first bad argument comes back as one sentence (`std::expected`). `Application::create(Options)` starts, in
+  this order: the **state folder** (`--state`, then `Options::stateDirectory`, then `platform::userStateDirectory`) and
+  the **log** (a file per run in `<state>/logs`; `ENGINE_LOG` is read here, so it becomes the default of `log.level`; the
+  number of files to keep is not known yet, so none is deleted until below); the **crash handler** (`<state>/crashes`,
+  optional); the **base game's folder** mounted as the layer `base`, trusted (the only fatal failure: `create` returns it
+  and leaves nothing installed); the **core cvars**, with the layers read lowest first (`config/cvars.json` from the base
+  layer, the user's `<state>/settings.json`, the `ENGINE_CVARS` variable, then the command line), where a wrong file or
+  value is a line in `startupProblems()` and on the log and never stops the start; `finishStartup`, so the restart cvars
+  are read once (`log.keep_files` prunes the logs through `logging::pruneFiles`, `crash.keep_reports` installs the crash
+  handler again with its number, `jobs.workers` sizes the `JobSystem`); and the **mods** of `--mod`, each mounted under its
+  folder's name with `CoreCvars::modLimits()`. The destructor undoes it in the reverse order and puts the log's default
+  level back. One at a time: the log, the crash handler and the assertion handler belong to the process, so a second
+  `create` is refused and says why. The thread that made it owns the cvars and the bus (`tick()` is `bus.dispatch()`).
+  `saveSettings()` writes the user layer, only what the user set (neither the base game's values nor this run's command
+  line), to `settings.json` through a temporary file renamed over it. `runConsole(in, out)` reads lines, runs them on the
+  cvar console plus `status`, `save` and `quit`, writes the result (an error as `error: ...`) and ticks after each line so
+  that a change is in effect before the next; a line over the console's limit is refused without being kept whole.
+  `mountMod(name, folder)` mounts one later, with the limits as they are then. `Game`'s `main` makes one and, with
+  `--console`, runs the console on standard input. Not there yet: a main loop and a window, a name for the application
+  (it is `engine` until the owner picks one), reloading the settings file while running, a build id from the build, mods'
+  own cvar files.
 - **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/` and
   `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
   `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
-  `Tests/Serialization/` and `Tests/Cvar/`; helpers the
+  `Tests/Serialization/`, `Tests/Cvar/` and `Tests/App/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room; `Support/Process.hpp` runs a program and says how it ended; `Support/RandomValue.hpp` makes random
@@ -518,7 +548,7 @@ it sets the default of `log.level`); a problem is a
   wired up in `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies
   `main`): only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above
   for what is tested and how.
-- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (an empty `main` for now). Owns
+- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (a headless `main` that makes an `app::Application`). Owns
   `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
   guarded with `if(EXISTS ...)` (its input doesn't exist yet, so today it is skipped); the asset pipeline of the plan

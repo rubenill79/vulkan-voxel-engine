@@ -673,3 +673,34 @@ TEST_CASE("tryentries_gives_the_lines_that_entries_gives") {
   CHECK(tried->front().message == "line 2"); // the ring kept the last three
   CHECK(tried->back().message == "line 4");
 }
+
+TEST_CASE("pruning_log_files_by_hand_keeps_the_newest_of_this_application_and_touches_nothing_else") {
+  support::TempDir const dir;
+  for (int day = 1; day <= 4; ++day) {
+    REQUIRE(dir.write(std::format("logs/prune-2020010{}-000000.log", day), "old\n"));
+  }
+  REQUIRE(dir.write("logs/other-20200101-000000.log", "another program's\n"));
+  REQUIRE(dir.write("logs/pruned-20200101-000000.log", "an application whose name starts like this one's\n"));
+  REQUIRE(dir.write("logs/prune-notes.txt", "not a log\n"));
+  REQUIRE(dir.makeDirectory("logs/prune-20200101-000001.log")); // a folder with a log's name is not a log
+
+  auto const names = [&dir] {
+    std::vector<std::string> result;
+    for (fs::directory_entry const &entry : fs::directory_iterator(dir.at("logs"))) {
+      result.push_back(entry.path().filename().string());
+    }
+    std::ranges::sort(result);
+    return result;
+  };
+
+  CHECK(logging::pruneFiles(dir.at("logs"), "prune", 2) == 2);
+  CHECK(names() == std::vector<std::string>{"other-20200101-000000.log", "prune-20200101-000001.log",
+                                            "prune-20200103-000000.log", "prune-20200104-000000.log",
+                                            "prune-notes.txt", "pruned-20200101-000000.log"});
+  CHECK(logging::pruneFiles(dir.at("logs"), "prune", 2) == 0); // already there
+  // Unlike `initialize`, it may keep none.
+  CHECK(logging::pruneFiles(dir.at("logs"), "prune", 0) == 2);
+  CHECK(names() == std::vector<std::string>{"other-20200101-000000.log", "prune-20200101-000001.log", "prune-notes.txt",
+                                            "pruned-20200101-000000.log"});
+  CHECK(logging::pruneFiles(dir.at("no/such/folder"), "prune", 0) == 0);
+}

@@ -21,8 +21,10 @@ report folder with the stack and the last log lines, and on Windows a small mini
 `Core/Include/Logging/` and `Core/Include/Crash/`, and the description and serialization of data (a struct says what it
 is made of with a few macros, and is written to and read from JSON with comments, with versions, old names and
 migrations) in `Core/Include/Serialization/`, and the engine's settings (named, typed cvars in layers, with ranges,
-restart-only values, a file format, a command-line form and a text console) in `Core/Include/Cvar/`, with their tests in
-`Tests/`. `Game` is an empty `main` for now.
+restart-only values, a file format, a command-line form and a text console) in `Core/Include/Cvar/`, and the headless
+application skeleton that starts these pieces in order (log, crash handler, cvars and their files, job system, base game
+and mods on the file system, a console) in `Core/Include/App/`, with their tests in `Tests/`. `Game` is a headless
+`main` for now: `Game --help` lists its options and `Game --console` reads commands from standard input.
 
 ## Branches
 

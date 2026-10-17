@@ -113,8 +113,9 @@ std::string_view trimmed(std::string_view text) noexcept {
   return text;
 }
 
-// Deletes the oldest of this application's log files until `keep` are left (their names sort by date).
-void removeOldLogs(std::filesystem::path const &directory, std::string const &application, std::size_t keep) {
+// Deletes the oldest of this application's log files until `keep` are left (their names sort by date). Returns how many
+// it deleted.
+std::size_t removeOldLogs(std::filesystem::path const &directory, std::string const &application, std::size_t keep) {
   std::string const prefix = application + "-";
   std::vector<std::filesystem::path> logs;
   std::error_code error;
@@ -125,9 +126,14 @@ void removeOldLogs(std::filesystem::path const &directory, std::string const &ap
     }
   }
   std::ranges::sort(logs);
+  std::size_t removed = 0;
   for (std::size_t i = 0; i + keep < logs.size(); ++i) {
-    std::filesystem::remove(logs[i], error);
+    std::error_code removeError;
+    if (std::filesystem::remove(logs[i], removeError)) {
+      ++removed;
+    }
   }
+  return removed;
 }
 
 std::filesystem::path uniqueLogPath(std::filesystem::path const &directory, std::string const &application) {
@@ -476,6 +482,10 @@ std::string MemorySink::text() const {
 }
 
 // ---- Setting up -----------------------------------------------------------------------------------------------------
+
+std::size_t pruneFiles(std::filesystem::path const &directory, std::string const &application, std::size_t keep) {
+  return removeOldLogs(directory, application, keep);
+}
 
 std::filesystem::path initialize(Options const &options) {
   shutdown();
