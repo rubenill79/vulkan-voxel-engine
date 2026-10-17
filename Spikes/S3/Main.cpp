@@ -1,0 +1,593 @@
+/**
+ * @file
+ * @brief Spike S3 (Docs/ENGINE_PLAN.md section 8.1): does the threading model (A4) scale, and are generation and meshing the same
+ * bits at any thread count? Throwaway: it answers that and is deleted.
+ *
+ * A grid of columns of the terrain slice (Terrain.hpp) is generated and then meshed with the real mesher of `vibe-coded`
+ * (Reference/), on the engine's `jobs::JobSystem`, in two ways: `parallelFor` over the work, and one `submit` per piece of it,
+ * which is how streaming will use the pool and the only way that goes through the queue's one mutex for every piece (a
+ * `parallelFor` hands its pieces out with an atomic counter and queues one job per worker). Every chunk's result goes to a
+ * slot of its own, a hash is made of each slot, and the hashes are combined in chunk order, so a run is one number for the
+ * generation and one for the meshes, whatever the number of workers, the piece size or the way of submitting.
+ *
+ * What it prints: the determinism matrix (every run against the single-thread reference run), the scaling curve, the effect
+ * of the piece size, and what handing out a piece costs (empty jobs). The report is the tool's product, so it goes to
+ * standard output and not to the log. The exit code is 1 if any hash differs, or differs from `--expect-*`.
+ *
+ * Timings mean something only in a Release build. Run it (the defaults are what the plan's numbers come from: radius 16, seed 1337,
+ * centred on column 0,0, best of 5; a full report takes about 40 s):
+ *   cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DENGINE_BUILD_SPIKES=ON
+ *   cmake --build build --target spike_s3 && build/Spikes/S3/spike_s3
+ * Options: --radius N, --repeats N, --workers a,b,c, --grain N (chunks per piece of the scaling table), --seed N, --centre X,Y,
+ * --sweep-workers N, --no-sweep, --no-probe, --expect-generation HEX, --expect-mesh HEX.
+ */
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <format>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <type_traits>
+#include <vector>
+
+#include "Jobs/JobSystem.hpp"
+#include "Math/Hash.hpp"
+#include "Terrain.hpp"
+
+static_assert(std::has_unique_object_representations_v<Vertex>, "a vertex is hashed as its bytes, so it must have no padding");
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double millisecondsSince(Clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+void say(std::string const &text) { std::cout << text << '\n'; }
+
+/** @brief How the work is handed to the pool. */
+enum class Strategy { ParallelFor, Submit };
+
+/** @brief What the command line asked for. */
+struct Options {
+  /** @brief The grid is (2 * radius + 1)^2 columns. */
+  int radius = 16;
+  /** @brief Each timing is the best of this many runs. */
+  int repeats = 5;
+  std::vector<unsigned> workers = {0, 1, 2, 3, 4, 6, 8, 12, 16};
+  /** @brief How many chunks a piece of the meshing is. */
+  std::size_t grain = 8;
+  std::uint32_t seed = 1337;
+  /** @brief The column the grid is centred on. */
+  glm::ivec2 centre{0, 0};
+  std::optional<std::uint64_t> expectGeneration;
+  std::optional<std::uint64_t> expectMesh;
+  bool sweep = true;
+  bool probe = true;
+  /** @brief How many workers the piece-size sweep runs with. */
+  unsigned sweepWorkers = 8;
+};
+
+/** @brief What a chunk's meshes came to, for the report. */
+struct ChunkStats {
+  std::uint32_t vertices = 0;
+  std::uint32_t triangles = 0;
+  std::uint32_t shadowTriangles = 0;
+};
+
+/** @brief The grid of columns and the places where the jobs put their results, one slot to each piece of work. */
+struct World {
+  int side = 0;
+  /** @brief The coordinate, in columns, of slot 0. */
+  glm::ivec2 first{0, 0};
+  std::uint32_t seed = 0;
+  std::vector<s3::Column> columns;
+  std::vector<s3::ColumnInfo> infos;
+  std::vector<std::uint64_t> columnHashes;
+  std::vector<std::uint64_t> chunkHashes;
+  std::vector<ChunkStats> chunkStats;
+  std::vector<BlockType> blockTypes;
+
+  std::size_t columnCount() const { return columns.size(); }
+  std::size_t chunkCount() const { return columns.size() * s3::columnLayers; }
+};
+
+World makeWorld(Options const &options) {
+  World world;
+  world.side = 2 * options.radius + 1;
+  world.first = options.centre - glm::ivec2(options.radius);
+  world.seed = options.seed;
+  auto const columns = static_cast<std::size_t>(world.side) * static_cast<std::size_t>(world.side);
+  world.columns.resize(columns);
+  world.infos.resize(columns);
+  world.columnHashes.resize(columns);
+  world.chunkHashes.resize(columns * s3::columnLayers);
+  world.chunkStats.resize(columns * s3::columnLayers);
+  world.blockTypes = s3::makeBlockTypes();
+  return world;
+}
+
+glm::ivec2 columnCoordinate(World const &world, std::size_t index) {
+  auto const side = static_cast<std::size_t>(world.side);
+  return world.first + glm::ivec2(static_cast<int>(index % side), static_cast<int>(index / side));
+}
+
+/** @brief The 26 chunks around a chunk of the grid; one outside the grid, above it or below it is missing (air). */
+ChunkNeighbours neighboursOf(World const &world, std::size_t column, int layer) noexcept {
+  ChunkNeighbours neighbours{};
+  int const columnX = static_cast<int>(column % static_cast<std::size_t>(world.side));
+  int const columnY = static_cast<int>(column / static_cast<std::size_t>(world.side));
+  for (glm::ivec3 const &offset : CHUNK_NEIGHBOUR_OFFSETS) {
+    int const x = columnX + offset.x;
+    int const y = columnY + offset.y;
+    int const z = layer + offset.z;
+    if (x < 0 || y < 0 || x >= world.side || y >= world.side || z < 0 || z >= s3::columnLayers) {
+      continue;
+    }
+    auto const index = static_cast<std::size_t>(y) * static_cast<std::size_t>(world.side) + static_cast<std::size_t>(x);
+    neighbours[chunkNeighbourIndex(offset)] = &world.columns[index][static_cast<std::size_t>(z)];
+  }
+  return neighbours;
+}
+
+void addBytes(math::Hasher64 &hasher, void const *data, std::size_t size) noexcept {
+  if (size != 0) {
+    hasher.update(data, size);
+  }
+}
+
+template <typename T> void addVector(math::Hasher64 &hasher, std::vector<T> const &values) noexcept {
+  hasher.add(static_cast<std::uint64_t>(values.size()));
+  addBytes(hasher, values.data(), values.size() * sizeof(T));
+}
+
+void addMesh(math::Hasher64 &hasher, MeshData const &mesh) noexcept {
+  addVector(hasher, mesh.vertices);
+  addVector(hasher, mesh.indices);
+  hasher.addFloat(mesh.positionUnit);
+}
+
+/** @brief A hash of everything a chunk's meshes hold (the meshes, the groups, the regions, the box, the water levels). */
+std::uint64_t hashMeshes(ChunkMeshes const &meshes) noexcept {
+  math::Hasher64 hasher;
+  addMesh(hasher, meshes.opaque);
+  addBytes(hasher, meshes.opaqueGroups.data(), sizeof meshes.opaqueGroups);
+  addMesh(hasher, meshes.translucent);
+  addMesh(hasher, meshes.plants);
+  hasher.add(static_cast<std::uint64_t>(meshes.regionParts.size()));
+  for (OpaquePart const &part : meshes.regionParts) {
+    addMesh(hasher, part.mesh);
+    addBytes(hasher, part.groups.data(), sizeof part.groups);
+  }
+  addMesh(hasher, meshes.shadow);
+  addBytes(hasher, meshes.shadowGroups.data(), sizeof meshes.shadowGroups);
+  hasher.add(meshes.regions.count);
+  addBytes(hasher, meshes.regions.faceTiles.data(), sizeof meshes.regions.faceTiles);
+  addBytes(hasher, &meshes.bounds, sizeof meshes.bounds);
+  hasher.add(meshes.waterLevels);
+  return hasher.digest();
+}
+
+ChunkStats statsOf(ChunkMeshes const &meshes) noexcept {
+  ChunkStats stats;
+  auto const count = [&stats](MeshData const &mesh) noexcept {
+    stats.vertices += static_cast<std::uint32_t>(mesh.vertices.size());
+    stats.triangles += static_cast<std::uint32_t>(mesh.indices.size() / 3);
+  };
+  count(meshes.opaque);
+  count(meshes.translucent);
+  count(meshes.plants);
+  for (OpaquePart const &part : meshes.regionParts) {
+    count(part.mesh);
+  }
+  stats.shadowTriangles = static_cast<std::uint32_t>(meshes.shadow.indices.size() / 3);
+  return stats;
+}
+
+/** @brief The hash of a sequence of hashes, in order: the one number a phase comes to. */
+std::uint64_t combine(std::vector<std::uint64_t> const &hashes) noexcept {
+  math::Hasher64 hasher;
+  hasher.add(static_cast<std::uint64_t>(hashes.size()));
+  addBytes(hasher, hashes.data(), hashes.size() * sizeof(std::uint64_t));
+  return hasher.digest();
+}
+
+/**
+ * @brief Run body(i) for every i in [0, count), in pieces of `grain`, the way `strategy` says, and return when all is done.
+ * The body writes only to the slot of its own index.
+ */
+template <typename Body>
+void forEach(jobs::JobSystem &pool, Strategy strategy, std::size_t count, std::size_t grain, char const *label,
+             Body const &body) {
+  if (strategy == Strategy::ParallelFor) {
+    pool.parallelFor(
+        count, grain,
+        [&body](std::size_t first, std::size_t last) noexcept {
+          for (std::size_t i = first; i < last; ++i) {
+            body(i);
+          }
+        },
+        jobs::Priority::Normal, label);
+    return;
+  }
+  jobs::JobGroup group;
+  std::size_t const step = std::max<std::size_t>(grain, 1);
+  for (std::size_t first = 0; first < count; first += step) {
+    std::size_t const last = std::min(count, first + step);
+    pool.submit(
+        group,
+        [&body, first, last]() noexcept {
+          for (std::size_t i = first; i < last; ++i) {
+            body(i);
+          }
+        },
+        jobs::Priority::Normal, label);
+  }
+  pool.wait(group);
+}
+
+/** @brief The seconds that jobs of a label have run for in all, on every thread, since the pool was made. */
+double busySeconds(jobs::JobSystem &pool, std::string_view label) {
+  for (jobs::JobSystem::Stats::Kind const &kind : pool.sampleStats().kinds) {
+    if (kind.label != nullptr && std::string_view(kind.label) == label) {
+      return kind.totalSeconds;
+    }
+  }
+  return 0.0;
+}
+
+/** @brief How long a phase took on the wall clock, and how long its jobs ran for in all (thread time). */
+struct PhaseTiming {
+  double milliseconds = 0.0;
+  double busySeconds = 0.0;
+};
+
+template <typename Body>
+PhaseTiming timed(jobs::JobSystem &pool, Strategy strategy, std::size_t count, std::size_t grain, char const *label,
+                  Body const &body) {
+  double const busyBefore = busySeconds(pool, label);
+  auto const start = Clock::now();
+  forEach(pool, strategy, count, grain, label, body);
+  double const milliseconds = millisecondsSince(start);
+  return {milliseconds, busySeconds(pool, label) - busyBefore};
+}
+
+/** @brief Generate every column and hash it. */
+PhaseTiming generate(World &world, jobs::JobSystem &pool, Strategy strategy, std::size_t grain) {
+  auto const body = [&world](std::size_t index) noexcept {
+    s3::Column &column = world.columns[index];
+    world.infos[index] = s3::generateColumn(columnCoordinate(world, index), world.seed, column);
+    math::Hasher64 hasher;
+    for (Chunk const &chunk : column) {
+      addBytes(hasher, chunk.getBlocks().data(), chunk.getBlocks().size());
+    }
+    world.columnHashes[index] = hasher.digest();
+  };
+  return timed(pool, strategy, world.columnCount(), grain, "s3.generate", body);
+}
+
+/** @brief Mesh every chunk of the grid, with the neighbours it has, and hash what comes out. */
+PhaseTiming mesh(World &world, jobs::JobSystem &pool, Strategy strategy, std::size_t grain) {
+  LandTintSampler const sampler = [seed = world.seed](int x, int y) { return s3::landTints(x, y, seed); };
+  auto const body = [&world, &sampler](std::size_t index) noexcept {
+    std::size_t const column = index / s3::columnLayers;
+    int const layer = static_cast<int>(index % s3::columnLayers);
+    ChunkNeighbours const neighbours = neighboursOf(world, column, layer);
+    glm::ivec2 const origin = columnCoordinate(world, column) * CHUNK_SIZE;
+    ChunkMeshes const meshes =
+        meshChunk(world.columns[column][static_cast<std::size_t>(layer)], world.blockTypes, neighbours, &sampler, origin);
+    world.chunkHashes[index] = hashMeshes(meshes);
+    world.chunkStats[index] = statsOf(meshes);
+  };
+  char const *const label = strategy == Strategy::ParallelFor ? "s3.mesh.parallel_for" : "s3.mesh.submit";
+  return timed(pool, strategy, world.chunkCount(), grain, label, body);
+}
+
+/** @brief The numbers every run is held against. */
+struct Reference {
+  std::uint64_t generation = 0;
+  std::uint64_t mesh = 0;
+};
+
+/** @brief The runs whose hash was not the reference's. */
+struct Failures {
+  std::vector<std::string> messages;
+  void check(std::string_view what, std::uint64_t got, std::uint64_t want) {
+    if (got != want) {
+      messages.push_back(std::format("{}: {:016x}, expected {:016x}", what, got, want));
+    }
+  }
+};
+
+/** @brief The best and the worst of several runs of one phase, and the busy share of the best. */
+struct Best {
+  double milliseconds = std::numeric_limits<double>::infinity();
+  double worst = 0.0;
+  /** @brief Thread time of the best run, over the wall clock time times the threads that took part (workers + the caller). */
+  double busyShare = 0.0;
+
+  void add(PhaseTiming const &timing, unsigned workers) {
+    worst = std::max(worst, timing.milliseconds);
+    if (timing.milliseconds < milliseconds) {
+      milliseconds = timing.milliseconds;
+      busyShare = timing.busySeconds * 1000.0 / (timing.milliseconds * (workers + 1.0));
+    }
+  }
+};
+
+/** @brief The three phases of a pool of one size, each the best of the runs. */
+struct Row {
+  unsigned workers = 0;
+  Best generate;
+  Best meshParallelFor;
+  Best meshSubmit;
+};
+
+Row measureRow(World &world, unsigned workers, Options const &options, Reference const &reference, Failures &failures) {
+  Row row;
+  row.workers = workers;
+  jobs::JobSystem pool(workers);
+  for (int repeat = 0; repeat < options.repeats; ++repeat) {
+    row.generate.add(generate(world, pool, Strategy::ParallelFor, 1), workers);
+    failures.check(std::format("{} workers: generation", workers), combine(world.columnHashes), reference.generation);
+    row.meshParallelFor.add(mesh(world, pool, Strategy::ParallelFor, options.grain), workers);
+    failures.check(std::format("{} workers: meshes by parallelFor", workers), combine(world.chunkHashes), reference.mesh);
+    row.meshSubmit.add(mesh(world, pool, Strategy::Submit, options.grain), workers);
+    failures.check(std::format("{} workers: meshes by submit", workers), combine(world.chunkHashes), reference.mesh);
+  }
+  return row;
+}
+
+std::string cell(Best const &best, Best const &baseline) {
+  return std::format("{:>9.1f} {:>5.2f}x {:>4.0f}%", best.milliseconds, baseline.milliseconds / best.milliseconds,
+                     best.busyShare * 100.0);
+}
+
+void printScaling(std::vector<Row> const &rows) {
+  say("\nScaling: best of the runs, in ms; speedup against the pool of zero workers (the reference single-thread run); busy is\n"
+      "the jobs' thread time over wall time x (workers + the calling thread, which also runs jobs).");
+  say("workers threads |      generate (parallelFor) |     mesh (parallelFor)     |       mesh (submit)");
+  for (Row const &row : rows) {
+    say(std::format("{:>7} {:>7} | {} | {} | {}", row.workers, row.workers + 1, cell(row.generate, rows.front().generate),
+                    cell(row.meshParallelFor, rows.front().meshParallelFor),
+                    cell(row.meshSubmit, rows.front().meshSubmit)));
+  }
+}
+
+void printSweep(World &world, Options const &options, Reference const &reference, Failures &failures) {
+  say(std::format("\nPiece size with {} workers (chunks per piece for the meshing, columns for the generation), best of {}, in ms:",
+                  options.sweepWorkers, options.repeats));
+  say("  grain | generate (parallelFor) | mesh (parallelFor) | mesh (submit) | pieces of meshing");
+  jobs::JobSystem pool(options.sweepWorkers);
+  for (std::size_t grain : {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u}) {
+    Best generation;
+    Best byParallelFor;
+    Best bySubmit;
+    for (int repeat = 0; repeat < options.repeats; ++repeat) {
+      generation.add(generate(world, pool, Strategy::ParallelFor, grain), options.sweepWorkers);
+      failures.check(std::format("grain {}: generation", grain), combine(world.columnHashes), reference.generation);
+      byParallelFor.add(mesh(world, pool, Strategy::ParallelFor, grain), options.sweepWorkers);
+      failures.check(std::format("grain {}: meshes by parallelFor", grain), combine(world.chunkHashes), reference.mesh);
+      bySubmit.add(mesh(world, pool, Strategy::Submit, grain), options.sweepWorkers);
+      failures.check(std::format("grain {}: meshes by submit", grain), combine(world.chunkHashes), reference.mesh);
+    }
+    say(std::format("{:>7} | {:>22.1f} | {:>18.1f} | {:>13.1f} | {:>8}", grain, generation.milliseconds, byParallelFor.milliseconds,
+                    bySubmit.milliseconds, jobs::JobSystem::rangeCount(world.chunkCount(), grain)));
+  }
+}
+
+/** @brief What handing out work costs, with jobs that do next to nothing: the ceiling of the queue. */
+void printProbe(Options const &options) {
+  say("\nCost of a piece with empty jobs (ns per piece, best of the runs; the wall clock time over the number of pieces):");
+  say("workers | parallelFor, 2,000,000 pieces of one | submit, 200,000 jobs of one");
+  constexpr std::size_t forCount = 2'000'000;
+  constexpr std::size_t submitCount = 200'000;
+  std::vector<std::uint32_t> slots(forCount);
+  for (unsigned workers : {0u, 1u, 2u, 4u, 8u, 12u, 16u}) {
+    jobs::JobSystem pool(workers);
+    double forBest = std::numeric_limits<double>::infinity();
+    double submitBest = std::numeric_limits<double>::infinity();
+    auto const body = [&slots](std::size_t index) noexcept { slots[index] = static_cast<std::uint32_t>(index) * 2654435761u; };
+    for (int repeat = 0; repeat < options.repeats; ++repeat) {
+      auto start = Clock::now();
+      forEach(pool, Strategy::ParallelFor, forCount, 1, "s3.probe.parallel_for", body);
+      forBest = std::min(forBest, millisecondsSince(start) * 1e6 / static_cast<double>(forCount));
+      start = Clock::now();
+      forEach(pool, Strategy::Submit, submitCount, 1, "s3.probe.submit", body);
+      submitBest = std::min(submitBest, millisecondsSince(start) * 1e6 / static_cast<double>(submitCount));
+    }
+    say(std::format("{:>7} | {:>36.1f} | {:>29.1f}", workers, forBest, submitBest));
+  }
+}
+
+void printWorld(World const &world) {
+  std::uint64_t counts[s3::blockTypeCount] = {};
+  std::uint64_t caves = 0;
+  int lowest = std::numeric_limits<int>::max();
+  int highest = 0;
+  for (std::size_t i = 0; i < world.columnCount(); ++i) {
+    for (Chunk const &chunk : world.columns[i]) {
+      for (BlockId id : chunk.getBlocks()) {
+        ++counts[id];
+      }
+    }
+    caves += world.infos[i].caveBlocks;
+    lowest = std::min(lowest, world.infos[i].lowest);
+    highest = std::max(highest, world.infos[i].highest);
+  }
+  std::uint64_t const total = world.chunkCount() * CHUNK_VOLUME;
+  auto const percent = [total](std::uint64_t n) { return 100.0 * static_cast<double>(n) / static_cast<double>(total); };
+  say(std::format("blocks: stone {:.1f}%, dirt {:.1f}%, grass {:.1f}%, sand {:.1f}%, water {:.1f}%, snow {:.2f}%, plants {:.2f}%, caves {:.1f}%, "
+                  "air in all {:.1f}%; ground from {} to {}",
+                  percent(counts[s3::Stone]), percent(counts[s3::Dirt]), percent(counts[s3::Grass]), percent(counts[s3::Sand]),
+                  percent(counts[s3::Water]), percent(counts[s3::Snow]), percent(counts[s3::TallGrass]), percent(caves),
+                  percent(counts[s3::Air]), lowest, highest));
+  ChunkStats sum;
+  std::size_t empty = 0;
+  for (ChunkStats const &stats : world.chunkStats) {
+    sum.vertices += stats.vertices;
+    sum.triangles += stats.triangles;
+    sum.shadowTriangles += stats.shadowTriangles;
+    empty += stats.triangles == 0 ? 1 : 0;
+  }
+  say(std::format("meshes: {} vertices, {} triangles ({} in the shadow meshes), {} of {} chunks have none", sum.vertices, sum.triangles,
+                  sum.shadowTriangles, empty, world.chunkCount()));
+}
+
+std::optional<std::uint64_t> parseNumber(std::string_view text, int base = 10) {
+  std::uint64_t value = 0;
+  auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), value, base);
+  if (error != std::errc{} || end != text.data() + text.size()) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+/** @brief Read the command line; on a mistake, say what it was and return false. */
+bool parseArguments(std::span<char const *const> arguments, Options &options) {
+  auto const fail = [](std::string const &why) {
+    say("spike_s3: " + why);
+    return false;
+  };
+  for (std::size_t i = 0; i < arguments.size(); ++i) {
+    std::string_view const name = arguments[i];
+    auto const value = [&]() -> std::optional<std::string_view> {
+      if (i + 1 >= arguments.size()) {
+        return std::nullopt;
+      }
+      return std::string_view(arguments[++i]);
+    };
+    if (name == "--no-sweep") {
+      options.sweep = false;
+      continue;
+    }
+    if (name == "--no-probe") {
+      options.probe = false;
+      continue;
+    }
+    std::optional<std::string_view> const text = value();
+    if (!text) {
+      return fail(std::format("{} needs a value", name));
+    }
+    if (name == "--radius" || name == "--repeats" || name == "--grain" || name == "--seed" || name == "--sweep-workers") {
+      std::optional<std::uint64_t> const number = parseNumber(*text);
+      if (!number || (name != "--seed" && *number == 0 && name != "--sweep-workers")) {
+        return fail(std::format("{} needs a whole number above zero", name));
+      }
+      if (name == "--radius") {
+        options.radius = static_cast<int>(std::min<std::uint64_t>(*number, 200));
+      } else if (name == "--repeats") {
+        options.repeats = static_cast<int>(std::min<std::uint64_t>(*number, 100));
+      } else if (name == "--grain") {
+        options.grain = static_cast<std::size_t>(*number);
+      } else if (name == "--seed") {
+        options.seed = static_cast<std::uint32_t>(*number);
+      } else {
+        options.sweepWorkers = static_cast<unsigned>(std::min<std::uint64_t>(*number, 256));
+      }
+    } else if (name == "--workers") {
+      options.workers.clear();
+      for (std::size_t from = 0; from <= text->size();) {
+        std::size_t const comma = std::min(text->find(',', from), text->size());
+        std::optional<std::uint64_t> const number = parseNumber(text->substr(from, comma - from));
+        if (!number || *number > 256) {
+          return fail("--workers needs numbers from 0 to 256 separated by commas");
+        }
+        options.workers.push_back(static_cast<unsigned>(*number));
+        from = comma + 1;
+      }
+    } else if (name == "--centre") {
+      std::size_t const comma = text->find(',');
+      std::optional<std::uint64_t> x;
+      std::optional<std::uint64_t> y;
+      bool const negativeX = text->starts_with('-');
+      std::string_view const rest = comma == std::string_view::npos ? std::string_view() : text->substr(comma + 1);
+      bool const negativeY = rest.starts_with('-');
+      if (comma != std::string_view::npos) {
+        x = parseNumber(text->substr(negativeX ? 1 : 0, comma - (negativeX ? 1 : 0)));
+        y = parseNumber(rest.substr(negativeY ? 1 : 0));
+      }
+      if (!x || !y) {
+        return fail("--centre needs two whole numbers separated by a comma, such as -40,25");
+      }
+      options.centre = {negativeX ? -static_cast<int>(*x) : static_cast<int>(*x), negativeY ? -static_cast<int>(*y) : static_cast<int>(*y)};
+    } else if (name == "--expect-generation" || name == "--expect-mesh") {
+      std::optional<std::uint64_t> const number = parseNumber(*text, 16);
+      if (!number) {
+        return fail(std::format("{} needs a hexadecimal number", name));
+      }
+      (name == "--expect-generation" ? options.expectGeneration : options.expectMesh) = *number;
+    } else {
+      return fail(std::format("unknown option {}", name));
+    }
+  }
+  return true;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  Options options;
+  if (!parseArguments(std::span<char const *const>(argv + 1, static_cast<std::size_t>(argc - 1)), options)) {
+    return 2;
+  }
+#ifndef NDEBUG
+  say("NOTE: this is not an optimized build: the timings mean nothing, only the hashes do.");
+#endif
+  World world = makeWorld(options);
+  say(std::format("spike S3: {} x {} columns of {} chunks = {} chunks, seed {}, centred on column {},{}; {} hardware threads, "
+                  "the pool would take {} workers",
+                  world.side, world.side, s3::columnLayers, world.chunkCount(), options.seed, options.centre.x, options.centre.y,
+                  std::thread::hardware_concurrency(), jobs::JobSystem::recommendedWorkerCount()));
+
+  Failures failures;
+  Reference reference;
+  {
+    // The reference run: no workers, so everything runs on this thread, in order.
+    jobs::JobSystem pool(0);
+    generate(world, pool, Strategy::ParallelFor, 1);
+    reference.generation = combine(world.columnHashes);
+    mesh(world, pool, Strategy::ParallelFor, options.grain);
+    reference.mesh = combine(world.chunkHashes);
+  }
+  printWorld(world);
+  say(std::format("reference run (no workers): generation hash {:016x}, mesh hash {:016x}", reference.generation, reference.mesh));
+  if (options.expectGeneration) {
+    failures.check("generation against --expect-generation", reference.generation, *options.expectGeneration);
+  }
+  if (options.expectMesh) {
+    failures.check("meshes against --expect-mesh", reference.mesh, *options.expectMesh);
+  }
+
+  std::vector<Row> rows;
+  for (unsigned workers : options.workers) {
+    rows.push_back(measureRow(world, workers, options, reference, failures));
+  }
+  printScaling(rows);
+  if (options.sweep) {
+    printSweep(world, options, reference, failures);
+  }
+  if (options.probe) {
+    printProbe(options);
+  }
+
+  say("");
+  if (failures.messages.empty()) {
+    say("determinism: every run gave the reference's hashes");
+    return 0;
+  }
+  say(std::format("determinism: {} runs DIFFERED", failures.messages.size()));
+  for (std::string const &message : failures.messages) {
+    say("  " + message);
+  }
+  return 1;
+}

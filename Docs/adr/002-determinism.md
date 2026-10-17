@@ -172,3 +172,10 @@ Done on 2026-10-16, Windows, MSYS2 clang 22, Debug and Release, fresh configure 
    silently on x86: only UBSan sees it, so it is the Linux sanitizer job's to catch.
 6. **Not done:** a scan of the deterministic code for the banned calls, run as a test (it should come with the first
    real generator code); the run on Linux.
+7. **A generator and a mesher on the job system** (spike S3, 2026-10-18, Windows): a terrain slice on `math::noise` and
+   `vibe-coded`'s real chunk mesher (whose float arithmetic is `+ - * /`, `std::round` and `sqrt`, all exact) over 8,712
+   chunks gave generation hash `597a2e4fad553cd3` and mesh hash `6d720e730fde8f9f` at 0 to 16 workers, with two ways of
+   submitting, with pieces of 1 to 128, and in five builds, each at 0, 4 and 16 workers (Debug `-O0`, Debug `-O3`, Release `-O0`, Release `-O3`, Release
+   `-O3 -march=native -mfma`). The control: compiling only the generator with `-mfma -ffp-contract=fast` changes both hashes,
+   so the check can fail (the control is a Release build: as measured above, an `-O0` build would not fuse). Not shown: another
+   operating system.

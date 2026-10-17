@@ -37,3 +37,10 @@ add_subdirectory(Game)
 # called here, at the top level, for `ctest` to find the tests from the build directory's root.
 enable_testing()
 add_subdirectory(Tests)
+
+# Spikes: throwaway programs that each answer one question of the plan (Docs/ENGINE_PLAN.md section 8.1). Off by default, so
+# they cost nothing to anyone who is not running one, and a spike is deleted once its answer is in the plan.
+option(ENGINE_BUILD_SPIKES "Build the throwaway spikes of the plan (Spikes/)" OFF)
+if(ENGINE_BUILD_SPIKES)
+    add_subdirectory(Spikes)
+endif()

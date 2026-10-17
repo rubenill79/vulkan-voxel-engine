@@ -22,8 +22,9 @@ the resource cache, the job system, the virtual file system, the math layer (has
 functions, noise), the assertions, the log, the crash handler and the serialization layer (descriptors of data types,
 the `Value` tree, JSON with comments, typed conversion with versions and migrations), the cvars with their command
 console and the headless application skeleton that starts these pieces in order, with their tests. `Game` is a headless
-`main` that makes that application (`--console` reads commands from standard input). The rest of the engine is still to
-be written, phase by phase.
+`main` that makes that application (`--console` reads commands from standard input). A first spike, S3 (`Spikes/S3/`,
+off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
+thread count. The rest of the engine is still to be written, phase by phase.
 
 ## Branches
 
@@ -129,6 +130,10 @@ cmake --build build
 cd build/Game && ./Game.exe   # ./Game on Linux
 
 # Headless, for now: ./Game.exe --help lists the options; ./Game.exe --console reads commands (help, status, save, quit...)
+
+# Spikes (throwaway programs that each answer one question of the plan) are off by default: configure with
+# -DENGINE_BUILD_SPIKES=ON, build, and run build/Spikes/S3/spike_s3 (a Release build, for the timings; the options are
+# at the top of Spikes/S3/Main.cpp)
 ```
 
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
@@ -241,6 +246,14 @@ criterion also asks for waits for a generator.
   `003-reflection-and-serialization.md`, whose three questions were taken as answered with the recommendations when
   the owner said "code it" (2026-10-17) and whose text half is written).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
+- **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
+  `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan. `S3/` is `spike_s3`: a terrain slice
+  (`Terrain.cpp`, on `math::noise`) and `vibe-coded`'s real chunk mesher, vendored in `S3/Reference/` (verbatim from
+  `1af5ab2`, except `Mesh.hpp`, which has lost its GPU parts), generated and meshed on the `JobSystem`, every result hashed
+  with xxHash64 and combined in order. It prints the determinism matrix (every run against the single-thread one), the
+  scaling curve, the effect of the piece size and the cost of a piece; `--expect-generation` and `--expect-mesh` fail the
+  run on a different hash, and `-DENGINE_S3_FUSE_CONTROL=ON` is the control that must change them (fusing allowed in the
+  generator). The result is in the plan, section 8.1.
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
   the headers and the tests are: `Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`, and
@@ -284,8 +297,12 @@ criterion also asks for waits for a generator.
   zero workers is valid and is the reference single-thread run (`runQueued()` runs the jobs nobody waits for). Jobs are
   `noexcept` (a throw ends the program); a job's captures are destroyed before it counts as finished; destroying the
   pool drops the queued jobs (their groups count them as finished) and waits for the running ones. `sampleStats()`
-  gives per-worker and per-label numbers for the overlay. Not there yet: work stealing (one mutex over the queues, to
-  be replaced only if spike S3 shows contention), a task graph with dependencies, per-frame budgets, cancellation.
+  gives per-worker and per-label numbers for the overlay. **Measured by spike S3** (Release, 8 cores and 16 threads, 8,712
+  chunks generated and meshed): 9.2 times faster with 17 threads, the workers 99% busy, and one `submit` per chunk (46
+  microseconds on average) within 4% of `parallelFor` at 8 workers; the one mutex over the queues showed no contention at that size of
+  job, so work stealing is not planned. The rule is the grain: a job of about 50 microseconds or more per `submit`, finer
+  work as `parallelFor` pieces (a piece costs 13 to 29 ns; a `submit` of an empty job costs 2 to 6 microseconds at 8 or
+  more workers). Not there yet: a task graph with dependencies, per-frame budgets, cancellation.
 - **VFS** (`Core/Include/VFS/`, `Core/Src/VFS/`, namespace `vfs`): `Vfs`, the game's files as one tree built from
   layers. A layer is a `Source` under a name: `directorySource(path)` (a folder on disk) or `MemorySource` (for tests
   and generated data). The base game is the first layer and a mod's folder is mounted on top; where both have a path the
