@@ -334,8 +334,11 @@ ApplySummary AssetDatabase::apply(vfs::Report const &report) {
         }
       } else if (std::expected<vfs::FileStat, vfs::Error> const stat = config_.files->stat(path)) {
         if (asset == nullptr) {
-          if (add(*stat, *importer, nullptr) != nullptr) {
+          if (Asset const *const added = add(*stat, *importer, nullptr); added != nullptr) {
             ++summary.added;
+            if (config_.bus != nullptr) {
+              config_.bus->publish(Updated{added->id, added->path, UpdateKind::Added, 0});
+            }
           }
         } else {
           asset->layer = stat->layer;

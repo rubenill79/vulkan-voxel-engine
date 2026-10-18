@@ -487,6 +487,40 @@ TEST_CASE("a_layer_on_top_replaces_the_asset_under_the_same_id_and_taking_it_awa
   CHECK_FALSE(database->info("mod_only.txt").has_value());
   setup.bus.dispatch();
   CHECK(heard.count("mod_only.txt", assets::UpdateKind::Removed) == 1);
+  CHECK(heard.count("mod_only.txt", assets::UpdateKind::Added) == 1);
+  CHECK(heard.count("a.txt", assets::UpdateKind::Added) == 0); // replaced by the mod, not new
+}
+
+TEST_CASE("a_file_that_appears_is_announced_as_added_with_nothing_imported_and_the_scan_announces_nothing") {
+  Setup setup(0);
+  setup.files.set("a.txt", "one");
+  setup.files.files.rescan();
+  auto const database = setup.make();
+  Heard heard(setup.bus);
+  database->scan();
+  setup.bus.dispatch();
+  CHECK(heard.all.empty()); // the files the scan finds are not news
+
+  setup.files.set("b.txt", "two");
+  setup.files.set("notes.dat", "no importer takes this");
+  database->apply(setup.files.files.rescan());
+  database->waitIdle();
+  setup.bus.dispatch();
+  REQUIRE(heard.all.size() == 1);
+  CHECK(heard.all[0].path == "b.txt");
+  CHECK(heard.all[0].kind == assets::UpdateKind::Added);
+  CHECK(heard.all[0].id == assets::idOf("b.txt"));
+  CHECK(heard.all[0].version == 0);
+  CHECK(database->info("b.txt")->status == assets::Status::Pending);
+  CHECK(database->stats().imported == 0);
+
+  REQUIRE(setup.files.remove("b.txt"));
+  database->apply(setup.files.files.rescan());
+  setup.files.set("b.txt", "three"); // deleted and made again
+  database->apply(setup.files.files.rescan());
+  setup.bus.dispatch();
+  CHECK(heard.count("b.txt", assets::UpdateKind::Added) == 2);
+  CHECK(heard.count("b.txt", assets::UpdateKind::Removed) == 1);
 }
 
 TEST_CASE("a_broken_edit_keeps_the_last_good_result_and_fixing_the_file_imports_again") {

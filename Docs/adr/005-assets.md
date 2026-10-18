@@ -163,9 +163,10 @@ through a mutex-protected queue; **`update()`**, once a frame on the owner threa
 **generation stamp** is older than the asset's (the file changed again, or went) is dropped and counted (`stale`). So the
 table has no lock: every public method belongs to the thread that made the database (`ENGINE_ASSERT`; `adoptCurrentThread()`
 hands it over), and the imports touch only what they own and the VFS's read-locked index.
-`assets::Updated{id, path, kind (Imported, Failed, Removed), version}` is published on the event bus when an outcome is
-installed or an asset is removed, and delivered at `bus.dispatch()` (the application's `tick()`), the sync point where a
-system calls `reload(id)` on its `ResourceCache`. An asset's **version** is the number of distinct cooked results it has had
+`assets::Updated{id, path, kind (Added, Imported, Failed, Removed), version}` is published on the event bus when an outcome is
+installed, an asset is removed or a file that an importer takes appears where there was no asset (`Added`: from `apply`, never
+from `scan`, version 0, nothing imported yet), and delivered at `bus.dispatch()` (the application's `tick()`), the sync point
+where `assets::AssetResources<T>` (section I) reloads the resources made from the asset. An asset's **version** is the number of distinct cooked results it has had
 this run (0 for none; a re-import that gives the same bytes does not move it, and a touched file gives no event).
 **A failed import keeps the last good result**: `read` still returns it, the status is `Failed`, the error (with file and
 line) is in `AssetInfo::error` and a warning on the channel `assets`, and an `Updated{Failed}` is published; a `read` of an
@@ -191,6 +192,32 @@ before the jobs. `Game`'s `main` registers `JsonImporter` for `.json` and scans.
 their status, version, size and first line of error, imports one or all, waits, rescans the files and applies the changes,
 writes the manifest and collects garbage; `status` also appears in the application's own status line.
 
+### I. The consumer: `AssetResources<T>`
+
+`assets::AssetResources<T>` (`AssetResources.hpp`, header-only, with a small `.cpp` for what does not depend on `T`) is the
+one place where the resource cache and the database meet; `ResourceCache` stays ignorant of files. It owns a
+`ResourceCache<T>` whose loader asks `AssetDatabase::read` for the cooked bytes of an id and hands them to a `Decoder<T>`
+(`std::function<std::expected<T, std::string>(std::span<std::byte const>, std::string_view path)>`); `typedJsonDecoder<T>()`
+is the decoder that goes with `TypedJsonImporter<T>` (the cooked JSON is the program's own, checked by its hash, so only the
+depth is limited; a field `T` no longer has is a warning on the channel `assets.resources`, anything else is an error with
+file, line and column). `acquire(path)` is `acquire(idOf(path))`, never null: a path with no asset, an import that failed and
+bytes that do not decode are a `Ref` in the `Failed` state with the reason. A first `acquire` of an asset that is not
+imported yet imports it at once on the calling thread (`request` ahead of time makes it a background job).
+
+It subscribes to `assets::Updated` and acts at `dispatch()`, on the owner thread, which is the only place the cache may change:
+
+| Event | Effect |
+|---|---|
+| `Added` | A resource cached for that path is loaded now (a path acquired before its file existed, or a file deleted and made again). |
+| `Imported` | `cache.reload(id)`: the data is replaced in place, `Ref::version()` goes up, handles and `Ref`s stay valid. Skipped when the load that made the resource already saw this result (reading an unimported asset imports it and publishes the event too): the version of the database's result that each resource was made from is kept for that. A resource nobody holds is dropped by `reload`, not loaded. If the new bytes do not decode the old data stays, `Ref::error()` says why and the log has one warning. |
+| `Failed` | Nothing: the database keeps its last good result and so does the cache. A resource whose first load failed loads when the file is fixed (`Imported`). |
+| `Removed` | One warning if a resource was made from it; the data stays while anyone holds it and `collect()` frees it. The remembered version is forgotten, since a file that comes back is a new asset whose versions start again. |
+
+A mod's layer that replaces a base file reloads the resource under the same id, and taking the layer away reloads the base
+file's data. Everything belongs to the database's thread (the cache is single-threaded, and so is `AssetDatabase::read`).
+**A resource built from another resource does not reload when the second changes**: the database tracks files, not
+resources, so a material on its texture needs a mechanism of its own (phase 2).
+
 ## Decisions
 
 1. **An asset's id is a hash of its path** **[D]** (2026-10-18, owner's "code it"). Reopen if renames of assets become common
@@ -210,6 +237,9 @@ writes the manifest and collects garbage; `status` also appears in the applicati
 7. **Failures keep the last good result** **[P]**, in every case an import can fail, a failure in a sidecar included.
 8. **The `VFS` takes its lock through `platform::SharedMutex`** **[P]**, a thin wrapper that is `SRWLOCK` on Windows and
    `std::shared_mutex` elsewhere.
+9. **Resources follow their asset through one bridge, `AssetResources<T>`, driven by the `Updated` events** **[P]**: no
+   polling and no per-resource callback, the cache reloads in place at the dispatch, a resource with no holder is dropped
+   instead of loaded, and a resource made from another resource is not followed (section I).
 
 ## Consequences and costs
 
@@ -233,6 +263,11 @@ writes the manifest and collects garbage; `status` also appears in the applicati
   changed again is finished and dropped); there is no cancellation of a running import.
 - **Hash collisions between ids are refused and reported but the refusal is not tested**: no test can make two paths with one
   64-bit hash through the public API.
+- **A resource reloads one frame after the file is applied, and a reload runs the decoder on the owner thread.** A decoder that
+  is slow (a mesh, a texture) stalls that frame: heavy decoding needs the loader to hand the work to the job system, which
+  `ResourceCache` does not do yet (the cache is single-threaded).
+- **`AssetResources<T>::acquire` of an asset that is not imported yet imports it on the calling thread** (the VFS read, the
+  importer, the cache write), and `read` waits for every import in flight.
 - **Linux has never run this**: the Linux half of `platform::SharedMutex` is `std::shared_mutex`, and the CI is unrun.
 
 ## Verification (2026-10-18)
@@ -266,3 +301,9 @@ writes the manifest and collects garbage; `status` also appears in the applicati
   shows only under AddressSanitizer on Linux).
 - **Not verified**: anything on Linux; the cooked cache's behaviour under a Windows scanner that is not Defender; the
   manifest at 50,000 assets inside a frame (measured as a call, not in a running game); a cache on a network folder.
+- **The consumer (2026-10-19)**: 21 new tests (`Tests/Assets/AssetResourcesTests.cpp`: 20, and one in `DatabaseTests.cpp` for
+  `Added`), 767 in all with the FMA program, passing in Debug and Release under `-Werror` (five full runs in each) with all 100
+  `.cpp` files passing the Linux syntax check. 42 deliberate breakages, 41 caught; the first pass (45 runs: 41 caught, 1 did not
+  compile, 3 survived) showed two redundant lines, removed. The one left is `Added` skipping a result it has already seen,
+  which differs only after a `Removed` that was never delivered. A reload under load and a decoder that takes long are not
+  measured.

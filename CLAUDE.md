@@ -23,7 +23,7 @@ functions, noise), the assertions, the log, the crash handler and the serializat
 the `Value` tree, JSON with comments, typed conversion with versions and migrations), the cvars with their command
 console, the profiler (CPU zones recorded per thread, a text summary and a Chrome trace), memory (tracked categories
 with limits and budgets, a linear arena and a scratch arena for each thread), the asset database (importers, a cooked
-cache, live re-import) and the headless application
+cache, live re-import, and the resource cache reloaded from it) and the headless application
 skeleton that starts these pieces in order, with their tests. `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
@@ -234,9 +234,9 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 746
-tests passing (745 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
-flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (98 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 767
+tests passing (766 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (100 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
 ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
@@ -295,7 +295,8 @@ criterion also asks for waits for a generator.
   `reload(id)` replaces the data in place (handles and Refs stay valid, `version()` goes up) and keeps the old data if
   the new load fails; call it at a sync point. A loader may acquire other resources; a dependency cycle fails every load
   on it. Data is shared and read-only, at a stable address until reloaded or freed. Single-threaded; loading on the job
-  system is not written yet. Every `Ref` must be gone before its cache (members declared in that order).
+  system is not written yet. Every `Ref` must be gone before its cache (members declared in that order). The asset database feeds it through
+  `assets::AssetResources<T>` (see Assets).
 - **Jobs** (`Core/Include/Jobs/`, `Core/Src/Jobs/`, namespace `jobs`): `JobSystem`, a fixed set of worker threads over
   shared queues with three priorities (a more urgent queued job always starts first, in submission order within a
   level). Three ways to use it: `submit(job)`, fire and forget (the result comes back through something thread safe,
@@ -569,8 +570,9 @@ criterion also asks for waits for a generator.
   database drops queued imports and waits for the running ones (the application resets it before the jobs). **A broken edit
   keeps the last good result**: `read` still returns it, the status is `Failed`, the error (file and line) is in
   `AssetInfo::error` and on the log channel `assets`. A source whose stamp changed but whose bytes did not costs a read and a
-  hash and runs no importer ("unchanged"). `assets::Updated{id, path, kind, version}` (`Imported`, `Failed`, `Removed`) is
-  published on the event bus when an outcome is installed and delivered at `dispatch()`; an asset's `version` counts the
+  hash and runs no importer ("unchanged"). `assets::Updated{id, path, kind, version}` (`Added`, `Imported`, `Failed`, `Removed`) is
+  published on the event bus when an outcome is installed, an asset is removed or a new file appears (`Added`: from `apply`,
+  version 0, nothing imported yet) and delivered at `dispatch()`; an asset's `version` counts the
   distinct cooked results it had this run (0 for none; same bytes, same version). **Memory:** each layer has a
   `memory::Category` `assets.<layer>` that is charged for the source's bytes (`Vfs::read(path, memory)`), the dependencies',
   what an importer allocates from `ctx.memory()` and what `read` hands out; the limit is `DatabaseConfig::memoryLimit(layer)`
@@ -604,6 +606,26 @@ criterion also asks for waits for a generator.
   cooked result (a dependency is a file), a cap on the cache's size (`collectGarbage` is called by hand), imports with
   several outputs, importers for images, models and shaders (phase 2), a packed cache, reading the manifest in the
   background, cancellation of a running import, parsed `Value` trees counted against a layer's budget, anything on Linux.
+  **`AssetResources<T>`** (`AssetResources.hpp`, header-only plus a small `.cpp`; ADR 005 section I): the bridge from the asset
+  database to a `ResourceCache<T>`, the one place that knows both. Its loader is `AssetDatabase::read` by id plus a `Decoder<T>`
+  (a `std::function` from the cooked bytes and the path to `std::expected<T, std::string>`); `typedJsonDecoder<T>(registry)` is
+  the one that goes with `TypedJsonImporter<T>` (trusted parse limits, since the cooked cache is the program's own output; a field
+  `T` lacks is a warning on the channel `assets.resources`, other problems are lines `file:line:col: error: ...`, the first 20
+  and a count of the rest). `acquire(path)` never returns null: a missing asset, a failed import and bytes that do not decode
+  are `Failed` `Ref`s with the reason, and the first `acquire` of an unimported asset imports it at once on the calling thread.
+  It listens to `assets::Updated` at `dispatch()`: `Added` loads a resource that was cached for a path with no asset,
+  `Imported` calls `cache.reload(id)` (in place, `version()` up; skipped when the load that made the resource already saw that
+  result; a new result that does not decode keeps the old data and warns once), `Failed` does nothing (the database and the
+  cache both keep the last good data) and `Removed` warns once and leaves the data until `collect()`. A mod layer that replaces a
+  base file reloads under the same id. **Not covered:** a resource built from another resource does not reload when the second
+  changes (the database tracks files). **Tested** headless (20 tests: the whole chain from an edit in a memory file system
+  through `rescan`, `apply`, the import and `dispatch`, a broken edit, removal and return, a layer on top, two types over one
+  database, the decoder's limits and messages, a migration through the registry; one more for `Added`) and **42 deliberate
+  breakages, 41 caught**: the first pass of 45 showed two lines of redundant code (an early return that `ResourceCache::reload`
+  makes unnecessary, and a trim of the version table that saves 16 bytes an asset), removed. **The 1 left cannot be told
+  apart here:** `Added` skipping a result it has seen (it differs only after a `Removed` that was never delivered). Not there
+  yet: a decoder on the job system (a slow one stalls the frame), resource-to-resource dependencies, anything on Linux beyond
+  the syntax check.
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
   engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` (which also remembers the name per
   thread, up to 31 bytes, for `currentThreadName`: the log reads it on every line) and `lowerCurrentThreadPriority`, with

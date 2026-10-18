@@ -35,6 +35,12 @@ struct ImportOutcome;
 
 /** @brief What changed for an asset: the thing a `resources::ResourceCache` owner listens for. */
 enum class UpdateKind : std::uint8_t {
+  /**
+   * @brief A file that an importer takes appeared (a new file, a mod's, or one that was deleted and made again): the asset
+   * exists now and is not imported yet, since nothing asked for it. `apply` publishes it, `scan` does not. What was
+   * waiting for the asset (a resource whose load failed because there was none) can load it now.
+   */
+  Added,
   /** @brief A new cooked result is there: reload what was made from the old one. */
   Imported,
   /** @brief The import of the changed file failed. The earlier cooked result, if any, is still what `read` gives. */

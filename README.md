@@ -26,7 +26,8 @@ Perfetto opens) in `Core/Include/Profiler/`, and memory (tracked categories that
 exact limit for what a mod may hold and a soft budget for the engine's own, and a linear arena with a scratch arena for
 each thread) in `Core/Include/Memory/`, and the asset database (importers chosen by file name, settings in a sidecar
 file, a cooked cache that a start with nothing changed reuses without reading a source, background re-import when a
-file changes, and the last good result kept when an edit is broken) in `Core/Include/Assets/`, and the headless
+file changes, the last good result kept when an edit is broken, and the resource cache reloading its data in place when
+its file changes) in `Core/Include/Assets/`, and the headless
 application skeleton that starts these pieces in order (log, crash handler, cvars and their files, job system, base game,
 the asset database and mods on the file system, a console) in `Core/Include/App/`, with their tests in `Tests/`. `Game` is a headless
 `main` for now: `Game --help` lists its options and `Game --console` reads commands from standard input. The first spike, S3 (`Spikes/S3/`, off by default), measured how the job
