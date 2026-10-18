@@ -5,12 +5,14 @@
 #include <expected>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "Platform/SharedMutex.hpp"
 #include "VFS/Source.hpp"
 #include "VFS/Types.hpp"
 
@@ -117,6 +119,13 @@ public:
   std::expected<std::vector<std::byte>, Error> read(std::string_view path) const;
 
   /**
+   * @brief Read a whole file into memory taken from `memory`: the same file and the same refusals as `read`, with the
+   * bytes counted where the caller says (a memory category with a limit is how a mod's files are held to a budget).
+   * When `memory` cannot give them the failure is `LimitExceeded`, before anything is kept.
+   */
+  std::expected<std::pmr::vector<std::byte>, Error> read(std::string_view path, std::pmr::memory_resource &memory) const;
+
+  /**
    * @brief The entries directly in a directory, sorted by name (a file before a directory of the same name, which two
    * layers can make).
    * @param directory A virtual path, or the empty string for the root.
@@ -178,6 +187,13 @@ private:
     std::vector<Skipped> skipped;
   };
 
+  // The source that holds a path's winning file, and how big a file of its layer may be.
+  struct Located {
+    std::shared_ptr<Source> source;
+    std::uint64_t maxSize = 0;
+  };
+
+  std::expected<Located, Error> locate(std::string_view path) const;
   static std::expected<Scanned, Error> scanLayer(std::string const &name, Source const &source, Limits const &limits);
   static Index merge(std::vector<LayerView> const &bottomToTop);
   static std::vector<Change> diff(Index const &before, Index const &after);
@@ -189,7 +205,7 @@ private:
   // while holding `lock` exclusively, so a writer may read them without `lock` (nobody else is changing them) and
   // scan sources, which is slow, without keeping readers waiting. Readers take `lock` shared.
   std::mutex mutation;
-  mutable std::shared_mutex lock;
+  mutable platform::SharedMutex lock;
   LayerId nextId = 1;
   std::vector<Layer> stack;
   Index effective;

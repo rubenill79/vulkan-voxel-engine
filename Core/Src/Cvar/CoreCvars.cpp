@@ -38,6 +38,13 @@ CoreCvars::CoreCvars(Registry &registry) {
       "vfs.mod_max_depth", static_cast<std::uint32_t>(untrusted.maxDepth),
       Meta("The deepest path a mod's file may have, read when a mod is mounted.").withRange(1, 255));
 
+  assetsModMemoryLimit = registry.define<std::uint64_t>(
+      "assets.mod_memory_limit", std::uint64_t{1} << 30,
+      Meta("The most bytes the assets of one mod may hold at once (sources being imported, cooked results being read), read "
+           "when the mod's first asset is imported.")
+          .withUnit("bytes")
+          .withRange(static_cast<double>(std::uint64_t{1} << 20), fiftyBits));
+
   profilerEnabled = registry.define<bool>(
       "profiler.enabled", false,
       Meta("Record where the time goes (zones, jobs, frames) for `profile summary` and `profile dump`. Off, a zone costs "

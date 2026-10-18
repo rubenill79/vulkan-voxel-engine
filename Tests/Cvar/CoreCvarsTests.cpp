@@ -196,6 +196,25 @@ TEST_CASE("the_mod_limits_follow_the_cvars_when_a_mod_is_mounted_and_each_has_a_
   CHECK(core.modLimits().maxFileSize == 1125899906842624ull);
 }
 
+TEST_CASE("the_assets_mod_memory_limit_is_a_gigabyte_by_default_and_has_a_floor_and_a_ceiling") {
+  Registry registry;
+  CoreCvars core(registry);
+  registry.finishStartup();
+
+  CHECK(registry.names("assets.") == std::vector<std::string>{"assets.mod_memory_limit"});
+  CHECK(core.assetsModMemoryLimit.get() == (std::uint64_t{1} << 30));
+  CHECK_FALSE(registry.info("assets.mod_memory_limit")->meta.restart); // read when a layer's first asset is imported
+  CHECK(!registry.info("assets.mod_memory_limit")->meta.help.empty());
+
+  CHECK(!registry.set("assets.mod_memory_limit", "1048575").has_value());
+  CHECK(!registry.set("assets.mod_memory_limit", "1125899906842625").has_value());
+  CHECK(core.assetsModMemoryLimit.get() == (std::uint64_t{1} << 30));
+  CHECK(registry.set("assets.mod_memory_limit", "1048576").has_value());
+  CHECK(core.assetsModMemoryLimit.get() == 1048576);
+  CHECK(registry.set("assets.mod_memory_limit", "1125899906842624").has_value());
+  CHECK(core.assetsModMemoryLimit.get() == 1125899906842624ull);
+}
+
 TEST_CASE("the_cvars_that_are_read_at_start_up_wait_for_the_next_run_once_it_is_over") {
   Registry registry;
   CoreCvars core(registry);

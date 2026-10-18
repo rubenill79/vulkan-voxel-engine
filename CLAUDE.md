@@ -22,7 +22,8 @@ the resource cache, the job system, the virtual file system, the math layer (has
 functions, noise), the assertions, the log, the crash handler and the serialization layer (descriptors of data types,
 the `Value` tree, JSON with comments, typed conversion with versions and migrations), the cvars with their command
 console, the profiler (CPU zones recorded per thread, a text summary and a Chrome trace), memory (tracked categories
-with limits and budgets, a linear arena and a scratch arena for each thread) and the headless application
+with limits and budgets, a linear arena and a scratch arena for each thread), the asset database (importers, a cooked
+cache, live re-import) and the headless application
 skeleton that starts these pieces in order, with their tests. `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
@@ -144,7 +145,7 @@ the stack trace of a failed assertion and a crash report have names in them; see
 
 The code written so far (the ECS registry, the event bus, the resource cache, the job system, the virtual file
 system, the math layer, the log, the crash handler, the serialization layer, apart from its header `GlmTypes.hpp`,
-which describes glm's vectors, the cvars, the profiler, the memory layer and the application skeleton) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+which describes glm's vectors, the cvars, the profiler, the memory layer, the asset database and the application skeleton) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
 it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
@@ -201,6 +202,10 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
   `Tests/VFS/`); junctions, which Windows allows, are tested. The tests that need a sparse file of 5 GiB skip the same
   way on a file system that cannot make one. A test that cannot even be compiled on one system
   (`#if !defined(_WIN32)`) is worse, since it is not listed at all: the file system test of names Windows cannot hold.
+- A test never compares text that carries a figure the operating system reports: the application's `status` has the
+  process's resident memory, which moved between two calls and failed a comparison of two `status` texts one run in three
+  (found 2026-10-18 by running the whole suite again after a header change; it had been waiting since the memory layer).
+  The test leaves that line out of both sides.
 - A crash is tested in a child process: `Tests/CrashHelper/` (its own executable, built before `CoreTests`, whose path is
   compiled in as `ENGINE_CRASH_HELPER`) crashes on purpose in each way a program can, and the test reads the report
   folder it leaves (the text, the stack, the dump's streams) through `support::runProcess`, with a 60 s limit. These tests
@@ -229,9 +234,9 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 598
-tests passing (597 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
-flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (61 files) passes `clang -fsyntax-only` for
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 746
+tests passing (745 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (98 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
 ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
@@ -247,7 +252,9 @@ criterion also asks for waits for a generator.
   `001-modding-security.md`, proposed, `002-determinism.md`, whose guarantee is decided and whose rules are proposed, and
   `003-reflection-and-serialization.md`, whose three questions were taken as answered with the recommendations when
   the owner said "code it" (2026-10-17) and whose text half is written, and `004-memory.md`, whose two questions were
-  taken the same way on 2026-10-18 and which is written except for the per-frame generations).
+  taken the same way on 2026-10-18 and which is written except for the per-frame generations, and `005-assets.md`, whose
+  first two questions (ids from paths, the cooked cache in the state folder) were taken the same way on 2026-10-18 and
+  whose third, a run of the CI on a throwaway branch, is open).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan. `S3/` is `spike_s3`: a terrain slice
@@ -336,12 +343,15 @@ criterion also asks for waits for a generator.
   (`LimitExceeded`) before any memory is set aside for it. The numbers (64 MiB, 100,000, 32) are proposals, not
   measurements. A name over 255 bytes breaks the path rules. The whole security picture is
   `Docs/adr/001-modding-security.md` (proposed).
-  Reads can be called from any thread, also while another thread mounts, unmounts or rescans (a shared lock; the
-  scanning itself runs without it); those three wait for each other. Not there yet: a say in
-  which paths a mod may replace (the mod manager's policy, with the modding security decision record), a total budget
-  for what a mod loads (the asset layer's), confinement at read time, archive
-  sources, writing (saves and the cooked cache own their writes), asynchronous I/O, native file watchers, asset ids
-  (the asset database mints them from paths).
+  Reads can be called from any thread, also while another thread mounts, unmounts or rescans (a shared lock, a
+  **`platform::SharedMutex`**, not `std::shared_mutex`: on Windows with this toolchain that one is winpthreads' read-write
+  lock, which makes readers queue, so `Vfs::stat` fell from 418,000 a second with one thread to 79,000 with 8; with the
+  `SRWLOCK` behind `SharedMutex` it is 3.3 million with one and 13.5 million with 8; the scanning itself runs without the
+  lock); those three wait for each other. **`read(path, memory)`** reads into a `std::pmr` resource (a
+  memory category, so that its limit refuses the read before the bytes exist: `LimitExceeded`; `Source::read` has the
+  same overload, with a default that copies); the asset database charges a layer's imports this way. Not there yet: a say in
+  which paths a mod may replace (the mod manager's policy, with the modding security decision record), confinement at read
+  time, archive sources, writing (saves and the cooked cache own their writes), asynchronous I/O, native file watchers.
 - **Math** (`Core/Include/Math/`, `Core/Src/Math/Hash.cpp`, namespace `math`): the numbers of deterministic code, the same
   bits on every machine (`Docs/adr/002-determinism.md` has the rules and the measurements). Header-only except xxHash64.
   `Integer.hpp`: `floorDiv`, `floorMod` (a negative voxel is in the chunk before zero; `/` and `%` get it wrong) and
@@ -528,6 +538,72 @@ criterion also asks for waits for a generator.
   not something a test here should do on purpose). Not there yet: per-frame generations (phase 2), the profiler's counters (the live bytes of
   each category as a plot), a check that an arena is used by one thread, anything that allocates through a category (no
   engine code does yet), and anything on Linux beyond the syntax check.
+- **Assets** (`Core/Include/Assets/`, `Core/Src/Assets/`, namespace `assets`; the reasons and the numbers are in
+  `Docs/adr/005-assets.md`): the files of the virtual file system that an importer takes, each turned into its cooked
+  form once and again whenever what it was made from changes. **[D]** (2026-10-18, the owner's "code it"): **an asset's id
+  is a hash of its virtual path** (`idOf(path)`: xxHash64 with a seed, never 0; a mod that replaces a file replaces the
+  asset under the same id; renaming a file makes a new asset) and **the cooked cache is in the state folder**
+  (`<state>/cache/assets`). **`Importer`** (`Importer.hpp`): `name`, `version`, `suffixes` (`.png`, `.block.json`: the longest
+  match wins, `.meta` is reserved) and `import(ImportContext&)`, called from any worker thread, keeping no state of its own
+  that it changes. **`ImportContext`**: the source's bytes, `settings()` (the **sidecar** `<file>.meta`, a JSON object, which
+  is always the first dependency, even when missing, and is never an asset), `readDependency(path)` (a file; remembered with
+  its stamp and the xxHash64 of its bytes, so that a change to it, or its appearing, imports again) and `memory()`.
+  `RawImporter`, `JsonImporter` (compact output) and `TypedJsonImporter<T>` (canonical compact JSON of a described type, with
+  every field, the defaults, the struct's order and the current `$version`) are in `Importers.hpp`. **`CookedCache`**
+  (`Cache.hpp`): `<dir>/objects/<2 hex>/<16 hex>.bin`, named by the **output key** (xxHash64 of the format version, path,
+  importer name and version, the source's hash and each dependency's path, presence and hash), a 24-byte header (magic,
+  payload size, payload hash), written to a temporary name and renamed; `load` checks all three and calls a damaged file
+  `Io`, a missing one `NotFound` and a refusal of memory `LimitExceeded`. **The manifest** (`Manifest.hpp`,
+  `<dir>/manifest.json`, compact JSON, about 340 bytes an asset) is only a hint: at `scan` an asset whose record matches its
+  layer, its source's stamp, the importer's name and version and every dependency's stamp **in the VFS index** is `Ready`
+  without any read; the cooked file's existence is found out when it is read (one repair by importing again, then an
+  error); a wrong manifest costs imports, never correctness, and the records of a layer that is not mounted this run are
+  kept. **`AssetDatabase`**: `addImporter`, `scan()` (makes the table, imports nothing), `apply(report)` (the VFS's changes
+  from `rescan`, `mount` or `unmount`: new assets appear, gone ones go, an asset whose source, sidecar or dependency changed
+  is pending, and one that something asked for is queued again at `Background` priority), `request`, `requestAll`, `update()`
+  (once a frame: installs the finished imports, writes the manifest when everything has settled), `waitIdle`, `read(path)`
+  (imports at once on the calling thread if it must), `info`, `list`, `dependentsOf`, `stats`, `saveManifest`,
+  `collectGarbage`. An import is a job (`"asset import"`, a zone of the profiler) whose outcome returns through a queue and
+  is installed by `update()` unless its **generation stamp** is old (the file changed again meanwhile: dropped, counted as
+  `stale`); every public method belongs to the owner thread (`ENGINE_ASSERT`; `adoptCurrentThread()`), and destroying the
+  database drops queued imports and waits for the running ones (the application resets it before the jobs). **A broken edit
+  keeps the last good result**: `read` still returns it, the status is `Failed`, the error (file and line) is in
+  `AssetInfo::error` and on the log channel `assets`. A source whose stamp changed but whose bytes did not costs a read and a
+  hash and runs no importer ("unchanged"). `assets::Updated{id, path, kind, version}` (`Imported`, `Failed`, `Removed`) is
+  published on the event bus when an outcome is installed and delivered at `dispatch()`; an asset's `version` counts the
+  distinct cooked results it had this run (0 for none; same bytes, same version). **Memory:** each layer has a
+  `memory::Category` `assets.<layer>` that is charged for the source's bytes (`Vfs::read(path, memory)`), the dependencies',
+  what an importer allocates from `ctx.memory()` and what `read` hands out; the limit is `DatabaseConfig::memoryLimit(layer)`
+  asked once when the category is made (the application: none for `base`, the cvar `assets.mod_memory_limit` for the rest);
+  an allocation over it is a failed import (`LimitExceeded`), never a crash. **Measured** (Release, 8 cores and 16 threads,
+  4 KiB sources): a warm `scan` of an up-to-date cache is 71 ms for 10,000 assets and 395 ms for 50,000 (7 to 9 µs each), the
+  manifest is written in 48 ms and 254 ms (3.3 and 16.7 MiB), a `read` of a cooked result is 55 µs, an edit costs the VFS's
+  rescan and the database's `apply` is 0.01 ms; **a cold import does not scale with workers** (10,000 assets: 8.6 s with none,
+  7.3 s with 7: 1,170 to 1,375 assets a second) because Windows makes about 1,200 to 1,400 new files with different content a
+  second whatever the number of threads (a standalone program with raw Win32 calls and no engine code gets the same; 5,500
+  with identical content; probably the real-time scanner, not proved), while the same records written into pack files take
+  26 to 59 ms for 10,000: a packed cache is the known fix and is not written. Finding it also found that
+  `std::shared_mutex` made the VFS slower with more readers (see Platform). **Mutation testing:** 370 deliberate breakages, 358 caught. The first pass (376 runs) caught 242, 95 survived and 36 did not
+  compile under `-Werror`; it found **one real inconsistency** (`isSidecar` measured the whole path, so a file named just
+  `.meta` in a folder was a sidecar while the importer lookup said it was not: fixed), **dead state that was removed** (the
+  stamp kept on each asset, the path in an outcome, the `force` flag of an import, the dependencies of a failed sidecar) and
+  about 90 gaps in the tests, now closed (the edge of each comparison, the numbers and order in the console's text, the
+  counters, the names the cache lists and the ones it must leave out, a ready asset asked for again, the limit of a mod's
+  layer); two more passes ran everything that was not caught. **The 12 left cannot be told apart here:** an id clash and a
+  hash of zero (each needs a path with a chosen 64-bit hash), empty sets left in the table of dependents (only memory), a
+  result for a removed asset read through an end iterator (undefined behaviour that comes out the same by luck),
+  `update()` before `scan()` returning early, a sidecar's existence compared beside its hash, the stamp taken before the
+  read and not after (needs a rescan between the two), a failed write of a cooked file (needs a full disk), temporary
+  names that repeat (Windows refuses to rename an open file; Linux only), the cache's listing not sorted (NTFS lists in
+  name order; Linux only), a folder named like a cooked file listed as one (`file_size` fails on it anyway) and the
+  application destroying the database after the jobs (the member order does the same; AddressSanitizer on Linux would see
+  it). The ids and keys the tests pin are this code's own output, goldens and not a proof. **Limits:** the parsed `Value`
+  trees of an importer are not counted against a layer's budget, imports in parallel can together pass a layer's limit
+  (a refused one is not retried by itself), the manifest is one JSON file rewritten whole, and `read` of an asset being
+  imported waits for every import in flight. **Open (the owner's):** one run of the CI on a throwaway branch (ADR 005). Not there yet: dependencies on another asset's
+  cooked result (a dependency is a file), a cap on the cache's size (`collectGarbage` is called by hand), imports with
+  several outputs, importers for images, models and shaders (phase 2), a packed cache, reading the manifest in the
+  background, cancellation of a running import, parsed `Value` trees counted against a layer's budget, anything on Linux.
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
   engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` (which also remembers the name per
   thread, up to 31 bytes, for `currentThreadName`: the log reads it on every line) and `lowerCurrentThreadPriority`, with
@@ -543,7 +619,12 @@ criterion also asks for waits for a generator.
   and `ProcessMemory.hpp`: `processMemory()`, what the operating system says the process holds (working set, its peak,
   private bytes; Windows through `K32GetProcessMemoryInfo`, which needs no extra library; Linux from `/proc/self/statm` and
   `VmHWM`, which has never been run), 0.28 microseconds a call; it is the gap against the tracked categories that shows
-  a leak in something not tracked.
+  a leak in something not tracked; and `SharedMutex.hpp`: `SharedMutex`, a reader-writer lock used like
+  `std::shared_mutex` (`std::shared_lock`, `std::unique_lock`; not recursive, released by the thread that took it): the
+  slim reader-writer lock on Windows and `std::shared_mutex` elsewhere (never run on Linux), because winpthreads'
+  read-write lock made readers queue behind each other (measured: 2 microseconds a shared lock and unlock with one thread,
+  and the total rate fell from 0.5 million a second to 0.1 million with 3 and with 8 threads; the `SRWLOCK` does 220 million
+  with one and 37 million with 8). Anything that is read by many threads and written rarely takes this lock.
 - **Serialization** (`Core/Include/Serialization/`, `Core/Src/Serialization/`, namespace `serialization`; the contract is
   `Docs/adr/003-reflection-and-serialization.md`): how the engine knows what is inside its data, and writes it to text
   and reads it back. **Descriptors** (`Type.hpp`): `typeOf<T>()` is a `constexpr TypeDesc` (kinds Bool, Int, UInt, Float,
@@ -621,13 +702,14 @@ it sets the default of `log.level`); a problem is a
   escapes), a word that starts with `//` begins a comment, a line is at most 8192 bytes and commands nest at most 16
   deep. Built in: `help [name]`, `list [-a] [prefix]` (`-a` shows hidden), `get`, `set`, `reset`, `toggle`, and a bare
   cvar name shows it (`log.level`) or sets it (`log.level debug`); `addCommand(name, usage, help, handler)` adds the
-  program's own. **`CoreCvars`** (`CoreCvars.hpp`) defines the first nine, the pattern for the rest: `log.level` (live:
+  program's own. **`CoreCvars`** (`CoreCvars.hpp`) defines the first ten, the pattern for the rest: `log.level` (live:
   applied at the next `dispatch()` through `logging::setDefaultLevel`, and the log's level names are its enum names),
   `log.keep_files` and `crash.keep_reports` (restart, 1 to 1000), `jobs.workers` (restart, 0 to 256, 0 meaning
   `JobSystem::recommendedWorkerCount()`) and `vfs.mod_max_file_size` (1 to 2^50), `vfs.mod_max_entries` (1 to 10^9),
   `vfs.mod_max_depth` (1 to 255), the limits a mod's folder is mounted with, read when it is mounted (`modLimits()`;
-  the defaults are `vfs::Limits::untrusted()`), `profiler.enabled` (live, off) and `profiler.capacity` (restart, 256 to
-  2^24 zones a thread, 65,536; `profilerConfig()`). Each live cvar moves only what it controls when the bus dispatches. `app::Application` (next) builds the registry, loads the files and passes
+  the defaults are `vfs::Limits::untrusted()`), `profiler.enabled` (live, off), `profiler.capacity` (restart, 256 to
+  2^24 zones a thread, 65,536; `profilerConfig()`) and `assets.mod_memory_limit` (1 MiB to 2^50, 1 GiB by default: the
+  memory a mod's layer may hold in assets, read when the layer's first asset is imported). Each live cvar moves only what it controls when the bus dispatches. `app::Application` (next) builds the registry, loads the files and passes
   the values on to the log, the crash handler, the job system and the mods' mounts. Not there yet:
   the editor's console window and settings page, cvars declared by mods, a per-system command set, cvars that a thread
   other than the owner may write, and a binary form.
@@ -644,18 +726,23 @@ it sets the default of `log.level`); a problem is a
   layer, the user's `<state>/settings.json`, the `ENGINE_CVARS` variable, then the command line), where a wrong file or
   value is a line in `startupProblems()` and on the log and never stops the start; `finishStartup`, so the restart cvars
   are read once (`log.keep_files` prunes the logs through `logging::pruneFiles`, `crash.keep_reports` installs the crash
-  handler again with its number, `jobs.workers` sizes the `JobSystem`, `profiler.capacity` sizes the profiler's rings); and the **mods** of `--mod`, each mounted under its
-  folder's name with `CoreCvars::modLimits()`. The destructor undoes it in the reverse order and puts the log's default
+  handler again with its number, `jobs.workers` sizes the `JobSystem`, `profiler.capacity` sizes the profiler's rings); the
+  **asset database** (`assets()`, over the files and the job system, its cache in `<state>/cache/assets`, a mod's layer
+  limited by `assets.mod_memory_limit`; it has no importers and has not scanned: the program adds them and calls `scan()`);
+  and the **mods** of `--mod`, each mounted under its
+  folder's name with `CoreCvars::modLimits()` (and, after the program's `scan`, applied to the database). The destructor undoes it in the reverse order and puts the log's default
   level and the profiler's switch back as it found them. One at a time: the log, the crash handler and the assertion handler belong to the process, so a second
-  `create` is refused and says why. The thread that made it owns the cvars and the bus (`tick()` marks a frame for the profiler, looks at the memory budgets (`memory().checkBudgets()`), then does `bus.dispatch()`).
+  `create` is refused and says why. The thread that made it owns the cvars and the bus (`tick()` marks a frame for the profiler, looks at the memory budgets (`memory().checkBudgets()`), installs the finished imports (`assets().update()`), then does `bus.dispatch()`, where the `assets::Updated` events are delivered).
   It also owns the **memory tracker** (`memory()`, a `memory::Tracker`, the first member so that it is destroyed last):
   nothing allocates through a category yet, so it is empty until a system asks for one.
   `saveSettings()` writes the user layer, only what the user set (neither the base game's values nor this run's command
   line), to `settings.json` through a temporary file renamed over it. `runConsole(in, out)` reads lines, runs them on the
   cvar console plus `status`, `save`, `quit`, `profile` (the profiler's command, writing to `<state>/profiles`) and
   `memory [status]` (the process's memory as the system reports it, and the table of tracked categories: live, peak,
-  blocks, limit and budget, with "over budget" and the count of refusals; `app::memoryCommand`),
-  writes the result (an error as `error: ...`) and ticks after each line so
+  blocks, limit and budget, with "over budget" and the count of refusals; `app::memoryCommand`) and `assets [status |
+  list [prefix] | import [path] | wait | rescan | save | gc]` (the asset database: counts, the first 200 assets with
+  status, version, size and the first line of an error, imports, a rescan that applies the changes, the manifest, the cache's
+  garbage; `app::assetsCommand`), writes the result (an error as `error: ...`) and ticks after each line so
   that a change is in effect before the next; a line over the console's limit is refused without being kept whole.
   `mountMod(name, folder)` mounts one later, with the limits as they are then. `Game`'s `main` makes one and, with
   `--console`, runs the console on standard input. Not there yet: a main loop and a window, a name for the application
@@ -665,19 +752,22 @@ it sets the default of `log.level`); a problem is a
   `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
   `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
-  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/` and `Tests/App/`; helpers the
+  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/`, `Tests/Assets/` and `Tests/App/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room; `Support/Process.hpp` runs a program and says how it ended; `Support/RandomValue.hpp` makes random
   documents, `Support/SerializationFixtures.hpp` has the described types the serialization tests share and
-  `Support/CountingResource.hpp` is a `pmr` resource that counts, and can be made to refuse, for the memory tests).
+  `Support/CountingResource.hpp` is a `pmr` resource that counts, and can be made to refuse, for the memory tests, and
+  `Support/MemoryFiles.hpp` is a file system with one trusted layer in memory, `base`, whose files a test changes with `set`
+  and shows with `rescan()`, for the asset tests, and `Support/AssetFixtures.hpp` has the test importers (a shouting one
+  that counts its calls, one that waits at a gate) and `Setup`, a database's whole surroundings, for the same).
   `Tests/CrashHelper/` is not part of
   `CoreTests`: it is a program of its own that crashes on purpose, in thirteen ways, and the tests of `Tests/Crash/` start
   it as a child process and read the report it leaves (a test cannot crash itself). `Tests/Dependencies/doctest` is a git submodule,
   wired up in `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies
   `main`): only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above
   for what is tested and how.
-- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (a headless `main` that makes an `app::Application`). Owns
+- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (a headless `main` that makes an `app::Application`, registers `JsonImporter` for `.json` and scans the assets). Owns
   `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
   guarded with `if(EXISTS ...)` (its input doesn't exist yet, so today it is skipped); the asset pipeline of the plan

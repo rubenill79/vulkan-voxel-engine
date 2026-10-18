@@ -4,11 +4,13 @@
 
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "App/Application.hpp"
 #include "App/CommandLine.hpp"
+#include "Assets/Importers.hpp"
 #include "Logging/Log.hpp"
 
 namespace {
@@ -42,6 +44,11 @@ int main(int argc, char **argv) {
     return 1;
   }
   app::Application &application = **created;
+
+  // The assets: the importers this program knows (data files only, for now), then a scan, which imports nothing; an asset
+  // is imported when something asks for it (`assets import` in the console, a system that reads it).
+  application.assets().addImporter(std::make_unique<assets::JsonImporter>());
+  application.assets().scan();
 
   if (application.options().commandLine.console) {
     application.runConsole(std::cin, std::cout);

@@ -112,7 +112,24 @@ public:
     return result;
   }
 
+  using Source::read;
+
   std::expected<std::vector<std::byte>, Error> read(std::string_view path, std::uint64_t maxSize) const override {
+    return readFile<std::vector<std::byte>>(path, maxSize, [](std::size_t size) { return std::vector<std::byte>(size); });
+  }
+
+  std::expected<std::pmr::vector<std::byte>, Error> read(std::string_view path, std::uint64_t maxSize,
+                                                         std::pmr::memory_resource &memory) const override {
+    return readFile<std::pmr::vector<std::byte>>(path, maxSize, [&memory](std::size_t size) {
+      return std::pmr::vector<std::byte>(size, std::pmr::polymorphic_allocator<std::byte>(&memory));
+    });
+  }
+
+private:
+  // One reading for both kinds of vector: `make(size)` makes the zeroed buffer, and a `std::bad_alloc` out of it (a memory
+  // category at its limit, or a machine without the memory) is the same refusal.
+  template <typename Bytes, typename Make>
+  std::expected<Bytes, Error> readFile(std::string_view path, std::uint64_t maxSize, Make make) const {
     // Never reached with a path the virtual file system has not checked, but a source is a public interface.
     if (std::string_view const problem = pathProblem(path); !problem.empty()) {
       return std::unexpected(Error{ErrorCode::InvalidPath, std::format("'{}': {}", path, problem)});
@@ -142,7 +159,7 @@ public:
     }
 
     try {
-      std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+      Bytes bytes = make(static_cast<std::size_t>(size));
       if (size > 0 && !stream.read(reinterpret_cast<char *>(bytes.data()), size)) {
         return std::unexpected(Error{ErrorCode::Io, std::format("cannot read '{}' in '{}'", path, toUtf8(root))});
       }
@@ -155,11 +172,24 @@ public:
     }
   }
 
-private:
   fs::path root;
 };
 
 } // namespace
+
+std::expected<std::pmr::vector<std::byte>, Error> Source::read(std::string_view path, std::uint64_t maxSize,
+                                                               std::pmr::memory_resource &memory) const {
+  std::expected<std::vector<std::byte>, Error> plain = read(path, maxSize);
+  if (!plain) {
+    return std::unexpected(std::move(plain.error()));
+  }
+  try {
+    return std::pmr::vector<std::byte>(plain->begin(), plain->end(), std::pmr::polymorphic_allocator<std::byte>(&memory));
+  } catch (std::bad_alloc const &) {
+    return std::unexpected(Error{ErrorCode::LimitExceeded,
+                                 std::format("not enough memory to hold '{}' ({} bytes)", path, plain->size())});
+  }
+}
 
 std::shared_ptr<Source> directorySource(fs::path root) { return std::make_shared<DirectorySource>(std::move(root)); }
 

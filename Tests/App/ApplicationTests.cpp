@@ -535,7 +535,16 @@ TEST_CASE("the_status_names_the_layers_and_the_names_no_cvar_has") {
   CHECK_FALSE(status.ends_with('\n'));
   CHECK(contains(status, "names no cvar has (yet): nothing.here, nothing.in_base, nothing.in_settings"));
   CHECK(contains(status, "cvars: "));
-  CHECK(application->console().execute("status").text == status);
+
+  // The memory line is the operating system's own figure for the process and moves between two calls (found as a failure
+  // of one run in three); everything else is the same text.
+  auto const withoutMemoryLine = [](std::string text) {
+    std::size_t const begin = text.find("\nmemory: ");
+    REQUIRE(begin != std::string::npos);
+    text.erase(begin, text.find('\n', begin + 1) - begin);
+    return text;
+  };
+  CHECK(withoutMemoryLine(application->console().execute("status").text) == withoutMemoryLine(status));
 }
 
 TEST_CASE("the_application_commands_take_no_arguments") {

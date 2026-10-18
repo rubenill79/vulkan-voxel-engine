@@ -11,6 +11,7 @@
 #include <system_error>
 #include <utility>
 
+#include "App/AssetsCommand.hpp"
 #include "App/MemoryCommand.hpp"
 #include "App/ProfileCommand.hpp"
 #include "Assert/Assert.hpp"
@@ -155,6 +156,7 @@ Application::~Application() {
   if (logStarted_) {
     logging::info(channel, "shutting down");
   }
+  assets_.reset(); // cancels its queued imports and waits for the running ones: they need the jobs
   jobs_.reset();
   profiler::setEnabled(profilerBefore_);
   if (crashOptions_) {
@@ -239,7 +241,20 @@ std::expected<void, std::string> Application::start() {
   }
   jobs_ = std::make_unique<jobs::JobSystem>(core_->workerCount());
 
-  // 6. The mods of the command line.
+  // 6. The asset database: importers and the first scan are the program's (it knows what its assets are).
+  assets::DatabaseConfig assetConfig;
+  assetConfig.files = &vfs_;
+  assetConfig.jobs = jobs_.get();
+  assetConfig.cacheDirectory = stateDirectory_ / "cache" / "assets";
+  assetConfig.memory = &memory_;
+  assetConfig.bus = &bus_;
+  // Asked from the job threads, once for each layer: the base game's layer is not limited, a mod's is.
+  assetConfig.memoryLimit = [this](std::string_view layer) -> std::uint64_t {
+    return layer == "base" ? 0 : core_->assetsModMemoryLimit.get();
+  };
+  assets_ = std::make_unique<assets::AssetDatabase>(std::move(assetConfig));
+
+  // 7. The mods of the command line.
   for (std::filesystem::path const &folder : commandLine.mods) {
     std::filesystem::path const normal = folder.lexically_normal();
     std::filesystem::path name = normal.filename();
@@ -317,6 +332,9 @@ std::expected<vfs::Report, vfs::Error> Application::mountMod(std::string name, s
   logging::info(channel, "mounted the mod {} from {}: {} files added or replaced", name, folder.string(),
                 mounted->changes.size());
   logSkipped(name, mounted->skipped);
+  if (assets_) {
+    assets_->apply(*mounted); // a no-op until the program has scanned; after that, the mod's files become assets
+  }
   return mounted;
 }
 
@@ -353,6 +371,9 @@ std::expected<std::filesystem::path, std::string> Application::saveSettings() {
 void Application::tick() {
   profiler::markFrame();
   memory_.checkBudgets();
+  if (assets_) {
+    assets_->update(); // installs the imports that finished; their events are delivered just below
+  }
   bus_.dispatch();
 }
 
@@ -391,7 +412,12 @@ void Application::addCommands() {
                           }) &&
       console_.addCommand("memory", app::memoryUsage,
                           "Show what the process holds and the tracked memory categories with their limits and budgets.",
-                          [this](std::span<std::string const> arguments) { return memoryCommand(arguments, memory_); });
+                          [this](std::span<std::string const> arguments) { return memoryCommand(arguments, memory_); }) &&
+      console_.addCommand("assets", app::assetsUsage,
+                          "Show the assets and what the imports have done, queue imports, rescan the files, clean the cache.",
+                          [this](std::span<std::string const> arguments) {
+                            return assetsCommand(arguments, *assets_, vfs_);
+                          });
   ENGINE_CHECK(added, "the application's console commands could not be added");
 }
 
@@ -440,6 +466,11 @@ std::string Application::status() const {
   }
   text += std::format("files: {} in {} layers{}{}\n", vfs_.fileCount(), vfs_.layers().size(), layers.empty() ? "" : ": ",
                       layers);
+  if (assets_) {
+    assets::DatabaseStats const stats = assets_->stats();
+    text += std::format("assets: {} ({} ready, {} pending, {} importing, {} failed)\n", stats.assets, stats.ready,
+                        stats.pending, stats.importing, stats.failed);
+  }
   text += std::format("cvars: {} defined\n", registry_.names({}, true).size());
 
   // Names that the files or the command line gave and no cvar has (yet): a typo, or a cvar that is defined later.

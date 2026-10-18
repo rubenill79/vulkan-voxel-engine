@@ -9,9 +9,10 @@ namespace resources {
 /**
  * @brief The identity of an asset, as a resource cache sees it.
  *
- * An opaque value: the cache only compares and hashes it. It is 64 bits for now; the asset database of the plan
- * (A10) will mint stable GUIDs, and what a cache keeps does not change when it does. The same id in two caches
- * of different resource types names two unrelated resources.
+ * An opaque value: the cache only compares and hashes it. The asset database gives each asset the hash of its virtual
+ * path (`assets::idOf`, ADR 005), so a mod's file that replaces the base game's has the same id; a cache keeps
+ * working if a later decision changes how ids are made. The same id in two caches of different resource types names
+ * two unrelated resources.
  */
 struct AssetId {
   std::uint64_t value = 0;

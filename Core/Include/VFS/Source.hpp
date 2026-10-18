@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <span>
 #include <string>
@@ -70,6 +71,18 @@ public:
    * aside for it: the file may have grown since the scan.
    */
   virtual std::expected<std::vector<std::byte>, Error> read(std::string_view path, std::uint64_t maxSize) const = 0;
+
+  /**
+   * @brief Read a whole file into memory taken from `memory`, so that a memory category counts what a layer makes the
+   * program hold, and refuses it at its limit.
+   *
+   * Fails as `read` does; when `memory` cannot give the bytes (a category at its limit throws `std::bad_alloc`) the
+   * failure is `LimitExceeded`. The default reads with `read` and copies, which holds the file twice for a moment; a
+   * source that can read straight into the buffer overrides it. A source that overrides `read` needs
+   * `using Source::read;` so that this overload stays visible through it.
+   */
+  virtual std::expected<std::pmr::vector<std::byte>, Error> read(std::string_view path, std::uint64_t maxSize,
+                                                                  std::pmr::memory_resource &memory) const;
 };
 
 /**
@@ -105,6 +118,7 @@ public:
   bool remove(std::string_view path);
 
   std::expected<Scan, Error> scan(Limits const &limits) const override;
+  using Source::read;
   std::expected<std::vector<std::byte>, Error> read(std::string_view path, std::uint64_t maxSize) const override;
 
 private:

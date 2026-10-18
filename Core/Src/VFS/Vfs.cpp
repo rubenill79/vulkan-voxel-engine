@@ -267,26 +267,37 @@ std::expected<FileStat, Error> Vfs::stat(std::string_view path) const {
   return FileStat{std::string(path), layerById(it->second.layer).name, it->second.info};
 }
 
-std::expected<std::vector<std::byte>, Error> Vfs::read(std::string_view path) const {
+std::expected<Vfs::Located, Error> Vfs::locate(std::string_view path) const {
   if (std::string_view const problem = pathProblem(path); !problem.empty()) {
     return std::unexpected(invalidPath(path, problem));
   }
 
-  std::shared_ptr<Source> source;
-  std::uint64_t maxSize = 0;
-  {
-    std::shared_lock const readers(lock);
-    auto const it = effective.find(path);
-    if (it == effective.end()) {
-      std::string prefix;
-      return std::unexpected(noFile(path, openDirectory(path, prefix).has_value()));
-    }
-    Layer const &layer = layerById(it->second.layer);
-    source = layer.source;
-    maxSize = layer.limits.maxFileSize;
+  std::shared_lock const readers(lock);
+  auto const it = effective.find(path);
+  if (it == effective.end()) {
+    std::string prefix;
+    return std::unexpected(noFile(path, openDirectory(path, prefix).has_value()));
+  }
+  Layer const &layer = layerById(it->second.layer);
+  return Located{layer.source, layer.limits.maxFileSize};
+}
+
+std::expected<std::vector<std::byte>, Error> Vfs::read(std::string_view path) const {
+  std::expected<Located, Error> const found = locate(path);
+  if (!found) {
+    return std::unexpected(found.error());
   }
   // The bytes come from disk, outside the lock: a slow read must not hold up a mount, or the readers behind it.
-  return source->read(path, maxSize);
+  return found->source->read(path, found->maxSize);
+}
+
+std::expected<std::pmr::vector<std::byte>, Error> Vfs::read(std::string_view path,
+                                                            std::pmr::memory_resource &memory) const {
+  std::expected<Located, Error> const found = locate(path);
+  if (!found) {
+    return std::unexpected(found.error());
+  }
+  return found->source->read(path, found->maxSize, memory);
 }
 
 std::expected<Vfs::Index::const_iterator, Error> Vfs::openDirectory(std::string_view directory,

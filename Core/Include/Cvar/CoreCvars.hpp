@@ -44,6 +44,9 @@ namespace cvar {
  *   `workerCount()`.
  * - `vfs.mod_max_file_size`, `vfs.mod_max_entries`, `vfs.mod_max_depth`: what a mod's folder may hold
  *   (`vfs::Limits::untrusted()`, Docs/adr/001-modding-security.md). Read when a mod is mounted: `modLimits()`.
+ * - `assets.mod_memory_limit`: how many bytes the assets of one mod's layer may hold at once, asked when the layer's
+ *   first asset is imported (`assets::DatabaseConfig::memoryLimit`; the base game's layer has no limit). The default is a
+ *   proposal, not a measurement.
  * - `profiler.enabled`: whether the profiler records zones (`profiler::setEnabled`). Live: `apply` sets it. Off by default.
  * - `profiler.capacity`: how many zones each thread's ring holds (`profiler::Config::eventsPerThread`). Restart:
  *   `profilerConfig()`.
@@ -78,6 +81,7 @@ public:
   Cvar<std::uint64_t> vfsModMaxFileSize;
   Cvar<std::uint64_t> vfsModMaxEntries;
   Cvar<std::uint32_t> vfsModMaxDepth;
+  Cvar<std::uint64_t> assetsModMemoryLimit;
   Cvar<bool> profilerEnabled;
   Cvar<std::uint32_t> profilerCapacity;
 
