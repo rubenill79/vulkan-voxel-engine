@@ -11,8 +11,10 @@
 #include <system_error>
 #include <utility>
 
+#include "App/ProfileCommand.hpp"
 #include "Assert/Assert.hpp"
 #include "Platform/Directories.hpp"
+#include "Profiler/Profiler.hpp"
 #include "VFS/Source.hpp"
 
 namespace app {
@@ -152,6 +154,7 @@ Application::~Application() {
     logging::info(channel, "shutting down");
   }
   jobs_.reset();
+  profiler::setEnabled(profilerBefore_);
   if (crashOptions_) {
     crash::uninstall();
   }
@@ -164,6 +167,7 @@ Application::~Application() {
 
 std::expected<void, std::string> Application::start() {
   CommandLine const &commandLine = options_.commandLine;
+  profilerBefore_ = profiler::enabled(); // put back by the destructor, whatever the cvars make of it meanwhile
 
   // 1. The state folder, and the log.
   if (commandLine.stateDirectory) {
@@ -223,6 +227,7 @@ std::expected<void, std::string> Application::start() {
   // 5. What the restart cvars decide, now that they are known.
   registry_.finishStartup();
   core_->apply();
+  profiler::configure(core_->profilerConfig());
   logging::pruneFiles(stateDirectory_ / "logs", options_.application, core_->logKeepFiles.get());
   if (crashOptions_ && crashOptions_->keepReports != core_->crashKeepReports.get()) {
     crashOptions_->keepReports = core_->crashKeepReports.get();
@@ -343,7 +348,10 @@ std::expected<std::filesystem::path, std::string> Application::saveSettings() {
   return settingsFile_;
 }
 
-void Application::tick() { bus_.dispatch(); }
+void Application::tick() {
+  profiler::markFrame();
+  bus_.dispatch();
+}
 
 void Application::addCommands() {
   bool const added =
@@ -372,6 +380,11 @@ void Application::addCommands() {
                               return cvar::CommandResult{false, "status takes no arguments"};
                             }
                             return cvar::CommandResult{true, status()};
+                          }) &&
+      console_.addCommand("profile", app::profileUsage,
+                          "Show what the profiler recorded, or write it as a trace. Turn it on with profiler.enabled.",
+                          [this](std::span<std::string const> arguments) {
+                            return profileCommand(arguments, stateDirectory_ / "profiles", options_.application);
                           });
   ENGINE_CHECK(added, "the application's console commands could not be added");
 }
@@ -407,6 +420,7 @@ std::string Application::status() const {
     text += "crash reports: not installed\n";
   }
   text += std::format("job workers: {}\n", jobs_ ? jobs_->workerCount() : 0u);
+  text += std::format("profiler: {}\n", profiler::enabled() ? "on" : "off");
 
   std::string layers;
   for (std::string const &layer : vfs_.layers()) {

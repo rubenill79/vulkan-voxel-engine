@@ -1,7 +1,6 @@
 #include "Jobs/JobSystem.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <iterator>
 #include <string_view>
 #include <utility>
@@ -9,6 +8,7 @@
 #include "Assert/Assert.hpp"
 #include "Crash/Crash.hpp"
 #include "Platform/Thread.hpp"
+#include "Profiler/Profiler.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
 #include <emmintrin.h>
@@ -218,13 +218,17 @@ void JobSystem::execute(Queued &job, Worker *worker) {
     worker->runningJob.store(job.label, std::memory_order_relaxed);
     ++worker->depth;
   }
-  auto const start = std::chrono::steady_clock::now();
+  // The profiler's clock, so that the zone the job becomes costs no clock read of its own.
+  std::uint64_t const start = profiler::now();
   job.run();
   // What the job captured goes now, before it counts as finished: a thread whose wait returns must be able to
   // destroy anything the job's captures referred to.
   job.run = nullptr;
-  auto const nanoseconds = static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+  std::uint64_t const end = profiler::now();
+  std::uint64_t const nanoseconds = end - start;
+  if (profiler::enabled()) {
+    profiler::record(job.label, start, end);
+  }
   if (worker) {
     --worker->depth;
     worker->runningJob.store(outer, std::memory_order_relaxed);

@@ -38,16 +38,38 @@ CoreCvars::CoreCvars(Registry &registry) {
       "vfs.mod_max_depth", static_cast<std::uint32_t>(untrusted.maxDepth),
       Meta("The deepest path a mod's file may have, read when a mod is mounted.").withRange(1, 255));
 
+  profilerEnabled = registry.define<bool>(
+      "profiler.enabled", false,
+      Meta("Record where the time goes (zones, jobs, frames) for `profile summary` and `profile dump`. Off, a zone costs "
+           "one atomic read."));
+  profilerCapacity = registry.define<std::uint32_t>(
+      "profiler.capacity", static_cast<std::uint32_t>(profiler::defaultEventsPerThread),
+      Meta("How many zones each thread keeps, the newest (rounded up to a power of two, 24 bytes each).")
+          .withRange(static_cast<double>(profiler::minEventsPerThread), static_cast<double>(profiler::maxEventsPerThread))
+          .restartOnly());
+
   if (registry.bus() != nullptr) {
     subscription_ = registry.bus()->subscribe<Changed>([this](Changed const &changed) {
+      // Each live cvar moves only what it controls: a change of one must not undo what someone else did to another.
       if (changed.name == "log.level") {
-        apply();
+        logging::setDefaultLevel(logLevel.get());
+      } else if (changed.name == "profiler.enabled") {
+        profiler::setEnabled(profilerEnabled.get());
       }
     });
   }
 }
 
-void CoreCvars::apply() const { logging::setDefaultLevel(logLevel.get()); }
+void CoreCvars::apply() const {
+  logging::setDefaultLevel(logLevel.get());
+  profiler::setEnabled(profilerEnabled.get());
+}
+
+profiler::Config CoreCvars::profilerConfig() const {
+  profiler::Config config;
+  config.eventsPerThread = profilerCapacity.get();
+  return config;
+}
 
 unsigned CoreCvars::workerCount() const {
   std::uint32_t const workers = jobsWorkers.get();

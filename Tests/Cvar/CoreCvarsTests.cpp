@@ -9,6 +9,8 @@
 #include "Cvar/Cvar.hpp"
 #include "Jobs/JobSystem.hpp"
 #include "Logging/Log.hpp"
+#include "Profiler/Profiler.hpp"
+#include "Support/ProfilerSession.hpp"
 
 using namespace cvar;
 
@@ -36,19 +38,24 @@ TEST_CASE("the_core_cvars_start_at_the_values_the_code_they_will_control_has_tod
   CHECK(core.jobsWorkers.get() == 0);
   CHECK(core.workerCount() == jobs::JobSystem::recommendedWorkerCount());
   CHECK(core.modLimits() == vfs::Limits::untrusted());
+  CHECK_FALSE(core.profilerEnabled.get());
+  CHECK(core.profilerCapacity.get() == profiler::defaultEventsPerThread);
+  CHECK(core.profilerConfig().eventsPerThread == profiler::defaultEventsPerThread);
 
   CHECK(registry.names("log.") == std::vector<std::string>{"log.keep_files", "log.level"});
   CHECK(registry.names("crash.") == std::vector<std::string>{"crash.keep_reports"});
   CHECK(registry.names("jobs.") == std::vector<std::string>{"jobs.workers"});
   CHECK(registry.names("vfs.") ==
         std::vector<std::string>{"vfs.mod_max_depth", "vfs.mod_max_entries", "vfs.mod_max_file_size"});
+  CHECK(registry.names("profiler.") == std::vector<std::string>{"profiler.capacity", "profiler.enabled"});
   for (std::string const &name : registry.names()) {
     CHECK_MESSAGE(!registry.info(name)->meta.help.empty(), name);
   }
-  for (std::string const &name : {"log.keep_files", "crash.keep_reports", "jobs.workers"}) {
+  for (std::string const &name : {"log.keep_files", "crash.keep_reports", "jobs.workers", "profiler.capacity"}) {
     CHECK_MESSAGE(registry.info(name)->meta.restart, name);
   }
-  for (std::string const &name : {"log.level", "vfs.mod_max_depth", "vfs.mod_max_entries", "vfs.mod_max_file_size"}) {
+  for (std::string const &name :
+       {"log.level", "vfs.mod_max_depth", "vfs.mod_max_entries", "vfs.mod_max_file_size", "profiler.enabled"}) {
     CHECK_MESSAGE(!registry.info(name)->meta.restart, name);
   }
 }
@@ -253,4 +260,66 @@ TEST_CASE("help_for_a_core_cvar_gives_its_range_in_full") {
   CHECK(contains(size.text, "in bytes, from 1 to 1125899906842624"));
   CHECK(contains(console.execute("set vfs.mod_max_entries 2000000000").text,
                  "2000000000 is outside the range 1 to 1000000000"));
+}
+
+TEST_CASE("the_profiler_follows_its_cvar_when_the_bus_dispatches_and_a_change_of_another_cvar_leaves_it_alone") {
+  LevelGuard guard;
+  support::ProfilerSession::reset();
+  events::EventBus bus;
+  Registry registry(&bus);
+  CoreCvars core(registry);
+
+  CHECK(registry.set("profiler.enabled", "true").has_value());
+  CHECK_FALSE(profiler::enabled());
+  bus.dispatch();
+  CHECK(profiler::enabled());
+
+  // Someone else switches it off; a change of another cvar must not switch it on again, nor the profiler's change move
+  // the log level that someone else set.
+  profiler::setEnabled(false);
+  logging::setDefaultLevel(logging::Level::Error);
+  CHECK(registry.set("log.keep_files", "3").has_value());
+  CHECK(registry.set("jobs.workers", "2").has_value());
+  bus.dispatch();
+  CHECK_FALSE(profiler::enabled());
+
+  CHECK(registry.set("profiler.enabled", "false").has_value());
+  bus.dispatch();
+  CHECK_FALSE(profiler::enabled());
+  CHECK(logging::defaultLevel() == logging::Level::Error);
+  CHECK(registry.set("profiler.enabled", "1").has_value());
+  bus.dispatch();
+  CHECK(profiler::enabled());
+  CHECK(logging::defaultLevel() == logging::Level::Error);
+  support::ProfilerSession::reset();
+}
+
+TEST_CASE("apply_sets_the_profiler_from_its_cvar_without_a_bus") {
+  support::ProfilerSession::reset();
+  Registry registry;
+  CoreCvars core(registry);
+  CHECK(registry.set("profiler.enabled", "true").has_value());
+  CHECK_FALSE(profiler::enabled());
+  core.apply();
+  CHECK(profiler::enabled());
+  CHECK(registry.reset("profiler.enabled").has_value());
+  core.apply();
+  CHECK_FALSE(profiler::enabled());
+  support::ProfilerSession::reset();
+}
+
+TEST_CASE("the_profiler_capacity_has_a_floor_and_a_ceiling_and_waits_for_the_next_run") {
+  Registry registry;
+  CoreCvars core(registry);
+  CHECK(contains(registry.set("profiler.capacity", "255").error(), "outside the range 256 to 16777216"));
+  CHECK(contains(registry.set("profiler.capacity", "16777217").error(), "outside the range 256 to 16777216"));
+  CHECK(registry.set("profiler.capacity", "256").has_value());
+  CHECK(registry.set("profiler.capacity", "16777216").has_value());
+  CHECK(registry.set("profiler.capacity", "1000").has_value());
+  CHECK(core.profilerConfig().eventsPerThread == 1000); // the profiler rounds it up to 1024 itself
+
+  registry.finishStartup();
+  CHECK(registry.set("profiler.capacity", "2048").has_value());
+  CHECK(core.profilerCapacity.get() == 1000);
+  CHECK(registry.info("profiler.capacity")->pendingRestart);
 }

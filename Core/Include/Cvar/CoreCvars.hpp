@@ -5,6 +5,7 @@
 #include "Cvar/Cvar.hpp"
 #include "Events/Subscription.hpp"
 #include "Logging/Log.hpp"
+#include "Profiler/Profiler.hpp"
 #include "VFS/Types.hpp"
 
 namespace serialization {
@@ -43,6 +44,9 @@ namespace cvar {
  *   `workerCount()`.
  * - `vfs.mod_max_file_size`, `vfs.mod_max_entries`, `vfs.mod_max_depth`: what a mod's folder may hold
  *   (`vfs::Limits::untrusted()`, Docs/adr/001-modding-security.md). Read when a mod is mounted: `modLimits()`.
+ * - `profiler.enabled`: whether the profiler records zones (`profiler::setEnabled`). Live: `apply` sets it. Off by default.
+ * - `profiler.capacity`: how many zones each thread's ring holds (`profiler::Config::eventsPerThread`). Restart:
+ *   `profilerConfig()`.
  */
 class CoreCvars {
 public:
@@ -55,7 +59,7 @@ public:
   CoreCvars(CoreCvars const &) = delete;
   CoreCvars &operator=(CoreCvars const &) = delete;
 
-  /** @brief Push the live values to what they control (today the default log level). */
+  /** @brief Push the live values to what they control: the default log level and whether the profiler records. */
   void apply() const;
 
   /** @brief The worker count to give the job system: `jobs.workers`, or the recommended one for 0. */
@@ -64,6 +68,9 @@ public:
   /** @brief The limits to mount a mod with. */
   vfs::Limits modLimits() const;
 
+  /** @brief What to give `profiler::configure`: the ring size of `profiler.capacity`. */
+  profiler::Config profilerConfig() const;
+
   Cvar<logging::Level> logLevel;
   Cvar<std::uint32_t> logKeepFiles;
   Cvar<std::uint32_t> crashKeepReports;
@@ -71,6 +78,8 @@ public:
   Cvar<std::uint64_t> vfsModMaxFileSize;
   Cvar<std::uint64_t> vfsModMaxEntries;
   Cvar<std::uint32_t> vfsModMaxDepth;
+  Cvar<bool> profilerEnabled;
+  Cvar<std::uint32_t> profilerCapacity;
 
 private:
   events::Subscription subscription_;

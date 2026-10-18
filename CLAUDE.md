@@ -21,7 +21,8 @@ third-party dependencies wired up) and the first pieces of engine code: the enti
 the resource cache, the job system, the virtual file system, the math layer (hashing, random numbers, exact
 functions, noise), the assertions, the log, the crash handler and the serialization layer (descriptors of data types,
 the `Value` tree, JSON with comments, typed conversion with versions and migrations), the cvars with their command
-console and the headless application skeleton that starts these pieces in order, with their tests. `Game` is a headless
+console, the profiler (CPU zones recorded per thread, a text summary and a Chrome trace) and the headless application
+skeleton that starts these pieces in order, with their tests. `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
 thread count. The rest of the engine is still to be written, phase by phase.
@@ -227,8 +228,8 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 479
-tests passing (478 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 534
+tests passing (533 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
 flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (61 files) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
@@ -297,12 +298,14 @@ criterion also asks for waits for a generator.
   zero workers is valid and is the reference single-thread run (`runQueued()` runs the jobs nobody waits for). Jobs are
   `noexcept` (a throw ends the program); a job's captures are destroyed before it counts as finished; destroying the
   pool drops the queued jobs (their groups count them as finished) and waits for the running ones. `sampleStats()`
-  gives per-worker and per-label numbers for the overlay. **Measured by spike S3** (Release, 8 cores and 16 threads, 8,712
+  gives per-worker and per-label numbers for the overlay; every job that runs is also a zone of the profiler, under its
+  label. **Measured by spike S3** (Release, 8 cores and 16 threads, 8,712
   chunks generated and meshed): 9.2 times faster with 17 threads, the workers 99% busy, and one `submit` per chunk (46
   microseconds on average) within 4% of `parallelFor` at 8 workers; the one mutex over the queues showed no contention at that size of
   job, so work stealing is not planned. The rule is the grain: a job of about 50 microseconds or more per `submit`, finer
   work as `parallelFor` pieces (a piece costs 13 to 29 ns; a `submit` of an empty job costs 2 to 6 microseconds at 8 or
-  more workers). Not there yet: a task graph with dependencies, per-frame budgets, cancellation.
+  more workers); with the profiler on, a job of that size takes the same time (-0.4% to +0.1% from 0 to 16 workers).
+  Not there yet: a task graph with dependencies, per-frame budgets, cancellation.
 - **VFS** (`Core/Include/VFS/`, `Core/Src/VFS/`, namespace `vfs`): `Vfs`, the game's files as one tree built from
   layers. A layer is a `Source` under a name: `directorySource(path)` (a folder on disk) or `MemorySource` (for tests
   and generated data). The base game is the first layer and a mod's folder is mounted on top; where both have a path the
@@ -427,6 +430,52 @@ criterion also asks for waits for a generator.
   libstdc++ 14) with `clang -fsyntax-only`, never linked or run.** Not tested: that `prepareCurrentThread` on Windows (a
   32 KiB stack reserve) is needed (the stack-overflow tests pass without it), the exactness of the first frame (an
   address, not a return address) and a crash while a thread holds the memory sink's own lock.
+- **Profiler** (`Core/Include/Profiler/`, `Core/Src/Profiler/`, namespace `profiler`; the CPU half of the plan's profiler
+  line): where the time goes, per thread. One global recorder, like the log, **off until `setEnabled(true)`** (the cvar
+  `profiler.enabled`); off, a zone costs one relaxed atomic load. `ENGINE_ZONE("name")` (one per source line; the name
+  must be a string literal, it has to live as long as the program) times a scope, and `profiler::record(name, beginNs,
+  endNs)` adds a zone whose times the caller read from `profiler::now()` (the job system does, so a job's zone costs no
+  clock read of its own). A zone decides when it begins: switching the profiler inside a zone leaves that zone whole.
+  Each thread writes into a **ring of its own** (`profiler.capacity` zones, 65,536 by default, rounded up to a power of
+  two, 24 bytes each: 1.5 MiB for each thread that records, made at its first zone), three relaxed atomics a slot and a
+  `head` published with release, so recording takes no lock and does not allocate; a full ring keeps the newest zones
+  (a capture of it has one fewer, and `dropped` counts the others). A capture is a seqlock on the zone count: it copies
+  the window, looks at `head` again and keeps only the zones the writer cannot have reached, so it never returns a torn
+  zone and never stops a writer (a name is followed only after that check). There are at most `maxThreads` (256)
+  rings; a thread that ends keeps its ring, so its zones stay for the next capture, until `clear()`, and when the limit
+  is reached the ended ring with the lowest number is reused; a thread that finds no ring records nothing, is counted
+  in `droppedZones` and warns once on the log channel `profiler`. `markFrame()` records a boundary (the application's
+  `tick()` calls it; the last 8,192 are kept) and a frame is the time between two of them. `capture()` returns plain
+  data: the names (one for each text), a track for each thread by number (zones by begin, the longer first, equal ones
+  outer first) and the frames. `summarize` gives, for each zone name, the count, total, self time (its own, less the
+  zones inside it), mean and longest, for each thread the share of the capture it spent in zones, and the frame times
+  (mean, minimum, p50 and p99 by nearest rank, maximum); `formatSummary` writes that as text. `writeChromeTrace` and
+  `saveChromeTrace` (through a temporary file renamed over the old one) write the **Chrome trace event JSON**, which
+  **Perfetto** (`ui.perfetto.dev`) and `chrome://tracing` open: an `X` event for each zone and frame, times in
+  microseconds from the earliest begin with the nanoseconds as decimals, a track for each thread and one for the frames.
+  The console command is **`profile [status | summary [rows] | dump [file] | clear]`** (`app::profileCommand`, added by
+  the application; a dump goes to `<state>/profiles/profile-<date>-<time>.json` unless given a file). Engine zones so
+  far: every job (by its label; one for each helper job and one for the caller's share of a `parallelFor`, not one for
+  each piece), `events.dispatch`, `vfs.mount` and `vfs.rescan`. **Measured** (Release, this machine, 16 threads on 8
+  cores): `steady_clock::now()` costs 24 ns and ticks in steps of 100 ns (Windows' counter), so a zone costs **49 ns**
+  when on (two clock reads and a push) and, off, nothing that can be told from an empty loop (0.20 ns); 49 to 56 ns from
+  1 to 16 threads at once, so the rings do not contend; a zone shorter than the tick is 0 or 100 ns long. A job of 46
+  microseconds takes the same time on or off at 0 to 16 workers (-0.4% to +0.1%); with empty jobs the single queue
+  lock's noise (about 6 microseconds a job at 12 or more workers) is larger than any difference. A capture of 1,048,560
+  zones in 16 threads takes 28 ms (42 ms, slowest 63 ms, while the 16 threads record), `summarize` 4 ms and the trace
+  0.3 s and 94 MB (90 bytes a zone: JSON is big); Python's `json` module reads that file, **it was not opened in
+  Perfetto**. Tests: `Tests/Profiler/`, `Tests/App/ProfileCommandTests.cpp` and `Tests/Support/ProfilerSession.hpp`
+  (turns the profiler on for a test and puts everything back); one test captures while four threads wrap their rings
+  and checks that no zone is torn. 162 deliberate breakages: 158 caught in the end. The first pass caught 139 and found
+  eight gaps in the tests (thread numbers that repeat, frame times that were only counted, `clear` not forgetting the
+  zones of threads without a ring or the one warning, rings listed in the order they were made, the status line's
+  count of lost zones, the stats' count of zones from threads without a ring, the application's name in a dump), now closed; 11 did not compile and were rewritten. **The 4 left
+  cannot be told apart here:** the release fence in `push`, the acquire fence and the acquire read of `head` in `copyWindow`
+  (x86 and `-O0` make them no-ops: the Linux ThreadSanitizer job of CI is the real check, never run), and the number
+  a frame carries (a label that is only shown). Not there yet: GPU timestamps (phase 2), a live view in the editor, a
+  cheaper clock (`rdtsc`: the clock is nearly all of the 49 ns and its tick is coarse; a measured follow-up), counters
+  and plots (memory, queue lengths), links between a submit and the run of its job, arguments and colours on zones,
+  and anything on Linux beyond the syntax check.
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
   engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` (which also remembers the name per
   thread, up to 31 bytes, for `currentThreadName`: the log reads it on every line) and `lowerCurrentThreadPriority`, with
@@ -516,12 +565,13 @@ it sets the default of `log.level`); a problem is a
   escapes), a word that starts with `//` begins a comment, a line is at most 8192 bytes and commands nest at most 16
   deep. Built in: `help [name]`, `list [-a] [prefix]` (`-a` shows hidden), `get`, `set`, `reset`, `toggle`, and a bare
   cvar name shows it (`log.level`) or sets it (`log.level debug`); `addCommand(name, usage, help, handler)` adds the
-  program's own. **`CoreCvars`** (`CoreCvars.hpp`) defines the first seven, the pattern for the rest: `log.level` (live:
+  program's own. **`CoreCvars`** (`CoreCvars.hpp`) defines the first nine, the pattern for the rest: `log.level` (live:
   applied at the next `dispatch()` through `logging::setDefaultLevel`, and the log's level names are its enum names),
   `log.keep_files` and `crash.keep_reports` (restart, 1 to 1000), `jobs.workers` (restart, 0 to 256, 0 meaning
   `JobSystem::recommendedWorkerCount()`) and `vfs.mod_max_file_size` (1 to 2^50), `vfs.mod_max_entries` (1 to 10^9),
   `vfs.mod_max_depth` (1 to 255), the limits a mod's folder is mounted with, read when it is mounted (`modLimits()`;
-  the defaults are `vfs::Limits::untrusted()`). `app::Application` (next) builds the registry, loads the files and passes
+  the defaults are `vfs::Limits::untrusted()`), `profiler.enabled` (live, off) and `profiler.capacity` (restart, 256 to
+  2^24 zones a thread, 65,536; `profilerConfig()`). Each live cvar moves only what it controls when the bus dispatches. `app::Application` (next) builds the registry, loads the files and passes
   the values on to the log, the crash handler, the job system and the mods' mounts. Not there yet:
   the editor's console window and settings page, cvars declared by mods, a per-system command set, cvars that a thread
   other than the owner may write, and a binary form.
@@ -538,13 +588,14 @@ it sets the default of `log.level`); a problem is a
   layer, the user's `<state>/settings.json`, the `ENGINE_CVARS` variable, then the command line), where a wrong file or
   value is a line in `startupProblems()` and on the log and never stops the start; `finishStartup`, so the restart cvars
   are read once (`log.keep_files` prunes the logs through `logging::pruneFiles`, `crash.keep_reports` installs the crash
-  handler again with its number, `jobs.workers` sizes the `JobSystem`); and the **mods** of `--mod`, each mounted under its
+  handler again with its number, `jobs.workers` sizes the `JobSystem`, `profiler.capacity` sizes the profiler's rings); and the **mods** of `--mod`, each mounted under its
   folder's name with `CoreCvars::modLimits()`. The destructor undoes it in the reverse order and puts the log's default
-  level back. One at a time: the log, the crash handler and the assertion handler belong to the process, so a second
-  `create` is refused and says why. The thread that made it owns the cvars and the bus (`tick()` is `bus.dispatch()`).
+  level and the profiler's switch back as it found them. One at a time: the log, the crash handler and the assertion handler belong to the process, so a second
+  `create` is refused and says why. The thread that made it owns the cvars and the bus (`tick()` marks a frame for the profiler, then does `bus.dispatch()`).
   `saveSettings()` writes the user layer, only what the user set (neither the base game's values nor this run's command
   line), to `settings.json` through a temporary file renamed over it. `runConsole(in, out)` reads lines, runs them on the
-  cvar console plus `status`, `save` and `quit`, writes the result (an error as `error: ...`) and ticks after each line so
+  cvar console plus `status`, `save`, `quit` and `profile` (the profiler's command, writing to `<state>/profiles`),
+  writes the result (an error as `error: ...`) and ticks after each line so
   that a change is in effect before the next; a line over the console's limit is refused without being kept whole.
   `mountMod(name, folder)` mounts one later, with the limits as they are then. `Game`'s `main` makes one and, with
   `--console`, runs the console on standard input. Not there yet: a main loop and a window, a name for the application
@@ -554,7 +605,7 @@ it sets the default of `log.level`); a problem is a
   `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
   `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
-  `Tests/Serialization/`, `Tests/Cvar/` and `Tests/App/`; helpers the
+  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/` and `Tests/App/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room; `Support/Process.hpp` runs a program and says how it ended; `Support/RandomValue.hpp` makes random

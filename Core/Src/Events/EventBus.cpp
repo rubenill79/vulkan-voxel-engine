@@ -1,6 +1,7 @@
 #include "Events/EventBus.hpp"
 
 #include "Assert/Assert.hpp"
+#include "Profiler/Profiler.hpp"
 
 namespace events {
 
@@ -37,6 +38,7 @@ void BusState::dispatch() {
   if (dispatching != 0) {
     return;
   }
+  ENGINE_ZONE("events.dispatch");
 
   // Events published while this runs go into the (now empty) queue, so they wait for the next dispatch.
   std::vector<std::move_only_function<void()>> batch;

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "Assert/Assert.hpp"
+#include "Profiler/Profiler.hpp"
 #include "VFS/Path.hpp"
 
 namespace vfs {
@@ -123,6 +124,7 @@ Vfs::Layer const &Vfs::layerById(LayerId id) const {
 }
 
 std::expected<Report, Error> Vfs::mount(std::string name, std::shared_ptr<Source> source, Limits limits) {
+  ENGINE_ZONE("vfs.mount");
   if (name.empty()) {
     return std::unexpected(Error{ErrorCode::InvalidArgument, "a layer needs a name"});
   }
@@ -184,6 +186,7 @@ std::expected<Report, Error> Vfs::unmount(std::string_view name) {
 }
 
 Report Vfs::rescan() {
+  ENGINE_ZONE("vfs.rescan");
   std::lock_guard const mutate(mutation);
   Report report;
 

@@ -18,6 +18,7 @@
 #include "Events/EventBus.hpp"
 #include "Jobs/JobSystem.hpp"
 #include "Logging/Log.hpp"
+#include "Profiler/Profiler.hpp"
 #include "VFS/Vfs.hpp"
 
 namespace app {
@@ -64,7 +65,8 @@ struct Options {
  *    is not a problem; a file or a value that is wrong is one line in `startupProblems()` and on the log, and the rest is
  *    used. Nothing in this step is fatal.
  * 5. `finishStartup`: the restart cvars are read once. `log.keep_files` prunes the logs, `crash.keep_reports` is given to
- *    the crash handler, `jobs.workers` sizes the job system.
+ *    the crash handler, `profiler.capacity` sizes the profiler's rings, `jobs.workers` sizes the job system. The live
+ *    cvars are applied (`profiler.enabled` switches the profiler on or off).
  * 6. The mods of `--mod` are mounted, each under the name of its folder, with the limits of the `vfs.mod_*` cvars (a mod
  *    that cannot be mounted is a problem line too).
  *
@@ -124,7 +126,10 @@ public:
    */
   std::expected<std::filesystem::path, std::string> saveSettings();
 
-  /** @brief One step of the program's loop: deliver the events that were published (cvar changes among them). */
+  /**
+   * @brief One step of the program's loop, one frame: tell the profiler that a frame begins, and deliver the events that
+   * were published (cvar changes among them). The program's main loop calls it once per frame.
+   */
   void tick();
 
   /** @brief Ask the program to stop: the console loop ends. Nothing else is stopped by it. */
@@ -163,6 +168,7 @@ private:
   std::optional<crash::Options> crashOptions_;
   std::vector<std::string> problems_;
   logging::Level levelBefore_ = logging::Level::Info;
+  bool profilerBefore_ = false;
   bool logStarted_ = false;
   bool quit_ = false;
 
