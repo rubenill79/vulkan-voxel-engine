@@ -22,7 +22,9 @@ report folder with the stack and the last log lines, and on Windows a small mini
 is made of with a few macros, and is written to and read from JSON with comments, with versions, old names and
 migrations) in `Core/Include/Serialization/`, and the engine's settings (named, typed cvars in layers, with ranges,
 restart-only values, a file format, a command-line form and a text console) in `Core/Include/Cvar/`, and the profiler (CPU zones recorded per thread, a text summary and a Chrome trace that
-Perfetto opens) in `Core/Include/Profiler/`, and the headless
+Perfetto opens) in `Core/Include/Profiler/`, and memory (tracked categories that count what goes through them, with an
+exact limit for what a mod may hold and a soft budget for the engine's own, and a linear arena with a scratch arena for
+each thread) in `Core/Include/Memory/`, and the headless
 application skeleton that starts these pieces in order (log, crash handler, cvars and their files, job system, base game
 and mods on the file system, a console) in `Core/Include/App/`, with their tests in `Tests/`. `Game` is a headless
 `main` for now: `Game --help` lists its options and `Game --console` reads commands from standard input. The first spike, S3 (`Spikes/S3/`, off by default), measured how the job
@@ -89,7 +91,7 @@ plan) are off by default: `-DENGINE_BUILD_SPIKES=ON`, then `build/Spikes/S3/spik
 
 The code so far (the ECS registry, the event bus, the resource cache, the job system, the virtual
 file system, the math layer, the assertions, the log, the crash handler, the serialization layer, apart from its
-one header `GlmTypes.hpp`, which describes glm's vectors, and the cvars) uses none of the third-party libraries. Their wiring was checked with a throwaway program that used all five (glm,
+one header `GlmTypes.hpp`, which describes glm's vectors, the cvars, the profiler and the memory layer) uses none of the third-party libraries. Their wiring was checked with a throwaway program that used all five (glm,
 glfw, imgui, stb_image, tinygltf), built and run, then removed.
 
 **Tests** are in `Tests/`: one executable, `CoreTests`, written with [doctest](https://github.com/doctest/doctest)

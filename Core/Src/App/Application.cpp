@@ -11,9 +11,11 @@
 #include <system_error>
 #include <utility>
 
+#include "App/MemoryCommand.hpp"
 #include "App/ProfileCommand.hpp"
 #include "Assert/Assert.hpp"
 #include "Platform/Directories.hpp"
+#include "Platform/ProcessMemory.hpp"
 #include "Profiler/Profiler.hpp"
 #include "VFS/Source.hpp"
 
@@ -350,6 +352,7 @@ std::expected<std::filesystem::path, std::string> Application::saveSettings() {
 
 void Application::tick() {
   profiler::markFrame();
+  memory_.checkBudgets();
   bus_.dispatch();
 }
 
@@ -385,7 +388,10 @@ void Application::addCommands() {
                           "Show what the profiler recorded, or write it as a trace. Turn it on with profiler.enabled.",
                           [this](std::span<std::string const> arguments) {
                             return profileCommand(arguments, stateDirectory_ / "profiles", options_.application);
-                          });
+                          }) &&
+      console_.addCommand("memory", app::memoryUsage,
+                          "Show what the process holds and the tracked memory categories with their limits and budgets.",
+                          [this](std::span<std::string const> arguments) { return memoryCommand(arguments, memory_); });
   ENGINE_CHECK(added, "the application's console commands could not be added");
 }
 
@@ -421,6 +427,11 @@ std::string Application::status() const {
   }
   text += std::format("job workers: {}\n", jobs_ ? jobs_->workerCount() : 0u);
   text += std::format("profiler: {}\n", profiler::enabled() ? "on" : "off");
+  if (std::optional<platform::ProcessMemory> const process = platform::processMemory()) {
+    std::size_t const categories = memory_.snapshot().size();
+    text += std::format("memory: {} resident, {} tracked in {} {}\n", memory::formatBytes(process->residentBytes),
+                        memory::formatBytes(memory_.liveBytes()), categories, categories == 1 ? "category" : "categories");
+  }
 
   std::string layers;
   for (std::string const &layer : vfs_.layers()) {

@@ -21,7 +21,8 @@ third-party dependencies wired up) and the first pieces of engine code: the enti
 the resource cache, the job system, the virtual file system, the math layer (hashing, random numbers, exact
 functions, noise), the assertions, the log, the crash handler and the serialization layer (descriptors of data types,
 the `Value` tree, JSON with comments, typed conversion with versions and migrations), the cvars with their command
-console, the profiler (CPU zones recorded per thread, a text summary and a Chrome trace) and the headless application
+console, the profiler (CPU zones recorded per thread, a text summary and a Chrome trace), memory (tracked categories
+with limits and budgets, a linear arena and a scratch arena for each thread) and the headless application
 skeleton that starts these pieces in order, with their tests. `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
@@ -143,7 +144,7 @@ the stack trace of a failed assertion and a crash report have names in them; see
 
 The code written so far (the ECS registry, the event bus, the resource cache, the job system, the virtual file
 system, the math layer, the log, the crash handler, the serialization layer, apart from its header `GlmTypes.hpp`,
-which describes glm's vectors, the cvars and the application skeleton) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+which describes glm's vectors, the cvars, the profiler, the memory layer and the application skeleton) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
 it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
@@ -228,8 +229,8 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 534
-tests passing (533 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 598
+tests passing (597 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
 flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (61 files) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
@@ -245,7 +246,8 @@ criterion also asks for waits for a generator.
 - **`Docs/`**: the plan (`ENGINE_PLAN.md`) and, as they get written, the decision records (`adr/`; so far
   `001-modding-security.md`, proposed, `002-determinism.md`, whose guarantee is decided and whose rules are proposed, and
   `003-reflection-and-serialization.md`, whose three questions were taken as answered with the recommendations when
-  the owner said "code it" (2026-10-17) and whose text half is written).
+  the owner said "code it" (2026-10-17) and whose text half is written, and `004-memory.md`, whose two questions were
+  taken the same way on 2026-10-18 and which is written except for the per-frame generations).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan. `S3/` is `spike_s3`: a terrain slice
@@ -476,6 +478,56 @@ criterion also asks for waits for a generator.
   cheaper clock (`rdtsc`: the clock is nearly all of the 49 ns and its tick is coarse; a measured follow-up), counters
   and plots (memory, queue lengths), links between a submit and the run of its job, arguments and colours on zones,
   and anything on Linux beyond the syntax check.
+- **Memory** (`Core/Include/Memory/`, `Core/Src/Memory/`, namespace `memory`; the reasons and the numbers are in
+  `Docs/adr/004-memory.md`): where the memory goes, a cap for what a mod may hold, and cheap temporary memory for jobs.
+  **[D]** (2026-10-18, the owner's "code it"): **no replacement of the global `operator new`** (memory is tracked where a
+  system chooses a category, and the rest of the process is the gap that the `memory` command's process line shows), and
+  **a hard failure only for limited resources, a soft budget for the engine's own**. **`Category`** (`Category.hpp`) is a
+  `std::pmr::memory_resource` over another one (the runtime's by default), made with `CategoryOptions{limit, budget,
+  upstream}`: `std::pmr::vector<T> v(&category)`. It counts live bytes and blocks, the allocations since the start, the
+  refusals and a peak in 32 cache-line-sized shards of relaxed atomics (a thread takes one at its first allocation: a
+  counter shared by all threads measured 146 ns an update with 16 threads, more than the `malloc` it counts), read
+  freed-before-allocated and clamped at zero so that a torn read never wraps. **A limit is exact**: a category with one
+  keeps its live bytes in one atomic and reserves with a compare-and-swap, so they are never over the limit, not for a
+  moment; `tryAllocate` returns null (counted in `refused`), `allocate` throws `std::bad_alloc`, a request too large to add
+  is refused before any arithmetic, a block goes back to the upstream before it is subtracted and an upstream that refuses
+  rolls the reservation back; the peak of a limited category is exact, and **the peak of an unlimited one is only the
+  highest that a `stats()` call has seen** (a spike between two readings is missed: stated, not fixed). **A budget is not a
+  limit**: `Tracker::checkBudgets()` (the application's `tick()` calls it) warns once on the channel `memory` when a
+  category passes its budget and says "back under" when it falls to 90% of it, so a category that hovers does not write a
+  line a frame; nothing is refused. `formatBytes` writes sizes (`1.5 KiB`, never `1024.0 KiB`). **`Tracker`**
+  (`Tracker.hpp`, one made by the application, no global): categories by name (`[A-Za-z0-9_.:-]`, up to 96 bytes, at most
+  256; the same name is the same address for as long as the tracker lives; asking again with other options warns and keeps
+  the first), `tryCategory` (an `std::expected`) and `category` (an `ENGINE_CHECK`, which hands back a working fallback if
+  a test's handler returns), `find`, `snapshot()` (sorted by name), `liveBytes()`; **destroying a tracker warns, for each
+  category that still holds a block, with its name and size** (a leak, or something that outlives the application).
+  **`Arena`** (`Arena.hpp`) is a bump allocator over blocks (64 KiB by default, 64-byte aligned, from any upstream, a
+  `Category` for one that is counted): `mark()` and `rewind(marker)` give back everything after the mark, `reset()` all of
+  it and keeps the blocks (so a round as large as the last asks the upstream for nothing), `release()` returns them, a
+  request larger than a block gets its own, `deallocate` does nothing (a `pmr::vector` that grows leaves its old buffers:
+  `reserve`). **One thread uses an arena**, never two (a shared bump pointer measured 146 ns an allocation with 16
+  threads); `threadScratch()` is a `thread_local` one and `ScratchScope` marks it and rewinds at the end of the scope (the
+  job pattern: `memory::ScratchScope scratch; std::pmr::vector<int> work(&scratch.resource()); work.reserve(n);`). With
+  assertions, what a rewind gives back is filled with `0xDD`; under AddressSanitizer it is also poisoned (**those hooks are
+  compiled only there, were syntax-checked against a stand-in header and have never run**: the sanitizer's runtime is not
+  installed here, the Linux job of CI runs them). **Measured** (Release, 8 cores and 16 threads, a `malloc` and `free`
+  pair is 27 ns with one thread and 52 with 16): an unlimited category adds 3.9 to 7.6 ns; **a limited one costs the same at
+  one thread and 700 ns a pair with 16** (the one word is contended: so limits are for rare, large allocations, a mod's
+  heap and assets, and not for a hot path); an `Arena` allocation is 4.1 ns with one thread and 7.8 with 16, a
+  `ScratchScope` with one allocation 7.8 to 13.6; `checkBudgets()` is 8 ns with no budgets, 0.3 microseconds with 8 and
+  2.3 with 64, once a frame. Tracking is meant for blocks of about 1 KiB and up. **Mutation testing:** 139 deliberate
+  breakages, 136 caught. The first pass caught 110 and found **18 gaps in the tests** (the request exactly equal to the
+  limit, the clamp when a block the category never gave out is freed, the budget's own edge, the character just beside a
+  name's range, the numbers in the budget warning, a leaked block of zero bytes, a request that fills a block exactly, the
+  padding of an oversize block, an arena's equality, the cursor after `release`, `usedBytes` across blocks, the width of the
+  name column, a trailing line end, the order of live and peak and of limit and budget in the table, the process line's
+  peak, the status line's number, and the live count of a limited category while a block is being allocated), now closed;
+  4 mutants did not compile under `-Werror` and were rewritten. **The 3 left cannot be told apart here:** the order the
+  shards' totals are read in and the live floor under the exact peak (both only differ under a race), and the leak check
+  that reads blocks and not bytes (it differs only after a block is freed with the wrong size, which is a mistake and
+  not something a test here should do on purpose). Not there yet: per-frame generations (phase 2), the profiler's counters (the live bytes of
+  each category as a plot), a check that an arena is used by one thread, anything that allocates through a category (no
+  engine code does yet), and anything on Linux beyond the syntax check.
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
   engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` (which also remembers the name per
   thread, up to 31 bytes, for `currentThreadName`: the log reads it on every line) and `lowerCurrentThreadPriority`, with
@@ -487,7 +539,11 @@ criterion also asks for waits for a generator.
   after `maxEntries + 1` entries so that a folder of millions is not read to the end. It is native
   on Windows because libstdc++ there takes a junction for a plain folder and walks into it (found with a probe; it
   cannot make symbolic links at all), so recognising links needs the reparse tag. `listDirectoryPortable` is the same
-  with `std::filesystem` alone, what runs elsewhere, compiled everywhere so a test holds the two against each other.
+  with `std::filesystem` alone, what runs elsewhere, compiled everywhere so a test holds the two against each other;
+  and `ProcessMemory.hpp`: `processMemory()`, what the operating system says the process holds (working set, its peak,
+  private bytes; Windows through `K32GetProcessMemoryInfo`, which needs no extra library; Linux from `/proc/self/statm` and
+  `VmHWM`, which has never been run), 0.28 microseconds a call; it is the gap against the tracked categories that shows
+  a leak in something not tracked.
 - **Serialization** (`Core/Include/Serialization/`, `Core/Src/Serialization/`, namespace `serialization`; the contract is
   `Docs/adr/003-reflection-and-serialization.md`): how the engine knows what is inside its data, and writes it to text
   and reads it back. **Descriptors** (`Type.hpp`): `typeOf<T>()` is a `constexpr TypeDesc` (kinds Bool, Int, UInt, Float,
@@ -591,10 +647,14 @@ it sets the default of `log.level`); a problem is a
   handler again with its number, `jobs.workers` sizes the `JobSystem`, `profiler.capacity` sizes the profiler's rings); and the **mods** of `--mod`, each mounted under its
   folder's name with `CoreCvars::modLimits()`. The destructor undoes it in the reverse order and puts the log's default
   level and the profiler's switch back as it found them. One at a time: the log, the crash handler and the assertion handler belong to the process, so a second
-  `create` is refused and says why. The thread that made it owns the cvars and the bus (`tick()` marks a frame for the profiler, then does `bus.dispatch()`).
+  `create` is refused and says why. The thread that made it owns the cvars and the bus (`tick()` marks a frame for the profiler, looks at the memory budgets (`memory().checkBudgets()`), then does `bus.dispatch()`).
+  It also owns the **memory tracker** (`memory()`, a `memory::Tracker`, the first member so that it is destroyed last):
+  nothing allocates through a category yet, so it is empty until a system asks for one.
   `saveSettings()` writes the user layer, only what the user set (neither the base game's values nor this run's command
   line), to `settings.json` through a temporary file renamed over it. `runConsole(in, out)` reads lines, runs them on the
-  cvar console plus `status`, `save`, `quit` and `profile` (the profiler's command, writing to `<state>/profiles`),
+  cvar console plus `status`, `save`, `quit`, `profile` (the profiler's command, writing to `<state>/profiles`) and
+  `memory [status]` (the process's memory as the system reports it, and the table of tracked categories: live, peak,
+  blocks, limit and budget, with "over budget" and the count of refusals; `app::memoryCommand`),
   writes the result (an error as `error: ...`) and ticks after each line so
   that a change is in effect before the next; a line over the console's limit is refused without being kept whole.
   `mountMod(name, folder)` mounts one later, with the limits as they are then. `Game`'s `main` makes one and, with
@@ -605,11 +665,12 @@ it sets the default of `log.level`); a problem is a
   `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
   `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
-  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/` and `Tests/App/`; helpers the
+  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/` and `Tests/App/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room; `Support/Process.hpp` runs a program and says how it ended; `Support/RandomValue.hpp` makes random
-  documents and `Support/SerializationFixtures.hpp` has the described types the serialization tests share).
+  documents, `Support/SerializationFixtures.hpp` has the described types the serialization tests share and
+  `Support/CountingResource.hpp` is a `pmr` resource that counts, and can be made to refuse, for the memory tests).
   `Tests/CrashHelper/` is not part of
   `CoreTests`: it is a program of its own that crashes on purpose, in thirteen ways, and the tests of `Tests/Crash/` start
   it as a child process and read the report it leaves (a test cannot crash itself). `Tests/Dependencies/doctest` is a git submodule,

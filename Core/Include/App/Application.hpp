@@ -18,6 +18,7 @@
 #include "Events/EventBus.hpp"
 #include "Jobs/JobSystem.hpp"
 #include "Logging/Log.hpp"
+#include "Memory/Tracker.hpp"
 #include "Profiler/Profiler.hpp"
 #include "VFS/Vfs.hpp"
 
@@ -94,6 +95,8 @@ public:
   cvar::Console &console() noexcept { return console_; }
   vfs::Vfs &files() noexcept { return vfs_; }
   jobs::JobSystem &jobs() noexcept { return *jobs_; }
+  /** The categories of tracked memory: what allocates big blocks asks for its category here. */
+  memory::Tracker &memory() noexcept { return memory_; }
   /** @} */
 
   Options const &options() const noexcept { return options_; }
@@ -127,8 +130,8 @@ public:
   std::expected<std::filesystem::path, std::string> saveSettings();
 
   /**
-   * @brief One step of the program's loop, one frame: tell the profiler that a frame begins, and deliver the events that
-   * were published (cvar changes among them). The program's main loop calls it once per frame.
+   * @brief One step of the program's loop, one frame: tell the profiler that a frame begins, check the memory budgets, and
+   * deliver the events that were published (cvar changes among them). The program's main loop calls it once per frame.
    */
   void tick();
 
@@ -143,8 +146,8 @@ public:
    * An error is written as `error: <reason>`. A line longer than the console reads is refused, not buffered whole. This
    * is the program's own output, not the log: nothing here goes to the log.
    *
-   * The commands are the console's (`help`, `list`, `get`, `set`, `reset`, `toggle`, a cvar's name) and three of the
-   * application's: `status`, `save` and `quit`.
+   * The commands are the console's (`help`, `list`, `get`, `set`, `reset`, `toggle`, a cvar's name) and the
+   * application's: `status`, `save`, `quit`, `profile` and `memory`.
    */
   void runConsole(std::istream &in, std::ostream &out);
 
@@ -173,7 +176,9 @@ private:
   bool quit_ = false;
 
   // Members are destroyed in reverse order: the jobs stop first, and the registry outlives the cvars that point into it
-  // and the bus they listen on.
+  // and the bus they listen on. The memory tracker is the first, so it is the last to go: everything that allocates from
+  // one of its categories is gone by then (it says on the log what is not).
+  memory::Tracker memory_;
   events::EventBus bus_;
   cvar::Registry registry_;
   std::optional<cvar::CoreCvars> core_; // made after the log has started: its default for `log.level` is the log's

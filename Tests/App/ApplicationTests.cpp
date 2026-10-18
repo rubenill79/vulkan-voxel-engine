@@ -549,3 +549,33 @@ TEST_CASE("the_application_commands_take_no_arguments") {
   }
   CHECK_FALSE(application->quitRequested());
 }
+
+TEST_CASE("the_application_has_a_memory_tracker_that_the_memory_command_the_status_and_the_tick_use") {
+  CleanEnvironment const environment;
+  support::TempDir const dir;
+  auto const sink = std::make_shared<logging::MemorySink>();
+  logging::ScopedSink const scoped(sink);
+  auto application = start(optionsIn(dir));
+  CHECK(contains(application->status(), "tracked in 0 categories"));
+  CHECK(contains(application->console().execute("memory").text, "no tracked categories"));
+
+  memory::Category &category = application->memory().category("test.app_memory", {.budget = 100});
+  void *const block = category.allocate(1000);
+  cvar::CommandResult const shown = application->console().execute("memory");
+  CHECK(shown.ok);
+  CHECK(contains(shown.text, "test.app_memory"));
+  CHECK(contains(shown.text, "1 tracked category holds 1000 B"));
+  CHECK(contains(shown.text, "over budget"));
+  CHECK(contains(application->status(), "1000 B tracked in 1 category"));
+
+  application->tick(); // the budgets are looked at once a frame
+  bool warned = false;
+  for (logging::MemorySink::Entry const &entry : sink->entries()) {
+    if (entry.channel == "memory" && entry.level == logging::Level::Warning && contains(entry.message, "test.app_memory") &&
+        contains(entry.message, "over its budget")) {
+      warned = true;
+    }
+  }
+  CHECK(warned);
+  category.deallocate(block, 1000);
+}
