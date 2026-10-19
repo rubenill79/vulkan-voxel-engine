@@ -224,12 +224,20 @@ TEST_CASE("the_live_bytes_never_pass_the_limit_while_blocks_come_and_go") {
   });
 
   std::latch go(1);
+  std::latch allTried(4);
   std::vector<std::thread> workers;
   for (std::uint64_t t = 0; t < 4; ++t) {
     workers.emplace_back([&, t] {
       math::Stream rng(77, t);
       void *held[4] = {};
       go.wait();
+      // Everyone asks for all four blocks before anyone lets one go: 16 blocks against a room of 10, so at least six
+      // are refused whatever the scheduler does. (Left to chance, a machine with two cores ran the threads one after the
+      // other and nothing was ever refused: the first CI run on GitHub found it.)
+      for (void *&slot : held) {
+        slot = category.tryAllocate(blockBytes);
+      }
+      allTried.arrive_and_wait();
       for (int i = 0; i < 20000; ++i) {
         std::uint32_t const slot = rng.below(4u);
         if (held[slot] != nullptr) {
@@ -260,7 +268,7 @@ TEST_CASE("the_live_bytes_never_pass_the_limit_while_blocks_come_and_go") {
   CHECK(stats.liveBlocks == 0);
   CHECK(stats.peakBytes <= limit);
   CHECK(stats.peakBytes > blockBytes); // four threads holding up to four blocks each did fill it past one block
-  CHECK(stats.refused > 0);            // and 16 blocks asked for against a room of 10 did get refused
+  CHECK(stats.refused >= 6);           // and 16 blocks asked for at once against a room of 10 did get refused
 }
 
 TEST_CASE("counts_from_many_threads_add_up_exactly") {

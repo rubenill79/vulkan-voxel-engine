@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -103,18 +104,25 @@ TEST_CASE("a_shared_mutex_makes_writers_exclusive_and_gives_readers_whole_update
   std::atomic<int> torn{0};
   constexpr int writerCount = 4;
   constexpr int readerCount = 4;
-  constexpr int rounds = 5000;
+  // The writers run for a while and for at least a number of rounds, not for a fixed number of rounds: with five
+  // thousand each, a runner with two cores (a single core, tried) needed minutes, since every hand-over of the lock
+  // costs a switch between threads there (the first CI run on GitHub timed out at 120 s). This way the test is as hard
+  // as the machine allows and ends on any machine.
+  constexpr int minimumRounds = 20;
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+  std::array<long, writerCount> rounds{};
   std::atomic<bool> writing{true};
 
   std::vector<std::thread> threads;
   for (int w = 0; w < writerCount; ++w) {
-    threads.emplace_back([&] {
-      for (int i = 0; i < rounds; ++i) {
+    threads.emplace_back([&, w] {
+      for (long i = 0; i < minimumRounds || std::chrono::steady_clock::now() < deadline; ++i) {
         std::unique_lock const exclusive(mutex);
         long const next = first + 1;
         first = next;
         std::this_thread::yield();
         second = next;
+        ++rounds[static_cast<std::size_t>(w)];
       }
     });
   }
@@ -122,10 +130,13 @@ TEST_CASE("a_shared_mutex_makes_writers_exclusive_and_gives_readers_whole_update
   for (int r = 0; r < readerCount; ++r) {
     readers.emplace_back([&] {
       while (writing.load()) {
-        std::shared_lock const shared(mutex);
-        if (first != second) {
-          torn.fetch_add(1);
+        {
+          std::shared_lock const shared(mutex);
+          if (first != second) {
+            torn.fetch_add(1);
+          }
         }
+        std::this_thread::yield(); // on a machine with few cores the writers need the processor too
       }
     });
   }
@@ -136,8 +147,13 @@ TEST_CASE("a_shared_mutex_makes_writers_exclusive_and_gives_readers_whole_update
   for (std::thread &thread : readers) {
     thread.join();
   }
+  long total = 0;
+  for (long const count : rounds) {
+    CHECK(count >= minimumRounds);
+    total += count;
+  }
   CHECK(torn.load() == 0);
-  CHECK(first == static_cast<long>(writerCount) * rounds);
+  CHECK(first == total); // a lost increment means two writers were inside at once
   CHECK(second == first);
 }
 

@@ -18,6 +18,10 @@ set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
 # none of the five warns under our flags (checked with a source that includes all of them and
 # Vulkan-Hpp), so this guards against a newer version or another header that does.
 add_subdirectory(Dependencies/glfw SYSTEM)
+# Only Vulkan draws here, so nothing needs the OpenGL headers that glfw3.h includes unless told not to. Without this a
+# Linux machine with no libgl-dev cannot compile anything that includes glfw3.h (ImGui's backend, first): found by the
+# first CI run on GitHub, since MinGW ships those headers and Windows never noticed.
+target_compile_definitions(glfw INTERFACE GLFW_INCLUDE_NONE)
 add_subdirectory(Dependencies/glm SYSTEM)
 add_subdirectory(Dependencies/imgui-docking SYSTEM)
 add_subdirectory(Dependencies/stb SYSTEM)
