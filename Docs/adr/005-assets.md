@@ -4,7 +4,7 @@ Status: the design below is **[P]**, with measurements behind it. On 2026-10-18 
 its three questions. Two were taken as answered with the recommendations (they are **[D]** now, and can be reopened on
 request): **an asset's id is a hash of its virtual path**, and **the cooked cache lives in the state folder**
 (`<state>/cache/assets`), not beside the game. The third, whether to run the CI workflow once on a throwaway branch (it
-costs Actions minutes, which are limited), is **not answered and not done**. **Written (2026-10-18):** the database, the
+costs Actions minutes, which are limited), **was done on 2026-10-19** (the last section). **Written (2026-10-18):** the database, the
 importer interface and three importers, the cooked cache, the manifest, charged reads in the VFS, the application's wiring,
 the `assets` console command. **Not written:** importers for images, models and shaders (phase 2, when there is something to
 draw), dependencies between assets (a material on its texture), a cap on the cache's size, imports with several outputs, a
@@ -299,7 +299,7 @@ resources, so a material on its texture needs a mechanism of its own (phase 2).
   order, so Linux only); a folder named like a cooked file listed as one (`file_size` of a folder fails and skips it
   anyway); and the application destroying the database after the jobs (the member order does the same; a use after free
   shows only under AddressSanitizer on Linux).
-- **Not verified**: anything on Linux; the cooked cache's behaviour under a Windows scanner that is not Defender; the
+- **Not verified**: the cooked cache's behaviour under a Windows scanner that is not Defender; the
   manifest at 50,000 assets inside a frame (measured as a call, not in a running game); a cache on a network folder.
 - **The consumer (2026-10-19)**: 21 new tests (`Tests/Assets/AssetResourcesTests.cpp`: 20, and one in `DatabaseTests.cpp` for
   `Added`), 767 in all with the FMA program, passing in Debug and Release under `-Werror` (five full runs in each) with all 100
@@ -307,3 +307,16 @@ resources, so a material on its texture needs a mechanism of its own (phase 2).
   compile, 3 survived) showed two redundant lines, removed. The one left is `Added` skipping a result it has already seen,
   which differs only after a `Removed` that was never delivered. A reload under load and a decoder that takes long are not
   measured.
+
+## The CI run (2026-10-19)
+
+The third question was answered by doing it: the workflow ran on a throwaway branch (`ci-trial`, which has one extra commit
+that adds its name to the triggers and must not be merged), three times. The first two failed, for reasons that had nothing to
+do with assets (GLFW's header wanting OpenGL's on Linux; two tests that needed many cores; three faults of the Linux crash
+handler; two tests under the sanitizers), and the third, run 39292550197, passed all six jobs: Windows Debug and Release
+(956 tests), Linux Debug, Release, ThreadSanitizer and AddressSanitizer with UBSan (957), 4 to 14 minutes a job, about 51
+job-minutes a run. For this record: **every test of the asset database, the cooked cache and the bridge to the resource
+cache passes on Linux**. The 12 mutants listed above as impossible to tell apart on Windows (some differ only on Linux: a
+rename over an open file, the order of a directory's listing) were not tried again there, so those tests are still missing;
+the run shows only that the tests that exist pass. What the minutes cost is the 51 job-minutes of a run, so a push to
+`master` costs about that.

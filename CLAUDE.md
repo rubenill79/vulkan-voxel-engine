@@ -212,6 +212,15 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
   folder it leaves (the text, the stack, the dump's streams) through `support::runProcess`, with a 60 s limit. These tests
   run for real on both systems. Under ThreadSanitizer and AddressSanitizer (the Linux sanitizer jobs) they say `skipped`
   and return, since those runtimes take the signals for themselves; the plain Linux jobs run them.
+- A test of threads forces their overlap and never relies on the scheduler or on the number of cores: the CI's runners
+  have two. A `std::latch` makes every thread hold what it took before any lets go (the memory churn test expected a
+  refusal that never came when the threads ran one after another), and a test that must run "long enough" runs for a
+  time with a minimum number of rounds, not for a fixed number (the shared mutex test took over 130 s on one processor
+  with 20,000 hand-overs). Pin the process with `start /affinity 3` (or `Process.ProcessorAffinity`) to try it here.
+- A test that asks the runtime for an impossible amount of memory gives the code an upstream that refuses on purpose
+  (`support::CountingResource` with `allowed = 0`): under a sanitizer `operator new` stops the program for a request of
+  `SIZE_MAX` instead of throwing. A test of the resident size is skipped under AddressSanitizer, whose quarantine keeps a
+  freed block mapped.
 
 **`FmaTests`** (`Tests/Fma/`, x86 only) is the safety net under the rule "no fused multiply-add": the tests of `Tests/Math/`
 compiled a second time with `-mfma -O2` (the optimization is forced in every build type, because clang does not fuse at
@@ -234,17 +243,22 @@ minutes are limited, and nothing runs on `development`. The jobs:
 
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
-**Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
+**Status: run on GitHub for the first time on 2026-10-19, on a throwaway branch (`ci-trial`, three runs; the third, 39292550197, is green in all six jobs: 956 tests on Windows, 957 on Linux, 4 to 14 minutes a job, about 51 job-minutes a run).** What was checked locally before it: the YAML parses and the triggers are exactly a push
 to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 956
 tests passing (955 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
 flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (113 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
-ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
-anything that needs Linux to *link or run* (nothing of it has ever been built, so expect the first run to fail
-somewhere), ThreadSanitizer, the MSYS2 Vulkan packages and the Ubuntu package names. To see it run
-before a merge, push a throwaway branch with its name added to `branches` in the file, and take the name out again
-before merging. CI on Windows and Linux is the phase 1 exit criterion of the plan; the reproducible-hash test that
+ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). What the first runs found, which no local check could:
+the package names (apt.llvm.org's clang 22 and `libclang-rt-22-dev`, the MSYS2 Vulkan packages) installed on the first run
+and the sanitizers ran from the second, without a change to them; Linux itself did not compile (`glfw3.h` includes `GL/gl.h` unless `GLFW_INCLUDE_NONE` is defined: set on the `glfw`
+target); two tests needed many cores (a 2-vCPU runner; both reproduce here by pinning the process to one or two logical
+processors); and on Linux the crash handler had three faults of its own (below, under Crash). What the run shows: **the
+pinned golden hashes and bytes (math, snapshots, the binary format) are the same on Linux as on Windows**, the crash
+tests run for real on the plain Linux jobs, and the ThreadSanitizer and AddressSanitizer jobs pass. The remarks "beyond
+the syntax check" in the entries below were written before this run. To run it again before a merge,
+push a throwaway branch with its name added to `branches` in the file, and take the name out again before merging (this
+one's commit, `6ba6bea`, is not on `development`). CI on Windows and Linux is the phase 1 exit criterion of the plan; the reproducible-hash test that
 criterion also asks for waits for a generator.
 
 ## Folder architecture
@@ -256,7 +270,7 @@ criterion also asks for waits for a generator.
   taken the same way on 2026-10-19), and `004-memory.md`, whose two questions were
   taken the same way on 2026-10-18 and which is written except for the per-frame generations, and `005-assets.md`, whose
   first two questions (ids from paths, the cooked cache in the state folder) were taken the same way on 2026-10-18 and
-  whose third, a run of the CI on a throwaway branch, is open, and `006-world-snapshots.md`, whose two questions (an entity
+  whose third, a run of the CI on a throwaway branch, was done on 2026-10-19 (green after two rounds of fixes), and `006-world-snapshots.md`, whose two questions (an entity
   in a file is a file-local number remapped on load, and the ECS keeps its sparse sets with A5's wording corrected) were
   taken as answered with the recommendations when the owner said "code it" on 2026-10-19).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
@@ -505,8 +519,13 @@ criterion also asks for waits for a generator.
   library, is `module+offset` and not the nearest symbol, which would be wrong. Best effort: memory that the crash itself
   corrupted can spoil a report, and a crash that happens while the log's lock is held is reported without being written to
   the log (the report says so). Public building blocks, for the tests and for a reporter later: `Report`, `formatReport`,
-  `pruneReports`, `symbolize`, `utcStamp`. **The Linux half has been compiled against Ubuntu 24.04's headers (glibc 2.39,
-  libstdc++ 14) with `clang -fsyntax-only`, never linked or run.** Not tested: that `prepareCurrentThread` on Windows (a
+  `pruneReports`, `symbolize`, `utcStamp`. **The Linux half runs in CI since 2026-10-19** (the 13 crash tests on the plain
+  Linux jobs; Debug and Release). The first run found three faults that Windows could not show, all fixed: the reporting
+  thread was a global joinable `std::thread`, so a program that installed the handler and returned from `main` aborted at
+  exit (it is detached by a holder's destructor now); `SA_RESETHAND` gave the default action to every other thread that
+  crashed while the first was in the handler, so four threads crashing together left no report (the flag is gone: the
+  handler puts the default action back at its end, once the report is done); and "at least N more frames" was decided on
+  the frame count after the handler's own frames were cut, which can never equal the walk's limit (`walkStoppedAtLimit`). Not tested: that `prepareCurrentThread` on Windows (a
   32 KiB stack reserve) is needed (the stack-overflow tests pass without it), the exactness of the first frame (an
   address, not a return address) and a crash while a thread holds the memory sink's own lock.
 - **Profiler** (`Core/Include/Profiler/`, `Core/Src/Profiler/`, namespace `profiler`; the CPU half of the plan's profiler
@@ -550,7 +569,8 @@ criterion also asks for waits for a generator.
   zones of threads without a ring or the one warning, rings listed in the order they were made, the status line's
   count of lost zones, the stats' count of zones from threads without a ring, the application's name in a dump), now closed; 11 did not compile and were rewritten. **The 4 left
   cannot be told apart here:** the release fence in `push`, the acquire fence and the acquire read of `head` in `copyWindow`
-  (x86 and `-O0` make them no-ops: the Linux ThreadSanitizer job of CI is the real check, never run), and the number
+  (x86 and `-O0` make them no-ops: the Linux ThreadSanitizer job of CI is the real check; it ran on 2026-10-19 and
+  reported no race, but these four mutants were not tried under it), and the number
   a frame carries (a label that is only shown). Not there yet: GPU timestamps (phase 2), a live view in the editor, a
   cheaper clock (`rdtsc`: the clock is nearly all of the 49 ns and its tick is coarse; a measured follow-up), counters
   and plots (memory, queue lengths), links between a submit and the run of its job, arguments and colours on zones,
@@ -585,9 +605,9 @@ criterion also asks for waits for a generator.
   `reserve`). **One thread uses an arena**, never two (a shared bump pointer measured 146 ns an allocation with 16
   threads); `threadScratch()` is a `thread_local` one and `ScratchScope` marks it and rewinds at the end of the scope (the
   job pattern: `memory::ScratchScope scratch; std::pmr::vector<int> work(&scratch.resource()); work.reserve(n);`). With
-  assertions, what a rewind gives back is filled with `0xDD`; under AddressSanitizer it is also poisoned (**those hooks are
-  compiled only there, were syntax-checked against a stand-in header and have never run**: the sanitizer's runtime is not
-  installed here, the Linux job of CI runs them). **Measured** (Release, 8 cores and 16 threads, a `malloc` and `free`
+  assertions, what a rewind gives back is filled with `0xDD`; under AddressSanitizer it is also poisoned (those hooks are
+  compiled only there: the sanitizer's runtime is not installed here, and the CI's AddressSanitizer job ran them for the
+  first time on 2026-10-19, green). **Measured** (Release, 8 cores and 16 threads, a `malloc` and `free`
   pair is 27 ns with one thread and 52 with 16): an unlimited category adds 3.9 to 7.6 ns; **a limited one costs the same at
   one thread and 700 ns a pair with 16** (the one word is contended: so limits are for rare, large allocations, a mod's
   heap and assets, and not for a hot path); an `Arena` allocation is 4.1 ns with one thread and 7.8 with 16, a
@@ -668,7 +688,7 @@ criterion also asks for waits for a generator.
   it). The ids and keys the tests pin are this code's own output, goldens and not a proof. **Limits:** the parsed `Value`
   trees of an importer are not counted against a layer's budget, imports in parallel can together pass a layer's limit
   (a refused one is not retried by itself), the manifest is one JSON file rewritten whole, and `read` of an asset being
-  imported waits for every import in flight. **Open (the owner's):** one run of the CI on a throwaway branch (ADR 005). Not there yet: dependencies on another asset's
+  imported waits for every import in flight. The run of the CI on a throwaway branch (ADR 005's third question) was done on 2026-10-19: green. Not there yet: dependencies on another asset's
   cooked result (a dependency is a file), a cap on the cache's size (`collectGarbage` is called by hand), imports with
   several outputs, importers for images, models and shaders (phase 2), a packed cache, reading the manifest in the
   background, cancellation of a running import, parsed `Value` trees counted against a layer's budget, anything on Linux.
@@ -695,8 +715,7 @@ criterion also asks for waits for a generator.
 - **Platform** (`Core/Include/Platform/`, `Core/Src/Platform/`, namespace `platform`): the operating system calls the
   engine needs, one file per concern. So far `Thread.hpp`: `setCurrentThreadName` (which also remembers the name per
   thread, up to 31 bytes, for `currentThreadName`: the log reads it on every line) and `lowerCurrentThreadPriority`, with
-  a Windows and a Linux branch (the Linux one compiles against Linux headers but has never been linked or run: that is
-  for the Linux CI); `Directories.hpp`:
+  a Windows and a Linux branch (the Linux one has run in CI since 2026-10-19); `Directories.hpp`:
   `userStateDirectory(application)`, where logs and crash reports go (`%LOCALAPPDATA%\<app>`; `$XDG_STATE_HOME/<app>` or
   `~/.local/state/<app>`; the temporary folder if the system gives nothing; never created by asking); and `FileSystem.hpp`:
   `listDirectory`, one directory with each entry's kind (file, folder, link), size and modification stamp, stopping
@@ -706,10 +725,10 @@ criterion also asks for waits for a generator.
   with `std::filesystem` alone, what runs elsewhere, compiled everywhere so a test holds the two against each other;
   and `ProcessMemory.hpp`: `processMemory()`, what the operating system says the process holds (working set, its peak,
   private bytes; Windows through `K32GetProcessMemoryInfo`, which needs no extra library; Linux from `/proc/self/statm` and
-  `VmHWM`, which has never been run), 0.28 microseconds a call; it is the gap against the tracked categories that shows
+  `VmHWM`, which has run in CI since 2026-10-19), 0.28 microseconds a call; it is the gap against the tracked categories that shows
   a leak in something not tracked; and `SharedMutex.hpp`: `SharedMutex`, a reader-writer lock used like
   `std::shared_mutex` (`std::shared_lock`, `std::unique_lock`; not recursive, released by the thread that took it): the
-  slim reader-writer lock on Windows and `std::shared_mutex` elsewhere (never run on Linux), because winpthreads'
+  slim reader-writer lock on Windows and `std::shared_mutex` elsewhere (run in CI on Linux), because winpthreads'
   read-write lock made readers queue behind each other (measured: 2 microseconds a shared lock and unlock with one thread,
   and the total rate fell from 0.5 million a second to 0.1 million with 3 and with 8 threads; the `SRWLOCK` does 220 million
   with one and 37 million with 8). Anything that is read by many threads and written rarely takes this lock.
@@ -791,8 +810,8 @@ criterion also asks for waits for a generator.
   documents) and **235 deliberate breakages: 232 caught, 3 equivalent** (the first pass caught 224 and found one gap, only
   the last magic byte being tried; 7 did not compile and were rewritten; the 3 left are the shift in `putFixed`, which
   only writes the version 1 and zeros, and two base64 masks that are wider than needed). Not there yet: a binary world
-  snapshot, a binary asset importer, packed arrays of numbers, compression, fuzzing under the sanitizers and anything on
-  Linux beyond the syntax check (so the golden bytes were not compared across the two systems).
+  snapshot, a binary asset importer, packed arrays of numbers, compression, fuzzing under the sanitizers. The pinned golden bytes and hash gave
+  the same result on Linux in CI (2026-10-19).
 - **Cvars and console** (`Core/Include/Cvar/`, `Core/Src/Cvar/`, namespace `cvar`): the engine's settings, one
   `cvar::Registry` made by the application (no global) that holds named, typed values. `registry.define<T>("area.name",
   default, Meta("help text").withUnit("m").withRange(0, 10).restartOnly().asReadOnly().asHidden().unsaved())` returns a
