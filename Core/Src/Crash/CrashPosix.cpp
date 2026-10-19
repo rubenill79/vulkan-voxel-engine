@@ -148,6 +148,7 @@ struct Request {
   char folder[pathCapacity] = {};
   std::uintptr_t frames[maxFrames] = {};
   int frameCount = 0;
+  bool walkStoppedAtLimit = false; // `backtrace` filled its buffer, so the stack may be deeper than it shows
 };
 
 Request request;
@@ -162,7 +163,23 @@ std::atomic<bool> reportDone{false};
 std::atomic<bool> reporterFailed{false};
 std::atomic<bool> stopping{false};
 sem_t requestSemaphore;
-std::thread reporter;
+
+// The reporting thread lives from `install` to `uninstall`. A program that installs the handler and returns from `main`
+// without uninstalling it (the crash tests' "clean" run) would destroy a joinable `std::thread` at exit, which is
+// `std::terminate` and so an abort and a crash report from a program that did nothing wrong: found by the first run of
+// the CI on Linux. The process is ending; the thread waits on the semaphore and does nothing else, so it is let go.
+struct ReporterThread {
+  std::thread thread;
+  ReporterThread() = default;
+  ReporterThread(ReporterThread const &) = delete;
+  ReporterThread &operator=(ReporterThread const &) = delete;
+  ~ReporterThread() {
+    if (thread.joinable()) {
+      thread.detach();
+    }
+  }
+};
+ReporterThread reporter;
 struct sigaction previousActions[signalCount];
 std::terminate_handler previousTerminate = nullptr;
 
@@ -342,6 +359,7 @@ void onSignal(int signalNumber, siginfo_t *info, void *context) {
   std::memcpy(request.threadName, name.data(), std::min(name.size(), sizeof(request.threadName) - 1));
 
   int const count = ::backtrace(rawFrames, static_cast<int>(maxFrames));
+  request.walkStoppedAtLimit = count == static_cast<int>(maxFrames); // before the handler's own frames are cut off
   request.frameCount = count;
   for (int i = 0; i < count; ++i) {
     request.frames[i] = reinterpret_cast<std::uintptr_t>(rawFrames[i]);
@@ -361,8 +379,15 @@ void onSignal(int signalNumber, siginfo_t *info, void *context) {
     ::nanosleep(&tick, nullptr);
   }
 
-  // `SA_RESETHAND` has put the default action back. A fault in the program raises the signal again when the instruction
-  // is run again, as soon as this handler returns; a signal that was sent (abort) has to be sent again.
+  // The default action goes back only now, with the report done (`sigaction` is async-signal-safe). Not at the start, with
+  // `SA_RESETHAND`: that gave the default action to every other thread that crashed at the same moment, which then ended
+  // the process before this one had made its folder (four threads crashing together left no report; the first run of
+  // the CI on Linux found it). A fault in the program raises the signal again when the instruction is run again, as soon
+  // as this handler returns; a signal that was sent (abort) has to be sent again.
+  struct sigaction defaultAction {};
+  defaultAction.sa_handler = SIG_DFL;
+  ::sigemptyset(&defaultAction.sa_mask);
+  ::sigaction(signalNumber, &defaultAction, nullptr);
   errno = savedErrno;
   if (info == nullptr || sentByProgram(info->si_code)) {
     ::raise(signalNumber);
@@ -384,7 +409,7 @@ void writeFullReport() {
     report.note += "The folder could not be made inside the signal handler. ";
   }
   fillStack(report, std::span<std::uintptr_t const>(request.frames, static_cast<std::size_t>(request.frameCount)),
-            sentByProgram(request.code), request.frameCount == static_cast<int>(maxFrames));
+            sentByProgram(request.code), request.walkStoppedAtLimit);
   finishAndWrite(report, folder);
 }
 
@@ -487,13 +512,13 @@ bool installPlatform() {
   void *warmUp[4];
   ::backtrace(warmUp, 4);
 
-  reporter = std::thread(reporterMain);
+  reporter.thread = std::thread(reporterMain);
   prepareThreadPlatform();
 
   struct sigaction action {};
   action.sa_sigaction = onSignal;
   ::sigemptyset(&action.sa_mask);
-  action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+  action.sa_flags = SA_SIGINFO | SA_ONSTACK;
   for (std::size_t i = 0; i < signalCount; ++i) {
     ::sigaction(handledSignals[i], &action, &previousActions[i]);
   }
@@ -506,10 +531,10 @@ void uninstallPlatform() {
     ::sigaction(handledSignals[i], &previousActions[i], nullptr);
   }
   std::set_terminate(previousTerminate);
-  if (reporter.joinable()) {
+  if (reporter.thread.joinable()) {
     stopping = true;
     ::sem_post(&requestSemaphore);
-    reporter.join();
+    reporter.thread.join();
     ::sem_destroy(&requestSemaphore);
   }
 }

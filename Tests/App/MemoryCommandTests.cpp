@@ -150,6 +150,12 @@ TEST_CASE("memory_shows_the_live_bytes_before_the_peak_and_the_limit_before_the_
 }
 
 TEST_CASE("memory_reports_the_resident_size_and_its_peak_as_two_different_numbers_after_a_big_block_is_freed") {
+#if defined(__SANITIZE_ADDRESS__)
+  // AddressSanitizer keeps a freed block in its quarantine, still mapped, so the resident size does not come down (the
+  // first CI run on Linux: 138.6 MiB both times).
+  MESSAGE("skipped: AddressSanitizer's quarantine keeps the freed block resident");
+  return;
+#endif
   constexpr std::size_t bytes = std::size_t{96} << 20;
   {
     auto block = std::make_unique_for_overwrite<unsigned char[]>(bytes);

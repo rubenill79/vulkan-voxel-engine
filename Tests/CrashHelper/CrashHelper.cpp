@@ -51,7 +51,12 @@ volatile int recursionLimit = INT_MAX;
 
 [[gnu::noinline]] void callAbort() { std::abort(); }
 
-[[gnu::noinline]] void failACheck() { ENGINE_CHECK(2 + 2 == 5, "arithmetic has broken"); }
+// Work after the check, or an optimized build on Linux makes the failure call a tail call (`fail` can return, so the
+// macro is no `noreturn`, but nothing would follow it) and this function is not in the stack.
+[[gnu::noinline]] void failACheck() {
+  ENGINE_CHECK(2 + 2 == 5, "arithmetic has broken");
+  afterTheCall = afterTheCall + 1;
+}
 
 [[gnu::noinline]] void throwAnException() { throw std::runtime_error("thrown out of a noexcept function"); }
 

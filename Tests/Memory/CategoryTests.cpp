@@ -156,7 +156,12 @@ TEST_CASE("a_request_too_large_to_add_up_is_refused_without_wrapping_around") {
   CHECK(category.liveBytes() == 900);
   category.deallocate(a, 900);
 
-  Category unlimited("test.memory.huge_unlimited"); // the upstream says no, the category does not wrap its counters
+  // The upstream says no, and the category does not wrap its counters. The upstream is one that refuses on purpose: the
+  // runtime's own `operator new` does it too, but under a sanitizer it stops the program with a report for a request that
+  // large instead (the first CI run on Linux, under ThreadSanitizer and AddressSanitizer, found it).
+  support::CountingResource refusing;
+  refusing.allowed = 0;
+  Category unlimited("test.memory.huge_unlimited", {.upstream = &refusing});
   CHECK(unlimited.tryAllocate(std::numeric_limits<std::size_t>::max()) == nullptr);
   CHECK(unlimited.liveBytes() == 0);
   CHECK(unlimited.stats().refused == 1);
