@@ -8,6 +8,7 @@
 
 #include "Serialization/Issue.hpp"
 #include "Serialization/Json.hpp"
+#include "Serialization/Reference.hpp"
 #include "Serialization/Type.hpp"
 #include "Serialization/Value.hpp"
 
@@ -30,6 +31,11 @@ struct ReadOptions {
    * long array of big structs. Going over it is an error and the container stays empty.
    */
   std::size_t maxBytes = std::size_t{256} << 20;
+  /**
+   * @brief Who knows what an entity number or an asset path in the document stands for (`Reference.hpp`). Without one an
+   * entity field accepts only `null`, and an asset path is read as the text it is.
+   */
+  ReferenceContext *references = nullptr;
 };
 
 /** @brief What reading a `Value` into an object found wrong with it. */
@@ -51,6 +57,8 @@ struct WriteOptions {
   bool versions = true;
   /** @brief How many levels to go down (a tree that contains itself too deeply is an error, not a crash). */
   std::size_t maxDepth = 64;
+  /** @brief Who numbers the entities and hears of the assets (`Reference.hpp`); without one only a null entity is written. */
+  ReferenceContext *references = nullptr;
 };
 
 /**
@@ -64,7 +72,9 @@ struct WriteOptions {
  * What is accepted: a bool for a bool; an integer for an integer type if it fits, or for a `float` or `double` if it is
  * held exactly; a real for a `float` (rounded to nearest, an error if it is too large) or a `double`; a string for a
  * `std::string`; a string with the name of one of the values for an enum; an array for a sequence, and for a fixed
- * array of exactly that many; `null` or a value for an optional; an object for a map and for a struct. A struct's
+ * array of exactly that many; `null` or a value for an optional; an object for a map and for a struct; for an entity
+ * `null` or a whole non-negative number that `ReadOptions::references` turns into a handle (without it only `null` is
+ * read); for an asset reference a string, or `null` for an empty path. A struct's
  * fields are looked up by name, then by their former names. Warnings: an unknown key (keys starting with `$` are the
  * format's own), and a former name that is ignored because the current name is present.
  *

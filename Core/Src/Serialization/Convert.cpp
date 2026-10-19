@@ -182,8 +182,52 @@ private:
       return readOptional(type, object, value);
     case Kind::Map:
       return readMap(type, object, value);
+    case Kind::Entity:
+      return readEntity(object, value);
+    case Kind::Asset:
+      return readAsset(object, value);
     }
     return false;
+  }
+
+  bool readEntity(void *object, Value const &value) {
+    if (value.isNull()) {
+      storeBits(object, 8, nullEntityBits);
+      return true;
+    }
+    if (!value.isInteger()) {
+      return expected(value, "null or the number of an entity (a whole number)");
+    }
+    std::optional<std::uint64_t> const number = value.asUInt64();
+    if (!number) {
+      return error(value, "the number of an entity is not negative");
+    }
+    if (options_.references == nullptr) {
+      return error(value, "this refers to an entity, and there is no document to count the entities in");
+    }
+    std::expected<std::uint64_t, std::string> const handle = options_.references->readEntity(*number);
+    if (!handle) {
+      return error(value, handle.error());
+    }
+    storeBits(object, 8, *handle);
+    return true;
+  }
+
+  bool readAsset(void *object, Value const &value) {
+    std::string &path = *static_cast<std::string *>(object);
+    if (value.isNull()) {
+      path.clear();
+      return true;
+    }
+    std::string const *text = value.asString();
+    if (text == nullptr) {
+      return expected(value, "the virtual path of an asset (a string) or null");
+    }
+    path = *text;
+    if (!path.empty() && options_.references != nullptr) {
+      options_.references->noteAsset(path);
+    }
+    return true;
   }
 
   bool readSigned(TypeDesc const &type, void *object, Value const &value) {
@@ -562,8 +606,43 @@ private:
     }
     case Kind::Map:
       return writeMap(type, object, out);
+    case Kind::Entity:
+      return writeEntity(object, out);
+    case Kind::Asset:
+      return writeAsset(object, out);
     }
     return false;
+  }
+
+  bool writeEntity(void const *object, Value &out) {
+    std::uint64_t const handle = loadBits(object, 8);
+    if (isNullEntity(handle)) {
+      out = Value();
+      return true;
+    }
+    if (options_.references == nullptr) {
+      return fail("an entity is written only into a document that numbers its entities (a snapshot), and there is none "
+                  "here");
+    }
+    std::expected<std::optional<std::uint64_t>, std::string> const number = options_.references->writeEntity(handle);
+    if (!number) {
+      return fail(number.error());
+    }
+    out = *number ? Value::unsignedInteger(**number) : Value();
+    return true;
+  }
+
+  bool writeAsset(void const *object, Value &out) {
+    std::string const &path = *static_cast<std::string const *>(object);
+    if (path.empty()) {
+      out = Value();
+      return true;
+    }
+    if (options_.references != nullptr) {
+      options_.references->noteAsset(path);
+    }
+    out = Value::string(path);
+    return true;
   }
 
   bool writeFloat(TypeDesc const &type, void const *object, Value &out) {

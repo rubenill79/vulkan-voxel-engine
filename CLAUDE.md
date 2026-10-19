@@ -17,7 +17,8 @@ spike, a measurement or the owner's word), **[?]** is open. Don't treat a [P] as
 being asked. Decision records go in `Docs/adr/NNN-name.md` before code depends on a decision.
 
 What exists in the repository today is the CMake scaffold (a `Core` static library, a `Game` executable and the
-third-party dependencies wired up) and the first pieces of engine code: the entity-component registry, the event bus,
+third-party dependencies wired up) and the first pieces of engine code: the entity-component registry (with components found by name, a world that saves
+and loads as a snapshot, and a deferred command buffer), the event bus,
 the resource cache, the job system, the virtual file system, the math layer (hashing, random numbers, exact
 functions, noise), the assertions, the log, the crash handler and the serialization layer (descriptors of data types,
 the `Value` tree, JSON with comments, typed conversion with versions and migrations), the cvars with their command
@@ -234,9 +235,9 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 767
-tests passing (766 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
-flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (100 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 852
+tests passing (851 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (107 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
 ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
@@ -254,7 +255,9 @@ criterion also asks for waits for a generator.
   the owner said "code it" (2026-10-17) and whose text half is written, and `004-memory.md`, whose two questions were
   taken the same way on 2026-10-18 and which is written except for the per-frame generations, and `005-assets.md`, whose
   first two questions (ids from paths, the cooked cache in the state folder) were taken the same way on 2026-10-18 and
-  whose third, a run of the CI on a throwaway branch, is open).
+  whose third, a run of the CI on a throwaway branch, is open, and `006-world-snapshots.md`, whose two questions (an entity
+  in a file is a file-local number remapped on load, and the ECS keeps its sparse sets with A5's wording corrected) were
+  taken as answered with the recommendations when the owner said "code it" on 2026-10-19).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan. `S3/` is `spike_s3`: a terrain slice
@@ -276,7 +279,53 @@ criterion also asks for waits for a generator.
   (`create`/`destroy`/`isAlive`, `add`/`get`/`tryGet`/`has`/`remove<T>`, `view<Ts...>()`) and `View`. Components are
   plain nothrow-movable structs, at most one of a type per entity, that refer to other entities by handle; behaviour
   lives in systems, which are functions over a view. Not thread-safe. In debug builds adding or removing a component of
-  a type a view is walking asserts; a deferred command buffer for such changes is not written yet.
+  a type a view is walking asserts; the change goes through a **`CommandBuffer`** instead. `Registry::entities()` lists
+  the live entities in slot order (`EntityAllocator::liveEntities()`). **ADR 006** (`Docs/adr/006-world-snapshots.md`):
+  the ECS keeps **one sparse set per component type** (the plan's A5 said "archetypes" until 2026-10-19, and was corrected
+  to the code; whether archetypes would be faster is for a measurement once real systems exist **[P]**).
+  - **`ComponentRegistry`** (`ComponentRegistry.hpp`, one made by the application beside the `serialization::TypeRegistry`
+    it is given, no global): `add<T>()` registers a described struct (`ENGINE_TYPE`, default constructible; a marker with no
+    fields is fine) under its stable name, and registers it with the `TypeRegistry` too (all or nothing, the reason on the
+    log channel `serialization`); `find(name)`, `find<T>()` and `all()` (sorted by name, so nothing depends on the order of
+    registration) give a `ComponentInfo`: the name, the descriptor and four function pointers made while the type was
+    known (find, find const, add, remove). A component that holds an `ecs::Entity` includes `EntityType.hpp`, the `Leaf`
+    that describes it (the kind `Entity`); one that names a file holds an `assets::AssetRef<T>` (`Assets/AssetRef.hpp`, the
+    kind `Asset`: a virtual path, empty is `null`; `AssetResources<T>::acquire(AssetRef<T> const &)` is `acquire(ref.path)`).
+  - **Snapshots** (`Snapshot.hpp`): `saveSnapshot(registry, components[, entities])` makes a `Value`
+    `{"$version": 1, "entities": [{"<component name>": {...}, ...}], "assets": [sorted unique paths]}` and
+    `loadSnapshot(registry, components, value, LoadOptions)` reads one into the registry and returns a `LoadResult` (the
+    live entity of each document number, the asset paths seen, and the report). **An entity's number in a document is its
+    position in the array** (decided: a file-local number remapped on load, never the in-memory handle); a handle to a dead
+    entity is saved as `null`, one to a live entity outside the list is an error. Loading is **all or nothing**: the entities
+    are made first (so a reference may point forward), the components are read by name through the one walker, and on any
+    error everything made is destroyed last-first (so the next `create()` gets the first slot the load used) and the result
+    has no entity; a warning (an unknown key, a dropped field) leaves it loaded; a component name that is not registered is an
+    error, or a warning and a skip with `UnknownComponents::Skip`. Issues have whole paths (`$.entities[3]["game.Target"].who`)
+    and the offsets of the text, so `format(issue, file, text)` gives `file:line:col`. `"assets"` is ignored on load, and keys
+    starting with `$` are the format's own. The text of a snapshot is the same at 0, 1, 4 and 16 workers and does not depend on
+    the order components were registered in (a golden hash of 24 seeded worlds is pinned); saving costs entities times
+    registered types lookups. Not there yet: a binary format, a snapshot as an asset with an importer, keeping the components of
+    a mod that is not installed, parallel iteration over views, hooks on a component being added or removed.
+  - **`CommandBuffer`** (`CommandBuffer.hpp`): `destroy(entity)`, `set<T>(entity, component)` (adds, or replaces the one it
+    has; one heap allocation each) and `remove<T>(entity)`, recorded while a view is walked and run by `apply(registry)` in the
+    order recorded, which empties it and returns `{applied, skipped}`; a command on an entity that is no longer alive is
+    skipped, so two systems that destroy the same enemy are fine, and a command for a destroyed entity never hits the
+    newcomer in its slot. There is no `create` (making an entity during a view is allowed). One buffer for each thread that
+    records; not thread-safe.
+  - **Tested** by 85 new tests (`Tests/ECS/ComponentRegistryTests.cpp`, `SnapshotTests.cpp`, `CommandBufferTests.cpp`,
+    `Tests/Serialization/ReferenceTests.cpp`, the fixtures in `Tests/Support/EcsFixtures.hpp`, and two for
+    `AssetResources::acquire(AssetRef)`): 852 CTest entries in all with the FMA program, six Debug and four Release runs
+    with no failure. **109 deliberate breakages: 106 caught by a test, 1 refused by a `static_assert`, 1 that was dead code (removed) and 1 that cannot be told apart.** The first pass (106) caught 94, 9 did not compile (8 an unused
+    parameter or field under `-Werror`, rewritten and then all caught; one refused by the `static_assert` in
+    `EntityType.hpp`) and 3 survived: **a gap in the tests** (a handle whose index has the high half all ones is not null:
+    nothing tried it; closed), **dead code** (`!version->isInteger()` and the `uint32` cap of the version check, which
+    `asUInt64()` and the "newer" error already decide: removed, and the checks of the version widened to a real, a
+    boolean, a negative and a null) and `commands_.clear()` after the buffer is moved out (a moved-from vector is empty on
+    every library, the call only makes the standard's "unspecified" certain: **it cannot be told apart here**). 32 of the
+    catches are a crash or abort (a null or an out-of-range read) and not a failed `CHECK`: still a catch, but the tests
+    after the crash did not run in that mutant. One build of a mutant hung for 900 s once and never again (its rerun took
+    5 s), which stopped the runner: the files were restored and the run resumed from that mutant. **Not shown:** anything
+    on Linux beyond the syntax check of all 107 files.
 - **Events** (`Core/Include/Events/`, `Core/Src/Events/`, namespace `events`): `EventBus` and `Subscription`. An
   event is any plain movable struct; `subscribe<E>(listener)` returns a move-only `Subscription` (RAII: destroying it
   removes the listener, and it watches the bus weakly, so outliving it is harmless), `publish(event)` only queues, and
@@ -689,7 +738,13 @@ criterion also asks for waits for a generator.
   outside the struct and version 0, with the reason on the log channel `serialization`; `find`, `all` (sorted by
   name), `addMigration(type, fromVersion, fn)`. Reads are for any thread once adding is over. Not there yet: the binary
   format and its schema table, the JSON Schema generator, reading and writing one value by path (the editor's undo),
-  types declared by a mod at run time, the entity, asset and blob kinds, keeping the data of a mod that is not installed.
+  types declared by a mod at run time, the blob kind, keeping the data of a mod that is not installed. **The kinds `Entity`
+  and `Asset`** (ADR 006) are written: an `Entity` is 8 bytes and `null` or the number of an entity *in the document*; an
+  `Asset` is laid out as a `std::string`, a virtual path (empty is `null`). The walker does not know the ECS or the asset
+  database: `ReadOptions::references` and `WriteOptions::references` carry a `ReferenceContext` (`Reference.hpp`) with
+  `writeEntity(handle)` (a number, nothing for `null`, or the reason it cannot be written), `readEntity(number)` and
+  `noteAsset(path)`; without one only the null entity can be written or read and a path is plain text. `isNullEntity(bits)`
+  tests that the low 32 bits are all ones. `ENGINE_TYPE` also accepts a struct with no members (a marker component).
   Measured (Release, 20,000 structs of 55 values, 1.1 million values, 21 MB of text): typed to `Value` 90 ns per value,
   `Value` to text 62, text to `Value` 130 (145 MB/s), `Value` to typed 41: text for settings and mod data, not for bulk
   data.
@@ -782,7 +837,9 @@ it sets the default of `log.level`); a problem is a
   `Support/CountingResource.hpp` is a `pmr` resource that counts, and can be made to refuse, for the memory tests, and
   `Support/MemoryFiles.hpp` is a file system with one trusted layer in memory, `base`, whose files a test changes with `set`
   and shows with `rescan()`, for the asset tests, and `Support/AssetFixtures.hpp` has the test importers (a shouting one
-  that counts its calls, one that waits at a gate) and `Setup`, a database's whole surroundings, for the same).
+  that counts its calls, one that waits at a gate) and `Setup`, a database's whole surroundings, for the same, and
+  `Support/EcsFixtures.hpp` has the described components (`Position`, `Health`, `Target`, `Chain`, `Sprite`, the marker
+  `Selected`, `Label`) and a `World` that registers them all, for the ECS and reference tests).
   `Tests/CrashHelper/` is not part of
   `CoreTests`: it is a program of its own that crashes on purpose, in thirteen ways, and the tests of `Tests/Crash/` start
   it as a child process and read the report it leaves (a test cannot crash itself). `Tests/Dependencies/doctest` is a git submodule,

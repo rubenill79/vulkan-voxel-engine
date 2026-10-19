@@ -43,6 +43,12 @@ public:
   Entity handleAt(std::uint32_t index) const noexcept;
 
   /**
+   * @brief The handles of the entities that are alive, in slot order (the order does not depend on how the slots were
+   * reused, only on which slot each entity is in).
+   */
+  std::vector<Entity> liveEntities() const;
+
+  /**
    * @brief Count the entities that are alive.
    */
   std::size_t aliveCount() const noexcept { return alive; }

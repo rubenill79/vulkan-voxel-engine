@@ -83,6 +83,12 @@ public:
   std::size_t aliveCount() const noexcept { return allocator.aliveCount(); }
 
   /**
+   * @brief The entities that are alive, in slot order. A copy, so it may be walked while entities are made and destroyed
+   * (a snapshot, the editor's entity list).
+   */
+  std::vector<Entity> entities() const { return allocator.liveEntities(); }
+
+  /**
    * @brief Attach a component to a live entity that has none of this type.
    * @tparam T The component type.
    * @param entity A live entity.

@@ -522,3 +522,27 @@ TEST_CASE("the_typed_decoder_migrates_older_cooked_data_when_it_is_given_a_regis
   auto const unaware = assets::typedJsonDecoder<fixtures::Light>();
   CHECK_FALSE(unaware(std::span<std::byte const>(old.data(), old.size()), "a.light.json").value_or(fixtures::Light{}).label == "migrated");
 }
+
+TEST_CASE("acquiring_by_an_asset_reference_is_acquiring_by_its_path") {
+  Rig rig;
+  rig.put("a.stack.json", R"({"item": "stone", "count": 3})");
+  rig.scan();
+  AssetResources<Stack> resources(*rig.database, rig.setup.bus, assets::typedJsonDecoder<Stack>());
+
+  assets::AssetRef<Stack> const reference{"a.stack.json"};
+  Ref<Stack> const byReference = resources.acquire(reference);
+  Ref<Stack> const byPath = resources.acquire("a.stack.json");
+  REQUIRE(byReference.isReady());
+  CHECK(byReference->item == "stone");
+  CHECK(byReference.get() == byPath.get());
+  CHECK(resources.cache().useCount(assets::idOf("a.stack.json")) == 2);
+}
+
+TEST_CASE("an_empty_asset_reference_acquires_a_failed_resource_and_not_a_crash") {
+  Rig rig;
+  rig.scan();
+  AssetResources<Stack> resources(*rig.database, rig.setup.bus, assets::typedJsonDecoder<Stack>());
+  Ref<Stack> const nothing = resources.acquire(assets::AssetRef<Stack>{});
+  CHECK(nothing.state() == ResourceState::Failed);
+  CHECK(nothing.get() == nullptr);
+}

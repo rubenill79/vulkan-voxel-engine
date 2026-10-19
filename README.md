@@ -11,7 +11,8 @@ modding. The scope, the decisions and the phases are in [`Docs/ENGINE_PLAN.md`](
 
 What's in the repository right now is the build scaffold (a `Core` static library, a `Game`
 executable and the third-party dependencies wired up) and the first pieces of engine code: the
-entity-component registry in `Core/Include/ECS/`, the event bus in `Core/Include/Events/`, the
+entity-component registry in `Core/Include/ECS/` (components can also be found by name, a world saves to and loads from
+a JSON snapshot, and a command buffer applies changes after a system's loop), the event bus in `Core/Include/Events/`, the
 resource cache in `Core/Include/Resources/`, the job system in `Core/Include/Jobs/` and the virtual
 file system (the game's files as layers, where a mod's folder goes on top of the base game's) in
 `Core/Include/VFS/`, and the math layer (hashing, random numbers, exact functions and noise that give the

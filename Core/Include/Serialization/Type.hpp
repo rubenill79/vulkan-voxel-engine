@@ -64,6 +64,8 @@ enum class Kind : std::uint8_t {
   FixedArray, ///< `count` elements of `element` one after the other: `std::array<T, N>`, or a vector like `glm::vec3`.
   Optional,   ///< A `std::optional<T>`.
   Map,        ///< A `std::map<std::string, T>`, in key order.
+  Entity,     ///< An `ecs::Entity` (`bytes` 8): `null`, or the number of an entity in the document (`Reference.hpp`).
+  Asset,      ///< A virtual path, laid out as a `std::string` (`assets::AssetRef<T>`): a string, or `null` when empty.
 };
 
 /** @brief What the walker may do to a sequence without knowing its element type (a `std::vector`). */
@@ -353,12 +355,14 @@ template <class T> constexpr TypeDesc const &typeOf() noexcept { return detail::
 #define ENGINE_TYPE(Type, typeName, typeVersion, ...)                                                               \
   _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Winvalid-offsetof\"")                          \
   inline constexpr ::serialization::StructDesc const &engineDescribe(::serialization::Tag<Type>) noexcept {         \
-    using Self = Type;                                                                                              \
-    static constexpr ::serialization::FieldDesc fields[] = {__VA_ARGS__};                                           \
-    static_assert(std::size(fields) == ::serialization::detail::memberCount<Type>,                                \
+    using Self [[maybe_unused]] = Type;                                                                             \
+    /* The first entry is a placeholder that is not a field: a struct with no members (a marker component) would */ \
+    /* otherwise be an array of length zero, which C++ does not have. */                                            \
+    static constexpr ::serialization::FieldDesc fields[] = {::serialization::FieldDesc{}, __VA_ARGS__};             \
+    static_assert(std::size(fields) - 1 == ::serialization::detail::memberCount<Type>,                              \
                   "ENGINE_TYPE: the fields listed are not all the members of " #Type);                              \
     static constexpr ::serialization::StructDesc desc{typeName, typeVersion, static_cast<std::uint32_t>(sizeof(Type)), \
-                                                      fields};                                                      \
+                                                      std::span<::serialization::FieldDesc const>(fields).subspan(1)}; \
     return desc;                                                                                                    \
   }                                                                                                                 \
   _Pragma("GCC diagnostic pop")

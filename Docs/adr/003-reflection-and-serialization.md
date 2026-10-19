@@ -6,7 +6,8 @@ request). **Written so far (2026-10-17):** the descriptors and their macros, the
 writer, the typed conversion in both directions with versions, aliases and migrations, and the registry
 (`Core/Include/Serialization/`; "Implementation" below has what was measured). **Not written:** the binary format and its
 schema table, the JSON Schema generator, getting and setting a value by path (for undo), types declared by a mod at run
-time, and the entity, asset and blob kinds. The plan's tags apply: **[D]** decided by the owner, **[P]** a proposal,
+time, and the blob kind (the entity and asset kinds were written on 2026-10-19: `Docs/adr/006-world-snapshots.md`). The plan's
+tags apply: **[D]** decided by the owner, **[P]** a proposal,
 **[?]** open. It settles A17 of the plan, and the "reflection and serialization" item of section 6.1.
 
 ## Question
@@ -214,8 +215,9 @@ The text half is in `Core/Include/Serialization/` (sources in `Core/Src/Serializ
 (`ENGINE_TYPE`, `ENGINE_FIELD`, `ENGINE_ENUM`), the `Value` tree, the JSON-with-comments parser and writer, the typed
 conversion in both directions with versions, former names and migrations, and the registry. Not written: the binary
 format and its schema table, the JSON Schema generator, reading and writing one value by path (the editor's undo), types
-declared by a mod at run time, and the entity, asset and blob kinds. Sections 1 to 6 above stay **[P]** where they
-describe those parts.
+declared by a mod at run time, and the blob kind (the entity and asset kinds came with ADR 006, whose `ReferenceContext`
+is how the walker reads and writes them without knowing the ECS or the asset database). Sections 1 to 6 above stay **[P]**
+where they describe those parts.
 
 **How the decisions came out in code:**
 - The member-count guard reads the count off the return type of a function declared on a `T const &` and never called

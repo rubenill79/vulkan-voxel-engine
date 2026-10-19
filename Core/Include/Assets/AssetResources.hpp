@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "Assets/AssetDatabase.hpp"
+#include "Assets/AssetRef.hpp"
 #include "Events/EventBus.hpp"
 #include "Events/Subscription.hpp"
 #include "Resources/AssetId.hpp"
@@ -113,6 +114,9 @@ public:
 
   /** @brief The same by id. */
   [[nodiscard]] resources::Ref<T> acquire(resources::AssetId id) { return cache_.acquire(id); }
+
+  /** @brief The same by the reference a component holds; an empty one is a path with no asset, so a `Failed` resource. */
+  [[nodiscard]] resources::Ref<T> acquire(AssetRef<T> const &reference) { return acquire(reference.path); }
 
   /** @brief Free what nobody holds. Call it where the frame can afford the destructors of the data. */
   std::size_t collect() { return cache_.collect(); }

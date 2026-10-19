@@ -37,4 +37,15 @@ Entity EntityAllocator::handleAt(std::uint32_t index) const noexcept {
   return Entity{.index = index, .generation = slots[index].generation};
 }
 
+std::vector<Entity> EntityAllocator::liveEntities() const {
+  std::vector<Entity> result;
+  result.reserve(alive);
+  for (std::size_t index = 0; index < slots.size(); ++index) {
+    if (slots[index].alive) {
+      result.push_back(Entity{.index = static_cast<std::uint32_t>(index), .generation = slots[index].generation});
+    }
+  }
+  return result;
+}
+
 } // namespace ecs
