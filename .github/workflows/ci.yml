@@ -7,6 +7,11 @@
 #
 # The toolchain follows the project's: clang, Ninja, libstdc++, C++26, and CMake 4.0 or newer. Warnings are errors
 # here (ENGINE_WARNINGS_AS_ERRORS) and nowhere else. The third-party actions are pinned to a commit, not a tag.
+#
+# The Windows and Linux jobs that are not a sanitizer's also build the spikes (ENGINE_BUILD_SPIKES) for one reason: the
+# test that pins the hashes of a headless multithreaded run (Spikes/S3), which is the phase 1 exit criterion, on both
+# operating systems and in both build types. The sanitizer jobs leave it out: they exist to run the unit tests under the
+# sanitizers, and this run (tens of seconds in Debug) would only make them longer.
 
 name: CI
 
@@ -63,7 +68,7 @@ jobs:
           cmake -B build -G Ninja
           -DCMAKE_BUILD_TYPE=${{ matrix.config }}
           -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          -DENGINE_WARNINGS_AS_ERRORS=ON
+          -DENGINE_WARNINGS_AS_ERRORS=ON -DENGINE_BUILD_SPIKES=ON
 
       - name: Build
         run: cmake --build build
@@ -110,7 +115,7 @@ jobs:
           cmake -B build -G Ninja
           -DCMAKE_BUILD_TYPE=${{ matrix.config }}
           -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22
-          -DENGINE_WARNINGS_AS_ERRORS=ON
+          -DENGINE_WARNINGS_AS_ERRORS=ON -DENGINE_BUILD_SPIKES=ON
 
       - name: Build
         run: cmake --build build
