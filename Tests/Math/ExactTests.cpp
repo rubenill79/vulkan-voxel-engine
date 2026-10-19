@@ -294,6 +294,73 @@ TEST_CASE("log2_has_these_bits_on_every_machine") {
   }
 }
 
+TEST_CASE("log_is_correctly_rounded_for_every_kind_of_float") {
+  math::Stream stream(9, 1);
+  double worst = 0.0;
+  for (int i = 0; i < 200'000; ++i) {
+    float const x = fromBits(static_cast<std::uint32_t>(stream.next()) & 0x7fffffffu);
+    if (!std::isfinite(x) || x <= 0.0f) {
+      continue;
+    }
+    worst = std::fmax(worst, errorInUlps(math::log(x), logl(static_cast<long double>(x))));
+  }
+  for (int i = 0; i < 100'000; ++i) {
+    float const x = static_cast<float>(0.5 + stream.nextDouble() * 1.5); // around 1, where the logarithm is near 0
+    worst = std::fmax(worst, errorInUlps(math::log(x), logl(static_cast<long double>(x))));
+  }
+  CHECK(worst <= ulpBound);
+}
+
+TEST_CASE("log_special_values") {
+  CHECK(math::log(0.0f) == -inf);
+  CHECK(math::log(-0.0f) == -inf);
+  CHECK(std::isnan(math::log(-1.0f)));
+  CHECK(std::isnan(math::log(-inf)));
+  CHECK(std::isnan(math::log(-denormMin)));
+  CHECK(math::log(inf) == inf);
+  CHECK(std::isnan(math::log(notANumber)));
+  CHECK(bitsOf(math::log(1.0f)) == 0u); // (+0, not -0)
+}
+
+TEST_CASE("log_has_these_bits_on_every_machine") {
+  // Each value is also the correctly rounded float of the exact answer (checked against a long double, and against a
+  // big-integer computation, when it was made).
+  struct Row {
+    std::uint32_t x;
+    std::uint32_t bits;
+  };
+  constexpr Row rows[] = {
+      {0x00000001u, 0xc2ce8ed0u}, {0x0da24260u, 0xc28a27b5u}, {0x3a83126fu, 0xc0dd0c55u}, {0x3dcccccdu, 0xc0135d8eu},
+      {0x3f000000u, 0xbf317218u}, {0x3f400000u, 0xbe934b11u}, {0x3f800000u, 0x00000000u}, {0x3f800001u, 0x33ffffffu},
+      {0x3fc00000u, 0x3ecf991fu}, {0x40000000u, 0x3f317218u}, {0x402df854u, 0x3f7fffffu}, {0x40400000u, 0x3f8c9f54u},
+      {0x41200000u, 0x40135d8eu}, {0x447a0000u, 0x40dd0c55u}, {0x7149f2cau, 0x428a27b5u}, {0x7f7fffffu, 0x42b17218u},
+  };
+  for (Row const &row : rows) {
+    CAPTURE(row.x);
+    CHECK(bitsOf(math::log(fromBits(row.x))) == row.bits);
+  }
+}
+
+TEST_CASE("log_has_these_bits_for_the_floats_that_depend_on_the_last_digit_of_ln2") {
+  // A run over every positive float found six whose result changes when the double ln2 is one unit in its last place
+  // lower: each lies within 3e-9 ULP of the middle between two floats (a float is 6e-8 of its value wide, a double's last
+  // place 1e-16). Four are the correctly rounded float of the exact answer and two are its neighbour, by 6e-10 and 3e-10 ULP
+  // over the half (0x3c413d3a and 0x41178feb): the near-tie case that the bound of 0.5001 ULP allows and the design states.
+  // Without these rows the constant could lose its last digit and no test would notice.
+  struct Row {
+    std::uint32_t x;
+    std::uint32_t bits;
+  };
+  constexpr Row rows[] = {
+      {0x1a8446cbu, 0xc24d0a45u}, {0x38dcbe38u, 0xc1128ba4u}, {0x3c413d3au, 0xc08e1590u},
+      {0x41178febu, 0x400fe5e8u}, {0x4d604ebeu, 0x419a352cu}, {0x66a8c860u, 0x42595e46u},
+  };
+  for (Row const &row : rows) {
+    CAPTURE(row.x);
+    CHECK(bitsOf(math::log(fromBits(row.x))) == row.bits);
+  }
+}
+
 TEST_CASE("pow_has_these_bits_on_every_machine") {
   struct Row {
     float x;

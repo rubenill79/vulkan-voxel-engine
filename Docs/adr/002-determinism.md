@@ -98,13 +98,26 @@ comparisons. So the port is small, and most of it is exact already.
   `canonicalBits`/`addFloat`, which make `-0.0` and every NaN single values.
 - **`Random`**: counter-based, so a value is a function of `(seed, stream, counter)` and needs no shared state, which is
   what a `parallelFor` over chunks wants. A small stateful `Stream` on top for sequential draws. Conversions to `[0, 1)`
-  in `float` (24 bits) and `double` (53 bits). A bounded integer without bias (multiply-high). No normal distribution
-  yet: it needs `log` and `cos`.
-- **`Exact`**: `exp`, `exp2`, `log2`, `pow` for `float` first, written with polynomials and range reduction from the
-  exact operations, in `double` and rounded once to `float` at the end; `sin`, `cos`, `atan2` and the `double` versions
-  when something needs them (orbits, A12, do not have to be bit-identical, so they wait). The result is the correctly
-  rounded `float` except for an input whose exact answer lies within about 1e-13 (relative) of the middle between two
-  floats, where it may be the neighbour: the stated bound is 0.5001 ULP, and the tests hold it to that.
+  in `float` (24 bits) and `double` (53 bits). A bounded integer without bias (multiply-high). A **normal
+  distribution** (added 2026-10-19 with `log` and `cos`): Box and Muller's method, the cosine half only,
+  `sqrt(-2 ln(1 - u)) * cos(2 pi v)`. `normalDouble(seed, stream, index)` is made of the draws `2 * index` and
+  `2 * index + 1`, so it is a pure function of its place like every other draw; `1 - u` is never 0 (it is at least
+  2^-53), the angle is counted in quarter turns so that it needs no reduction by pi, and a value is at most 8.572 in
+  size. The sine half is not used: a value would then depend on its neighbour's index.
+- **`Exact`**: `exp`, `exp2`, `log2`, `log`, `pow` for `float` first, written with polynomials and range reduction from
+  the exact operations, in `double` and rounded once to `float` at the end; the `double` versions when something needs
+  them (orbits, A12, do not have to be bit-identical, so they wait). The result is the correctly rounded `float` except
+  for an input whose exact answer lies within about 1e-13 (relative) of the middle between two floats, where it may be the
+  neighbour: the stated bound is 0.5001 ULP, and the tests hold it to that.
+- **`Trig`** (`Trig.hpp`, added 2026-10-19 on the owner's "code it"; the same method and the same bound as `Exact`, so no
+  new decision): `sin` and `cos` of **every finite float** and `atan2`, with the C rules for zeros, infinities and NaN
+  (`sin(-0.0f)` is `-0.0f`). The series work in `double` with Horner's rule in a fixed order (sine to x^17, cosine to
+  x^16, the arctangent after two halvings `z / (1 + sqrt(1 + z^2))` to the 23rd power) and round once at the end. An
+  argument above pi/4 is reduced by pi/2 in **integers**, Payne and Hanek's method: the float's 24-bit mantissa times the
+  digits of 2/pi that matter for its exponent (a table of 288 bits, a window of 160 in five 32-bit limbs), which gives the
+  quadrant and the fraction of a quarter turn exactly; the fraction's 64 significant bits become a `double`, times pi/2.
+  So 1e30 and the largest float are as exact as 2.0, and a float that lies 2^-29.9 of a quarter turn from a multiple of
+  pi/2 (the nearest of all) still has its digits. Nothing here uses the C library or a fused operation.
 - **`Noise`**: gradient noise in 2D and 3D, `fractal`, `ridged`, ported from `vibe-coded`. The change that matters for a
   planet: the position is a **`double`**, the lattice cell is an `int64` from `floorToInt64`, and only the fraction
   inside the cell is a `float`. `vibe-coded`'s `float` positions have a resolution of 4 m at 40,000 km from the origin,
@@ -179,3 +192,40 @@ Done on 2026-10-16, Windows, MSYS2 clang 22, Debug and Release, fresh configure 
    `-O3 -march=native -mfma`). The control: compiling only the generator with `-mfma -ffp-contract=fast` changes both hashes,
    so the check can fail (the control is a Release build: as measured above, an `-O0` build would not fuse). Not shown: another
    operating system.
+8. **`sin`, `cos`, `atan2`, `log` and the normal distribution** (2026-10-19, Windows, MSYS2 clang 22, Debug and Release,
+   fresh `-Werror` builds; 27 new tests, 879 CTest entries with the FMA program, all passing).
+   - **Exact answers.** About 270,000 results (arguments from the smallest subnormal to the largest float, the floats
+     nearest to multiples of pi/2, `atan2` pairs of every kind, logs, the normal inputs) against big-integer arithmetic
+     written in Python apart from the engine: none was off the correctly rounded float (a near tie can be, by design: the
+     two found are below). The tests hold hundreds of thousands of results to 0.5001 ULP against a `long double`, and the
+     series inside to 1e-15.
+   - **The reduction, on every float.** A program of its own (not in the repository) reduced all 1,077,342,245 finite
+     floats above pi/4 in about a second on 16 threads: the fraction always has a bit set in the first word of the product
+     (31 leading zeros at most, the two of the quadrant counted). The nearest float to a multiple of pi/2 is `0x6f79be45`,
+     2^-29.9 of a quarter turn away, then `0x50a3e87f`. That removed a search for the first non-zero word that no float
+     needs, and the shorter code gives the same quadrant and the same bits of `r` as the longer on every one of them (a
+     control with a shift off by one differs on 3.3 million). The table of 2/pi (nine words) was worked out apart with
+     Python's integers, and a test pins it.
+   - **The last digit of `ln2`.** A run over every positive float found six whose `log` changes when the constant is one
+     unit lower in its last place; they are pinned. Two of them are the neighbour of the correctly rounded float, by
+     6e-10 and 3e-10 ULP over the half (0x3c413d3a, 0x41178feb): the near-tie case the stated bound allows.
+   - **The FMA program** passes. Float results hide a fused multiply-add (one `double` in 25 moves, one `float` in a
+     million), so the golden hash of the trig tests also covers `double` results (the kernels, `normalDouble`); a copy of
+     `TrigTests.cpp` built with fusing allowed fails on the golden and on a kernel row (tried).
+   - **Cost** (Release `-O2`, this machine, three runs within 5%): `sin` 2.4 ns for an argument under pi/4 and 18 to 19 ns
+     above it, where the reduction runs (the C library's: 2.0 and 8.5); `cos` 15.5; `atan2` 14.4 to 15.5 (library 10);
+     `log` 9.9 (library 2.2 to 2.7); a normal number 23 ns; arguments from 2^30 to 2^128 16 to 17 ns (library 17 to 18).
+     The library's `sin` gave the same checksum as ours on every range.
+   - **Mutation.** 123 deliberate breakages of the three headers, one at a time: 108 caught at the first pass. Of the 15
+     others, three did not compile under `-Werror` (rewritten, then caught), two were table digits that no result shows
+     (the table test above), one was the last digit of `ln2` (the six floats), three were in a branch of the reduction that
+     no float reaches (the code was removed, and seven mutants of the shorter tail were added: all caught), and **six
+     remain, each shown equivalent**: the mask on the mantissa (the hidden bit is set either way); the `+ 1` of the
+     two's-complement negation (a bit at 2^-158, read nowhere: none of the 1,077,342,245 reductions changes); the
+     limit between the direct series and the reduction for `sin` (0.5 and pi/2 give the same `float` on all 13,176,795
+     floats from 0.5 to pi/2) and, below, for `cos` (the upper limit for `cos` is caught: 483 floats differ); and `>=` for
+     `>` in `atan2` (at `|y| == |x|` the two formulas differ by 2 ulps of the `double` and give the same `float`).
+     Final list: 121 mutants, 115 caught, 6 equivalent.
+   - **Not done:** `tan`, `asin`, `acos`, the `double` versions, the sine half of the normal pairs; the run on Linux (all
+     108 `.cpp` of `Core`, `Tests` and `Game` pass `clang -fsyntax-only` for x86_64 Linux against Ubuntu 24.04's headers,
+     which is not a link or a run).

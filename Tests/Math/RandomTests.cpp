@@ -1,4 +1,5 @@
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -246,4 +247,106 @@ TEST_CASE("below_64_agrees_with_a_128_bit_product") {
     CHECK(stream.below(bound) == expected);
     CHECK(stream.position() == mirror.position());
   }
+}
+
+TEST_CASE("normal_numbers_have_these_bits_on_every_machine") {
+  // Each double agrees with Box and Muller's formula worked in exact arithmetic (Python integers) to 4e-16, and each float
+  // is the correctly rounded float of that exact value; the bits are this code's, pinned.
+  struct Row {
+    std::uint64_t index;
+    std::uint64_t double_;
+    std::uint32_t float_;
+  };
+  constexpr Row rows[] = {
+      {0, 0x3fe90843687ad915ull, 0x3f48421bu},      {1, 0xbfc68064b2768f18ull, 0xbe340326u},
+      {2, 0x3ff1c4bce8f6b35cull, 0x3f8e25e7u},      {3, 0xbfb42706fc486e1cull, 0xbda13838u},
+      {4, 0xbfe553fa6e4f23f8ull, 0xbf2a9fd3u},      {5, 0xbfe57fc1885e67d6ull, 0xbf2bfe0cu},
+      {6, 0x3fe31ff66c779c33ull, 0x3f18ffb3u},      {7, 0xbfe52e1f5395c7b9ull, 0xbf2970fbu},
+      {8, 0x3ffa5723c05333d4ull, 0x3fd2b91eu},      {9, 0x3f9b3d18b4504a4dull, 0x3cd9e8c6u},
+      {1000, 0xbfd49bcd44b4a2ecull, 0xbea4de6au},   {123456, 0xbfdca076edb375d1ull, 0xbee503b7u},
+  };
+  for (Row const &row : rows) {
+    CAPTURE(row.index);
+    CHECK(std::bit_cast<std::uint64_t>(math::normalDouble(7, 3, row.index)) == row.double_);
+    CHECK(std::bit_cast<std::uint32_t>(math::normalFloat(7, 3, row.index)) == row.float_);
+  }
+}
+
+TEST_CASE("a_normal_number_is_made_of_two_draws_and_the_edges_of_the_range_are_exact") {
+  constexpr std::uint64_t quarter = 1ull << 62;
+  constexpr std::uint64_t half = 1ull << 63;
+  // The first draw is the radius, the second the angle. A radius draw of 0 is the unit 0, whose logarithm is 0.
+  CHECK(math::toNormalDouble(0ull, 0ull) == 0.0);
+  CHECK(math::toNormalDouble(0ull, half) == 0.0);
+  // The largest radius, sqrt(2 ln 2^53) = 8.5716743...: the bits of the same formula in Python's libm.
+  CHECK(std::bit_cast<std::uint64_t>(math::toNormalDouble(~0ull, 0ull)) == 0x402124b2800eda48ull);
+  CHECK(std::bit_cast<std::uint64_t>(math::toNormalDouble(~0ull, half)) == 0xc02124b2800eda48ull);
+  // Turns of the angle: cos is 1 at 0, -1 at a half, and 0 at a quarter and three quarters.
+  CHECK(std::bit_cast<std::uint64_t>(math::toNormalDouble(half, 0ull)) == 0x3ff2d6abe44afc43ull); // sqrt(2 ln 2)
+  CHECK(std::bit_cast<std::uint64_t>(math::toNormalDouble(half, half)) == 0xbff2d6abe44afc43ull);
+  CHECK(math::toNormalDouble(half, quarter) == 0.0);
+  CHECK(math::toNormalDouble(half, 3 * quarter) == 0.0);
+  // An eighth of a turn: the cosine is sqrt(1/2).
+  CHECK(std::bit_cast<std::uint64_t>(math::toNormalDouble(~0ull, quarter / 2)) == 0x40183e8e2149f688ull);
+
+  // The float is the double, rounded.
+  CHECK(math::toNormalFloat(~0ull, 0ull) == static_cast<float>(math::toNormalDouble(~0ull, 0ull)));
+  CHECK(math::normalFloat(7, 3, 5) == static_cast<float>(math::normalDouble(7, 3, 5)));
+}
+
+TEST_CASE("a_stream_gives_the_normal_numbers_of_normal_double_in_order_two_draws_each") {
+  math::Stream stream(7, 3);
+  for (std::uint64_t i = 0; i < 100; ++i) {
+    CAPTURE(i);
+    CHECK(stream.nextNormalDouble() == math::normalDouble(7, 3, i));
+    CHECK(stream.position() == 2 * (i + 1));
+  }
+  // After other draws it goes on from where the stream is: the numbers 1 and 2 are the radius and the angle.
+  math::Stream mixed(7, 3);
+  mixed.next();
+  std::uint64_t const key = math::streamKey(7, 3);
+  CHECK(mixed.nextNormalDouble() == math::toNormalDouble(math::draw(key, 1), math::draw(key, 2)));
+  CHECK(mixed.position() == 3);
+  math::Stream floats(7, 3);
+  math::Stream doubles(7, 3);
+  for (int i = 0; i < 20; ++i) {
+    CHECK(floats.nextNormalFloat() == static_cast<float>(doubles.nextNormalDouble()));
+  }
+}
+
+TEST_CASE("normal_numbers_have_mean_0_and_variance_1_and_the_tails_of_a_bell") {
+  math::Stream stream(2026, 4);
+  constexpr int count = 1'000'000;
+  double sum = 0.0;
+  double sumSquares = 0.0;
+  double sumCubes = 0.0;
+  double sumFourth = 0.0;
+  double largest = 0.0;
+  int positive = 0;
+  int withinOne = 0;
+  int beyondThree = 0;
+  int belowFirstQuartile = 0;
+  for (int i = 0; i < count; ++i) {
+    double const z = stream.nextNormalDouble();
+    sum += z;
+    sumSquares += z * z;
+    sumCubes += z * z * z;
+    sumFourth += z * z * z * z;
+    largest = std::fmax(largest, std::fabs(z));
+    positive += z > 0.0 ? 1 : 0;
+    withinOne += std::fabs(z) < 1.0 ? 1 : 0;
+    beyondThree += std::fabs(z) > 3.0 ? 1 : 0;
+    belowFirstQuartile += z < -0.6744897501960817 ? 1 : 0;
+  }
+  // The standard deviation of each estimate is under a fifth of the bound it is held to.
+  CHECK(std::fabs(sum / count) < 0.005);
+  CHECK(std::fabs(sumSquares / count - 1.0) < 0.01);
+  CHECK(std::fabs(sumCubes / count) < 0.02);        // skewness 0
+  CHECK(std::fabs(sumFourth / count - 3.0) < 0.05); // kurtosis 3
+  CHECK(largest > 4.0);  // (five standard deviations are reached about once in 2 million)
+  CHECK(largest < 8.5717);
+  CHECK(std::fabs(positive / static_cast<double>(count) - 0.5) < 0.004);
+  CHECK(std::fabs(withinOne / static_cast<double>(count) - 0.6826894921) < 0.003);
+  CHECK(std::fabs(beyondThree / static_cast<double>(count) - 0.0026997961) < 0.0004);
+  CHECK(std::fabs(belowFirstQuartile / static_cast<double>(count) - 0.25) < 0.003);
 }

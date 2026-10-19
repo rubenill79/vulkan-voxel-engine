@@ -8,7 +8,7 @@
 namespace math {
 
 /*
- * `exp`, `exp2`, `log2` and `pow` that give the same bits on every machine, because they are made only of the operations
+ * `exp`, `exp2`, `log2`, `log` and `pow` that give the same bits on every machine, because they are made only of the operations
  * that IEEE 754 requires to be correctly rounded (`+ - * /` and `floor`) in a fixed order, with no fused multiply-add
  * (the build passes -ffp-contract=off). The C library's versions are not that: the standard does not ask for correctly
  * rounded results, and two libraries disagree on some inputs (Docs/adr/002-determinism.md has the measurements).
@@ -153,6 +153,20 @@ inline float log2(float x) noexcept {
     return detail::infinity;
   }
   return static_cast<float>(detail::log2OfDouble(x));
+}
+
+/** @brief The natural logarithm. The special values are `log2`'s: 0 gives -infinity, a negative number gives NaN. */
+inline float log(float x) noexcept {
+  if (x != x || x < 0.0f) {
+    return detail::quietNan;
+  }
+  if (x == 0.0f) {
+    return -detail::infinity;
+  }
+  if (x == detail::infinity) {
+    return detail::infinity;
+  }
+  return static_cast<float>(detail::log2OfDouble(x) * detail::ln2);
 }
 
 /**

@@ -1,9 +1,12 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 
 #include "Assert/Assert.hpp"
+#include "Math/Exact.hpp"
 #include "Math/Hash.hpp"
+#include "Math/Trig.hpp"
 
 namespace math {
 
@@ -56,6 +59,43 @@ constexpr float toUnit(std::uint32_t hash) noexcept {
 }
 
 /**
+ * @brief A normal (Gauss) number, mean 0 and variance 1, from two 64-bit random numbers.
+ *
+ * Box and Muller's method, the cosine half only: `sqrt(-2 ln(1 - u)) * cos(2 pi v)`, with `u` and `v` the unit doubles of
+ * `radiusBits` and `angleBits`. `1 - u` is from 2^-53 up to 1 (never 0, so the logarithm is always defined), which makes
+ * the result at most 8.572 in size, and exactly 0 for the number `u = 0` gives. Made of the operations of `Exact.hpp` and
+ * `Trig.hpp`, in `double`, so it is the same on every machine; the angle is counted in quarter turns, which a double holds
+ * exactly, so it needs no reduction. A value costs two random numbers.
+ */
+inline double toNormalDouble(std::uint64_t radiusBits, std::uint64_t angleBits) noexcept {
+  double const w = 1.0 - toUnitDouble(radiusBits);
+  double const radius = std::sqrt(0.0 - 2.0 * (detail::log2OfDouble(w) * detail::ln2));
+  double const turns = 4.0 * toUnitDouble(angleBits);
+  double const nearest = std::floor(turns + 0.5);
+  double const r = (turns - nearest) * detail::halfPi;
+  return radius * detail::cosOfQuadrant(static_cast<unsigned>(nearest) & 3u, r);
+}
+
+/** @brief As `toNormalDouble`, rounded to a float. */
+inline float toNormalFloat(std::uint64_t radiusBits, std::uint64_t angleBits) noexcept {
+  return static_cast<float>(toNormalDouble(radiusBits, angleBits));
+}
+
+/**
+ * @brief The `index`-th normal number of a stream of a seed: any index, in any order. It is made of the numbers `2 * index`
+ * and `2 * index + 1` of the stream (the first for the radius, the second for the angle).
+ */
+inline double normalDouble(std::uint64_t seed, std::uint64_t stream, std::uint64_t index) noexcept {
+  std::uint64_t const key = streamKey(seed, stream);
+  return toNormalDouble(draw(key, 2 * index), draw(key, 2 * index + 1));
+}
+
+/** @brief As `normalDouble`, rounded to a float. */
+inline float normalFloat(std::uint64_t seed, std::uint64_t stream, std::uint64_t index) noexcept {
+  return static_cast<float>(normalDouble(seed, stream, index));
+}
+
+/**
  * @brief The numbers of one stream, one after the other: for code that wants a sequence.
  *
  * It only keeps a counter, so copying it copies the position, and `seek` goes anywhere. Code that is run in pieces, in
@@ -73,6 +113,18 @@ public:
 
   /** @brief The next double, from 0 up to (not including) 1. */
   constexpr double nextDouble() noexcept { return toUnitDouble(next()); }
+
+  /**
+   * @brief The next normal number (mean 0, variance 1). It takes two numbers of the stream: on a stream that only draws
+   * normals, the n-th call gives `normalDouble(seed, stream, n)`.
+   */
+  double nextNormalDouble() noexcept {
+    std::uint64_t const radiusBits = next();
+    return toNormalDouble(radiusBits, next());
+  }
+
+  /** @brief As `nextNormalDouble`, rounded to a float. */
+  float nextNormalFloat() noexcept { return static_cast<float>(nextNormalDouble()); }
 
   /**
    * @brief The next whole number from 0 up to (not including) `bound`, every one equally likely (no modulo bias).

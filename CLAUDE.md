@@ -235,9 +235,9 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 852
-tests passing (851 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
-flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (107 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 879
+tests passing (878 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (108 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
 ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
@@ -412,13 +412,29 @@ criterion also asks for waits for a generator.
   one value) and `Hasher64`, xxHash64 for golden hashes (integers are fed as little-endian bytes, floats only through
   `addFloat`). `Random.hpp`: counter-based SplitMix64, so `draw(seed, stream, counter)` is a pure function that needs no
   shared state, and `Stream` is a counter on top of it (`next`, `nextFloat`, `nextDouble`, an unbiased `below(bound)`,
-  `seek`); write `below(6u)`, since a plain `int` is ambiguous. `Exact.hpp`: `exp`, `exp2`, `log2`, `pow` for `float`,
-  worked in `double` from exact operations and rounded once, so correctly rounded except an input within 1e-13 of a tie
-  (under 0.5001 ULP); `pow` takes finite arguments only. `Noise.hpp`: `gradient` (2D and 3D), `fractal` and `ridged`,
+  `seek`); write `below(6u)`, since a plain `int` is ambiguous; and the **normal distribution**: `normalDouble(seed,
+  stream, index)` and `normalFloat` (pure functions of the place, each made of the draws `2 * index` and `2 * index + 1`),
+  `Stream::nextNormalDouble()` and `nextNormalFloat()` (two draws a value, so on a stream that only draws normals the n-th
+  call is `normalDouble(seed, stream, n)`) and `toNormalDouble(radiusBits, angleBits)`: Box and Muller's method, the cosine
+  half only, `sqrt(-2 ln(1 - u)) * cos(2 pi v)`, with the angle counted in quarter turns so that it needs no reduction;
+  never 0/0 (`1 - u` is at least 2^-53) and at most 8.572 in size. `Exact.hpp`: `exp`, `exp2`, `log2`, `log`, `pow` for
+  `float`, worked in `double` from exact operations and rounded once, so correctly rounded except an input within 1e-13 of
+  a tie (under 0.5001 ULP); `pow` takes finite arguments only. `Trig.hpp`: `sin` and `cos` of **every finite float** and
+  `atan2` (the C rules for zeros, infinities and NaN), made the same way: the series work in `double` (sine to x^17,
+  cosine to x^16, the arctangent after two halvings with `sqrt`) and round once. An argument above pi/4 is reduced by
+  integers, Payne and Hanek's method: the float's 24-bit mantissa times the digits of 2/pi that matter for its exponent
+  (a table of 288 bits, a window of 160 in five 32-bit limbs), so 1e30 and the largest float are as exact as 2.0 and a
+  float that lies 2^-29.9 of a quarter turn from a multiple of pi/2 still gets its digits (all 1,077,342,245 floats above
+  pi/4 were reduced once by a program of its own: the fraction always has a bit set in the first word, which the code
+  rests on, and the test pins the nearest floats); `sin(-0.0f)` is `-0.0f`. Cost, Release: `sin` 2.4 ns under pi/4 and
+  18 to 19 above it (the C library's: 8.5), `atan2` 14 to 15, `log` 10, a normal number 23 ns. **Tested** by 27 tests
+  (`Tests/Math/TrigTests.cpp` and additions to `ExactTests.cpp` and `RandomTests.cpp`; the golden hash includes
+  `double` results, because float results hide a fused multiply-add) and 121 deliberate breakages, 115 caught and 6
+  equivalent, each shown (ADR 002, verification 8). `Noise.hpp`: `gradient` (2D and 3D), `fractal` and `ridged`,
   ported from `vibe-coded` with a `double` position, an `int64_t` lattice cell and a `float` fraction, the very bits of the
   old code wherever a `float` could hold the position. `Core` carries `-ffp-contract=off` as a PUBLIC compile option,
-  because these headers are compiled by whoever includes them. Not there yet: `sin`, `cos`, `atan2`, a normal
-  distribution, `double` versions of `Exact`, fixed-point types.
+  because these headers are compiled by whoever includes them. Not there yet: `tan`, `asin`, `acos`, `double` versions of
+  `Exact` and `Trig`, the second normal number of each pair of draws (the sine half), fixed-point types.
 - **Assert** (`Core/Include/Assert/Assert.hpp`, `Core/Src/Assert/Assert.cpp`, namespace `assertion`): `ENGINE_ASSERT(cond[,
   message])` is for the programmer's mistakes and exists only without `NDEBUG` (then the condition is not even
   evaluated, as with `assert`); `ENGINE_CHECK(cond[, message])` is always on, for state that must not go on in any build
