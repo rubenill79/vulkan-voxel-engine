@@ -53,57 +53,6 @@ template <class T> std::uint64_t bitsOf(T value) {
   }
 }
 
-template <class F> F randomFinite(math::Stream &rng) {
-  for (;;) {
-    F value;
-    if constexpr (sizeof(F) == 4) {
-      value = std::bit_cast<F>(static_cast<std::uint32_t>(rng.next()));
-    } else {
-      value = std::bit_cast<F>(rng.next());
-    }
-    if (std::isfinite(value)) {
-      return value;
-    }
-  }
-}
-
-Everything randomEverything(math::Stream &rng) {
-  Everything e;
-  e.flag = rng.below(2u) != 0;
-  e.i8 = static_cast<std::int8_t>(rng.next());
-  e.i16 = static_cast<std::int16_t>(rng.next());
-  e.i32 = static_cast<std::int32_t>(rng.next());
-  e.i64 = static_cast<std::int64_t>(rng.next());
-  e.u8 = static_cast<std::uint8_t>(rng.next());
-  e.u16 = static_cast<std::uint16_t>(rng.next());
-  e.u32 = static_cast<std::uint32_t>(rng.next());
-  e.u64 = rng.next();
-  e.f32 = randomFinite<float>(rng);
-  e.f64 = randomFinite<double>(rng);
-  e.text = support::randomText(rng, 10);
-  e.mode = std::array{Mode::Fast, Mode::Slow, Mode::Off}[rng.below(3u)];
-  e.signedMode = rng.below(2u) != 0 ? Signed::Low : Signed::High;
-  e.huge = rng.below(2u) != 0 ? Huge::Small : Huge::Big;
-  e.stack = Stack{support::randomText(rng, 5), static_cast<std::uint8_t>(rng.next())};
-  for (std::uint32_t i = rng.below(4u); i > 0; --i) {
-    e.stacks.push_back(Stack{support::randomText(rng, 5), static_cast<std::uint8_t>(rng.next())});
-  }
-  for (auto &number : e.triple) {
-    number = static_cast<std::int32_t>(rng.next());
-  }
-  if (rng.below(2u) != 0) {
-    e.maybe = Stack{support::randomText(rng, 5), static_cast<std::uint8_t>(rng.next())};
-  }
-  for (std::uint32_t i = rng.below(4u); i > 0; --i) {
-    e.counts[support::randomText(rng, 4)] = static_cast<std::int32_t>(rng.next());
-  }
-  e.position = {randomFinite<float>(rng), randomFinite<float>(rng), randomFinite<float>(rng)};
-  e.exact = {randomFinite<double>(rng), randomFinite<double>(rng), randomFinite<double>(rng)};
-  e.rotation = glm::quat(randomFinite<float>(rng), randomFinite<float>(rng), randomFinite<float>(rng),
-                         randomFinite<float>(rng));
-  return e;
-}
-
 bool same(Stack const &a, Stack const &b) { return a.item == b.item && a.count == b.count; }
 
 /** Every field, floats by their bits: a lost sign of zero or a rounded last digit is a difference. */

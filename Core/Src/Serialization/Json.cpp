@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "Serialization/Base64.hpp"
 #include "Serialization/Utf8.hpp"
 
 namespace serialization {
@@ -661,6 +662,11 @@ private:
       return writeArray(*value.asArray(), level, out);
     case Value::Kind::Object:
       return writeObject(*value.asObject(), level, out);
+    case Value::Kind::Bytes:
+      out += '"';
+      out += encodeBase64(*value.asBytes());
+      out += '"';
+      return true;
     }
     return false;
   }

@@ -21,7 +21,7 @@ third-party dependencies wired up) and the first pieces of engine code: the enti
 and loads as a snapshot, and a deferred command buffer), the event bus,
 the resource cache, the job system, the virtual file system, the math layer (hashing, random numbers, exact
 functions, noise), the assertions, the log, the crash handler and the serialization layer (descriptors of data types,
-the `Value` tree, JSON with comments, typed conversion with versions and migrations), the cvars with their command
+the `Value` tree, JSON with comments, typed conversion with versions and migrations, a binary format), the cvars with their command
 console, the profiler (CPU zones recorded per thread, a text summary and a Chrome trace), memory (tracked categories
 with limits and budgets, a linear arena and a scratch arena for each thread), the asset database (importers, a cooked
 cache, live re-import, and the resource cache reloaded from it) and the headless application
@@ -235,9 +235,9 @@ minutes are limited, and nothing runs on `development`. The jobs:
 All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: written, never run on GitHub.** What was checked locally: the YAML parses and the triggers are exactly a push
-to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 879
-tests passing (878 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
-flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (108 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
+to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 956
+tests passing (955 of `CoreTests` and the FMA program), and `-Werror` fails the build on a warning (tried on purpose); the code compiles with the ASan and UBSan
+flags under `-Werror`; and every `.cpp` of `Core`, `Tests` and `Game` (113 files, the FMA program with the `-mfma -O2` it is built with) passes `clang -fsyntax-only` for
 x86_64 Linux against Ubuntu 24.04's own headers (glibc 2.39, libstdc++ 14, from the `.deb` packages, unpacked into a
 folder: `--target=x86_64-linux-gnu --sysroot=...`), which found one real Linux-only error in an existing test (an
 ambiguous `below(~0ull)`, where `unsigned long long` is not `uint64_t`, fixed). Not checked, because it cannot be here:
@@ -252,7 +252,8 @@ criterion also asks for waits for a generator.
 - **`Docs/`**: the plan (`ENGINE_PLAN.md`) and, as they get written, the decision records (`adr/`; so far
   `001-modding-security.md`, proposed, `002-determinism.md`, whose guarantee is decided and whose rules are proposed, and
   `003-reflection-and-serialization.md`, whose three questions were taken as answered with the recommendations when
-  the owner said "code it" (2026-10-17) and whose text half is written, and `004-memory.md`, whose two questions were
+  the owner said "code it" (2026-10-17) and whose text half and binary half are written (the binary half's two questions, a blob kind and no checksum, were
+  taken the same way on 2026-10-19), and `004-memory.md`, whose two questions were
   taken the same way on 2026-10-18 and which is written except for the per-frame generations, and `005-assets.md`, whose
   first two questions (ids from paths, the cooked cache in the state folder) were taken the same way on 2026-10-18 and
   whose third, a run of the CI on a throwaway branch, is open, and `006-world-snapshots.md`, whose two questions (an entity
@@ -715,7 +716,7 @@ criterion also asks for waits for a generator.
 - **Serialization** (`Core/Include/Serialization/`, `Core/Src/Serialization/`, namespace `serialization`; the contract is
   `Docs/adr/003-reflection-and-serialization.md`): how the engine knows what is inside its data, and writes it to text
   and reads it back. **Descriptors** (`Type.hpp`): `typeOf<T>()` is a `constexpr TypeDesc` (kinds Bool, Int, UInt, Float,
-  String, Enum, Struct, Sequence, FixedArray, Optional, Map) for the built-in types, `std::string`, `std::vector`,
+  String, Enum, Struct, Sequence, FixedArray, Optional, Map, Blob; Entity and Asset below) for the built-in types, `std::string`, `std::vector`,
   `std::array`, `std::optional`, `std::map<std::string, T>`, enums described with `ENGINE_ENUM(Type, "name",
   ENGINE_ENUMERATOR(A), ...)`, and structs described with `ENGINE_TYPE(Type, "stable.name", version, ENGINE_FIELD(a),
   ENGINE_FIELD(b).range(0, 1).unit("m").tooltip(key).color().hidden().readOnly().renamedFrom("old"))` written right
@@ -726,7 +727,7 @@ criterion also asks for waits for a generator.
   pointers, so a struct may contain itself; one non-template walker reads and writes any of them, which is why a type
   costs 2.2 ms of compiling (measured, 8 fields). `Leaf<T>` gives a type a layout of its own; `GlmTypes.hpp` does it for
   glm's vectors (`[x, y, z]`) and quaternions (`[x, y, z, w]`). **`Value`** (`Value.hpp`): the common form (Null, Bool,
-  Int, UInt only above `int64_t`'s range, Real always finite, String, Array, Object with its keys in order); equality
+  Int, UInt only above `int64_t`'s range, Real always finite, String, Bytes, Array, Object with its keys in order, `Object::reserve`); equality
   is identity (`0.0` differs from `-0.0`); a value read from text knows its byte offset. **JSON** (`Json.hpp`):
   `parseJson(text, ParseLimits)` reads JSON with comments, trailing commas and a byte order mark; numbers are strict
   (an integer keeps its 64 bits, a number out of the range of a `double` is an error, never an infinity or a zero); a
@@ -752,9 +753,9 @@ criterion also asks for waits for a generator.
   and every struct and enum reachable from it, all or nothing, refusing a name used by two types, a name outside
   `[A-Za-z][A-Za-z0-9_.:-]{0,127}`, a field name starting with `$` or used twice (a former name included), a field
   outside the struct and version 0, with the reason on the log channel `serialization`; `find`, `all` (sorted by
-  name), `addMigration(type, fromVersion, fn)`. Reads are for any thread once adding is over. Not there yet: the binary
-  format and its schema table, the JSON Schema generator, reading and writing one value by path (the editor's undo),
-  types declared by a mod at run time, the blob kind, keeping the data of a mod that is not installed. **The kinds `Entity`
+  name), `addMigration(type, fromVersion, fn)`. Reads are for any thread once adding is over. Not there yet: the JSON Schema
+  generator, reading and writing one value by path (the editor's undo), types declared by a mod at run time, keeping the
+  data of a mod that is not installed. **The kinds `Entity`
   and `Asset`** (ADR 006) are written: an `Entity` is 8 bytes and `null` or the number of an entity *in the document*; an
   `Asset` is laid out as a `std::string`, a virtual path (empty is `null`). The walker does not know the ECS or the asset
   database: `ReadOptions::references` and `WriteOptions::references` carry a `ReferenceContext` (`Reference.hpp`) with
@@ -764,6 +765,34 @@ criterion also asks for waits for a generator.
   Measured (Release, 20,000 structs of 55 values, 1.1 million values, 21 MB of text): typed to `Value` 90 ns per value,
   `Value` to text 62, text to `Value` 130 (145 MB/s), `Value` to typed 41: text for settings and mod data, not for bulk
   data.
+  **Binary and blobs** (`Binary.hpp`, `Binary.cpp`, `Base64.hpp`, `Base64.cpp`; ADR 003, section "The binary format"):
+  `toBinary<T>(object[, BinaryWriteOptions])` and `writeBinary(type, object)` give a `std::expected<std::vector<std::uint8_t>,
+  Issue>`; `readBinary(bytes[, BinaryLimits])` decodes a document with its own schema into a `BinaryDocument{value,
+  rootType}`; `loadBinary<T>` and `loadBinaryObject` read it into an object (`readObject` over that `Value`, so names,
+  `renamedFrom`, defaults, warnings and migrations are the text path's); `formatBinary(issue, file)` writes `file: byte N:
+  error: path: message`. The layout is in `Binary.hpp`: a 16-byte header (`EBIN`, format version 1, flags 0, the length of
+  the body), a schema of the reachable enums and structs sorted by name, and a value with no names or tags (varints, zigzag
+  for signed, floats by their bits, a map in key order, an entity as 0 or its number plus one). **One value, one
+  spelling**: the reader accepts only the form the writer makes (shortest varints, sorted and unique names and keys,
+  UTF-8 without a NUL, no NaN or infinity, only enum numbers the schema lists, no byte after the value), so reading then
+  writing gives the same bytes and a damaged file is mostly refused. `BinaryLimits::untrusted()` is 16 MiB, depth 64,
+  1,000,000 values (a struct counts as two: itself and its `$version`), strings of 1 MiB, 4,096 types and 4,096 members
+  **[P]**; `trusted()` has no size limit, depth 256 (the reader is recursive) and 2^28 values; a count in the data never
+  allocates by itself. **The Blob kind [D]** (2026-10-19): a `std::vector<std::uint8_t>` field is a blob, a length and
+  the bytes in binary, `Value::Bytes` in the tree and strict base64 in JSON (`encodeBase64`, `decodeBase64`: RFC 4648,
+  padding only at the end, the unused bits zero). **Any described `std::vector<std::uint8_t>` field is a blob, not a list
+  of numbers**: a list of small integers uses `std::int8_t` or wider. **No checksum [D]**: that is the container's job.
+  **Measured** (Release, 20,000 structs, 998,686 values): 3.3 bytes a value, 23.2% of the compact JSON; writing 11.7 times
+  as fast as text (13.4 ns a value); reading to the typed object 1.5 times (110.8 ns a value, 56% of it the decode into a
+  `Value`: a reader that skips the `Value` is the known follow-up, not written); a 64 MiB blob 17 times as fast each way
+  (6.4 ms to write, 9.2 ms to read). **Tested** by 77 tests (`Tests/Serialization/BinaryTests.cpp`,
+  `BinaryStrictTests.cpp`, `BlobTests.cpp`; layout byte by byte, each rule of the one spelling with its message, each
+  limit at its edge, a pinned golden hash, migrations from a committed old file, thread equivalence, damaged and random
+  documents) and **235 deliberate breakages: 232 caught, 3 equivalent** (the first pass caught 224 and found one gap, only
+  the last magic byte being tried; 7 did not compile and were rewritten; the 3 left are the shift in `putFixed`, which
+  only writes the version 1 and zeros, and two base64 masks that are wider than needed). Not there yet: a binary world
+  snapshot, a binary asset importer, packed arrays of numbers, compression, fuzzing under the sanitizers and anything on
+  Linux beyond the syntax check (so the golden bytes were not compared across the two systems).
 - **Cvars and console** (`Core/Include/Cvar/`, `Core/Src/Cvar/`, namespace `cvar`): the engine's settings, one
   `cvar::Registry` made by the application (no global) that holds named, typed values. `registry.define<T>("area.name",
   default, Meta("help text").withUnit("m").withRange(0, 10).restartOnly().asReadOnly().asHidden().unsaved())` returns a
@@ -855,7 +884,8 @@ it sets the default of `log.level`); a problem is a
   and shows with `rescan()`, for the asset tests, and `Support/AssetFixtures.hpp` has the test importers (a shouting one
   that counts its calls, one that waits at a gate) and `Setup`, a database's whole surroundings, for the same, and
   `Support/EcsFixtures.hpp` has the described components (`Position`, `Health`, `Target`, `Chain`, `Sprite`, the marker
-  `Selected`, `Label`) and a `World` that registers them all, for the ECS and reference tests).
+  `Selected`, `Label`) and a `World` that registers them all, for the ECS and reference tests, and `Support/BinaryFixtures.hpp` has the byte
+  builders (`Raw`, `documentOf`, `simple`, `oneStruct`) and the described types the binary tests share).
   `Tests/CrashHelper/` is not part of
   `CoreTests`: it is a program of its own that crashes on purpose, in thirteen ways, and the tests of `Tests/Crash/` start
   it as a child process and read the report it leaves (a test cannot crash itself). `Tests/Dependencies/doctest` is a git submodule,

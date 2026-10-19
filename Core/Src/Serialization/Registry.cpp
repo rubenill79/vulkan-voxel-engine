@@ -5,6 +5,7 @@
 #include <string>
 
 #include "Assert/Assert.hpp"
+#include "Internal.hpp"
 #include "Logging/Log.hpp"
 
 namespace serialization {
@@ -13,21 +14,7 @@ namespace {
 
 logging::Channel const channel{"serialization"};
 
-constexpr std::size_t maxNameBytes = 128;
-
-/** A stable name: starts with a letter, then letters, digits and `_ . : -` (a mod's types are `mod:Name`). */
-bool validName(std::string_view name) noexcept {
-  if (name.empty() || name.size() > maxNameBytes) {
-    return false;
-  }
-  auto const letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
-  if (!letter(name[0])) {
-    return false;
-  }
-  return std::ranges::all_of(name, [&](char c) {
-    return letter(c) || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ':' || c == '-';
-  });
-}
+using detail::isValidTypeName;
 
 /** Everything reachable from a type that needs checking and registering. */
 struct Reachable {
@@ -73,7 +60,7 @@ bool checkStruct(StructDesc const &desc) {
     logging::error(channel, "the type \"{}\" is not valid: {}", desc.name, what);
     ok = false;
   };
-  if (!validName(desc.name)) {
+  if (!isValidTypeName(desc.name)) {
     problem("its name must start with a letter, hold only letters, digits and _ . : -, and be at most 128 bytes");
   }
   if (desc.version == 0) {
@@ -117,7 +104,7 @@ bool checkEnum(EnumDesc const &desc) {
     logging::error(channel, "the enum \"{}\" is not valid: {}", desc.name, what);
     ok = false;
   };
-  if (!validName(desc.name)) {
+  if (!isValidTypeName(desc.name)) {
     problem("its name must start with a letter, hold only letters, digits and _ . : -, and be at most 128 bytes");
   }
   if (desc.values.empty()) {

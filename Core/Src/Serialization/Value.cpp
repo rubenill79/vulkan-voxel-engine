@@ -55,6 +55,12 @@ Value Value::object(Object members) {
   return result;
 }
 
+Value Value::bytes(Bytes data) {
+  Value result;
+  result.storage_ = std::move(data);
+  return result;
+}
+
 Value::Kind Value::kind() const noexcept { return static_cast<Kind>(storage_.index()); }
 
 std::optional<bool> Value::asBool() const noexcept {
@@ -101,9 +107,16 @@ Value::Object const *Value::asObject() const noexcept { return std::get_if<Objec
 
 Value::Object *Value::asObject() noexcept { return std::get_if<Object>(&storage_); }
 
+Value::Bytes const *Value::asBytes() const noexcept { return std::get_if<Bytes>(&storage_); }
+
 void Value::Object::add(std::string key, Value value) {
   keys_.push_back(std::move(key));
   values_.push_back(std::move(value));
+}
+
+void Value::Object::reserve(std::size_t count) {
+  keys_.reserve(count);
+  values_.reserve(count);
 }
 
 Value const *Value::Object::find(std::string_view key) const noexcept {
@@ -208,6 +221,8 @@ bool operator==(Value const &a, Value const &b) noexcept {
   case Value::Kind::Object: {
     return *a.asObject() == *b.asObject();
   }
+  case Value::Kind::Bytes:
+    return *a.asBytes() == *b.asBytes();
   }
   return false;
 }

@@ -4,9 +4,11 @@ Status: the proposal below is **[P]**, with measurements behind it. On 2026-10-1
 questions at the end were taken as answered with the recommendations (they are **[D]** now, and can be reopened on
 request). **Written so far (2026-10-17):** the descriptors and their macros, the `Value` tree, the JSONC parser and
 writer, the typed conversion in both directions with versions, aliases and migrations, and the registry
-(`Core/Include/Serialization/`; "Implementation" below has what was measured). **Not written:** the binary format and its
-schema table, the JSON Schema generator, getting and setting a value by path (for undo), types declared by a mod at run
-time, and the blob kind (the entity and asset kinds were written on 2026-10-19: `Docs/adr/006-world-snapshots.md`). The plan's
+(`Core/Include/Serialization/`; "Implementation" below has what was measured). **The binary format, its schema table and
+the blob kind were written on 2026-10-20** (section "The binary format" below; the two questions of that half were taken
+as answered with the recommendations when the owner said "code it" on 2026-10-19). **Not written:** the JSON Schema
+generator, getting and setting a value by path (for undo) and types declared by a mod at run time (the entity and asset
+kinds were written on 2026-10-19: `Docs/adr/006-world-snapshots.md`). The plan's
 tags apply: **[D]** decided by the owner, **[P]** a proposal,
 **[?]** open. It settles A17 of the plan, and the "reflection and serialization" item of section 6.1.
 
@@ -134,7 +136,8 @@ stack and the script binding walk, so they cost nothing per type either. Its spe
   up to 20 per file, so that a modder fixes them in one pass), and it is a few hundred lines with no dependency. A
   hand-written file is the case that matters, so comments are allowed. A **JSON Schema** can be written out of the
   descriptors for editors' autocomplete, which is the "validate a mod" tool of section 6.9 for free.
-- **Binary** [P]: little-endian; integers as LEB128 varints (zigzag for signed), `float` and `double` as their exact
+- **Binary** [P, written 2026-10-20 with the details settled below; the exact layout is also in `Binary.hpp`]:
+  little-endian; integers as LEB128 varints (zigzag for signed), `float` and `double` as their exact
   bits; a string is a varint length and UTF-8 that is **validated** on read; a sequence is a count and its elements; a
   map is a count and its entries **sorted by key**; an optional is a flag byte; an enum is its integer. The file begins
   with a **schema table**: for every type used, its name, version, and its fields' names and kinds (enums: names and
@@ -150,8 +153,10 @@ Text goes through a `Value` first. So do **migrations** (below), **patching** (t
 replaced; the patch language proper, such as removing a key, belongs to the data-prototype design **[?]**), **unknown
 data** kept from a mod that is not installed, the **editor's undo** (an edit is a path, the old `Value` and the new
 one, `getValue(object, path)` and `setValue(object, path, value)` through the descriptor) and the **script
-bridge**. A typed reload is the loader of a `ResourceCache<T>`: file, `Value`, typed `T`, replaced in place. Binary data
-does not go through a `Value` except when a migration needs it.
+bridge**. A typed reload is the loader of a `ResourceCache<T>`: file, `Value`, typed `T`, replaced in place. This section
+first said that binary data would not go through a `Value` except when a migration needs it; **as written (2026-10-20) it
+always does** (bytes, then a `Value` with the file's own schema, then the typed read), so that text and binary cannot
+disagree about an old file, and the price (about half of a binary load) is measured in the next section.
 
 ### 4. Versioning: match by name, migrate by exception **[P]**
 
@@ -213,11 +218,11 @@ three (so they are **[D]** now; any of them can be reopened on request).
 The text half is in `Core/Include/Serialization/` (sources in `Core/Src/Serialization/`, tests in
 `Tests/Serialization/`; `CLAUDE.md` has the reference of what each header does). Written: the descriptors and the macros
 (`ENGINE_TYPE`, `ENGINE_FIELD`, `ENGINE_ENUM`), the `Value` tree, the JSON-with-comments parser and writer, the typed
-conversion in both directions with versions, former names and migrations, and the registry. Not written: the binary
-format and its schema table, the JSON Schema generator, reading and writing one value by path (the editor's undo), types
-declared by a mod at run time, and the blob kind (the entity and asset kinds came with ADR 006, whose `ReferenceContext`
-is how the walker reads and writes them without knowing the ECS or the asset database). Sections 1 to 6 above stay **[P]**
-where they describe those parts.
+conversion in both directions with versions, former names and migrations, and the registry. Not written (as of
+2026-10-17; the binary format and the blob kind came on 2026-10-20, see the next section): the JSON Schema generator,
+reading and writing one value by path (the editor's undo) and types declared by a mod at run time (the entity and asset
+kinds came with ADR 006, whose `ReferenceContext` is how the walker reads and writes them without knowing the ECS or the
+asset database). Sections 1 to 6 above stay **[P]** where they describe those parts.
 
 **How the decisions came out in code:**
 - The member-count guard reads the count off the return type of a function declared on a `T const &` and never called
@@ -262,8 +267,103 @@ the memory budget across containers; the element stride of a fixed array of stri
 a migration made; the path of a map entry that cannot be written; and the float rule above. The tests that need a `\u`
 now build the backslash from its character code.
 
+## The binary format (2026-10-20): what was written, and what it measured
+
+**The two questions of this half, taken as answered with the recommendations when the owner said "code it"
+(2026-10-19), so they are [D] and can be reopened on request:**
+
+1. **A blob kind [D].** A `std::vector<std::uint8_t>` field is a *blob*: one block of bytes in binary (a varint length and
+   the bytes, 6,944 to 10,075 MiB/s measured), `Value::Bytes` in the `Value` tree and **base64 text in JSON** (strict:
+   RFC 4648, the length a multiple of 4, padding only at the end, the unused bits of the last character zero, so a blob has
+   one spelling). The alternative was a list of numbers, which is what text did before. **The consequence to know:** any
+   described field of type `std::vector<std::uint8_t>` is now a blob and reads and writes as a base64 string in JSON, not
+   as `[1, 2, 3]`. A list of small integers that is not bytes uses `std::int8_t` or a wider type (one test fixture had to
+   change for that reason).
+2. **No checksum [D].** The header carries the length of the body, so a cut file is found (and a file with bytes after
+   the value too), but a damaged byte in the middle is caught only if it breaks a rule of the format (see "one value, one
+   spelling" below). A checksum belongs to the container that holds a document (the save file, A11, and the cooked cache,
+   which already has one), not to every document.
+
+**Layout** (`Binary.hpp` has it in full; all little-endian): a 16-byte header (`"EBIN"`, a `u16` format version, now 1; a
+`u16` of flags, which must be 0; a `u64` body length), then the body: the **schema**, the **root type** and the **value**.
+The schema lists every enum and struct reachable from the root, **sorted by name** (so the bytes do not depend on the
+order a program met its types in): an enum is its name and its values (name and zigzag number), a struct its name,
+version and fields (name and type). A type is one tag byte (bool, int and uint with a width of 1, 2, 4 or 8, float of 4
+or 8, string, enum, struct, sequence, fixed array, optional, map, entity, asset, blob) and, by tag, a width, an index into
+the schema or an element type. **The value carries no names and no tags**: integers are varints (zigzag for signed),
+floats their bits, a struct its fields in the schema's order, a map its entries in strictly increasing key order, an
+entity `0` for null and the document's number plus one otherwise. A file can therefore be read by a tool that knows
+nothing of the code, and by a later build whose types have changed: fields are matched by name, as in text.
+
+**One value, one spelling.** The writer makes exactly one byte string for a value, and the reader accepts only that
+form, and says where it is wrong (`file: byte N: error: path: message`, with the path inside the value): a varint that
+is not the shortest or is wider than 64 bits, a bool other than 0 or 1, a map out of order or with a key twice, types out
+of name order or two types with one name, a string that is not UTF-8 or has a NUL in it, a float that is NaN or infinite,
+an enum number the schema does not list, an integer too wide for its type, a type tag or width this build does not know,
+a count beyond the input, a body length that does not match the file, and any byte after the value. So reading a file
+and writing what was read gives the same bytes (a test holds every read document to this, including thousands of
+deliberately damaged ones: each is refused or canonical), and a damaged file is much more likely to be refused than to be
+read as something else.
+
+**Limits** (`BinaryLimits`; proposals, like the text parser's and the VFS's): `untrusted()` is 16 MiB of input, depth 64,
+1,000,000 values (a struct counts as two: itself and its `"$version"`), strings of 1 MiB, 4,096 types and 4,096 members
+of one type; `trusted()` lifts size and strings, keeps depth at 256 (the reader is recursive, so no limit goes past it)
+and caps values at 2^28 so that a damaged count of empty elements ends in an error and not in a loop of hours. **A
+count in the data never allocates by itself** (at most 4,096 slots are reserved ahead; the rest follows what the
+input really holds). The writer has a depth limit too (64) and counts levels the way the reader does, so what it writes
+the untrusted reader takes, up to a chain of 32 structs that nest in each other.
+
+**Reading goes through `Value`.** `readBinary` decodes bytes into a `Value` with the file's own schema (every value
+carries its byte offset, a blob becomes `Value::Bytes`), and `readObject` then does what it does for text: names,
+`renamedFrom`, defaults, warnings for unknown fields and the migrations by `$version`. That was chosen over a
+direct bytes-to-typed reader for one reason that is worth more than the time: **there is one meaning of an old file**,
+not two to keep equal. A document can also be shown as text without the code's types.
+
+**Measured** (Release, this machine, one thread, 20,000 structs of the test program's `Everything` type, 998,686 values;
+the best of 3 runs): **size** 3.3 MB, 3.3 bytes a value, **23.2%** of the compact JSON (14.2 MB; pretty-printed 20.0 MB).
+**Writing** from the typed object takes 13.4 ms (13.4 ns a value), **11.7 times** as fast as `dumpJson` (157.5 ms).
+**Reading** to the typed object takes 110.7 ms (110.8 ns a value) against 166.4 ms for `loadJson`: **1.5 times** as
+fast; of that, 62 ms (56%) is the decode into a `Value` and 49 ms (44%) the typed read. The speed of text was measured
+before at 130 ns a value to parse and 41 to read typed, so the binary decode (62 ns) is about twice as fast as parsing,
+but is not free; a reader that fills the object straight from the bytes would take the 56% off, and is the known follow-up
+if a load ever shows up in a profile (not written: it would be a second reader to keep equal to the first). **Bulk
+bytes**, a blob of 64 MiB: binary write 6.4 ms (10,075 MiB/s) and read 9.2 ms (6,944 MiB/s), against 110.3 ms and
+163.4 ms for base64 in JSON (580 and 392 MiB/s): **17 times** as fast each way, and 25% smaller (base64 adds a third).
+Both formats read the same data back (every value compared).
+
+**How it was checked:** 77 new tests (`Tests/Serialization/BinaryTests.cpp`, `BinaryStrictTests.cpp`, `BlobTests.cpp`,
+`Tests/Support/BinaryFixtures.hpp`) bring the suite to 956 CTest entries with the FMA program, all passing in Debug and
+in Release from fresh configures under `-Werror`, and all 113 `.cpp` files pass `clang -fsyntax-only` for x86_64 Linux
+against Ubuntu 24.04's headers. They hold the layout byte by byte against hand-written documents, each rule of "one
+value, one spelling" with the text of its error, every limit at its own edge, the writer against the reader at the depth
+limit, migrations from a committed old file (pinned by its hex), widening and narrowing against the text path, byte
+offsets, the order-independence of the schema, thread equivalence (the same bytes written by jobs on a pool of 4 as on
+one thread), random
+documents against the text path, damaged documents, random bytes and cut documents. The golden hash
+`0x0773dd6156d9b2a8` pins the bytes of a fixed set of values; **its reason** is that a change to the layout must be a
+deliberate one with a new format version (it is this code's own output, so it is a tripwire, not a proof).
+
+**Mutation testing:** 235 deliberate breakages of `Binary.cpp`, `Base64.cpp`, `Value.cpp`, `Convert.cpp`, `Json.cpp`,
+`Type.hpp` and `Binary.hpp` (the layout, each edge of each comparison, each check turned off, each limit's number):
+**232 caught and 3 equivalent**. The first pass caught 224 and left **one real gap** (only the last of the four magic
+bytes was ever changed by a test: now every one is), 7 that did not compile under `-Werror` (an unused parameter or field
+after the change; rewritten so they compile, and all caught) and 3 that cannot be told apart: the width of the shift in
+`putFixed`, which only ever writes the version 1 and zeros, and the masks of the unused bits in base64 decoding, which
+are wider than they need to be (the bits below them are zero by construction). One caught mutant is a stack overflow (the
+value count unchecked), not a failed `CHECK`: still a catch, but the tests after it did not run in that mutant. **The
+tests were written knowing which mutants were likely to survive** (an analysis of the code before the pass), which is why
+the pass found one gap and not twenty; it says less than a pass over tests written blind.
+
+**Not written:** a binary snapshot of the world and a binary asset-cache importer (they use this, and come with the
+saves, phase 5), packed arrays of numbers (the blob is the form for bulk bytes; a vector of floats is element by element,
+which is what the 13 ns a value is), a reader that fills the object straight from the bytes, a checksum (the container's),
+compression (the container's), and fuzzing under the sanitizers (the Linux jobs of CI have never run). **Not shown:**
+anything on Linux beyond the syntax check, so the golden bytes have not been compared across the two systems (the
+format has no platform dependence in it: fixed widths, little-endian by explicit shifts, floats by their bits).
+
 ## Consequences and costs
 
+- A `std::vector<std::uint8_t>` field is a blob (base64 in JSON), not a list of numbers (see the binary section).
 - Each described type is written twice, the struct and its table, which is what the member-count guard exists for: a
   forgotten member fails the build. A field whose kind is wrong in the table is not caught that way; the round-trip
   test of each type catches it.

@@ -17,7 +17,7 @@
 namespace serialization {
 
 /**
- * @brief One piece of generic data: null, a bool, an integer, a real, a string, an array or an object.
+ * @brief One piece of generic data: null, a bool, an integer, a real, a string, an array or an object, or bytes.
  *
  * Integers and reals are different kinds, and an integer keeps all of its 64 bits: `Int` holds what fits in `int64_t`,
  * `UInt` only the values above that (so a number has one form, and `==` means what it says). A `Real` is always finite.
@@ -26,13 +26,18 @@ namespace serialization {
  * Equality is identity: `0.0` and `-0.0` differ, objects with the same members in another order differ, and where a
  * value was read from (`offset`) is not part of it.
  *
+ * `Bytes` is a block of raw bytes (a blob): the binary format makes them, and the text writer shows them as a base64
+ * string, but a parser never does (it makes a `String`, and the typed side reads that as the base64 it is).
+ *
  * Objects are searched linearly: they are records of a few fields, not tables.
  */
 class Value {
 public:
-  enum class Kind : std::uint8_t { Null, Bool, Int, UInt, Real, String, Array, Object };
+  /** The order is the order of the alternatives in `storage_`, so a new kind goes last. */
+  enum class Kind : std::uint8_t { Null, Bool, Int, UInt, Real, String, Array, Object, Bytes };
 
   using Array = std::vector<Value>;
+  using Bytes = std::vector<std::uint8_t>;
 
   /**
    * @brief The members of an object, in order: keys and values side by side.
@@ -49,6 +54,8 @@ public:
 
     /** @brief Add a member at the end without looking for the key (a parser checks for repeats once, at the end). */
     void add(std::string key, Value value);
+    /** @brief Make room for this many members, for a reader that knows how many there will be. */
+    void reserve(std::size_t count);
     /** @brief The value of this key, or `nullptr`. Linear. */
     Value const *find(std::string_view key) const noexcept;
     Value *find(std::string_view key) noexcept;
@@ -83,6 +90,7 @@ public:
   static Value string(std::string value);
   static Value array(Array elements = {});
   static Value object(Object members = {});
+  static Value bytes(Bytes data);
   /** @} */
 
   Kind kind() const noexcept;
@@ -94,6 +102,7 @@ public:
   bool isString() const noexcept { return kind() == Kind::String; }
   bool isArray() const noexcept { return kind() == Kind::Array; }
   bool isObject() const noexcept { return kind() == Kind::Object; }
+  bool isBytes() const noexcept { return kind() == Kind::Bytes; }
 
   std::optional<bool> asBool() const noexcept;
   /** @brief The integer, if it is one that fits `int64_t`. */
@@ -107,6 +116,7 @@ public:
   Array *asArray() noexcept;
   Object const *asObject() const noexcept;
   Object *asObject() noexcept;
+  Bytes const *asBytes() const noexcept;
 
   /** @brief The member of an object with this key, or `nullptr` (also when this is not an object). */
   Value const *find(std::string_view key) const noexcept;
@@ -127,7 +137,7 @@ public:
   friend bool operator==(Value const &a, Value const &b) noexcept;
 
 private:
-  std::variant<std::monostate, bool, std::int64_t, std::uint64_t, double, std::string, Array, Object> storage_;
+  std::variant<std::monostate, bool, std::int64_t, std::uint64_t, double, std::string, Array, Object, Bytes> storage_;
   std::uint32_t offset_ = noOffset;
 };
 

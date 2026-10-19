@@ -66,6 +66,7 @@ enum class Kind : std::uint8_t {
   Map,        ///< A `std::map<std::string, T>`, in key order.
   Entity,     ///< An `ecs::Entity` (`bytes` 8): `null`, or the number of an entity in the document (`Reference.hpp`).
   Asset,      ///< A virtual path, laid out as a `std::string` (`assets::AssetRef<T>`): a string, or `null` when empty.
+  Blob,       ///< A `std::vector<std::uint8_t>`: raw bytes in one block (`blob`). In text a base64 string.
 };
 
 /** @brief What the walker may do to a sequence without knowing its element type (a `std::vector`). */
@@ -95,6 +96,15 @@ struct MapOps {
   void *(*insert)(void *map, std::string const &key);
 };
 
+/** @brief What the walker may do to a blob (a `std::vector<std::uint8_t>`): bulk bytes, never looked at one by one. */
+struct BlobOps {
+  std::size_t (*size)(void const *blob);
+  /** The first byte; null is fine when it is empty. */
+  std::uint8_t const *(*data)(void const *blob);
+  /** Makes it hold a copy of these `count` bytes. */
+  void (*assign)(void *blob, std::uint8_t const *bytes, std::size_t count);
+};
+
 /** @brief What a type is. Plain data; the pointers are to other descriptors and to the operations of containers. */
 struct TypeDesc {
   Kind kind = Kind::Bool;
@@ -112,6 +122,7 @@ struct TypeDesc {
   SequenceOps const *sequence = nullptr;
   OptionalOps const *optional = nullptr;
   MapOps const *map = nullptr;
+  BlobOps const *blob = nullptr;
 };
 
 // ---- Fields and structs --------------------------------------------------------------------------------------------
@@ -265,6 +276,13 @@ template <class M> inline constexpr MapOps mapOps{
     [](void *map) { static_cast<M *>(map)->clear(); },
     [](void *map, std::string const &key) -> void * { return &(*static_cast<M *>(map))[key]; }};
 
+inline constexpr BlobOps blobOps{
+    [](void const *blob) -> std::size_t { return static_cast<std::vector<std::uint8_t> const *>(blob)->size(); },
+    [](void const *blob) -> std::uint8_t const * { return static_cast<std::vector<std::uint8_t> const *>(blob)->data(); },
+    [](void *blob, std::uint8_t const *bytes, std::size_t count) {
+      static_cast<std::vector<std::uint8_t> *>(blob)->assign(bytes, bytes + count);
+    }};
+
 template <class T> constexpr TypeDesc makeTypeDesc() {
   TypeDesc desc;
   desc.size = static_cast<std::uint32_t>(sizeof(T));
@@ -289,9 +307,13 @@ template <class T> constexpr TypeDesc makeTypeDesc() {
     static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>, "long double is not described");
     desc.kind = Kind::Float;
     desc.bytes = static_cast<std::uint8_t>(sizeof(T));
+  } else if constexpr (std::is_same_v<T, std::vector<std::uint8_t>>) {
+    desc.kind = Kind::Blob;
+    desc.blob = &blobOps;
   } else if constexpr (IsVector<T>::value) {
     static_assert(!std::is_same_v<typename IsVector<T>::Element, bool>,
-                  "std::vector<bool> has no elements to point at: use std::vector<std::uint8_t>");
+                  "std::vector<bool> has no elements to point at: use a std::vector of a small integer, or a "
+                  "std::vector<std::uint8_t>, which is a blob of bytes");
     desc.kind = Kind::Sequence;
     desc.element = &typeOf<typename IsVector<T>::Element>;
     desc.sequence = &sequenceOps<T>;

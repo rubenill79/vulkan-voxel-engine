@@ -11,14 +11,13 @@
 #include <utility>
 #include <vector>
 
+#include "Internal.hpp"
+#include "Serialization/Base64.hpp"
 #include "Serialization/Registry.hpp"
 
 namespace serialization {
 
 namespace {
-
-static_assert(std::endian::native == std::endian::little,
-              "numbers are stored by their low bytes, as on a little-endian machine");
 
 /** Half way between the largest `float` and 2^128: a `double` at least this large rounds to infinity as a `float`. */
 constexpr double floatOverflow = 0x1.ffffffp+127;
@@ -47,37 +46,18 @@ std::string_view kindName(Value const &value) noexcept {
     return "an array";
   case Value::Kind::Object:
     return "an object";
+  case Value::Kind::Bytes:
+    return "bytes";
   }
   return "something";
 }
 
-std::uint64_t loadBits(void const *source, unsigned bytes) noexcept {
-  std::uint64_t bits = 0;
-  std::memcpy(&bits, source, bytes);
-  return bits;
-}
-
-std::int64_t signExtend(std::uint64_t bits, unsigned bytes) noexcept {
-  if (bytes >= 8) {
-    return static_cast<std::int64_t>(bits);
-  }
-  unsigned const shift = 64 - 8 * bytes;
-  return static_cast<std::int64_t>(bits << shift) >> shift;
-}
-
-void storeBits(void *target, unsigned bytes, std::uint64_t bits) noexcept { std::memcpy(target, &bits, bytes); }
-
-std::int64_t minimumOf(unsigned bytes) noexcept {
-  return bytes >= 8 ? std::numeric_limits<std::int64_t>::min() : -(std::int64_t{1} << (8 * bytes - 1));
-}
-
-std::int64_t maximumOf(unsigned bytes) noexcept {
-  return bytes >= 8 ? std::numeric_limits<std::int64_t>::max() : (std::int64_t{1} << (8 * bytes - 1)) - 1;
-}
-
-std::uint64_t unsignedMaximumOf(unsigned bytes) noexcept {
-  return bytes >= 8 ? std::numeric_limits<std::uint64_t>::max() : (std::uint64_t{1} << (8 * bytes)) - 1;
-}
+using detail::loadBits;
+using detail::maximumOf;
+using detail::minimumOf;
+using detail::signExtend;
+using detail::storeBits;
+using detail::unsignedMaximumOf;
 
 /** A set of field numbers: one word for a struct of up to 64 fields, which is nearly all of them. */
 class FieldSet {
@@ -186,8 +166,34 @@ private:
       return readEntity(object, value);
     case Kind::Asset:
       return readAsset(object, value);
+    case Kind::Blob:
+      return readBlob(type, object, value);
     }
     return false;
+  }
+
+  bool readBlob(TypeDesc const &type, void *object, Value const &value) {
+    BlobOps const &ops = *type.blob;
+    if (Value::Bytes const *bytes = value.asBytes()) {
+      if (!spend(value, bytes->size(), 1)) {
+        return false;
+      }
+      ops.assign(object, bytes->data(), bytes->size());
+      return true;
+    }
+    std::string const *text = value.asString();
+    if (text == nullptr) {
+      return expected(value, "a blob (a base64 string)");
+    }
+    std::expected<std::vector<std::uint8_t>, std::string> const decoded = decodeBase64(*text);
+    if (!decoded) {
+      return error(value, "a blob is base64 text, and this is not: " + decoded.error());
+    }
+    if (!spend(value, decoded->size(), 1)) {
+      return false;
+    }
+    ops.assign(object, decoded->data(), decoded->size());
+    return true;
   }
 
   bool readEntity(void *object, Value const &value) {
@@ -546,22 +552,6 @@ private:
     return false;
   }
 
-  /**
-   * A `float` as a real that reads back as the same `float` through the reader, in the fewest digits: the shortest text
-   * of the float, if it, read as a double and narrowed, is the float; else the float's own value as a double.
-   */
-  static double realOf(float number) {
-    char text[64];
-    auto const printed = std::to_chars(text, text + sizeof text, number);
-    double shortest = 0;
-    auto const parsed = std::from_chars(text, printed.ptr, shortest);
-    if (parsed.ec == std::errc{} && std::bit_cast<std::uint32_t>(static_cast<float>(shortest)) ==
-                                        std::bit_cast<std::uint32_t>(number)) {
-      return shortest;
-    }
-    return static_cast<double>(number);
-  }
-
   bool write(TypeDesc const &type, void const *object, Value &out) {
     if (depth_ >= options_.maxDepth) {
       return fail(std::format("nested more than {} levels deep", options_.maxDepth));
@@ -610,6 +600,12 @@ private:
       return writeEntity(object, out);
     case Kind::Asset:
       return writeAsset(object, out);
+    case Kind::Blob: {
+      BlobOps const &ops = *type.blob;
+      std::uint8_t const *first = ops.data(object);
+      out = Value::bytes(Value::Bytes(first, first + ops.size(object)));
+      return true;
+    }
     }
     return false;
   }
@@ -653,7 +649,7 @@ private:
       if (!std::isfinite(narrow)) {
         return fail("a float that is NaN or infinite cannot be written");
       }
-      number = realOf(narrow);
+      number = realOfFloat(narrow);
     } else {
       std::memcpy(&number, object, sizeof number);
       if (!std::isfinite(number)) {
@@ -773,6 +769,18 @@ private:
 };
 
 } // namespace
+
+double realOfFloat(float number) {
+  char text[64];
+  auto const printed = std::to_chars(text, text + sizeof text, number);
+  double shortest = 0;
+  auto const parsed = std::from_chars(text, printed.ptr, shortest);
+  if (parsed.ec == std::errc{} &&
+      std::bit_cast<std::uint32_t>(static_cast<float>(shortest)) == std::bit_cast<std::uint32_t>(number)) {
+    return shortest;
+  }
+  return static_cast<double>(number);
+}
 
 ReadReport readObject(TypeDesc const &type, void *object, Value const &value, ReadOptions const &options) {
   return Reader(options).run(type, object, value);

@@ -382,7 +382,7 @@ TEST_CASE("the_json_importer_refuses_a_document_nested_deeper_than_an_untrusted_
 namespace fixtures {
 
 struct ByteList {
-  std::vector<std::uint8_t> values;
+  std::vector<std::int8_t> values; // not uint8_t: a vector of those is a blob (base64 text), not a list of numbers
 };
 ENGINE_TYPE(ByteList, "test.ImporterBytes", 1, ENGINE_FIELD(values))
 

@@ -62,6 +62,13 @@ struct WriteOptions {
 };
 
 /**
+ * @brief The real that stands for a finite `float` in a `Value`: the one whose shortest text reads back as that same
+ * `float` (`0.1f` is `0.1`), else the float's own value as a double. `writeObject` makes floats this way, and so does the
+ * binary reader (`Binary.hpp`), so that the same data is the same `Value` whichever format it came from.
+ */
+double realOfFloat(float number);
+
+/**
  * @brief Read a `Value` into an object of a described type.
  *
  * It reads *into* the object: a field that is not in the `Value` keeps what it had (so, for a freshly made object, its
@@ -74,7 +81,8 @@ struct WriteOptions {
  * `std::string`; a string with the name of one of the values for an enum; an array for a sequence, and for a fixed
  * array of exactly that many; `null` or a value for an optional; an object for a map and for a struct; for an entity
  * `null` or a whole non-negative number that `ReadOptions::references` turns into a handle (without it only `null` is
- * read); for an asset reference a string, or `null` for an empty path. A struct's
+ * read); for an asset reference a string, or `null` for an empty path; for a blob (a `std::vector<std::uint8_t>`) bytes,
+ * or a string of base64. A struct's
  * fields are looked up by name, then by their former names. Warnings: an unknown key (keys starting with `$` are the
  * format's own), and a former name that is ignored because the current name is present.
  *
