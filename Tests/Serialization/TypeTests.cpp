@@ -89,6 +89,9 @@ TEST_CASE("the_operations_of_a_container_work_on_the_real_container") {
   CHECK(counts.at("c") == 3);
   *static_cast<std::int32_t *>(mapOps.insert(&counts, "a")) += 10; // an existing key is reached, not replaced
   CHECK(counts.at("a") == 11);
+  CHECK(mapOps.find(&counts, "c") == &counts.at("c")); // found: the entry itself
+  CHECK(mapOps.find(&counts, "zz") == nullptr);        // not found: nothing is added
+  CHECK(counts.size() == 3);
   mapOps.clear(&counts);
   CHECK(counts.empty());
 }

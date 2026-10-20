@@ -8,9 +8,11 @@
 
 #include "ECS/ComponentRegistry.hpp"
 #include "ECS/Entity.hpp"
+#include "ECS/KeptComponents.hpp"
 #include "ECS/Registry.hpp"
 #include "Serialization/Convert.hpp"
 #include "Serialization/Issue.hpp"
+#include "Serialization/Schema.hpp"
 #include "Serialization/Value.hpp"
 
 /**
@@ -37,6 +39,15 @@ namespace ecs {
 /** @brief The version of the layout above, in the document's `"$version"`. */
 inline constexpr std::uint32_t snapshotVersion = 1;
 
+struct SaveOptions {
+  /**
+   * @brief The components of mods that are not installed, to be written back with their entities (`KeptComponents.hpp`);
+   * none if null. The data of an entity that is not in the snapshot is not written, and where an entity has a live
+   * component of the same name, the live one is written and the kept one is dropped, with a warning on the log.
+   */
+  KeptComponents const *kept = nullptr;
+};
+
 /**
  * @brief Every live entity of the registry, in slot order.
  *
@@ -44,7 +55,8 @@ inline constexpr std::uint32_t snapshotVersion = 1;
  * name) and on an `Entity` field that holds a live entity that is not in the snapshot: the document would have lost it.
  */
 std::expected<serialization::Value, serialization::Issue> saveSnapshot(Registry const &registry,
-                                                                       ComponentRegistry const &components);
+                                                                       ComponentRegistry const &components,
+                                                                       SaveOptions const &options = {});
 
 /**
  * @brief These entities, in this order (an entity's position is its number in the document). Each must be alive and
@@ -52,7 +64,8 @@ std::expected<serialization::Value, serialization::Issue> saveSnapshot(Registry 
  */
 std::expected<serialization::Value, serialization::Issue> saveSnapshot(Registry const &registry,
                                                                        ComponentRegistry const &components,
-                                                                       std::span<Entity const> entities);
+                                                                       std::span<Entity const> entities,
+                                                                       SaveOptions const &options = {});
 
 /** @brief What to do with a component name that is not registered. */
 enum class UnknownComponents : std::uint8_t {
@@ -61,7 +74,16 @@ enum class UnknownComponents : std::uint8_t {
 };
 
 struct LoadOptions {
+  /** @brief What to do with an unregistered component name that is not a mod's (see `kept` for the mod's). */
   UnknownComponents unknownComponents = UnknownComponents::Error;
+  /**
+   * @brief Where to keep the components of mods that are not installed, if the program wants them kept: a component whose
+   * name is a mod's (`isModNamespaced`: `somemod:Furnace`) and has no registered type is then neither an error nor skipped,
+   * but its data is added here, for the entity made for it, to be written back by `saveSnapshot`. It is added only if the
+   * whole load succeeds. A name that is not a mod's follows `unknownComponents`: a typo in an engine component's name is an
+   * error, not a mod to keep.
+   */
+  KeptComponents *kept = nullptr;
   /** @brief How many issues to keep, the depth and the memory budget; `registry` and `references` are set by the load. */
   serialization::ReadOptions read;
 };
@@ -71,6 +93,8 @@ struct LoadResult {
   std::vector<Entity> entities;
   /** @brief The virtual paths the components' asset references hold, sorted, without repeats; empty if it failed. */
   std::vector<std::string> assets;
+  /** @brief How many components this load added to `LoadOptions::kept`. */
+  std::size_t kept = 0;
   /** @brief What was wrong, with paths like `$.entities[3]["game.Target"].who` and offsets in the text. */
   serialization::ReadReport report;
 
@@ -88,5 +112,18 @@ struct LoadResult {
  */
 LoadResult loadSnapshot(Registry &registry, ComponentRegistry const &components, serialization::Value const &document,
                         LoadOptions const &options = {});
+
+/**
+ * @brief The JSON Schema (draft-07) of a snapshot document for the components that are registered: the object with its
+ * `"entities"` array (each entity an object of components by their names, each checked against its type's schema) and the
+ * `"assets"` list, for an editor to complete and check a world file as it is typed.
+ *
+ * It is `serialization::jsonSchema`'s (`Serialization/Schema.hpp`: what it allows beyond the reader, what it only
+ * annotates) applied to the components, plus these: an entity may not have a key that is no registered component, with
+ * two exceptions, a key starting with `$` (the format's own) and a name with a colon in it (`somemod:Furnace`, the
+ * component of a mod that may not be installed, whose data is not checked); whether the load keeps such a component or
+ * refuses it is the load's option and not something a schema can say.
+ */
+serialization::Value snapshotSchema(ComponentRegistry const &components);
 
 } // namespace ecs

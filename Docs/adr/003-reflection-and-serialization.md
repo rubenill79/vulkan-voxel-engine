@@ -6,9 +6,10 @@ request). **Written so far (2026-10-17):** the descriptors and their macros, the
 writer, the typed conversion in both directions with versions, aliases and migrations, and the registry
 (`Core/Include/Serialization/`; "Implementation" below has what was measured). **The binary format, its schema table and
 the blob kind were written on 2026-10-20** (section "The binary format" below; the two questions of that half were taken
-as answered with the recommendations when the owner said "code it" on 2026-10-19). **Not written:** the JSON Schema
-generator, getting and setting a value by path (for undo) and types declared by a mod at run time (the entity and asset
-kinds were written on 2026-10-19: `Docs/adr/006-world-snapshots.md`). The plan's
+as answered with the recommendations when the owner said "code it" on 2026-10-19). **The JSON Schema generator, getting and
+setting a value by path (for undo) and keeping the data of a mod that is not installed were written on 2026-10-20** (section
+"The leftovers" below). **Not written:** types declared by a mod at run time (the entity and asset kinds were written on
+2026-10-19: `Docs/adr/006-world-snapshots.md`). The plan's
 tags apply: **[D]** decided by the owner, **[P]** a proposal,
 **[?]** open. It settles A17 of the plan, and the "reflection and serialization" item of section 6.1.
 
@@ -219,8 +220,9 @@ The text half is in `Core/Include/Serialization/` (sources in `Core/Src/Serializ
 `Tests/Serialization/`; `CLAUDE.md` has the reference of what each header does). Written: the descriptors and the macros
 (`ENGINE_TYPE`, `ENGINE_FIELD`, `ENGINE_ENUM`), the `Value` tree, the JSON-with-comments parser and writer, the typed
 conversion in both directions with versions, former names and migrations, and the registry. Not written (as of
-2026-10-17; the binary format and the blob kind came on 2026-10-20, see the next section): the JSON Schema generator,
-reading and writing one value by path (the editor's undo) and types declared by a mod at run time (the entity and asset
+2026-10-17; the binary format and the blob kind came on 2026-10-20, see the next section, and the JSON Schema generator,
+reading and writing one value by path and the kept data of a mod that is not installed the section after it): types declared by a
+mod at run time (the entity and asset
 kinds came with ADR 006, whose `ReferenceContext` is how the walker reads and writes them without knowing the ECS or the
 asset database). Sections 1 to 6 above stay **[P]** where they describe those parts.
 
@@ -360,6 +362,104 @@ which is what the 13 ns a value is), a reader that fills the object straight fro
 compression (the container's), and fuzzing under the sanitizers (the Linux jobs of CI ran the suite on 2026-10-19, green, but no fuzzer). **Shown since
 that run:** the pinned golden bytes and hash are the same on Linux as on Windows (the
 format has no platform dependence in it: fixed widths, little-endian by explicit shifts, floats by their bits).
+
+## The leftovers (2026-10-20): a value by path, the JSON Schema, and the data of what is not installed
+
+Three things the sections above promised and the first halves left out, written on the owner's "code it" (the list was
+offered as one of four candidates after phase 1 closed). No new decision: they are what sections 2 and 3 and question 2
+already said, so the tags stay as they were (**[D]** for the kept data, **[P]** for the rest of the shapes below).
+
+### Reading and writing one value by path (`Access.hpp`)
+
+`getValue(type, object, path)` gives the place as a `Value` and `setValue(type, object, path, value)` reads a `Value`
+into it and hands back what was there (`SetResult::previous`), so that the editor's undo is another `setValue` with the old
+value. The templates `getValue(object, "$.stack.count")` and `setValue(object, path, value)` take the type from the
+object. The same two calls are the script bridge's way to a field.
+
+- **A path is the one a problem is reported with** (`Issue::path`): `$`, `.name`, `["any name"]` (inside the quotes `\"`
+  and `\\` are the only escapes) and `[3]`. `parsePath` reads the text, with the byte where it went wrong; `formatPath`
+  writes a `Path` back the way `appendPathKey` and `appendPathIndex` do. A name over 40 bytes or with a control byte in it
+  is shortened or shown as `?` in a message, so such a place is addressed as a `Path` (a vector of `PathStep`), not as text.
+  At most 64 steps (the default depth of a read).
+- **Only what exists can be addressed.** An entry a map does not have, an element past the end, a field under a former
+  name (the error says what it is called now) and a step into a number, a string, a blob, an entity or an asset are errors
+  that say which step and why. An optional that holds a value is looked through (`$.maybe.item`), and `$.maybe` is the
+  optional itself, so an empty one is set by writing `null`. To add or remove a map entry or an element, set the whole map or
+  sequence; the old one is what undo keeps. (`MapOps::find` was added to the descriptors for the map step: a lookup that
+  adds nothing.)
+- **A set is all or nothing.** The old value is written first, then the new one is read into the place; if the read has any
+  error, the old value is read back (with no byte budget, and an `ENGINE_CHECK` that it was read) and nothing changed.
+  A place whose old value cannot be written (a NaN, or an entity reference with no `ReferenceContext` to number it) is
+  refused: "…so this edit could not be undone". Warnings, such as an unknown key, leave the edit applied, as everywhere else.
+  `ReadOptions` are the read's, so migrations, `references` and the limits apply to the new value as to a whole document.
+- **Tested** by 31 tests in `Tests/Serialization/AccessTests.cpp` (the forms of the syntax with the byte of each error,
+  every kind of step and a table of step errors with their exact messages, former names, long names, NaN, 400 random
+  `Everything` objects set and undone to the identical value, rollbacks of a read that fails half-way, entity and asset
+  edits through a `ReferenceContext`, a migration through the options' registry, the 64-step limit at its edge, and 1,500
+  rounds of a random value set at a random place, 1,457 of which found the place: 143 applied and 1,314 were refused with the
+  object untouched), and by
+  **103 deliberate breakages, all caught in the end**. The first pass caught 85: nine got through for a reason, **gaps in
+  the tests, now closed** (the message for a step into each kind of leaf was checked with `find`, so a trailing `!` passed;
+  and a byte shown quoted in a parse error had never been tried at `0x21`), and nine did not compile under `-Werror` (an
+  unused parameter after the change) and were rewritten and all caught.
+
+### The JSON Schema (`Schema.hpp`, `ecs::snapshotSchema`)
+
+`jsonSchema(type, SchemaOptions{id, title})` and `jsonSchemaOf<T>()` write a JSON Schema, draft-07, out of the descriptors:
+a `Value`, so `writeJson` prints it and a file for an editor to read (`"$schema": "blocks.schema.json"` in VS Code) is one
+call. `SchemaBuilder` is the same walk for a document that holds several roots, as the snapshot's schema does
+(`ecs::snapshotSchema(components)`: the entities' components by their names, each against its type's schema, a key that
+starts with `$` and a name with a colon (`somemod:Furnace`) let through, `"entities"` required). Every struct and enum is a
+named entry in `definitions`, sorted by name, so a struct that contains itself is a cycle of `$ref`s and the same
+descriptors give the same text.
+
+| Kind | Schema |
+|---|---|
+| bool, string | `boolean`, `string` |
+| `Int`, `UInt` | `integer` with the exact `minimum` and `maximum` of the width (the 64-bit bounds are integers, not rounded reals) |
+| float | `number` |
+| enum | `$ref` to `{"type": "string", "enum": [names]}` |
+| struct | `$ref` to `{"type": "object", "properties": {"$version": integer 1 to the struct's version, the fields}}` |
+| sequence, fixed array | `array` with `items`, a fixed array also `minItems` and `maxItems` |
+| optional | `anyOf` `null` or the element |
+| map | `object` with `additionalProperties` |
+| entity | integer from 0, or `null` |
+| asset | string or `null` |
+| blob | string with `contentEncoding: base64` |
+
+The inspector's notes (`range`, `unit`, `tooltip`, `color`, `hidden`, `renamedFrom`) are annotations (`x-range`, `x-unit`,
+`x-tooltip`, `x-color`, `x-hidden`, `x-renamedFrom`) and `readOnly` is the draft's own; the reader enforces none of them, so
+neither does the schema. A `$ref` that carries notes is wrapped as `{"allOf": [ref], ...notes}`, because the draft ignores
+the siblings of a `$ref`.
+
+**The schema lets through more than the reader, never less** (the comment of `Schema.hpp` lists it): nothing is required,
+unknown keys are allowed, a field under a former name is allowed as an unknown key and not checked, a `float` takes any
+number, an entity is any whole number from 0, and **an integer field takes `3.0`**, which the reader refuses, because JSON
+Schema cannot tell `3.0` from `3` (found by running the schema through a real validator, below).
+
+- **Tested** by 16 tests (15 in `Tests/Serialization/SchemaTests.cpp`, the snapshot's in `Tests/ECS/KeptComponentsTests.cpp`): the text of a schema
+  pinned for one struct, the notes and the wrapped reference, definitions sorted and a cycle, one test per kind with the
+  exact 64-bit bounds, what the writer makes is valid for 400 random `Everything` objects, the partial documents and unknown
+  keys that are valid, a table of invalid documents each refused at the place that is wrong, the extremes of every
+  integer width, and a property test over 3,000 random documents: **everything the reader accepts the schema accepts**, and
+  of what the reader refuses the schema refuses about 95% (the rest are what the schema deliberately lets through). The validator the tests use (`Tests/Support/SchemaValidator.hpp`)
+  knows only the part of the draft that is written, and calls a keyword it does not know a problem, so a new keyword cannot
+  go unchecked.
+- **Checked against a real validator**, once, by hand: `fastjsonschema` 2.22.2 (a draft-07 validator in Python; the
+  `jsonschema` package would not install here, its `rpds-py` dependency needs a Rust toolchain). The 400 documents the writer
+  made and 3,000 random ones (681 accepted, 2,719 refused) were judged by it and by the tests' own validator: **all 3,400
+  verdicts agree**, and the schemas of `Everything` and of a snapshot compile. This is where the `3.0` difference was found.
+  The script is not kept (it needs a package that is not a dependency of the project); the numbers are recorded here.
+- **Mutation testing:** **Mutation testing:** 158 deliberate breakages of `Schema.cpp`, `KeptComponents.cpp` and the new parts of `Snapshot.cpp`, in one pass for the three pieces: **157 caught and 1 equivalent** (`bits == 63` for `bits == 64` in the bound of a 64-bit integer: `(1 << 63) - 1` wraps to the same `INT64_MAX`, which is undefined behaviour in the strict sense and comes out the same). The first pass ran 153 (a build of one mutant stalled for 900 s, the rare hang the runner had met once before, and stopped it after it had put the file back): 145 caught, 6 got through and 2 did not compile (rewritten, then caught). Of the six, one is the equivalent one and five were **gaps in the tests, now closed**: a builder used again after `finish` (nothing tried), `prune` checked by counts that the inverted test gives too (one dead and one live entity), entities with a single kept component each (so counting entities passed for counting components), an entity whose live component won that was never checked for holding the kept one as well (`Object::find` returns the first of two equal keys), and a prefix that starts with a digit in the snapshot's schema (its pattern let `1mod:x` through, and `mod:` and `mod:Fur nace`, which are not a mod's names; the pattern is now the set `isModNamespaced` accepts)..
+
+### The data of a mod that is not installed (`KeptComponents.hpp`, question 2)
+
+Answers question 2 as decided: a world played without a mod that put components on its entities **keeps them as opaque
+`Value`s and writes them back**, for mod-namespaced data only. The mechanism is in ADR 006 ("Components of a mod that is
+not installed"); the pieces that belong to this record are `ecs::isModNamespaced(name)` (a stable name with a colon and
+something on both sides: `somemod:Furnace`; the engine's own are `engine.Name`) and the rule that the data is **not
+interpreted at all**: it goes in as the `Value` the document had and comes out as the same `Value`, so enabling the mod
+again finds it as it was.
 
 ## Consequences and costs
 

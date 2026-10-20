@@ -21,7 +21,8 @@ traces), the log (channels, sinks, a file per run, a way in for the Vulkan valid
 report folder with the stack and the last log lines, and on Windows a small minidump) in `Core/Include/Assert/`,
 `Core/Include/Logging/` and `Core/Include/Crash/`, and the description and serialization of data (a struct says what it
 is made of with a few macros, and is written to and read from JSON with comments, with versions, old names and
-migrations) in `Core/Include/Serialization/`, and the engine's settings (named, typed cvars in layers, with ranges,
+migrations, one field reached by a path for the editor's undo, and a JSON Schema written out of it) in
+`Core/Include/Serialization/`, and the engine's settings (named, typed cvars in layers, with ranges,
 restart-only values, a file format, a command-line form and a text console) in `Core/Include/Cvar/`, and the profiler (CPU zones recorded per thread, a text summary and a Chrome trace that
 Perfetto opens) in `Core/Include/Profiler/`, and memory (tracked categories that count what goes through them, with an
 exact limit for what a mod may hold and a soft budget for the engine's own, and a linear arena with a scratch arena for

@@ -1,5 +1,6 @@
 #include "ECS/Snapshot.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <format>
 #include <optional>
@@ -8,6 +9,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "Logging/Log.hpp"
 #include "Profiler/Profiler.hpp"
 #include "Serialization/Reference.hpp"
 
@@ -18,6 +20,8 @@ namespace {
 using serialization::Issue;
 using serialization::Severity;
 using serialization::Value;
+
+logging::Channel const channel{"ecs.snapshot"};
 
 /** @brief `$.entities[3]["game.Health"]`: where a component of an entity is in the document. */
 std::string componentPath(std::size_t entity, std::string_view component) {
@@ -82,6 +86,40 @@ private:
   std::unordered_map<Entity, std::size_t> numbers_;
   std::set<std::string> assets_;
 };
+
+/**
+ * @brief An entity's components with the kept ones put among them, still sorted by name. A kept component whose name the
+ * entity has live is left out (counted in `dropped`); one for an entity at another position than it was read at is written
+ * but counted in `moved`.
+ */
+Value::Object withKept(Value::Object &&written, std::span<KeptComponent const> kept, std::size_t position,
+                       std::size_t &dropped, std::size_t &moved) {
+  struct Entry {
+    std::string_view name;
+    Value const *data;
+  };
+  std::vector<Entry> all;
+  all.reserve(written.size() + kept.size());
+  for (std::size_t m = 0; m < written.size(); ++m) {
+    all.push_back({written.key(m), &written.value(m)});
+  }
+  for (KeptComponent const &component : kept) {
+    if (written.find(component.name) != nullptr) {
+      ++dropped;
+      continue;
+    }
+    if (component.number != position) {
+      ++moved;
+    }
+    all.push_back({component.name, &component.data});
+  }
+  std::ranges::sort(all, [](Entry const &a, Entry const &b) { return a.name < b.name; });
+  Value::Object merged;
+  for (Entry const &entry : all) {
+    merged.add(std::string(entry.name), *entry.data);
+  }
+  return merged;
+}
 
 // ---- Loading ----------------------------------------------------------------------------------------------------------
 
@@ -148,13 +186,14 @@ private:
 
 } // namespace
 
-std::expected<Value, Issue> saveSnapshot(Registry const &registry, ComponentRegistry const &components) {
+std::expected<Value, Issue> saveSnapshot(Registry const &registry, ComponentRegistry const &components,
+                                         SaveOptions const &options) {
   std::vector<Entity> const entities = registry.entities();
-  return saveSnapshot(registry, components, entities);
+  return saveSnapshot(registry, components, entities, options);
 }
 
 std::expected<Value, Issue> saveSnapshot(Registry const &registry, ComponentRegistry const &components,
-                                         std::span<Entity const> entities) {
+                                         std::span<Entity const> entities, SaveOptions const &saveOptions) {
   ENGINE_ZONE("snapshot.save");
   SaveReferences references(registry);
   for (std::size_t i = 0; i < entities.size(); ++i) {
@@ -176,6 +215,8 @@ std::expected<Value, Issue> saveSnapshot(Registry const &registry, ComponentRegi
   options.references = &references;
   Value::Array list;
   list.reserve(entities.size());
+  std::size_t droppedKept = 0;
+  std::size_t movedKept = 0;
   for (std::size_t i = 0; i < entities.size(); ++i) {
     Value::Object members;
     for (ComponentInfo const *type : types) {
@@ -191,7 +232,24 @@ std::expected<Value, Issue> saveSnapshot(Registry const &registry, ComponentRegi
       }
       members.add(std::string(type->name), std::move(*written));
     }
+    if (saveOptions.kept != nullptr) {
+      std::span<KeptComponent const> const kept = saveOptions.kept->of(entities[i]);
+      if (!kept.empty()) {
+        members = withKept(std::move(members), kept, i, droppedKept, movedKept);
+      }
+    }
     list.push_back(Value::object(std::move(members)));
+  }
+  if (droppedKept > 0) {
+    logging::warning(channel, "{} kept component(s) were left out of the snapshot: their entity has a live component of "
+                              "the same name, which is written instead",
+                     droppedKept);
+  }
+  if (movedKept > 0) {
+    logging::warning(channel, "{} kept component(s) belong to entities that are not at the position they had in the "
+                              "document they were read from: an entity number inside their data now stands for another "
+                              "entity",
+                     movedKept);
   }
 
   Value::Object root;
@@ -262,6 +320,12 @@ LoadResult loadSnapshot(Registry &registry, ComponentRegistry const &components,
     made.push_back(registry.create());
   }
 
+  struct PendingKept {
+    Entity entity;
+    KeptComponent component;
+  };
+  std::vector<PendingKept> pendingKept;
+
   LoadReferences references(made);
   serialization::ReadOptions read = options.read;
   read.registry = &components.types();
@@ -282,6 +346,10 @@ LoadResult loadSnapshot(Registry &registry, ComponentRegistry const &components,
       std::string const path = componentPath(i, name);
       ComponentInfo const *type = components.find(name);
       if (type == nullptr) {
+        if (options.kept != nullptr && isModNamespaced(name)) {
+          pendingKept.push_back({made[i], KeptComponent{name, data, i}});
+          continue;
+        }
         bool const skip = options.unknownComponents == UnknownComponents::Skip;
         problems.note(skip ? Severity::Warning : Severity::Error, path, offsetOf(data),
                       std::format("no component named \"{}\" is registered{}", name.substr(0, 40),
@@ -305,7 +373,64 @@ LoadResult loadSnapshot(Registry &registry, ComponentRegistry const &components,
   }
   result.entities = std::move(made);
   result.assets.assign(references.assets().begin(), references.assets().end());
+  if (!pendingKept.empty()) {
+    std::set<std::string> mods;
+    for (PendingKept &pending : pendingKept) {
+      mods.insert(pending.component.name.substr(0, pending.component.name.find(':')));
+      options.kept->add(pending.entity, std::move(pending.component));
+    }
+    result.kept = pendingKept.size();
+    std::string names;
+    for (std::string const &mod : mods) {
+      names += names.empty() ? mod : ", " + mod;
+    }
+    logging::info(channel, "kept {} component(s) of mods that are not installed ({}); a save writes them back",
+                  result.kept, names);
+  }
   return result;
+}
+
+Value snapshotSchema(ComponentRegistry const &components) {
+  serialization::SchemaBuilder builder;
+  Value::Object byName;
+  for (ComponentInfo const *type : components.all()) {
+    byName.add(std::string(type->name), builder.schemaOf(*type->type));
+  }
+  // Keys that need no schema: the format's own (`$comment`), and the components of mods (`somemod:Furnace`), which may be
+  // there without the mod being installed.
+  Value::Object patterns;
+  patterns.add("^\\$", Value::object());
+  patterns.add("^[A-Za-z][A-Za-z0-9_.-]*:[A-Za-z0-9_.:-]+$", Value::object()); // what isModNamespaced accepts
+  Value::Object entity;
+  entity.add("type", Value::string("object"));
+  entity.add("properties", Value::object(std::move(byName)));
+  entity.add("patternProperties", Value::object(std::move(patterns)));
+  entity.add("additionalProperties", Value::boolean(false));
+
+  Value::Object version;
+  version.add("type", Value::string("integer"));
+  version.add("minimum", Value::integer(1));
+  version.add("maximum", Value::unsignedInteger(snapshotVersion));
+  Value::Object entities;
+  entities.add("type", Value::string("array"));
+  entities.add("items", Value::object(std::move(entity)));
+  Value::Object assets;
+  assets.add("type", Value::string("array"));
+  Value::Object path;
+  path.add("type", Value::string("string"));
+  assets.add("items", Value::object(std::move(path)));
+  Value::Object properties;
+  properties.add(std::string(serialization::versionKey), Value::object(std::move(version)));
+  properties.add("entities", Value::object(std::move(entities)));
+  properties.add("assets", Value::object(std::move(assets)));
+
+  Value::Array required;
+  required.push_back(Value::string("entities"));
+  Value::Object root;
+  root.add("type", Value::string("object"));
+  root.add("properties", Value::object(std::move(properties)));
+  root.add("required", Value::array(std::move(required)));
+  return builder.finish(Value::object(std::move(root)), "ecs snapshot");
 }
 
 } // namespace ecs

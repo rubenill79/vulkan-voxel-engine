@@ -334,8 +334,20 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
     and the offsets of the text, so `format(issue, file, text)` gives `file:line:col`. `"assets"` is ignored on load, and keys
     starting with `$` are the format's own. The text of a snapshot is the same at 0, 1, 4 and 16 workers and does not depend on
     the order components were registered in (a golden hash of 24 seeded worlds is pinned); saving costs entities times
-    registered types lookups. Not there yet: a binary format, a snapshot as an asset with an importer, keeping the components of
-    a mod that is not installed, parallel iteration over views, hooks on a component being added or removed.
+    registered types lookups. **A mod's components that are not installed are kept** (ADR 003 question 2, ADR 006 section F,
+    `KeptComponents.hpp`): `LoadOptions::kept` (a `KeptComponents *`) makes a component with a mod's name
+    (`isModNamespaced`: `somemod:Furnace`, a prefix, a colon and a name) and no registered type neither an error nor a skip, but
+    an opaque `Value` added to that table for the entity made for it (with its number in the document), and
+    `saveSnapshot(registry, components[, entities], SaveOptions{kept})` writes them back among the entity's components, sorted by
+    name, so a world with kept data saves to the very `Value` it was read from. A name with no colon is still an unknown
+    component (`unknownComponents` decides). The table is changed only if the whole load succeeds, one `info` line on the
+    channel `ecs.snapshot` names the mods kept, and it is keyed by the entity handle (a destroyed entity's data is not written
+    and a newcomer in its slot never gets it; `prune(registry)`, `forget(entity)`). A live component of the same name wins over
+    a kept one (warning). The limit: numbers inside kept data that name entities may go stale if the entities are saved at other
+    positions (a warning counts them), and asset paths in kept data are not in `"assets"`. `ecs::snapshotSchema(components)` is
+    the JSON Schema (draft-07) of a snapshot: the registered components by name, `$`-keys and colon-names let through.
+    Tested by 15 tests (`Tests/ECS/KeptComponentsTests.cpp`); its mutation pass is the schema's, below. Not there yet: a binary format, a snapshot as an asset with an importer, parallel iteration over views,
+    hooks on a component being added or removed.
   - **`CommandBuffer`** (`CommandBuffer.hpp`): `destroy(entity)`, `set<T>(entity, component)` (adds, or replaces the one it
     has; one heap allocation each) and `remove<T>(entity)`, recorded while a view is walked and run by `apply(registry)` in the
     order recorded, which empties it and returns `{applied, skipped}`; a command on an entity that is no longer alive is
@@ -787,9 +799,8 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   and every struct and enum reachable from it, all or nothing, refusing a name used by two types, a name outside
   `[A-Za-z][A-Za-z0-9_.:-]{0,127}`, a field name starting with `$` or used twice (a former name included), a field
   outside the struct and version 0, with the reason on the log channel `serialization`; `find`, `all` (sorted by
-  name), `addMigration(type, fromVersion, fn)`. Reads are for any thread once adding is over. Not there yet: the JSON Schema
-  generator, reading and writing one value by path (the editor's undo), types declared by a mod at run time, keeping the
-  data of a mod that is not installed. **The kinds `Entity`
+  name), `addMigration(type, fromVersion, fn)`. Reads are for any thread once adding is over. Not there yet: types declared by
+  a mod at run time. **The kinds `Entity`
   and `Asset`** (ADR 006) are written: an `Entity` is 8 bytes and `null` or the number of an entity *in the document*; an
   `Asset` is laid out as a `std::string`, a virtual path (empty is `null`). The walker does not know the ECS or the asset
   database: `ReadOptions::references` and `WriteOptions::references` carry a `ReferenceContext` (`Reference.hpp`) with
@@ -827,6 +838,29 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   only writes the version 1 and zeros, and two base64 masks that are wider than needed). Not there yet: a binary world
   snapshot, a binary asset importer, packed arrays of numbers, compression, fuzzing under the sanitizers. The pinned golden bytes and hash gave
   the same result on Linux in CI (2026-10-19).
+  **A value by path** (`Access.hpp`, ADR 003 "The leftovers"; the editor's undo and the script bridge): `getValue(type, object,
+  path)` gives the place as a `Value` and `setValue(type, object, path, value)` reads a `Value` into it and returns a
+  `SetResult{previous, applied, report}`, so that undoing an edit is another `setValue` with `previous`; the templates
+  `getValue(object, "$.a.b")` and `setValue(object, path, value)` take the type from the object. A path is the text a problem is
+  reported with: `$`, `.name`, `["any name"]` (`\"` and `\\` the only escapes), `[3]`; `parsePath` gives a `Path` (a vector of
+  `PathStep`, at most 64) with the byte of each syntax error, `formatPath` writes one back (a name over 40 bytes or with a
+  control byte can only be a `Path`). An optional is looked through unless it is the last step (`$.maybe` is the optional,
+  `null` when empty); only what exists is addressed (a missing map entry, an element past the end, a field under a former
+  name and a step into a leaf are errors that say which step), so to add or remove an entry set the whole map or sequence.
+  **A set is all or nothing**: the old value is written first, the new one is read into the place with the options' limits,
+  migrations and `references`, and on any error the old value is read back with no byte budget; a place whose old value cannot
+  be written (a NaN, a live entity with no `ReferenceContext`) is refused, "so this edit could not be undone". Warnings leave it
+  applied. `MapOps::find` (a lookup that adds nothing) came with it. Tested by 31 tests (`Tests/Serialization/AccessTests.cpp`) and 103 deliberate breakages, all caught in the end (the first pass caught 85; nine were gaps in the tests, now closed, and nine did not compile under `-Werror` and were rewritten).
+  **The JSON Schema** (`Schema.hpp`): `jsonSchema(type, SchemaOptions{id, title})` and `jsonSchemaOf<T>()` write a draft-07
+  schema as a `Value` (so `writeJson` prints it); `SchemaBuilder` is the same walk for a document with several roots (the
+  snapshot's). Every struct and enum is a named entry of `definitions` (sorted, so a cycle is a `$ref` cycle), integers carry
+  the exact bounds of their width, an optional is `anyOf` null or the element, an entity is an integer from 0 or `null`, an asset
+  a string or `null`, a blob a base64 string, and the inspector's notes are annotations (`x-range`, `x-unit`, `x-tooltip`,
+  `x-color`, `x-hidden`, `x-renamedFrom`; `readOnly` is the draft's), wrapped in an `allOf` when the field is a `$ref`. **It lets
+  through more than the reader, never less**: nothing is required, unknown keys and former names pass, a `float` takes any
+  number, and an integer field takes `3.0`, which the reader refuses (JSON Schema cannot tell it from `3`). Judged in the tests
+  by `Tests/Support/SchemaValidator.hpp`, a validator of the subset it writes (an unknown keyword is a problem), and once by
+  hand against `fastjsonschema` 2.22.2: 3,400 documents, the same verdicts on all. Tested by 15 tests (`Tests/Serialization/SchemaTests.cpp`) and, with the kept components, 158 deliberate breakages of `Schema.cpp`, `KeptComponents.cpp` and the new `Snapshot.cpp` code: 157 caught and 1 equivalent (`bits == 63` for 64 in the bound of a 64-bit integer, which wraps to the same value); the first pass found five gaps in the tests (a builder used again after `finish`, `prune` checked only by counts, entities with one kept component each, a kept component written beside the live one, a digit-led prefix in the snapshot's schema), now closed.
 - **Cvars and console** (`Core/Include/Cvar/`, `Core/Src/Cvar/`, namespace `cvar`): the engine's settings, one
   `cvar::Registry` made by the application (no global) that holds named, typed values. `registry.define<T>("area.name",
   default, Meta("help text").withUnit("m").withRange(0, 10).restartOnly().asReadOnly().asHidden().unsaved())` returns a
@@ -919,7 +953,8 @@ it sets the default of `log.level`); a problem is a
   that counts its calls, one that waits at a gate) and `Setup`, a database's whole surroundings, for the same, and
   `Support/EcsFixtures.hpp` has the described components (`Position`, `Health`, `Target`, `Chain`, `Sprite`, the marker
   `Selected`, `Label`) and a `World` that registers them all, for the ECS and reference tests, and `Support/BinaryFixtures.hpp` has the byte
-  builders (`Raw`, `documentOf`, `simple`, `oneStruct`) and the described types the binary tests share).
+  builders (`Raw`, `documentOf`, `simple`, `oneStruct`) and the described types the binary tests share, and
+  `Support/SchemaValidator.hpp` is the tests' own validator for the part of JSON Schema that the generator writes).
   `Tests/CrashHelper/` is not part of
   `CoreTests`: it is a program of its own that crashes on purpose, in thirteen ways, and the tests of `Tests/Crash/` start
   it as a child process and read the report it leaves (a test cannot crash itself). `Tests/Dependencies/doctest` is a git submodule,

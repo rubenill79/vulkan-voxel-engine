@@ -94,6 +94,8 @@ struct MapOps {
   void (*clear)(void *map);
   /** Returns the value of the key, adding a default one if there was none. */
   void *(*insert)(void *map, std::string const &key);
+  /** Returns the value of the key, or null if there is none; nothing is added. */
+  void const *(*find)(void const *map, std::string const &key);
 };
 
 /** @brief What the walker may do to a blob (a `std::vector<std::uint8_t>`): bulk bytes, never looked at one by one. */
@@ -274,7 +276,12 @@ template <class M> inline constexpr MapOps mapOps{
       }
     },
     [](void *map) { static_cast<M *>(map)->clear(); },
-    [](void *map, std::string const &key) -> void * { return &(*static_cast<M *>(map))[key]; }};
+    [](void *map, std::string const &key) -> void * { return &(*static_cast<M *>(map))[key]; },
+    [](void const *map, std::string const &key) -> void const * {
+      M const &entries = *static_cast<M const *>(map);
+      auto const found = entries.find(key);
+      return found == entries.end() ? nullptr : &found->second;
+    }};
 
 inline constexpr BlobOps blobOps{
     [](void const *blob) -> std::size_t { return static_cast<std::vector<std::uint8_t> const *>(blob)->size(); },

@@ -6,9 +6,9 @@ were taken as answered with the recommendations (so they are **[P]** with the ow
 type, with A5's wording corrected, until a measurement says otherwise**. **Written (2026-10-19):** the component registry, the
 `Entity` and `Asset` kinds of the type descriptors, the snapshot of a set of entities to and from a `Value`, `assets::AssetRef<T>`
 and `AssetResources<T>::acquire(AssetRef<T>)`, the deferred command buffer, and a fix that lets a struct with no members (a marker
-component) be described. **Not written:** the binary format of a snapshot, a snapshot as an asset with an importer, keeping the
-components of a mod that is not installed, parallel iteration over views, archetypes, hooks on a component being added or
-removed. It settles the "entity, asset and blob kinds" gap that ADR 003 left (all but blobs) and the "deferred command buffer"
+component) be described. **Written on 2026-10-20 (section F):** keeping the components of a mod that is not installed, and a
+JSON Schema of a snapshot. **Not written:** the binary format of a snapshot, a snapshot as an asset with an importer, parallel
+iteration over views, archetypes, hooks on a component being added or removed. It settles the "entity, asset and blob kinds" gap that ADR 003 left (all but blobs) and the "deferred command buffer"
 that the ECS documentation listed as missing.
 
 ## Question
@@ -119,6 +119,46 @@ index), so a system makes its entities directly and records the components it gi
 A marker component (`Selected`, `Player`) has no fields, and `ENGINE_TYPE` made a zero-length array of them, which C++ does not
 have. The macro now puts a placeholder first and takes the fields from the second entry on (`StructDesc::fields` is unchanged).
 
+### F. Components of a mod that is not installed (2026-10-20): `ecs::KeptComponents`
+
+ADR 003's question 2 was decided: a world played without a mod that put components on its entities keeps them, as opaque
+`Value`s, and writes them back, so that enabling the mod again loses nothing. The snapshot is where that happens.
+
+- **`LoadOptions::kept`** (a `KeptComponents *`, null by default): a component whose name is a mod's (`isModNamespaced`: a
+  prefix, a colon and a name, in the characters of a stable name) and that has no registered type is neither an error nor
+  skipped. Its `Value` is added to the table for the entity made for it, with that entity's number in the document
+  (`KeptComponent{name, data, number}`), and `LoadResult::kept` counts them. A name without a colon (`test.Nope`) is still an
+  unknown component and follows `unknownComponents`: a typo in an engine component's name is a mistake, not a mod. **The table
+  is changed only if the whole load succeeds**, as the registry is, and one line on the channel `ecs.snapshot` says what was
+  kept and of which mods ("kept 2 component(s) of mods that are not installed (othermod, somemod); a save writes them back"),
+  or nothing is said if nothing was kept.
+- **`SaveOptions::kept`** (a `KeptComponents const *`) writes them back among the entity's own components, sorted by name, so
+  a world with kept data saves to the very `Value` it was read from (tested through the text, with 64-bit integers, the
+  smallest integer, the smallest real, nested empty arrays and objects, and escapes). `saveSnapshot` takes `SaveOptions const &`
+  as its last parameter in both overloads; the old calls compile unchanged.
+- **The table is keyed by the entity's handle**, not by its number or its slot: the data of a destroyed entity is not written,
+  and is never given to a new entity that takes the slot (`prune(registry)` forgets the data of dead entities; `forget(entity)`
+  one entity's). It is the program's own table beside the registry and not a component, so nothing in the ECS knows about it and
+  an entity with no kept data costs one hash lookup when saving.
+- **The live component wins.** If an entity has a live component of the same name as a kept one (the mod was enabled after the
+  load and the component added) the live one is written, the kept one is dropped, and a warning counts them. Loading the saved
+  text with the mod's type registered reads the component as any other (tested: load without, save, load with, the fields are
+  there).
+- **The limit, stated:** the data is opaque, so the program cannot tell which numbers in it are entities, and a document numbers
+  entities by position. If the world is saved with an entity in another position than the one it was read at (an entity before
+  it was destroyed), a number inside kept data means another entity now. `saveSnapshot` counts the entities whose kept data has
+  moved and warns once; a mod that wants its components to survive being absent should not store entity references in them,
+  or should store its own stable ids. Asset paths inside kept data are not in the snapshot's `"assets"` list either.
+
+**`ecs::snapshotSchema(components)`** is the JSON Schema of a snapshot (ADR 003, "The leftovers"): `"entities"` required, each
+entity an object whose keys are the registered components (each against its type's schema), a key starting with `$` or a name
+with a colon let through unchecked, and anything else refused.
+
+**Tested** by 15 tests (`Tests/ECS/KeptComponentsTests.cpp`: the names, the table, a load that keeps and a save that writes
+back, the exact `Value` pass-through, a name that is not a mod's, a failed load keeping nothing, enable the mod again, the
+live component against a kept one, destroyed and moved entities, the log lines, and the snapshot's schema against a saved
+world and a table of invalid documents) and **158 deliberate breakages** of the schema generator, the kept components and the new parts of `Snapshot.cpp`, in one pass, **157 caught and 1 equivalent** (the account is in ADR 003, "The leftovers"). The kept-component tests had three gaps that the first pass showed, now closed: `prune` was checked only by counts that an inverted test gives too, every entity had one kept component so counting entities passed for counting components, and an entity whose live component won was never checked for holding the kept one as well.
+
 ## Decisions
 
 1. **An entity in a file is a number in that file, remapped on load** **[P]** (the owner's word, 2026-10-19). The alternative,
@@ -135,6 +175,8 @@ have. The macro now puts a placeholder first and takes the fields from the secon
    scene fragment) uses the same two kinds.
 5. **A dead entity is `null`, an alive one outside the snapshot is an error** **[P]**.
 6. **A command buffer has no `create`, and `set` adds or replaces** **[P]**.
+7. **Kept components are a side table keyed by the entity handle, committed with the load, and the live component wins**
+   **[P]** (2026-10-20; the owner's decision was only that they are kept: ADR 003, question 2).
 
 ## Consequences and costs
 
@@ -150,8 +192,8 @@ have. The macro now puts a placeholder first and takes the fields from the secon
   when one of them points outside the selection; a `null` instead is an option for the editor's copy-paste, not made.
 - **`AssetRef<T>` is a path**: renaming a file breaks the references to it (ADR 005's consequence, now with a data file that
   holds the name). A tool that finds and rewrites references can use the `"assets"` list.
-- **A mod's component that is not installed makes a snapshot fail to load** (or lose the component, with the option). Keeping the
-  data of what is not installed is for the modding work.
+- **A mod's component that is not installed makes a snapshot fail to load** (or lose the component, with the option) unless the
+  load is given a `KeptComponents` table (section F), which keeps it; the limit on entity numbers inside kept data is stated there.
 - **The asset database does not act on a snapshot's `"assets"` list**: a snapshot asset that is re-imported when a texture it
   names changes, and the cooked-result dependencies of ADR 005, are for the piece that has a consumer for them.
 - **Linux first ran this on 2026-10-19** (the CI's suite passed, the pinned golden hash of the 24 seeded worlds included).
