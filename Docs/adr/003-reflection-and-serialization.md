@@ -357,8 +357,8 @@ the pass found one gap and not twenty; it says less than a pass over tests writt
 **Not written:** a binary snapshot of the world and a binary asset-cache importer (they use this, and come with the
 saves, phase 5), packed arrays of numbers (the blob is the form for bulk bytes; a vector of floats is element by element,
 which is what the 13 ns a value is), a reader that fills the object straight from the bytes, a checksum (the container's),
-compression (the container's), and fuzzing under the sanitizers (the Linux jobs of CI have never run). **Not shown:**
-anything on Linux beyond the syntax check, so the golden bytes have not been compared across the two systems (the
+compression (the container's), and fuzzing under the sanitizers (the Linux jobs of CI ran the suite on 2026-10-19, green, but no fuzzer). **Shown since
+that run:** the pinned golden bytes and hash are the same on Linux as on Windows (the
 format has no platform dependence in it: fixed widths, little-endian by explicit shifts, floats by their bits).
 
 ## Consequences and costs

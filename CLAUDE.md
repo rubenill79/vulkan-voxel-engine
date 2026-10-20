@@ -28,7 +28,8 @@ cache, live re-import, and the resource cache reloaded from it) and the headless
 skeleton that starts these pieces in order, with their tests. `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
-thread count. The rest of the engine is still to be written, phase by phase.
+thread count; CI also runs it with the hashes pinned, which meets phase 1's exit criterion (2026-10-20). The rest of the engine
+is still to be written, phase by phase.
 
 ## Branches
 
@@ -137,7 +138,8 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 
 # Spikes (throwaway programs that each answer one question of the plan) are off by default: configure with
 # -DENGINE_BUILD_SPIKES=ON, build, and run build/Spikes/S3/spike_s3 (a Release build, for the timings; the options are
-# at the top of Spikes/S3/Main.cpp)
+# at the top of Spikes/S3/Main.cpp). CI configures with it ON in the jobs that are not a sanitizer's, for the two CTest
+# entries that pin S3's hashes (`ctest -L golden`: each takes 3 s in Release here and 30 to 40 s in Debug)
 ```
 
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
@@ -167,7 +169,8 @@ the math tests: see below).
   VFS). A new low-level piece lands with its tests: the contract, plus the failure modes that stay hidden (stale handles,
   ordering, re-entrancy, double destruction).
 - **Golden hashes** for the generator, mesher and simulation: a fixed seed gives a fixed hash, at 1, 4 and 16 threads, on
-  both operating systems (`cpu_check`, generalised). Updating a golden value needs a stated reason.
+  both operating systems (`cpu_check`, generalised). Updating a golden value needs a stated reason. The first are spike S3's
+  two tests, label `golden` (`ctest -L golden`; see `Spikes/` under "Folder architecture").
 - **Round trips and fixtures** for saves and mod data (write then read is equal; committed old files still load), and
   fuzzing of the loaders, once those exist.
 - **Image regression and budgets** for rendering, from phase 2: frozen poses compared with a tolerance, zero validation
@@ -241,7 +244,8 @@ minutes are limited, and nothing runs on `development`. The jobs:
 - **Linux under ThreadSanitizer**, and **under AddressSanitizer with UBSan**: Debug, the whole suite, the first error
   stops the run (`-fno-sanitize-recover=all`).
 
-All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`. `slangc` is only looked for when there is
+All of them configure with `-DENGINE_WARNINGS_AS_ERRORS=ON` and run `ctest`; the four that are not a sanitizer's also configure
+with `-DENGINE_BUILD_SPIKES=ON`, for the two tests that pin the hashes of spike S3 (below). `slangc` is only looked for when there is
 a shader to compile, so that no job needs the Vulkan SDK. The two third-party actions are pinned to a commit, not a tag.
 **Status: run on GitHub for the first time on 2026-10-19, on a throwaway branch (`ci-trial`, three runs; the third, 39292550197, is green in all six jobs: 956 tests on Windows, 957 on Linux, 4 to 14 minutes a job, about 51 job-minutes a run).** What was checked locally before it: the YAML parses and the triggers are exactly a push
 to `master`; the Windows job's configure and build commands, with `-Werror`, are clean in Debug and Release with 956
@@ -258,8 +262,14 @@ pinned golden hashes and bytes (math, snapshots, the binary format) are the same
 tests run for real on the plain Linux jobs, and the ThreadSanitizer and AddressSanitizer jobs pass. The remarks "beyond
 the syntax check" in the entries below were written before this run. To run it again before a merge,
 push a throwaway branch with its name added to `branches` in the file, and take the name out again before merging (this
-one's commit, `6ba6bea`, is not on `development`). CI on Windows and Linux is the phase 1 exit criterion of the plan; the reproducible-hash test that
-criterion also asks for waits for a generator.
+one's commit, `6ba6bea`, is not on `development`). CI on Windows and Linux with a reproducible-hash test is the phase 1 exit criterion of the plan, and it
+was **met on 2026-10-20** with spike S3's run as the workload (a stand-in until phase 5's generator and mesher): run
+39334109937 on a throwaway branch (`ci-trial-2`; its trigger commit is not on `development` either) was green in all six
+jobs, with 958 tests on Windows, 959 on Linux and 957 in the sanitizer jobs, which leave the spikes out. **Linux gave the same
+two hashes as Windows**, and the control (the generator allowed to fuse) changed the generation hash there too. The pinned test
+takes 7 s on Linux and 14.5 s on Windows in Release, and 197 s and 224 s in Debug, on the runners' two vCPUs with the two
+tests side by side; their `TIMEOUT` of 600 s is a property of the tests and overrides `ctest --timeout 120`. One job failed
+once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) and passed when rerun.
 
 ## Folder architecture
 
@@ -275,13 +285,18 @@ criterion also asks for waits for a generator.
   taken as answered with the recommendations when the owner said "code it" on 2026-10-19).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
-  `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan. `S3/` is `spike_s3`: a terrain slice
+  `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan (`S3/` is the exception for now: see its last
+  sentence). `S3/` is `spike_s3`: a terrain slice
   (`Terrain.cpp`, on `math::noise`) and `vibe-coded`'s real chunk mesher, vendored in `S3/Reference/` (verbatim from
   `1af5ab2`, except `Mesh.hpp`, which has lost its GPU parts), generated and meshed on the `JobSystem`, every result hashed
   with xxHash64 and combined in order. It prints the determinism matrix (every run against the single-thread one), the
   scaling curve, the effect of the piece size and the cost of a piece; `--expect-generation` and `--expect-mesh` fail the
-  run on a different hash, and `-DENGINE_S3_FUSE_CONTROL=ON` is the control that must change them (fusing allowed in the
-  generator). The result is in the plan, section 8.1.
+  run on a different hash. It stays after its answer because CTest runs it: `spike_s3_hashes_are_the_pinned_ones_at_every_worker_count`
+  (0, 1, 4 and 16 workers; generation hash `597a2e4fad553cd3`, mesh hash `6d720e730fde8f9f`, which changes only with a stated
+  reason) and its control, `spike_s3_a_generator_that_may_fuse_gives_other_hashes`, which runs `spike_s3_fused` (the same
+  program with `TerrainFused.cpp` as the generator, compiled with `-mfma -O2 -ffp-contract=fast`; x86 only) and passes only
+  if the generation hash differs. Delete the folder when a real generator and mesher take that job (phase 5). The result is
+  in the plan, section 8.1.
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
   the headers and the tests are: `Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`, and

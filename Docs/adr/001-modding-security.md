@@ -88,7 +88,8 @@ Open or not done:
   best done with the first platform code that has a reason to.
 - Only symbolic links and junctions count as links, not every kind of reparse point (a OneDrive placeholder stays an
   ordinary file). A judgment call; the stricter rule would drop the player's own cloud-synced mod folders.
-- Linux has never been built; Windows symbolic links to files have not been tested (they need administrator rights).
+- Linux was first built and run in CI on 2026-10-19 (the suite passed); Windows symbolic links to files have not been
+  tested (they need administrator rights).
 - **[?] Which base-game files may a mod replace?** Today any: textures, data, shaders. A replaced shader is compiled by
   the GPU driver, which is a large surface to hand to a mod. The options are an allow-list of replaceable areas, a rule
   that shaders and anything executable-like come only from trusted layers, or nothing (leave it to the mod manager's

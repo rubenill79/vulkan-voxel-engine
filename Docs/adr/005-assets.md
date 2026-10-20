@@ -268,7 +268,8 @@ resources, so a material on its texture needs a mechanism of its own (phase 2).
   `ResourceCache` does not do yet (the cache is single-threaded).
 - **`AssetResources<T>::acquire` of an asset that is not imported yet imports it on the calling thread** (the VFS read, the
   importer, the cache write), and `read` waits for every import in flight.
-- **Linux has never run this**: the Linux half of `platform::SharedMutex` is `std::shared_mutex`, and the CI is unrun.
+- **Linux first ran this on 2026-10-19** (the CI's suite passed): the Linux half of `platform::SharedMutex` is
+  `std::shared_mutex`.
 
 ## Verification (2026-10-18)
 

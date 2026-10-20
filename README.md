@@ -32,7 +32,8 @@ its file changes) in `Core/Include/Assets/`, and the headless
 application skeleton that starts these pieces in order (log, crash handler, cvars and their files, job system, base game,
 the asset database and mods on the file system, a console) in `Core/Include/App/`, with their tests in `Tests/`. `Game` is a headless
 `main` for now: `Game --help` lists its options and `Game --console` reads commands from standard input. The first spike, S3 (`Spikes/S3/`, off by default), measured how the job
-system scales and checked that generation and meshing give the same hashes at any thread count.
+system scales and checked that generation and meshing give the same hashes at any thread count; CI runs it with the hashes
+pinned, on Windows and on Linux.
 
 ## Branches
 
@@ -91,7 +92,8 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches
 automatically based on that build type — no manual editing. The spikes (throwaway programs that each answer one question of the
-plan) are off by default: `-DENGINE_BUILD_SPIKES=ON`, then `build/Spikes/S3/spike_s3`.
+plan) are off by default: `-DENGINE_BUILD_SPIKES=ON`, then `build/Spikes/S3/spike_s3`; CI turns them on for the two tests that pin S3's hashes
+(`ctest -L golden`).
 
 The code so far (the ECS registry, the event bus, the resource cache, the job system, the virtual
 file system, the math layer, the assertions, the log, the crash handler, the serialization layer, apart from its
@@ -106,7 +108,7 @@ sanitizers (ThreadSanitizer, AddressSanitizer, UBSan) run in CI on Linux. CLAUDE
 
 **CI** is a GitHub Actions workflow (`.github/workflows/ci.yml`) that builds and tests on Windows and Linux, and runs
 the tests under the sanitizers on Linux. It runs only when something is merged into `master`, not on every push.
-It is written and has not run yet.
+It ran for the first time on 2026-10-19, on a throwaway branch, and passed all six jobs.
 
 ## How the CMake is wired together
 

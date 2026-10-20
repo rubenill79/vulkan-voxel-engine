@@ -98,8 +98,8 @@ never uses it holds nothing. `ScratchScope` marks it and rewinds at the end of t
 **Not thread safe, on purpose**: one thread uses an arena, and a result a job returns must not point into it. In a build
 with assertions the memory a rewind gives back is filled with `0xDD`, so a stale pointer reads a pattern, not the old data;
 under AddressSanitizer the range is also poisoned, so the use is reported. The ASan hooks are compiled only under that
-sanitizer and **have never run here** (the sanitizer's runtime is not available on this MSYS2 install; the Linux CI job is
-the one that will run them).
+sanitizer and **have never run here** (the sanitizer's runtime is not available on this MSYS2 install); the Linux CI job
+ran them on 2026-10-19 and the suite passed.
 
 ### C. Per-frame generations (not written)
 
@@ -109,7 +109,7 @@ frame to exist, so it waits for phase 2. The arena is its building block.
 ### The process's own figure
 
 `platform::processMemory()` reports the working set, its peak and the private bytes (Windows: `K32GetProcessMemoryInfo`,
-no extra library; Linux: `/proc/self/statm` and `VmHWM`, compiled for Linux and never run). It costs 0.28 microseconds a call.
+no extra library; Linux: `/proc/self/statm` and `VmHWM`, run in CI on Linux since 2026-10-19). It costs 0.28 microseconds a call.
 
 ## Decisions
 

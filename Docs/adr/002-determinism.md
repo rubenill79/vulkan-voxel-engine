@@ -2,7 +2,8 @@
 
 Status: the guarantee is **[D]** (the owner, 2026-10-16: "yes identical everywhere"). The rules, the layout of the math
 layer and the tests below are **[P]** until the first golden hashes pass on both operating systems in CI. The math layer
-was written on 2026-10-16 and passes on Windows (see "Verification", at the end); the Linux run has not happened. The
+was written on 2026-10-16 and passes on Windows (see "Verification", at the end); the Linux run happened on 2026-10-19 in CI, on a throwaway branch,
+and the golden hashes passed on both systems, which is the condition above (the tag is left for the owner to change). The
 plan's tags apply: **[D]** decided by the owner, **[P]** a proposal, **[?]** open. It settles A16 of the plan, and the
 math item of section 6.1.
 
@@ -168,8 +169,9 @@ Done on 2026-10-16, Windows, MSYS2 clang 22, Debug and Release, fresh configure 
    `pow`, and of the two series inside them; and a golden hash of a 256 x 256 field of 5-octave noise computed by
    `parallelFor`, `0xf5ef946c1d7a6018`, the same at 0, 1, 4 and 16 workers and at three piece sizes. The same field made by
    the old code and hashed with the reference library in Python gives that value too. **The same constants are compiled
-   into every run, so the Linux CI job is the cross-OS check, and until it has passed the guarantee is held by
-   construction (rules 1 to 8) and by the FMA program, not shown.**
+   into every run, so the Linux CI job is the cross-OS check: it ran on 2026-10-19 (run 39292550197, then 39334109937, both
+   on throwaway branches) and every pinned value and golden hash passed on Linux, so for what the tests pin the guarantee is
+   shown; for the rest it is still held by construction (rules 1 to 8) and by the FMA program.**
 3. **Accuracy of `Exact`.** About 21 million random inputs against a `long double` reference during development, and
    hundreds of thousands in the tests: under 0.5001 ULP. The series inside are held to 1e-15 against `long double`, since
    a float-level bound cannot see a slip that small.
@@ -184,14 +186,17 @@ Done on 2026-10-16, Windows, MSYS2 clang 22, Debug and Release, fresh configure 
    in a series (now a double-precision test and pinned bits). **The one not caught** is a signed `cell + 1` that wraps
    silently on x86: only UBSan sees it, so it is the Linux sanitizer job's to catch.
 6. **Not done:** a scan of the deterministic code for the banned calls, run as a test (it should come with the first
-   real generator code); the run on Linux.
+   real generator code). The run on Linux is done (items 2 and 7, and CI on 2026-10-19).
 7. **A generator and a mesher on the job system** (spike S3, 2026-10-18, Windows): a terrain slice on `math::noise` and
    `vibe-coded`'s real chunk mesher (whose float arithmetic is `+ - * /`, `std::round` and `sqrt`, all exact) over 8,712
    chunks gave generation hash `597a2e4fad553cd3` and mesh hash `6d720e730fde8f9f` at 0 to 16 workers, with two ways of
    submitting, with pieces of 1 to 128, and in five builds, each at 0, 4 and 16 workers (Debug `-O0`, Debug `-O3`, Release `-O0`, Release `-O3`, Release
    `-O3 -march=native -mfma`). The control: compiling only the generator with `-mfma -ffp-contract=fast` changes both hashes,
-   so the check can fail (the control is a Release build: as measured above, an `-O0` build would not fuse). Not shown: another
-   operating system.
+   so the check can fail (the control is a Release build: as measured above, an `-O0` build would not fuse). **Linux, 2026-10-20:** the same
+   two hashes at 0, 1, 4 and 16 workers on Ubuntu 24.04 (clang 22, libstdc++ 14), in Debug and Release, and the control changes
+   the generation hash there too (CI run 39334109937, on a throwaway branch). Both are CTest entries now
+   (`Spikes/S3/CMakeLists.txt`), so CI holds the numbers on both systems. The control is built at `-O2` in every build type,
+   since clang fuses only when it optimizes.
 8. **`sin`, `cos`, `atan2`, `log` and the normal distribution** (2026-10-19, Windows, MSYS2 clang 22, Debug and Release,
    fresh `-Werror` builds; 27 new tests, 879 CTest entries with the FMA program, all passing).
    - **Exact answers.** About 270,000 results (arguments from the smallest subnormal to the largest float, the floats
@@ -226,6 +231,5 @@ Done on 2026-10-16, Windows, MSYS2 clang 22, Debug and Release, fresh configure 
      floats from 0.5 to pi/2) and, below, for `cos` (the upper limit for `cos` is caught: 483 floats differ); and `>=` for
      `>` in `atan2` (at `|y| == |x|` the two formulas differ by 2 ulps of the `double` and give the same `float`).
      Final list: 121 mutants, 115 caught, 6 equivalent.
-   - **Not done:** `tan`, `asin`, `acos`, the `double` versions, the sine half of the normal pairs; the run on Linux (all
-     108 `.cpp` of `Core`, `Tests` and `Game` pass `clang -fsyntax-only` for x86_64 Linux against Ubuntu 24.04's headers,
-     which is not a link or a run).
+   - **Not done:** `tan`, `asin`, `acos`, the `double` versions, the sine half of the normal pairs. The run on Linux has happened since (CI,
+     2026-10-19): the trig tests and their golden hash pass there.

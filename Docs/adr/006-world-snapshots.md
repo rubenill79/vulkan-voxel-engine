@@ -154,7 +154,7 @@ have. The macro now puts a placeholder first and takes the fields from the secon
   data of what is not installed is for the modding work.
 - **The asset database does not act on a snapshot's `"assets"` list**: a snapshot asset that is re-imported when a texture it
   names changes, and the cooked-result dependencies of ADR 005, are for the piece that has a consumer for them.
-- **Linux has never run this.**
+- **Linux first ran this on 2026-10-19** (the CI's suite passed, the pinned golden hash of the 24 seeded worlds included).
 
 ## Verification (2026-10-19)
 
