@@ -44,6 +44,12 @@ CoreCvars::CoreCvars(Registry &registry) {
            "when the mod's first asset is imported.")
           .withUnit("bytes")
           .withRange(static_cast<double>(std::uint64_t{1} << 20), fiftyBits));
+  assetsInstallBudgetUs = registry.define<std::uint32_t>(
+      "assets.install_budget_us", 0u,
+      Meta("The time each frame may spend installing imports that finished; the rest wait for the next frame. 0 means "
+           "no limit; at least one is always installed.")
+          .withUnit("us")
+          .withRange(0, 10e6));
 
   profilerEnabled = registry.define<bool>(
       "profiler.enabled", false,
@@ -76,6 +82,11 @@ profiler::Config CoreCvars::profilerConfig() const {
   profiler::Config config;
   config.eventsPerThread = profilerCapacity.get();
   return config;
+}
+
+jobs::Budget CoreCvars::assetInstallBudget() const {
+  std::uint32_t const microseconds = assetsInstallBudgetUs.get();
+  return microseconds == 0 ? jobs::Budget::unlimited() : jobs::Budget::microseconds(microseconds);
 }
 
 unsigned CoreCvars::workerCount() const {

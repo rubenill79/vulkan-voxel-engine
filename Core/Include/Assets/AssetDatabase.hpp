@@ -20,6 +20,7 @@
 #include "Assets/Importer.hpp"
 #include "Assets/Types.hpp"
 #include "Events/EventBus.hpp"
+#include "Jobs/Budget.hpp"
 #include "Jobs/JobSystem.hpp"
 #include "Memory/Tracker.hpp"
 #include "Resources/AssetId.hpp"
@@ -148,6 +149,8 @@ struct DatabaseStats {
   std::uint64_t stale = 0;
   /** @brief Cooked files read back that were missing or damaged, so that the asset imported again. */
   std::uint64_t repaired = 0;
+  /** @brief Finished imports that a budgeted `update` left for the next one. */
+  std::size_t awaitingInstall = 0;
 };
 
 /** @brief What `collectGarbage` found. */
@@ -228,10 +231,16 @@ public:
 
   /**
    * @brief Take the results of the imports that finished: install them, publish `Updated` for each, and write the
-   * manifest when everything has settled and something changed. Call it once a frame. @return How many finished imports
-   * were installed (one that the file outran, because it changed again meanwhile, is dropped and not counted).
+   * manifest when everything has settled and something changed. Call it once a frame.
+   *
+   * With a budget it stops installing when the time is up (always after at least one result, `Budget::allowsItem`) and
+   * leaves the rest for the next call, in the order they finished; `stats().awaitingInstall` says how many wait. The manifest
+   * is written only when none is left. `waitIdle` and `read` do not stop: they install everything they wait for.
+   * @param budget The time this call may take; unlimited by default.
+   * @return How many finished imports were installed (one that the file outran, because it changed again meanwhile, is
+   * dropped and not counted).
    */
-  std::size_t update();
+  std::size_t update(jobs::Budget budget = jobs::Budget::unlimited());
 
   /** @brief Whether no import is queued or running (their results may still wait for `update`). */
   bool idle() const noexcept { return inFlight_ == 0; }

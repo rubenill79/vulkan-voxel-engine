@@ -212,6 +212,13 @@ void JobSystem::workerMain(unsigned index, bool lowerPriority) {
 }
 
 void JobSystem::execute(Queued &job, Worker *worker) {
+  if (job.group != nullptr && job.group->cancelled()) {
+    // Dropped without running: the captures go here, before the job counts as finished, like those of a job that ran.
+    job.run = nullptr;
+    skippedJobs.fetch_add(1, std::memory_order_relaxed);
+    finish(*job.group);
+    return;
+  }
   char const *outer = nullptr;
   if (worker) {
     outer = worker->runningJob.load(std::memory_order_relaxed);
@@ -284,6 +291,7 @@ void JobSystem::wait(JobGroup &group) {
     --waiters;
   }
   group.leastUrgent.store(0, std::memory_order_relaxed);
+  group.cancelRequested.store(false, std::memory_order_relaxed);
 }
 
 void JobSystem::parallelForImpl(std::size_t count, std::size_t grain, RangeFunction function, void *context,
@@ -366,6 +374,7 @@ JobSystem::Stats JobSystem::sampleStats() {
       stats.queued[i] = queues[i].size();
     }
   }
+  stats.skipped = skippedJobs.load(std::memory_order_relaxed);
   return stats;
 }
 

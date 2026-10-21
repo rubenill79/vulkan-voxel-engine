@@ -372,7 +372,8 @@ void Application::tick() {
   profiler::markFrame();
   memory_.checkBudgets();
   if (assets_) {
-    assets_->update(); // installs the imports that finished; their events are delivered just below
+    // Installs the imports that finished, as many as `assets.install_budget_us` allows; their events are delivered just below.
+    assets_->update(core_->assetInstallBudget());
   }
   bus_.dispatch();
 }

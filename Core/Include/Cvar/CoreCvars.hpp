@@ -4,6 +4,7 @@
 
 #include "Cvar/Cvar.hpp"
 #include "Events/Subscription.hpp"
+#include "Jobs/Budget.hpp"
 #include "Logging/Log.hpp"
 #include "Profiler/Profiler.hpp"
 #include "VFS/Types.hpp"
@@ -47,6 +48,9 @@ namespace cvar {
  * - `assets.mod_memory_limit`: how many bytes the assets of one mod's layer may hold at once, asked when the layer's
  *   first asset is imported (`assets::DatabaseConfig::memoryLimit`; the base game's layer has no limit). The default is a
  *   proposal, not a measurement.
+ * - `assets.install_budget_us`: how long a frame's `AssetDatabase::update` may spend installing the imports that finished
+ *   (`assetInstallBudget()`, Docs/adr/007-task-graph-and-budgets.md). Live. 0, the default, is no limit: the value a game
+ *   wants depends on its frame, and is for the main loop of phase 2 to set.
  * - `profiler.enabled`: whether the profiler records zones (`profiler::setEnabled`). Live: `apply` sets it. Off by default.
  * - `profiler.capacity`: how many zones each thread's ring holds (`profiler::Config::eventsPerThread`). Restart:
  *   `profilerConfig()`.
@@ -68,6 +72,9 @@ public:
   /** @brief The worker count to give the job system: `jobs.workers`, or the recommended one for 0. */
   unsigned workerCount() const;
 
+  /** @brief A budget for this frame's `AssetDatabase::update`: `assets.install_budget_us` from now, or none for 0. */
+  jobs::Budget assetInstallBudget() const;
+
   /** @brief The limits to mount a mod with. */
   vfs::Limits modLimits() const;
 
@@ -82,6 +89,7 @@ public:
   Cvar<std::uint64_t> vfsModMaxEntries;
   Cvar<std::uint32_t> vfsModMaxDepth;
   Cvar<std::uint64_t> assetsModMemoryLimit;
+  Cvar<std::uint32_t> assetsInstallBudgetUs;
   Cvar<bool> profilerEnabled;
   Cvar<std::uint32_t> profilerCapacity;
 

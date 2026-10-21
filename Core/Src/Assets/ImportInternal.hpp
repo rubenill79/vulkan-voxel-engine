@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -76,6 +77,12 @@ public:
 
   /** @brief Every finished import so far, in the order they finished; empties the queue. Any thread. */
   std::vector<ImportOutcome> take();
+
+  /**
+   * @brief Finished imports that the owner thread has taken and not yet installed because its budget ran out, oldest first.
+   * The owner thread's alone: nothing else touches it.
+   */
+  std::deque<ImportOutcome> awaitingInstall;
 
 private:
   memory::Tracker *tracker_;

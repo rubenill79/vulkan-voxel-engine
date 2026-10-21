@@ -19,7 +19,10 @@
  *   cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DENGINE_BUILD_SPIKES=ON
  *   cmake --build build --target spike_s3 && build/Spikes/S3/spike_s3
  * Options: --radius N, --repeats N, --workers a,b,c, --grain N (chunks per piece of the scaling table), --seed N, --centre X,Y,
- * --sweep-workers N, --no-sweep, --no-probe, --expect-generation HEX, --expect-mesh HEX.
+ * --sweep-workers N, --no-sweep, --no-probe, --no-graph, --expect-generation HEX, --expect-mesh HEX.
+ *
+ * The task graph of the job system (Docs/adr/007-task-graph-and-budgets.md) is run on the same work and held to the same hashes:
+ * generation of every column and meshing of every chunk as one graph, the edges coming from what each node reads and writes.
  */
 #include <algorithm>
 #include <charconv>
@@ -29,6 +32,7 @@
 #include <format>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -39,6 +43,7 @@
 #include <vector>
 
 #include "Jobs/JobSystem.hpp"
+#include "Jobs/TaskGraph.hpp"
 #include "Math/Hash.hpp"
 #include "Terrain.hpp"
 
@@ -73,6 +78,8 @@ struct Options {
   std::optional<std::uint64_t> expectMesh;
   bool sweep = true;
   bool probe = true;
+  /** @brief Also run generation and meshing as a task graph (Docs/adr/007-task-graph-and-budgets.md). */
+  bool graph = true;
   /** @brief How many workers the piece-size sweep runs with. */
   unsigned sweepWorkers = 8;
 };
@@ -261,35 +268,116 @@ PhaseTiming timed(jobs::JobSystem &pool, Strategy strategy, std::size_t count, s
   return {milliseconds, busySeconds(pool, label) - busyBefore};
 }
 
+/** @brief Generate one column and hash it. */
+void generateOne(World &world, std::size_t index) noexcept {
+  s3::Column &column = world.columns[index];
+  world.infos[index] = s3::generateColumn(columnCoordinate(world, index), world.seed, column);
+  math::Hasher64 hasher;
+  for (Chunk const &chunk : column) {
+    addBytes(hasher, chunk.getBlocks().data(), chunk.getBlocks().size());
+  }
+  world.columnHashes[index] = hasher.digest();
+}
+
+/** @brief Mesh one chunk of the grid, with the neighbours it has, and hash what comes out. */
+void meshOne(World &world, LandTintSampler const &sampler, std::size_t index) noexcept {
+  std::size_t const column = index / s3::columnLayers;
+  int const layer = static_cast<int>(index % s3::columnLayers);
+  ChunkNeighbours const neighbours = neighboursOf(world, column, layer);
+  glm::ivec2 const origin = columnCoordinate(world, column) * CHUNK_SIZE;
+  ChunkMeshes const meshes =
+      meshChunk(world.columns[column][static_cast<std::size_t>(layer)], world.blockTypes, neighbours, &sampler, origin);
+  world.chunkHashes[index] = hashMeshes(meshes);
+  world.chunkStats[index] = statsOf(meshes);
+}
+
+LandTintSampler makeSampler(World const &world) {
+  return [seed = world.seed](int x, int y) { return s3::landTints(x, y, seed); };
+}
+
 /** @brief Generate every column and hash it. */
 PhaseTiming generate(World &world, jobs::JobSystem &pool, Strategy strategy, std::size_t grain) {
-  auto const body = [&world](std::size_t index) noexcept {
-    s3::Column &column = world.columns[index];
-    world.infos[index] = s3::generateColumn(columnCoordinate(world, index), world.seed, column);
-    math::Hasher64 hasher;
-    for (Chunk const &chunk : column) {
-      addBytes(hasher, chunk.getBlocks().data(), chunk.getBlocks().size());
-    }
-    world.columnHashes[index] = hasher.digest();
-  };
+  auto const body = [&world](std::size_t index) noexcept { generateOne(world, index); };
   return timed(pool, strategy, world.columnCount(), grain, "s3.generate", body);
 }
 
 /** @brief Mesh every chunk of the grid, with the neighbours it has, and hash what comes out. */
 PhaseTiming mesh(World &world, jobs::JobSystem &pool, Strategy strategy, std::size_t grain) {
-  LandTintSampler const sampler = [seed = world.seed](int x, int y) { return s3::landTints(x, y, seed); };
-  auto const body = [&world, &sampler](std::size_t index) noexcept {
-    std::size_t const column = index / s3::columnLayers;
-    int const layer = static_cast<int>(index % s3::columnLayers);
-    ChunkNeighbours const neighbours = neighboursOf(world, column, layer);
-    glm::ivec2 const origin = columnCoordinate(world, column) * CHUNK_SIZE;
-    ChunkMeshes const meshes =
-        meshChunk(world.columns[column][static_cast<std::size_t>(layer)], world.blockTypes, neighbours, &sampler, origin);
-    world.chunkHashes[index] = hashMeshes(meshes);
-    world.chunkStats[index] = statsOf(meshes);
-  };
+  LandTintSampler const sampler = makeSampler(world);
+  auto const body = [&world, &sampler](std::size_t index) noexcept { meshOne(world, sampler, index); };
   char const *const label = strategy == Strategy::ParallelFor ? "s3.mesh.parallel_for" : "s3.mesh.submit";
   return timed(pool, strategy, world.chunkCount(), grain, label, body);
+}
+
+/**
+ * @brief The same work as a task graph (Docs/adr/007-task-graph-and-budgets.md): a node generates a column and declares that it
+ * writes it, a node meshes and declares that it reads the columns around it (the 3 x 3 of the grid, the layers being inside
+ * the column), and the graph finds the rest. There is no wait between the generation and the meshing: a chunk is meshed as soon
+ * as the columns around it are done, while others are still being generated. The nodes are added in the order of the flat run,
+ * all the generation and then all the meshing, which is the reference result. Two granularities: a node for each chunk (about
+ * the size of a `submit` of the flat run) and a node for each column (its eight layers one after another).
+ */
+struct Graphs {
+  Graphs(World &world, LandTintSampler const &samplerToUse) : sampler(samplerToUse) {
+    build(world, chunkNodes, false);
+    build(world, columnNodes, true);
+  }
+
+  void build(World &world, jobs::TaskGraph &graph, bool nodePerColumn) {
+    auto const key = [](std::size_t column) -> jobs::ResourceKey { return column + 1; }; // any number is a key
+    for (std::size_t column = 0; column < world.columnCount(); ++column) {
+      graph.add("s3.graph.generate", [&world, column]() noexcept { generateOne(world, column); }, jobs::Priority::Normal,
+                {jobs::Access::write(key(column))});
+    }
+    std::vector<jobs::Access> reads;
+    for (std::size_t column = 0; column < world.columnCount(); ++column) {
+      reads.clear();
+      int const x = static_cast<int>(column % static_cast<std::size_t>(world.side));
+      int const y = static_cast<int>(column / static_cast<std::size_t>(world.side));
+      for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+          if (x + dx >= 0 && y + dy >= 0 && x + dx < world.side && y + dy < world.side) {
+            reads.push_back(jobs::Access::read(
+                key(static_cast<std::size_t>(y + dy) * static_cast<std::size_t>(world.side) + static_cast<std::size_t>(x + dx))));
+          }
+        }
+      }
+      if (nodePerColumn) {
+        graph.add("s3.graph.mesh_column", [this, &world, column]() noexcept {
+          for (std::size_t layer = 0; layer < s3::columnLayers; ++layer) {
+            meshOne(world, sampler, column * s3::columnLayers + layer);
+          }
+        }, jobs::Priority::Normal, std::span<jobs::Access const>(reads));
+      } else {
+        for (std::size_t layer = 0; layer < s3::columnLayers; ++layer) {
+          graph.add("s3.graph.mesh", [this, &world, index = column * s3::columnLayers + layer]() noexcept {
+            meshOne(world, sampler, index);
+          }, jobs::Priority::Normal, std::span<jobs::Access const>(reads));
+        }
+      }
+    }
+  }
+
+  LandTintSampler const &sampler;
+  jobs::TaskGraph chunkNodes;
+  jobs::TaskGraph columnNodes;
+};
+
+/** @brief Run a graph over a world whose results were cleared, the way a timed phase is. */
+PhaseTiming runGraph(World &world, jobs::TaskGraph &graph, jobs::JobSystem &pool) {
+  std::ranges::fill(world.columnHashes, 0);
+  std::ranges::fill(world.chunkHashes, 0);
+  auto const busy = [&pool] {
+    return busySeconds(pool, "s3.graph.generate") + busySeconds(pool, "s3.graph.mesh") + busySeconds(pool, "s3.graph.mesh_column");
+  };
+  double const busyBefore = busy();
+  auto const start = Clock::now();
+  jobs::RunResult const result = graph.run(pool);
+  double const milliseconds = millisecondsSince(start);
+  if (result.skipped != 0 || result.executed != graph.size()) {
+    say(std::format("spike_s3: a graph run executed {} of {} nodes", result.executed, graph.size()));
+  }
+  return {milliseconds, busy() - busyBefore};
 }
 
 /** @brief The numbers every run is held against. */
@@ -324,25 +412,46 @@ struct Best {
   }
 };
 
-/** @brief The three phases of a pool of one size, each the best of the runs. */
+/** @brief The phases of a pool of one size, each the best of the runs. */
 struct Row {
   unsigned workers = 0;
   Best generate;
   Best meshParallelFor;
   Best meshSubmit;
+  /** @brief Generation and then meshing, timed together in each run (not the sum of the best of each), the way the graph is. */
+  Best flatParallelFor;
+  Best flatSubmit;
+  /** @brief Generation and meshing as one task graph, a node for each chunk and a node for each column. */
+  Best graphChunks;
+  Best graphColumns;
 };
 
-Row measureRow(World &world, unsigned workers, Options const &options, Reference const &reference, Failures &failures) {
+Row measureRow(World &world, Graphs *graphs, unsigned workers, Options const &options, Reference const &reference,
+               Failures &failures) {
   Row row;
   row.workers = workers;
   jobs::JobSystem pool(workers);
   for (int repeat = 0; repeat < options.repeats; ++repeat) {
-    row.generate.add(generate(world, pool, Strategy::ParallelFor, 1), workers);
+    PhaseTiming const generation = generate(world, pool, Strategy::ParallelFor, 1);
+    row.generate.add(generation, workers);
     failures.check(std::format("{} workers: generation", workers), combine(world.columnHashes), reference.generation);
-    row.meshParallelFor.add(mesh(world, pool, Strategy::ParallelFor, options.grain), workers);
+    PhaseTiming const byParallelFor = mesh(world, pool, Strategy::ParallelFor, options.grain);
+    row.meshParallelFor.add(byParallelFor, workers);
     failures.check(std::format("{} workers: meshes by parallelFor", workers), combine(world.chunkHashes), reference.mesh);
-    row.meshSubmit.add(mesh(world, pool, Strategy::Submit, options.grain), workers);
+    PhaseTiming const bySubmit = mesh(world, pool, Strategy::Submit, options.grain);
+    row.meshSubmit.add(bySubmit, workers);
     failures.check(std::format("{} workers: meshes by submit", workers), combine(world.chunkHashes), reference.mesh);
+    row.flatParallelFor.add({generation.milliseconds + byParallelFor.milliseconds, generation.busySeconds + byParallelFor.busySeconds},
+                            workers);
+    row.flatSubmit.add({generation.milliseconds + bySubmit.milliseconds, generation.busySeconds + bySubmit.busySeconds}, workers);
+    if (graphs != nullptr) {
+      row.graphChunks.add(runGraph(world, graphs->chunkNodes, pool), workers);
+      failures.check(std::format("{} workers: generation in a graph of chunks", workers), combine(world.columnHashes), reference.generation);
+      failures.check(std::format("{} workers: meshes in a graph of chunks", workers), combine(world.chunkHashes), reference.mesh);
+      row.graphColumns.add(runGraph(world, graphs->columnNodes, pool), workers);
+      failures.check(std::format("{} workers: generation in a graph of columns", workers), combine(world.columnHashes), reference.generation);
+      failures.check(std::format("{} workers: meshes in a graph of columns", workers), combine(world.chunkHashes), reference.mesh);
+    }
   }
   return row;
 }
@@ -360,6 +469,21 @@ void printScaling(std::vector<Row> const &rows) {
     say(std::format("{:>7} {:>7} | {} | {} | {}", row.workers, row.workers + 1, cell(row.generate, rows.front().generate),
                     cell(row.meshParallelFor, rows.front().meshParallelFor),
                     cell(row.meshSubmit, rows.front().meshSubmit)));
+  }
+}
+
+void printGraphs(std::vector<Row> const &rows, Graphs const &graphs, double compileMilliseconds) {
+  say(std::format("\nTask graph (ADR 007): generation and meshing as one graph, so that a chunk is meshed as soon as the columns around it are\n"
+                  "done. {} nodes and {} edges for a node for each chunk ({} nodes, {} edges for a node for each column), compiled in {:.1f} ms\n"
+                  "(once). The flat columns are the generation and then the meshing (parallelFor, and one submit for each chunk) timed\n"
+                  "together in each run; ms, speedup against the pool of zero workers of the same column, busy as above.",
+                  graphs.chunkNodes.size(), graphs.chunkNodes.edgeCount(), graphs.columnNodes.size(), graphs.columnNodes.edgeCount(),
+                  compileMilliseconds));
+  say("workers threads |   flat, parallelFor    |  flat, submit per chunk | graph, node per chunk  | graph, node per column");
+  for (Row const &row : rows) {
+    say(std::format("{:>7} {:>7} | {} | {} | {} | {}", row.workers, row.workers + 1,
+                    cell(row.flatParallelFor, rows.front().flatParallelFor), cell(row.flatSubmit, rows.front().flatSubmit),
+                    cell(row.graphChunks, rows.front().graphChunks), cell(row.graphColumns, rows.front().graphColumns)));
   }
 }
 
@@ -388,15 +512,41 @@ void printSweep(World &world, Options const &options, Reference const &reference
 /** @brief What handing out work costs, with jobs that do next to nothing: the ceiling of the queue. */
 void printProbe(Options const &options) {
   say("\nCost of a piece with empty jobs (ns per piece, best of the runs; the wall clock time over the number of pieces):");
-  say("workers | parallelFor, 2,000,000 pieces of one | submit, 200,000 jobs of one");
+  say("workers | parallelFor, 2,000,000 pieces of one | submit, 200,000 jobs of one | graph, 200,000 independent nodes | "
+      "graph, 2,000 nodes that make 100 ready each");
   constexpr std::size_t forCount = 2'000'000;
   constexpr std::size_t submitCount = 200'000;
+  constexpr std::size_t fanRoots = 2'000;
+  constexpr std::size_t fanOut = 100;
   std::vector<std::uint32_t> slots(forCount);
+  auto const body = [&slots](std::size_t index) noexcept { slots[index] = static_cast<std::uint32_t>(index) * 2654435761u; };
+
+  // The graphs of empty nodes: all roots (the caller submits them, like `submit`), and a fan-out where each of the roots makes
+  // a hundred nodes ready when it finishes, so that the workers submit them (which is what a graph of real work does).
+  jobs::TaskGraph independent;
+  for (std::size_t i = 0; i < submitCount; ++i) {
+    independent.add("s3.probe.graph", [&slots, i]() noexcept { slots[i] = static_cast<std::uint32_t>(i) * 2654435761u; });
+  }
+  jobs::TaskGraph fan;
+  for (std::size_t root = 0; root < fanRoots; ++root) {
+    fan.add("s3.probe.graph_fan", [&slots, root]() noexcept { slots[root] = static_cast<std::uint32_t>(root); }, jobs::Priority::Normal,
+            {jobs::Access::write(root + 1)});
+    for (std::size_t leaf = 0; leaf < fanOut; ++leaf) {
+      std::size_t const i = fanRoots + root * fanOut + leaf;
+      fan.add("s3.probe.graph_fan", [&slots, i]() noexcept { slots[i] = static_cast<std::uint32_t>(i) * 2654435761u; },
+              jobs::Priority::Normal, {jobs::Access::read(root + 1)});
+    }
+  }
+  independent.compile();
+  fan.compile();
+  double const fanNodes = static_cast<double>(fan.size());
+
   for (unsigned workers : {0u, 1u, 2u, 4u, 8u, 12u, 16u}) {
     jobs::JobSystem pool(workers);
     double forBest = std::numeric_limits<double>::infinity();
     double submitBest = std::numeric_limits<double>::infinity();
-    auto const body = [&slots](std::size_t index) noexcept { slots[index] = static_cast<std::uint32_t>(index) * 2654435761u; };
+    double graphBest = std::numeric_limits<double>::infinity();
+    double fanBest = std::numeric_limits<double>::infinity();
     for (int repeat = 0; repeat < options.repeats; ++repeat) {
       auto start = Clock::now();
       forEach(pool, Strategy::ParallelFor, forCount, 1, "s3.probe.parallel_for", body);
@@ -404,8 +554,14 @@ void printProbe(Options const &options) {
       start = Clock::now();
       forEach(pool, Strategy::Submit, submitCount, 1, "s3.probe.submit", body);
       submitBest = std::min(submitBest, millisecondsSince(start) * 1e6 / static_cast<double>(submitCount));
+      start = Clock::now();
+      independent.run(pool);
+      graphBest = std::min(graphBest, millisecondsSince(start) * 1e6 / static_cast<double>(independent.size()));
+      start = Clock::now();
+      fan.run(pool);
+      fanBest = std::min(fanBest, millisecondsSince(start) * 1e6 / fanNodes);
     }
-    say(std::format("{:>7} | {:>36.1f} | {:>29.1f}", workers, forBest, submitBest));
+    say(std::format("{:>7} | {:>36.1f} | {:>29.1f} | {:>33.1f} | {:>43.1f}", workers, forBest, submitBest, graphBest, fanBest));
   }
 }
 
@@ -472,6 +628,10 @@ bool parseArguments(std::span<char const *const> arguments, Options &options) {
     }
     if (name == "--no-probe") {
       options.probe = false;
+      continue;
+    }
+    if (name == "--no-graph") {
+      options.graph = false;
       continue;
     }
     std::optional<std::string_view> const text = value();
@@ -568,11 +728,26 @@ int main(int argc, char **argv) {
     failures.check("meshes against --expect-mesh", reference.mesh, *options.expectMesh);
   }
 
+  // The graphs of the task-graph runs: built once, run as often as the rows ask, and held to the same hashes.
+  LandTintSampler const sampler = makeSampler(world);
+  std::unique_ptr<Graphs> graphs;
+  double compileMilliseconds = 0.0;
+  if (options.graph) {
+    graphs = std::make_unique<Graphs>(world, sampler);
+    auto const start = Clock::now();
+    graphs->chunkNodes.compile();
+    compileMilliseconds = millisecondsSince(start);
+    graphs->columnNodes.compile();
+  }
+
   std::vector<Row> rows;
   for (unsigned workers : options.workers) {
-    rows.push_back(measureRow(world, workers, options, reference, failures));
+    rows.push_back(measureRow(world, graphs.get(), workers, options, reference, failures));
   }
   printScaling(rows);
+  if (graphs) {
+    printGraphs(rows, *graphs, compileMilliseconds);
+  }
   if (options.sweep) {
     printSweep(world, options, reference, failures);
   }

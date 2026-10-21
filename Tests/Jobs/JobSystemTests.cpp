@@ -762,3 +762,111 @@ TEST_CASE("a_random_mix_of_nested_work_from_several_threads_adds_up") {
   }
   CHECK(total == expected[0] + expected[1] + expected[2]);
 }
+
+// ---- cancellation (Docs/adr/007-task-graph-and-budgets.md, C)
+
+TEST_CASE("cancelling_a_group_skips_the_jobs_that_have_not_started_and_lets_the_one_that_runs_finish") {
+  constexpr int queuedJobs = 6;
+  Gate gate;
+  JobSystem pool(1);
+  GateGuard guard{gate};
+  JobGroup group;
+  std::atomic<int> ran{0};
+  std::atomic<int> destroyed{0};
+  std::atomic<bool> runningFinished{false};
+  pool.submit(group, [&gate, &runningFinished]() noexcept {
+    gate.hold();
+    runningFinished.store(true);
+  });
+  REQUIRE(waitUntil([&gate] { return gate.arrived.load() == 1; })); // the only worker is in the first job
+  for (int i = 0; i < queuedJobs; ++i) {
+    pool.submit(group, [&ran, guard = DropCounter(destroyed)]() noexcept { ran.fetch_add(1); }, Priority::Normal, "cancel.queued");
+  }
+  std::uint64_t const skippedBefore = pool.sampleStats().skipped;
+
+  CHECK_FALSE(group.cancelled());
+  group.cancel();
+  CHECK(group.cancelled());
+  CHECK(runningFinished == false); // asking does not interrupt a job that is running
+  gate.release();
+  pool.wait(group);
+
+  CHECK(runningFinished == true);
+  CHECK(ran == 0);
+  CHECK(destroyed == queuedJobs); // the captures of a skipped job are gone before the wait returns, as for one that ran
+  CHECK(pool.sampleStats().skipped - skippedBefore == queuedJobs);
+  CHECK_FALSE(group.cancelled()); // the wait that returned cleared the request
+}
+
+TEST_CASE("jobs_given_to_a_cancelled_group_are_skipped_too_and_the_group_works_again_after_the_wait") {
+  JobSystem pool(0); // everything runs on the waiting thread, so the order is not left to a scheduler
+  JobGroup group;
+  std::atomic<int> ran{0};
+  group.cancel();
+  for (int i = 0; i < 5; ++i) {
+    pool.submit(group, [&ran]() noexcept { ran.fetch_add(1); });
+  }
+  pool.wait(group);
+  CHECK(ran == 0);
+  CHECK(pool.sampleStats().skipped == 5);
+  CHECK_FALSE(group.cancelled());
+
+  for (int i = 0; i < 5; ++i) {
+    pool.submit(group, [&ran]() noexcept { ran.fetch_add(1); });
+  }
+  pool.wait(group);
+  CHECK(ran == 5);
+  CHECK(pool.sampleStats().skipped == 5);
+}
+
+TEST_CASE("cancelling_a_group_leaves_the_groups_beside_it_alone") {
+  JobSystem pool(0);
+  JobGroup doomed;
+  JobGroup spared;
+  std::atomic<int> doomedRan{0};
+  std::atomic<int> sparedRan{0};
+  for (int i = 0; i < 4; ++i) {
+    pool.submit(doomed, [&doomedRan]() noexcept { doomedRan.fetch_add(1); });
+    pool.submit(spared, [&sparedRan]() noexcept { sparedRan.fetch_add(1); });
+  }
+  doomed.cancel();
+  pool.wait(spared);
+  CHECK(sparedRan == 4);
+  CHECK(doomedRan == 0); // not run by the other wait either: whoever takes a job of that group skips it
+  pool.wait(doomed);
+  CHECK(doomedRan == 0);
+  CHECK(pool.sampleStats().skipped == 4);
+}
+
+TEST_CASE("a_skipped_job_is_not_counted_as_finished_under_its_label") {
+  JobSystem pool(0);
+  JobGroup group;
+  group.cancel();
+  pool.submit(group, []() noexcept {}, Priority::Normal, "cancel.never_counted");
+  pool.wait(group);
+  for (JobSystem::Stats::Kind const &kind : pool.sampleStats().kinds) {
+    CHECK_MESSAGE(std::string_view(kind.label) != "cancel.never_counted", "a skipped job was counted as finished");
+  }
+  CHECK(pool.sampleStats().skipped == 1);
+}
+
+TEST_CASE("a_job_that_polls_its_group_can_stop_early_when_it_is_cancelled") {
+  Gate gate;
+  JobSystem pool(1);
+  GateGuard guard{gate};
+  JobGroup group;
+  std::atomic<int> pieces{0};
+  pool.submit(group, [&]() noexcept {
+    // A long job: it looks at the request between its pieces, as the docs say a long job may.
+    for (int piece = 0; piece < 1000000 && !group.cancelled(); ++piece) {
+      pieces.fetch_add(1);
+      gate.arrived.fetch_add(1);
+      std::this_thread::yield();
+    }
+  });
+  REQUIRE(waitUntil([&gate] { return gate.arrived.load() >= 3; }));
+  group.cancel();
+  pool.wait(group);
+  CHECK(pieces >= 3);
+  CHECK(pieces < 1000000);
+}

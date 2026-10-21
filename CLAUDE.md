@@ -139,7 +139,7 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 # Spikes (throwaway programs that each answer one question of the plan) are off by default: configure with
 # -DENGINE_BUILD_SPIKES=ON, build, and run build/Spikes/S3/spike_s3 (a Release build, for the timings; the options are
 # at the top of Spikes/S3/Main.cpp). CI configures with it ON in the jobs that are not a sanitizer's, for the two CTest
-# entries that pin S3's hashes (`ctest -L golden`: each takes 3 s in Release here and 30 to 40 s in Debug)
+# entries that pin S3's hashes (`ctest -L golden`: 5.7 s and 3.6 s in Release here, 85 s and 33 s in Debug)
 ```
 
 Release build: `-DCMAKE_BUILD_TYPE=Release`. `RESOURCES_PATH` (see `Game/CMakeLists.txt`) switches automatically based on
@@ -282,7 +282,10 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   first two questions (ids from paths, the cooked cache in the state folder) were taken the same way on 2026-10-18 and
   whose third, a run of the CI on a throwaway branch, was done on 2026-10-19 (green after two rounds of fixes), and `006-world-snapshots.md`, whose two questions (an entity
   in a file is a file-local number remapped on load, and the ECS keeps its sparse sets with A5's wording corrected) were
-  taken as answered with the recommendations when the owner said "code it" on 2026-10-19).
+  taken as answered with the recommendations when the owner said "code it" on 2026-10-19), and `007-task-graph-and-budgets.md`,
+  whose three questions (a task graph whose edges come from declared reads and writes, a time budget for main-thread work,
+  and cancellation by group) were taken as answered with the recommendations when the owner said "code it" on 2026-10-21,
+  and which is written).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan (`S3/` is the exception for now: see its last
@@ -295,7 +298,10 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   (0, 1, 4 and 16 workers; generation hash `597a2e4fad553cd3`, mesh hash `6d720e730fde8f9f`, which changes only with a stated
   reason) and its control, `spike_s3_a_generator_that_may_fuse_gives_other_hashes`, which runs `spike_s3_fused` (the same
   program with `TerrainFused.cpp` as the generator, compiled with `-mfma -O2 -ffp-contract=fast`; x86 only) and passes only
-  if the generation hash differs. Delete the folder when a real generator and mesher take that job (phase 5). The result is
+  if the generation hash differs. The same work also runs as a `jobs::TaskGraph` (a node per chunk and a node per column,
+  `--no-graph` leaves it out), so the pinned entry holds the hashes through the graph as well (that doubled its Debug time,
+  44 s to 85 s here, and its `TIMEOUT` is 900 s; the control runs with `--no-graph`); the empty-node probe has columns for
+  it. Delete the folder when a real generator and mesher take that job (phase 5). The result is
   in the plan, section 8.1.
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
@@ -406,7 +412,31 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   job, so work stealing is not planned. The rule is the grain: a job of about 50 microseconds or more per `submit`, finer
   work as `parallelFor` pieces (a piece costs 13 to 29 ns; a `submit` of an empty job costs 2 to 6 microseconds at 8 or
   more workers); with the profiler on, a job of that size takes the same time (-0.4% to +0.1% from 0 to 16 workers).
-  Not there yet: a task graph with dependencies, per-frame budgets, cancellation.
+  **Task graph, budget and cancellation** (ADR 007, `Docs/adr/007-task-graph-and-budgets.md`, written 2026-10-21, **[P]** with
+  the owner's word). **`TaskGraph`** (`TaskGraph.hpp`): jobs with dependencies whose result does not depend on the schedule.
+  `add(label, job, priority, {Access::read(key), Access::write(key)})` adds a node after the ones already there, and **the
+  order of addition is the reference**: a run gives the result of running the nodes one after another in that order, at any
+  number of workers, provided each node touches only what it declared. The edges are inferred from the declarations (a
+  `ResourceKey` is a 64-bit number the caller makes; `resourceKey("chunk.blocks")` is xxHash64 of the name, and a clash only
+  adds an edge, never removes one): a writer comes after every earlier reader and writer of the key, a reader after the last
+  earlier writer, readers of one key run together; `after(later, earlier)` adds an edge that is not about data, and an edge
+  always goes forward (`ENGINE_CHECK`), so there is no cycle. `compile()` (done by the first `run`) makes the plan once, the
+  predecessors and successors of each node in compressed arrays, and keeps it until a node or an edge is added;
+  `run(JobSystem&)` returns a `RunResult{executed, skipped, cancelled}` when every node has finished, the caller helping like
+  `wait`, so a pool with no workers is the sequential reference run. The worker that finishes a node's last predecessor
+  submits it; one run at a time (`ENGINE_CHECK`). A node is a `noexcept` job with a label and a priority, so a zone of the
+  profiler, and the size rule holds for it (about 50 microseconds and up). The graph cannot check that a node touches only
+  what it declared: a lie is a race that the golden comparison and ThreadSanitizer have to see (a test has a lying node as
+  its control). **`JobGroup::cancel()`** skips the queued jobs of a group: the captures are destroyed, the job counts as
+  finished, and it gets no zone and no per-label count (`Stats::skipped` counts them); a job that runs is never interrupted
+  (a long one may poll `cancelled()`), and the flag is cleared when `wait` returns. **`TaskGraph::cancel()`** also stops the
+  walk: what is queued is dropped when a thread comes to it and nothing more is submitted. **`jobs::Budget`** (`Budget.hpp`,
+  header-only, 8 bytes): a deadline on `profiler::now()`, `Budget::microseconds(n)` from now or `unlimited()`, with
+  `exhausted()`, `remainingNanoseconds()` and `allowsItem(itemsDone)`, which is always true for the first item, so a budget
+  that is spent still makes progress; **never an input to deterministic code** (it decides when a result is applied, not
+  what it is). Its first consumer is `AssetDatabase::update(Budget)` (see Assets).
+  Not there yet: the frame's own graph (phase 2), a graph that grows while it runs (not planned), a reserve of workers for
+  urgent jobs, scheduling ECS systems from the components they read and write.
 - **VFS** (`Core/Include/VFS/`, `Core/Src/VFS/`, namespace `vfs`): `Vfs`, the game's files as one tree built from
   layers. A layer is a `Source` under a name: `directorySource(path)` (a folder on disk) or `MemorySource` (for tests
   and generated data). The base game is the first layer and a mod's folder is mounted on top; where both have a path the
@@ -674,8 +704,12 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   error); a wrong manifest costs imports, never correctness, and the records of a layer that is not mounted this run are
   kept. **`AssetDatabase`**: `addImporter`, `scan()` (makes the table, imports nothing), `apply(report)` (the VFS's changes
   from `rescan`, `mount` or `unmount`: new assets appear, gone ones go, an asset whose source, sidecar or dependency changed
-  is pending, and one that something asked for is queued again at `Background` priority), `request`, `requestAll`, `update()`
-  (once a frame: installs the finished imports, writes the manifest when everything has settled), `waitIdle`, `read(path)`
+  is pending, and one that something asked for is queued again at `Background` priority), `request`, `requestAll`, `update(jobs::Budget = unlimited)`
+  (once a frame: installs the finished imports, writes the manifest when everything has settled; **with a budget** the
+  results the budget has no time for wait in an owner-thread backlog, behind the ones that finished earlier, so they are
+  installed in the order they finished, at least one in every call; `stats().awaitingInstall` counts them and the `assets`
+  command's status shows an `install:` line while there are any; `waitIdle`, `read` and the destructor ignore the budget;
+  the manifest is written only when nothing is in flight or waiting), `waitIdle`, `read(path)`
   (imports at once on the calling thread if it must), `info`, `list`, `dependentsOf`, `stats`, `saveManifest`,
   `collectGarbage`. An import is a job (`"asset import"`, a zone of the profiler) whose outcome returns through a queue and
   is installed by `update()` unless its **generation stamp** is old (the file changed again meanwhile: dropped, counted as
@@ -892,14 +926,17 @@ it sets the default of `log.level`); a problem is a
   escapes), a word that starts with `//` begins a comment, a line is at most 8192 bytes and commands nest at most 16
   deep. Built in: `help [name]`, `list [-a] [prefix]` (`-a` shows hidden), `get`, `set`, `reset`, `toggle`, and a bare
   cvar name shows it (`log.level`) or sets it (`log.level debug`); `addCommand(name, usage, help, handler)` adds the
-  program's own. **`CoreCvars`** (`CoreCvars.hpp`) defines the first ten, the pattern for the rest: `log.level` (live:
+  program's own. **`CoreCvars`** (`CoreCvars.hpp`) defines the first eleven, the pattern for the rest: `log.level` (live:
   applied at the next `dispatch()` through `logging::setDefaultLevel`, and the log's level names are its enum names),
   `log.keep_files` and `crash.keep_reports` (restart, 1 to 1000), `jobs.workers` (restart, 0 to 256, 0 meaning
   `JobSystem::recommendedWorkerCount()`) and `vfs.mod_max_file_size` (1 to 2^50), `vfs.mod_max_entries` (1 to 10^9),
   `vfs.mod_max_depth` (1 to 255), the limits a mod's folder is mounted with, read when it is mounted (`modLimits()`;
   the defaults are `vfs::Limits::untrusted()`), `profiler.enabled` (live, off), `profiler.capacity` (restart, 256 to
   2^24 zones a thread, 65,536; `profilerConfig()`) and `assets.mod_memory_limit` (1 MiB to 2^50, 1 GiB by default: the
-  memory a mod's layer may hold in assets, read when the layer's first asset is imported). Each live cvar moves only what it controls when the bus dispatches. `app::Application` (next) builds the registry, loads the files and passes
+  memory a mod's layer may hold in assets, read when the layer's first asset is imported) and `assets.install_budget_us`
+  (live, 0 to 10^7, 0 meaning no limit and the default: the microseconds a frame's `AssetDatabase::update` may spend
+  installing finished imports; `assetInstallBudget()` makes the `jobs::Budget`, and `Application::tick()` passes it).
+  Each live cvar moves only what it controls when the bus dispatches. `app::Application` (next) builds the registry, loads the files and passes
   the values on to the log, the crash handler, the job system and the mods' mounts. Not there yet:
   the editor's console window and settings page, cvars declared by mods, a per-system command set, cvars that a thread
   other than the owner may write, and a binary form.

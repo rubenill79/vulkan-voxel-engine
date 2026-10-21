@@ -469,15 +469,23 @@ void AssetDatabase::importNow(Asset &asset) {
   install(detail::runImport(*shared_, task));
 }
 
-std::size_t AssetDatabase::update() {
+std::size_t AssetDatabase::update(jobs::Budget budget) {
   checkOwner();
   if (!scanned_) {
     return 0;
   }
   ENGINE_ZONE("assets.update");
-  std::vector<detail::ImportOutcome> finished = shared_->take();
+  // What finished since the last call goes behind what the last budget left, so the order stays the order they finished in.
+  std::deque<detail::ImportOutcome> &waiting = shared_->awaitingInstall;
+  for (detail::ImportOutcome &outcome : shared_->take()) {
+    waiting.push_back(std::move(outcome));
+  }
   std::size_t installed = 0;
-  for (detail::ImportOutcome &outcome : finished) {
+  std::size_t taken = 0;
+  while (!waiting.empty() && budget.allowsItem(taken)) {
+    detail::ImportOutcome outcome = std::move(waiting.front());
+    waiting.pop_front();
+    ++taken;
     ENGINE_ASSERT(inFlight_ > 0, "a result came back for an import that was not queued");
     if (inFlight_ > 0) {
       --inFlight_;
@@ -602,6 +610,7 @@ DatabaseStats AssetDatabase::stats() const {
   checkOwner();
   DatabaseStats stats = counters_;
   stats.assets = assets_.size();
+  stats.awaitingInstall = shared_->awaitingInstall.size();
   for (auto const &[path, asset] : assets_) {
     switch (asset.status) {
     case Status::Pending:

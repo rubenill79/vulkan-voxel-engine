@@ -30,6 +30,10 @@ std::string statusText(assets::AssetDatabase const &database) {
                                  stats.pending, stats.importing, stats.failed);
   text += std::format("imports: {} run, {} found unchanged, {} failed, {} dropped as stale, {} cooked files repaired\n",
                       stats.imported, stats.unchanged, stats.failures, stats.stale, stats.repaired);
+  if (stats.awaitingInstall > 0) {
+    text += std::format("install: {} finished imports wait for a later frame (assets.install_budget_us)\n",
+                        stats.awaitingInstall);
+  }
   text += std::format("cache: {}", database.cacheDirectory().string());
   return text;
 }

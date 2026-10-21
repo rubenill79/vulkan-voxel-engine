@@ -50,10 +50,25 @@ public:
    */
   bool isDone() const noexcept { return pending.load(std::memory_order_acquire) == 0; }
 
+  /**
+   * @brief Ask for the work of the group that has not started to be dropped (Docs/adr/007-task-graph-and-budgets.md, C).
+   *
+   * A queued job of the group is skipped when a thread comes to it: it does not run, its captures are destroyed there, and
+   * it counts as finished, so the wait returns. A job that already runs finishes (a long one may poll `cancelled()` at the
+   * boundaries of its pieces). Jobs the group is given after the call are skipped too. The request lasts until a `wait`
+   * on the group returns, which clears it, so the group can be used again; a cancel that comes after that is for the next
+   * round. Any thread.
+   */
+  void cancel() noexcept { cancelRequested.store(true, std::memory_order_relaxed); }
+
+  /** @brief Whether `cancel` was called since the last wait on the group returned. Any thread. */
+  bool cancelled() const noexcept { return cancelRequested.load(std::memory_order_relaxed); }
+
 private:
   friend class JobSystem;
 
   std::atomic<std::uint32_t> pending{0};
+  std::atomic<bool> cancelRequested{false};
   // The least urgent priority given to a job of the group since the last wait returned (a Priority's value). It is
   // what a thread waiting for the group may help with: every job of the group, so the wait can always finish.
   std::atomic<std::uint8_t> leastUrgent{0};
@@ -130,6 +145,8 @@ public:
     std::vector<Kind> kinds;
     /** @brief Jobs waiting for a thread, by priority (Priority's order). */
     std::array<std::size_t, 3> queued{};
+    /** @brief How many jobs were skipped because their group was cancelled, since the pool's creation. */
+    std::uint64_t skipped = 0;
   };
 
   /**
@@ -304,6 +321,7 @@ private:
   std::vector<std::unique_ptr<Worker>> workers;
   // What the threads that are not workers (the ones that wait) have run.
   Account external;
+  std::atomic<std::uint64_t> skippedJobs{0};
 };
 
 } // namespace jobs

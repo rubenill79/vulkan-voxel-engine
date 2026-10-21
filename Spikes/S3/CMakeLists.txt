@@ -25,8 +25,13 @@ set(ENGINE_S3_CHECK_ARGUMENTS --repeats 1 --workers 0,1,4,16 --no-sweep --no-pro
     --expect-generation ${ENGINE_S3_GENERATION_HASH} --expect-mesh ${ENGINE_S3_MESH_HASH})
 
 # 40 s on a fast machine in Debug, about 70 with two processors: the limit is for a slow runner.
+#
+# The run also does the same work as a task graph (a node for each chunk and a node for each column: Docs/adr/007), so the pinned
+# hashes hold through the graph too. That is 85 s on a fast machine in Debug (44 s without the graph, `--no-graph`); CI's
+# two-processor runners took 197 and 224 s for the two tests before the graph was added, about five times what the same
+# tests took on a fast machine: hence the limit.
 add_test(NAME spike_s3_hashes_are_the_pinned_ones_at_every_worker_count COMMAND spike_s3 ${ENGINE_S3_CHECK_ARGUMENTS})
-set_tests_properties(spike_s3_hashes_are_the_pinned_ones_at_every_worker_count PROPERTIES TIMEOUT 600 LABELS golden)
+set_tests_properties(spike_s3_hashes_are_the_pinned_ones_at_every_worker_count PROPERTIES TIMEOUT 900 LABELS golden)
 
 # The control, so that a pass above means something (Docs/adr/002-determinism.md, rule 3; Tests/Fma/ does the same for the tests
 # of the math layer): the same program with only the generator compiled so that a*b+c may be fused. It must give another
@@ -44,7 +49,8 @@ if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
     target_link_libraries(spike_s3_fused PRIVATE Core EngineWarnings)
     target_include_directories(spike_s3_fused SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Reference")
 
-    add_test(NAME spike_s3_a_generator_that_may_fuse_gives_other_hashes COMMAND spike_s3_fused ${ENGINE_S3_CHECK_ARGUMENTS})
+    # Without the graph: the control only needs the generation hash, which the flat run already gives.
+    add_test(NAME spike_s3_a_generator_that_may_fuse_gives_other_hashes COMMAND spike_s3_fused ${ENGINE_S3_CHECK_ARGUMENTS} --no-graph)
     set_tests_properties(spike_s3_a_generator_that_may_fuse_gives_other_hashes PROPERTIES TIMEOUT 600 LABELS golden
         PASS_REGULAR_EXPRESSION "generation against --expect-generation: [0-9a-f]+, expected")
 endif()

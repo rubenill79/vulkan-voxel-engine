@@ -201,7 +201,7 @@ TEST_CASE("the_assets_mod_memory_limit_is_a_gigabyte_by_default_and_has_a_floor_
   CoreCvars core(registry);
   registry.finishStartup();
 
-  CHECK(registry.names("assets.") == std::vector<std::string>{"assets.mod_memory_limit"});
+  CHECK(registry.names("assets.") == std::vector<std::string>{"assets.install_budget_us", "assets.mod_memory_limit"});
   CHECK(core.assetsModMemoryLimit.get() == (std::uint64_t{1} << 30));
   CHECK_FALSE(registry.info("assets.mod_memory_limit")->meta.restart); // read when a layer's first asset is imported
   CHECK(!registry.info("assets.mod_memory_limit")->meta.help.empty());
@@ -213,6 +213,33 @@ TEST_CASE("the_assets_mod_memory_limit_is_a_gigabyte_by_default_and_has_a_floor_
   CHECK(core.assetsModMemoryLimit.get() == 1048576);
   CHECK(registry.set("assets.mod_memory_limit", "1125899906842624").has_value());
   CHECK(core.assetsModMemoryLimit.get() == 1125899906842624ull);
+}
+
+TEST_CASE("the_install_budget_is_unlimited_by_default_and_a_number_of_microseconds_up_to_ten_seconds") {
+  Registry registry;
+  CoreCvars core(registry);
+  registry.finishStartup();
+
+  CHECK(core.assetsInstallBudgetUs.get() == 0);
+  CHECK(core.assetInstallBudget().isUnlimited());
+  CHECK_FALSE(registry.info("assets.install_budget_us")->meta.restart); // read by every frame's update
+  CHECK(!registry.info("assets.install_budget_us")->meta.help.empty());
+
+  CHECK(registry.set("assets.install_budget_us", "2500").has_value());
+  CHECK(core.assetsInstallBudgetUs.get() == 2500);
+  CHECK_FALSE(core.assetInstallBudget().isUnlimited());
+  CHECK(core.assetInstallBudget().remainingNanoseconds() <= 2'500'000);
+
+  CHECK(registry.set("assets.install_budget_us", "10000000").has_value());
+  jobs::Budget const ten = core.assetInstallBudget();
+  CHECK_FALSE(ten.exhausted()); // ten seconds from now
+  CHECK(ten.remainingNanoseconds() > 1'000'000'000);
+
+  CHECK(!registry.set("assets.install_budget_us", "10000001").has_value());
+  CHECK(!registry.set("assets.install_budget_us", "-1").has_value());
+  CHECK(core.assetsInstallBudgetUs.get() == 10000000);
+  CHECK(registry.set("assets.install_budget_us", "0").has_value());
+  CHECK(core.assetInstallBudget().isUnlimited());
 }
 
 TEST_CASE("the_cvars_that_are_read_at_start_up_wait_for_the_next_run_once_it_is_over") {
