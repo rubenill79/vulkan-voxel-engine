@@ -106,8 +106,10 @@ comparisons. So the port is small, and most of it is exact already.
   2^-53), the angle is counted in quarter turns so that it needs no reduction by pi, and a value is at most 8.572 in
   size. The sine half is not used: a value would then depend on its neighbour's index.
 - **`Exact`**: `exp`, `exp2`, `log2`, `log`, `pow` for `float` first, written with polynomials and range reduction from
-  the exact operations, in `double` and rounded once to `float` at the end; the `double` versions when something needs
-  them (orbits, A12, do not have to be bit-identical, so they wait). The result is the correctly rounded `float` except
+  the exact operations, in `double` and rounded once to `float` at the end; the `double` versions of `sin`, `cos` and `atan2`
+  were written on 2026-10-21 (ADR 008), because orbits do have to be bit-identical once anything saved or simulated depends on
+  where the sun is: they are deterministic and within 1 ULP, not correctly rounded (a `double` has no wider type to work in),
+  and `exp`, `log` and `pow` for `double` still wait until something needs them. The result is the correctly rounded `float` except
   for an input whose exact answer lies within about 1e-13 (relative) of the middle between two floats, where it may be the
   neighbour: the stated bound is 0.5001 ULP, and the tests hold it to that.
 - **`Trig`** (`Trig.hpp`, added 2026-10-19 on the owner's "code it"; the same method and the same bound as `Exact`, so no
@@ -231,5 +233,6 @@ Done on 2026-10-16, Windows, MSYS2 clang 22, Debug and Release, fresh configure 
      floats from 0.5 to pi/2) and, below, for `cos` (the upper limit for `cos` is caught: 483 floats differ); and `>=` for
      `>` in `atan2` (at `|y| == |x|` the two formulas differ by 2 ulps of the `double` and give the same `float`).
      Final list: 121 mutants, 115 caught, 6 equivalent.
-   - **Not done:** `tan`, `asin`, `acos`, the `double` versions, the sine half of the normal pairs. The run on Linux has happened since (CI,
+   - **Not done:** `tan`, `asin`, `acos`, the `double` versions of `exp`, `log` and `pow` (the `double` `sin`, `cos` and `atan2`
+     came with ADR 008), the sine half of the normal pairs. The run on Linux has happened since (CI,
      2026-10-19): the trig tests and their golden hash pass there.

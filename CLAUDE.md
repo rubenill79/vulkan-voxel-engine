@@ -24,11 +24,14 @@ functions, noise), the assertions, the log, the crash handler and the serializat
 the `Value` tree, JSON with comments, typed conversion with versions and migrations, a binary format), the cvars with their command
 console, the profiler (CPU zones recorded per thread, a text summary and a Chrome trace), memory (tracked categories
 with limits and budgets, a linear arena and a scratch arena for each thread), the asset database (importers, a cooked
-cache, live re-import, and the resource cache reloaded from it) and the headless application
+cache, live re-import, and the resource cache reloaded from it), the numeric model of places and time (an integer universe
+clock, `double` poses in a tree of frames with Kepler orbits, `double` `sin`/`cos`/`atan2`, camera-relative offsets) and the
+headless application
 skeleton that starts these pieces in order, with their tests. `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
-thread count; CI also runs it with the hashes pinned, which meets phase 1's exit criterion (2026-10-20). The rest of the engine
+thread count; CI also runs it with the hashes pinned, which meets phase 1's exit criterion (2026-10-20). The headless half
+of spike S1 (`Spikes/S1/`, 2026-10-21) measured the numeric model from 1 AU to 1 m. The rest of the engine
 is still to be written, phase by phase.
 
 ## Branches
@@ -226,7 +229,8 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
   freed block mapped.
 
 **`FmaTests`** (`Tests/Fma/`, x86 only) is the safety net under the rule "no fused multiply-add": the tests of `Tests/Math/`
-compiled a second time with `-mfma -O2` (the optimization is forced in every build type, because clang does not fuse at
+and (since 2026-10-21) of `Tests/Universe/`, with `Core/Src/Universe/Frames.cpp` compiled in too, compiled a second time with
+`-mfma -O2` (the optimization is forced in every build type, because clang does not fuse at
 `-O0` and a Debug run would prove nothing), which must give the same pinned values and golden hashes as `CoreTests`. It
 passes only because `Core` carries `-ffp-contract=off` as a PUBLIC option: take that out and three tests fail (tried).
 A test of its own shows the build can fuse (a file compiled with `-ffp-contract=fast` differs from the engine's rule on
@@ -285,7 +289,10 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   taken as answered with the recommendations when the owner said "code it" on 2026-10-19), and `007-task-graph-and-budgets.md`,
   whose three questions (a task graph whose edges come from declared reads and writes, a time budget for main-thread work,
   and cancellation by group) were taken as answered with the recommendations when the owner said "code it" on 2026-10-21,
-  and which is written).
+  and which is written), and `008-numeric-model-frames-and-time.md`, whose three questions (an `int64` universe clock,
+  deterministic `double` `sin`/`cos`/`atan2` within 1 ULP, a first coding of value types and measurements only) were taken
+  as answered with the recommendations when the owner said "code it" on 2026-10-21, and which is written: the headless
+  half of spike S1 (a tree of frames with analytic poses, camera-relative offsets as the only place a `float` is made).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan (`S3/` is the exception for now: see its last
@@ -302,7 +309,12 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   `--no-graph` leaves it out), so the pinned entry holds the hashes through the graph as well (that doubled its Debug time,
   44 s to 85 s here, and its `TIMEOUT` is 900 s; the control runs with `--no-graph`); the empty-node probe has columns for
   it. Delete the folder when a real generator and mesher take that job (phase 5). The result is
-  in the plan, section 8.1.
+  in the plan, section 8.1. `S1/` is `spike_s1`, the headless half of spike S1 (ADR 008): a flight from 1 AU to 1 m
+  (camera-relative offsets in pixels at 3840 x 2160, against `double` and `float` positions in the root frame), the round
+  trip through the frame tree, the drift of a `double` clock against the integer one, the drift of `position += velocity *
+  dt`, and the costs; it uses the tests' double-double reference (`Tests/Support/`, on its include path). `--check` shrinks
+  the sizes and asserts the thresholds, and is the CTest entry `spike_s1_numeric_model_holds_from_one_au_to_one_meter`
+  (1 s in Debug, TIMEOUT 600); the full report takes 11 s in Release. Its answer is in the plan, section 8.1.
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
   the headers and the tests are: `Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`, and
@@ -505,8 +517,53 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   equivalent, each shown (ADR 002, verification 8). `Noise.hpp`: `gradient` (2D and 3D), `fractal` and `ridged`,
   ported from `vibe-coded` with a `double` position, an `int64_t` lattice cell and a `float` fraction, the very bits of the
   old code wherever a `float` could hold the position. `Core` carries `-ffp-contract=off` as a PUBLIC compile option,
-  because these headers are compiled by whoever includes them. Not there yet: `tan`, `asin`, `acos`, `double` versions of
-  `Exact` and `Trig`, the second normal number of each pair of draws (the sine half), fixed-point types.
+  because these headers are compiled by whoever includes them. **`double` functions (ADR 008, 2026-10-21):** `DoubleDouble.hpp`
+  (Knuth's `twoSum`, Dekker's `twoProduct` by Veltkamp splitting since there is no fused multiply-add, and a double-double sum,
+  product and quotient: about 106 bits from exact operations) and `TrigDouble.hpp`: `math::sin`, `cos`, `sincos` and `atan2`
+  of a `double`, **deterministic and within 1 ULP, not correctly rounded** (decided: a `double` has no wider type to work in; the
+  worst measured error is 0.76 ULP for `sin` and `cos` and 0.54 for `atan2`, against a double-double reference in the tests).
+  The reduction is Payne and Hanek's with 1,280 bits of 2/pi, so 1e300 and the largest double are as exact as 2.0; the kernels
+  are `Trig.hpp`'s series (`detail::sinSeries` and `cosSeries`, split out of the `float` code without changing its goldens)
+  summed in double-double at the end; the C rules for zeros, infinities and NaN hold (`sin(-0.0)` is `-0.0`). Cost, Release:
+  2.0 ns under pi/4 (the C library's 1.8), about 30 ns for a reduced argument (4 to 9), `atan2` 48 to 76 ns (8); a Cody and
+  Waite fast path is a measured follow-up only if a profile asks. Not there yet: `tan`, `asin`, `acos`, `double` `exp`, `log`
+  and `pow`, the second normal number of each pair of draws (the sine half). **No fixed-point type, by measurement** (ADR 008,
+  section "Result"): `position += velocity * dt` over 10^9 steps drifts 0.79 m in a `double`, and the cure is a closed form or a
+  step count.
+- **Universe** (`Core/Include/Universe/`, `Core/Src/Universe/Frames.cpp`, namespace `universe`; ADR 008, the plan's A1 and A12):
+  the numbers of a world that has places and a clock, value types and functions only (no ECS component, no world storage, no
+  window). **`Clock.hpp`**: `Time` (a moment) and `Duration` (a length) are an `int64` count of ticks of 2^-20 s (0.95 microsecond,
+  278,000 years either side of the start) **[D]**; arithmetic saturates at the ends of the range (the same value everywhere,
+  never undefined); `durationFromSeconds` rounds to the nearest tick (a half goes up; NaN is 0) and `toSeconds` rounds once;
+  `ofSteps(n, hz)` is floor(n * 2^20 / hz) in 128 bits, so a 60 Hz simulation counts its steps and asks for the time of the
+  n-th with no drift (a power of two such as 64 Hz is exact in ticks; 60 is not); `phaseOf(time, period)` is `floorMod(ticks,
+  period) / period` taken in integers and held under 1.0 (above 2^53 ticks the quotient could round to 1); `Warp(numerator,
+  denominator)` runs time at a rational factor and **carries the remainder** (a million steps at 1/3 end on the tick the whole run
+  would have; `set` drops the carry; a result out of range saturates with no carry). **`Pose.hpp`**: `Pose{dvec3 position, dquat
+  orientation}`, a child's pose in its parent, with `multiply`, `rotate` (`v + t*w + q x t`, no matrix), `axisAngle`,
+  `normalized`, `apply`, `applyInverse`, `compose(outer, inner)` and `inverse`, all from exact operations (the cross product is
+  `crossProduct`, to keep glm's name free). **`Kepler.hpp`**: `OrbitElements` (semi-major axis, eccentricity up to 0.99, angles,
+  `Duration period`, mean anomaly at the epoch), `orbitBasis`, `solveKepler` (**a fixed 8 Newton steps** from Danby's start
+  `M + 0.85 e sign(sin M)`, never a convergence test: at most 4e-16 rad of error up to e = 0.95 and 7e-16 at 0.99, while 7 steps
+  leave 3e-8 at 0.99 and 8 steps leave 2e-3 at 0.999, which is why the eccentricity is limited) and `orbitPosition`.
+  **`Frames.hpp`** (`FrameTree`): frames are added parent first (`add` returns `noFrame` and an `ENGINE_CHECK` failure for a bad
+  parent, a depth of `maxDepth` (32), an orbit with an eccentricity over 0.99 or a non-positive period, or a spin whose axis is
+  not a unit vector); a frame's `Motion` is `Fixed`, `Orbit`, `Spin` (an axis, a period and a phase) or `Free` (the simulation sets
+  it with `setFree`); `evaluateLocal(time, locals)` fills a table (131.5 ns a frame, nearly all of it the Kepler solves),
+  `evaluateWorld(locals, world)` composes it parents first (4.7 ns a frame), `worldPose(frame, time)` follows one chain,
+  and **`transform(locals, point, from, to)` and `relativePose` go up to the common ancestor and down, never through the root**
+  (decided by measurement: the root route costs the spacing of a `double` at 1.5e11 m, 3e-5 m, in every point of a planet; by the
+  common ancestor it is 7e-13 m at 1 AU); **`relative(locals, frame, local, cameraFrame, cameraLocal)` is the only place a
+  `float` is made**: transform into the camera's frame and subtract in `double`, then cast. Every renderer path takes a camera and
+  an offset, never a world position. **Measured** (Release, `Spikes/S1/`): 1,000 distances from 1 AU to 1 m at 3840 x 2160 and 60
+  degrees, the offsets are off by at most 1.06e-4 pixel (a `float` position in the root frame is off by 2.2e3 pixels at 1 to
+  10 m); an hour of 60 Hz steps from 10^11 s puts a `double` of seconds 0.88 s (the Earth 26 km) out and the integer clock
+  nothing. **Tested** by `Tests/Universe/` (clock, Kepler, poses, frames; the frame tree's golden hash is the same at 0, 1, 4 and
+  16 workers) and `Tests/Math/DoubleDoubleTests.cpp` and `TrigDoubleTests.cpp`, all in Debug and Release under `-Werror`, and
+  `FmaTests` also compiles the Universe tests and `Frames.cpp` with `-mfma -O2`. **Mutation testing:** 269 deliberate breakages, 265 caught. The first pass caught 246 and found **10 gaps in the tests**, now closed (a quaternion with all four parts, a first frame that has a parent, a spin axis of length 0.99 and 1.01, an orbit with a tilted fixed orientation, a double-double sum whose high parts cancel, `atan2` near 2^-1000, the division's third term, arguments within 2^-20 of a multiple of pi/2, and the last two terms of the arctangent series); 6 breakages did not compile under `-Werror` and were rewritten. **The 4 left cannot be told apart here** (ADR 008 gives the reasons): 2^27 for Veltkamp's 2^27 + 1 (exact on 2 x 10^8 random pairs either way), the last bit of word 36 of the 2/pi table (never read), the `+ 1` of a negation at the fraction's 190th bit, and the scan bound that needs 96 leading zero bits. 1147 CTest entries, Debug and Release. Not shown: anything on Linux beyond the syntax check of the eight new `.cpp` files and the spike. Not there yet: an ECS
+  component for a position (`{frame, local}`, phase 5), the world's storage, the renderer's use of `relative` (phase 2), a mod's
+  bodies as data, `Free` frames being stepped by a simulation, N-body or non-Keplerian orbits, a hyperbolic orbit (eccentricity
+  over 0.99).
 - **Assert** (`Core/Include/Assert/Assert.hpp`, `Core/Src/Assert/Assert.cpp`, namespace `assertion`): `ENGINE_ASSERT(cond[,
   message])` is for the programmer's mistakes and exists only without `NDEBUG` (then the condition is not even
   evaluated, as with `assert`); `ENGINE_CHECK(cond[, message])` is always on, for state that must not go on in any build
@@ -979,7 +1036,7 @@ it sets the default of `log.level`); a problem is a
   `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
   `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
-  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/`, `Tests/Assets/` and `Tests/App/`; helpers the
+  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/`, `Tests/Assets/`, `Tests/App/` and `Tests/Universe/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room; `Support/Process.hpp` runs a program and says how it ended; `Support/RandomValue.hpp` makes random
@@ -991,7 +1048,11 @@ it sets the default of `log.level`); a problem is a
   `Support/EcsFixtures.hpp` has the described components (`Position`, `Health`, `Target`, `Chain`, `Sprite`, the marker
   `Selected`, `Label`) and a `World` that registers them all, for the ECS and reference tests, and `Support/BinaryFixtures.hpp` has the byte
   builders (`Raw`, `documentOf`, `simple`, `oneStruct`) and the described types the binary tests share, and
-  `Support/SchemaValidator.hpp` is the tests' own validator for the part of JSON Schema that the generator writes).
+  `Support/SchemaValidator.hpp` is the tests' own validator for the part of JSON Schema that the generator writes, and
+  `Support/DoubleDoubleReference.hpp` (a double-double arithmetic written apart from the engine's, with `sqrt`),
+  `Support/PoseReference.hpp` (poses and routes through the frame tree in that arithmetic: `toRoot`, `fromRoot`, `distance`)
+  and `Support/TrigVectors.hpp` (pinned arguments and values of the `double` trig functions) are the reference of the
+  numeric model's tests and of spike S1).
   `Tests/CrashHelper/` is not part of
   `CoreTests`: it is a program of its own that crashes on purpose, in thirteen ways, and the tests of `Tests/Crash/` start
   it as a child process and read the report it leaves (a test cannot crash itself). `Tests/Dependencies/doctest` is a git submodule,

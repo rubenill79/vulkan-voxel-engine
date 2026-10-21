@@ -33,16 +33,19 @@ target_compile_definitions(CoreTests PRIVATE "ENGINE_CRASH_HELPER=\"$<TARGET_FIL
 # The timeout is generous: it is there to stop a deadlock, not to police speed.
 doctest_discover_tests(CoreTests PROPERTIES TIMEOUT 120)
 
-# The safety net for "no fused multiply-add" (Docs/adr/002-determinism.md, rule 3): the tests of Math/ built a second time
-# with -mfma, so that the compiler may fuse a*b+c wherever its rules allow. Core carries -ffp-contract=off to everything
+# The safety net for "no fused multiply-add" (Docs/adr/002-determinism.md, rule 3): the tests of Math/ and Universe/ built a
+# second time with -mfma, together with the frame tree's own source (Core/Src/Universe/Frames.cpp, the one non-inline
+# deterministic code outside the headers), so that the compiler may fuse a*b+c wherever its rules allow. Core carries -ffp-contract=off to everything
 # that links it, so nothing may be fused and every pinned value has to be the same as in CoreTests; remove the option from
 # Core/CMakeLists.txt and this fails. x86 only: on ARM a fused instruction is part of the base architecture, so CoreTests
 # already runs with it available and needs no second build. It is one CTest entry (the executable has its own main(), which
 # also reports "skipped", exit code 77, on a CPU without FMA).
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" ENGINE_PROCESSOR)
 if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
-    file(GLOB FMA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Math/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Fma/*.cpp")
-    add_executable(FmaTests ${FMA_SOURCES})
+    file(GLOB FMA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Math/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Universe/*.cpp"
+         "${CMAKE_CURRENT_SOURCE_DIR}/Fma/*.cpp")
+    # (The copy of Frames.cpp in this program comes before Core's in the link, so Core's is not used here.)
+    add_executable(FmaTests ${FMA_SOURCES} "${PROJECT_SOURCE_DIR}/Core/Src/Universe/Frames.cpp")
     target_link_libraries(FmaTests PRIVATE Core EngineWarnings doctest::doctest)
     target_include_directories(FmaTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     # -O2 in every build type: the compiler fuses only when it optimizes, so at -O0 (Debug) this program would pass

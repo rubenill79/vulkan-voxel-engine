@@ -112,11 +112,10 @@ inline Reduced reduceByQuarterTurns(float magnitude) noexcept {
 }
 
 /**
- * @brief sin r for |r| up to pi/4: the Taylor series to r^17. The next term is 1e-19 of the answer at pi/4, a thousandth
- * of a double's last digit.
+ * @brief The polynomial inside `sinKernel`: `sin r = r + r * z * sinSeries(z)` with z = r^2, the Taylor terms from -1/3!
+ * to 1/17! in Horner's form, in this order. The `double` functions (`TrigDouble.hpp`) use it with a correction.
  */
-inline double sinKernel(double r) noexcept {
-  double const z = r * r;
+inline double sinSeries(double z) noexcept {
   double p = 0x1.952c77030ad4ap-49; // +1/17!
   p = p * z + -0x1.ae7f3e733b81fp-41; // -1/15!
   p = p * z + 0x1.6124613a86d09p-33; // +1/13!
@@ -125,7 +124,28 @@ inline double sinKernel(double r) noexcept {
   p = p * z + -0x1.a01a01a01a01ap-13; // -1/7!
   p = p * z + 0x1.1111111111111p-7; // +1/5!
   p = p * z + -0x1.5555555555555p-3; // -1/3!
-  return r + (r * z) * p;
+  return p;
+}
+
+/** @brief The polynomial inside `cosKernel`: `cos r = (1 - z/2) + z^2 * cosSeries(z)`, the terms from 1/4! to 1/16!. */
+inline double cosSeries(double z) noexcept {
+  double q = 0x1.ae7f3e733b81fp-45; // +1/16!
+  q = q * z + -0x1.93974a8c07c9dp-37; // -1/14!
+  q = q * z + 0x1.1eed8eff8d898p-29; // +1/12!
+  q = q * z + -0x1.27e4fb7789f5cp-22; // -1/10!
+  q = q * z + 0x1.a01a01a01a01ap-16; // +1/8!
+  q = q * z + -0x1.6c16c16c16c17p-10; // -1/6!
+  q = q * z + 0x1.5555555555555p-5; // +1/4!
+  return q;
+}
+
+/**
+ * @brief sin r for |r| up to pi/4: the Taylor series to r^17. The next term is 1e-19 of the answer at pi/4, a thousandth
+ * of a double's last digit.
+ */
+inline double sinKernel(double r) noexcept {
+  double const z = r * r;
+  return r + (r * z) * sinSeries(z);
 }
 
 /**
@@ -134,14 +154,7 @@ inline double sinKernel(double r) noexcept {
  */
 inline double cosKernel(double r) noexcept {
   double const z = r * r;
-  double q = 0x1.ae7f3e733b81fp-45; // +1/16!
-  q = q * z + -0x1.93974a8c07c9dp-37; // -1/14!
-  q = q * z + 0x1.1eed8eff8d898p-29; // +1/12!
-  q = q * z + -0x1.27e4fb7789f5cp-22; // -1/10!
-  q = q * z + 0x1.a01a01a01a01ap-16; // +1/8!
-  q = q * z + -0x1.6c16c16c16c17p-10; // -1/6!
-  q = q * z + 0x1.5555555555555p-5; // +1/4!
-  return (1.0 - 0.5 * z) + (z * z) * q;
+  return (1.0 - 0.5 * z) + (z * z) * cosSeries(z);
 }
 
 /** @brief sin of a float's magnitude and the quadrant it falls in: the value `quadrant` quarter turns on from `r`. */
