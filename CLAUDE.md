@@ -27,8 +27,11 @@ with limits and budgets, a linear arena and a scratch arena for each thread), th
 cache, live re-import, and the resource cache reloaded from it), the numeric model of places and time (an integer universe
 clock, `double` poses in a tree of frames with Kepler orbits, `double` `sin`/`cos`/`atan2`, camera-relative offsets) and the
 headless application
-skeleton that starts these pieces in order, with their tests. `Game` is a headless
-`main` that makes that application (`--console` reads commands from standard input). A first spike, S3 (`Spikes/S3/`,
+skeleton that starts these pieces in order, with their tests, and the graphics foundation (`Render/`, a library of its own
+over `Core`: a Vulkan instance and device with VMA, a frame loop paced by a timeline semaphore with the retirement of
+resources, a swapchain, an offscreen target, the window and Slang shaders as assets; ADR 009, **[P]** until the windowed
+run has been done). `Game` is a headless
+`main` that makes that application (`--console` reads commands from standard input; `--window` opens a window and clears it). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
 thread count; CI also runs it with the hashes pinned, which meets phase 1's exit criterion (2026-10-20). The headless half
 of spike S1 (`Spikes/S1/`, 2026-10-21) measured the numeric model from 1 AU to 1 m. The rest of the engine
@@ -137,7 +140,14 @@ cmake --build build
 # Run from build/Game (the build puts the compiled shaders there, in Shaders/slang.spv)
 cd build/Game && ./Game.exe   # ./Game on Linux
 
-# Headless, for now: ./Game.exe --help lists the options; ./Game.exe --console reads commands (help, status, save, quit...)
+# Headless by default: ./Game.exe --help lists the options; ./Game.exe --console reads commands (help, status, save, quit...)
+
+# A window: ./Game.exe --window [--frames N] [--stress] clears a window to a moving colour on the frame loop. --stress resizes,
+# minimizes and changes the present mode on a schedule, turns the validation layer on whatever `render.validation` says (a Release
+# build has it off) and exits 1 if the layer is missing or said anything (the scripted run of ADR 009: `--window --frames 12000
+# --stress`). It opens a window, so it is the owner's to run, not an automated check.
+
+# The tests that need a GPU (and never a window) are off by default: configure with -DENGINE_GPU_TESTS=ON, run `ctest -L gpu`
 
 # Spikes (throwaway programs that each answer one question of the plan) are off by default: configure with
 # -DENGINE_BUILD_SPIKES=ON, build, and run build/Spikes/S3/spike_s3 (a Release build, for the timings; the options are
@@ -151,11 +161,14 @@ the stack trace of a failed assertion and a crash report have names in them; see
 
 The code written so far (the ECS registry, the event bus, the resource cache, the job system, the virtual file
 system, the math layer, the log, the crash handler, the serialization layer, apart from its header `GlmTypes.hpp`,
-which describes glm's vectors, the cvars, the profiler, the memory layer, the asset database and the application skeleton) uses none of the third-party libraries. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+which describes glm's vectors, the cvars, the profiler, the memory layer, the asset database and the application skeleton) uses none of the third-party libraries
+(`Core` links `glm` and the thread library, and `tinygltf` privately). GLFW, ImGui, stb, Vulkan, VMA and the Slang compiler are `Render`'s. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
 it, and take it out again.
 
-Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used both for `find_package(Vulkan)` and to
-locate `slangc` for shader compilation.
+Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used for `find_package(Vulkan)`, for `slang.h`
+(only the header is needed to build `Render`'s shader importer: `slang.dll` or `libslang.so` is loaded by name at run time, from the
+SDK's `Bin` folder first, so a machine without the SDK builds and runs everything else, and the Slang tests say `skipped`) and to
+locate `slangc` for the build-time shader step of `Game`.
 
 Submodule dependencies must be checked out: `git submodule update --init --recursive`.
 
@@ -166,7 +179,7 @@ tested and how. There is no linter configured yet.
 
 Test what can go wrong silently and what can't be checked by eye, and nothing else. Tests live in `Tests/`, mirroring the
 layers (`Tests/<Layer>/`), and are one executable, `CoreTests`, registered with CTest (plus `FmaTests`, a second build of
-the math tests: see below).
+the math tests, and `RenderTests` and `RenderGpuTests`, the graphics layer's: see below).
 
 - **Unit tests** for the contracts of the low-level layers (L0 and L1: containers, ECS, events, jobs, math, serialization,
   VFS). A new low-level piece lands with its tests: the contract, plus the failure modes that stay hidden (stale handles,
@@ -178,6 +191,17 @@ the math tests: see below).
   fuzzing of the loaders, once those exist.
 - **Image regression and budgets** for rendering, from phase 2: frozen poses compared with a tolerance, zero validation
   errors in a scripted run, performance numbers tracked.
+- **Render** (ADR 009 section G): **`RenderTests`** (`Tests/Render/`, 43 cases) holds what needs no GPU and runs everywhere, CI
+  included: the policy functions (which frame to wait for, the slot, present mode, surface format, extent, image count, what to do
+  about a framebuffer), the scoring and feature check of devices on made-up candidates, the retirement list (8 threads
+  retiring 100,000 things while frames advance), the text and counts of validation messages, the barrier fields, the shader
+  binary, the cvars and, where the SDK's `slang.dll` is found, the Slang compiler, the importer and a shader reloaded through the
+  asset database; **those say `skipped` and return when there is no compiler** (run `RenderTests -s` and look). **`RenderGpuTests`**
+  (`Tests/RenderGpu/`, 10 cases, a `gpu::World` that makes a device for no surface) renders offscreen and never opens a
+  window; it is built only with `-DENGINE_GPU_TESTS=ON` and registered under the label `gpu` (`ctest -L gpu`, TIMEOUT 300), CI
+  does not set it (no GPU there, no software Vulkan: ADR 009 question 3), a test says `skipped` when no GPU can run the engine,
+  and **every test checks that the validation layer said nothing**. On this machine check `nvidia-smi` first, keep
+  the runs short, and do not run it while the owner is playing.
 - **Not tested:** glue code, editor layout, anything quicker to look at than to assert. No mocks of Vulkan.
 
 How it runs: CTest labels (`unit`, `golden`, `gpu`) once there is more than one kind, where the default run is `unit`
@@ -292,7 +316,10 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   and which is written), and `008-numeric-model-frames-and-time.md`, whose three questions (an `int64` universe clock,
   deterministic `double` `sin`/`cos`/`atan2` within 1 ULP, a first coding of value types and measurements only) were taken
   as answered with the recommendations when the owner said "code it" on 2026-10-21, and which is written: the headless
-  half of spike S1 (a tree of frames with analytic poses, camera-relative offsets as the only place a `float` is made).
+  half of spike S1 (a tree of frames with analytic poses, camera-relative offsets as the only place a `float` is made), and
+  `009-graphics-foundation.md`, whose three questions (a `Render` library of its own beside `Core`, VMA as a submodule, GPU
+  tests opt-in with no software Vulkan in CI) were taken as answered with the recommendations when the owner said "code it" on
+  2026-10-21, and which is written (with its "Result": the measurements, 160 of 165 breakages caught, and what is not shown).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan (`S3/` is the exception for now: see its last
@@ -318,10 +345,48 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
 - **`Core/`**: static library with the engine/runtime code (`Core/CMakeLists.txt`). Sources are globbed recursively
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
   the headers and the tests are: `Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`, and
-  `Tests/<Subsystem>/` tests it. Public headers live in `Core/Include` (the include dir). Links `glfw`, `glm`,
-  `imgui`, `stb`, `Vulkan::Vulkan`, `Threads::Threads` `PUBLIC`, so anything linking `Core` gets these transitively
-  (`tinygltf` privately: only the glTF loader's `.cpp` includes its header). How the plan's layers map onto folders and
-  libraries (one `Core`, or several) is not decided yet.
+  `Tests/<Subsystem>/` tests it. Public headers live in `Core/Include` (the include dir). Links `glm` and
+  `Threads::Threads` `PUBLIC`, so anything linking `Core` gets these transitively (`tinygltf` privately: only the glTF
+  loader's `.cpp` includes its header). Since ADR 009 it links no window, no ImGui, no stb and no Vulkan and carries none of
+  Vulkan-Hpp's definitions: those are `Render`'s, so that a lower layer cannot include a graphics header because its target
+  cannot see it. How the plan's layers map onto folders and libraries: `Core` (L0 and L1) and `Render` (L2) are two libraries;
+  L3 and up are not decided yet.
+- **`Render/`** (L2; `Render/CMakeLists.txt`, `Render/Include/<Subsystem>/`, `Render/Src/<Subsystem>/`, `Tests/Render/` and
+  `Tests/RenderGpu/`; the reasons and the numbers are in `Docs/adr/009-graphics-foundation.md`): the window and the graphics
+  layer, a static library over `Core` that links `Core`, GLFW, ImGui, stb and `Vulkan::Vulkan` `PUBLIC` and VMA privately, and
+  carries Vulkan-Hpp's definitions (`VULKAN_HPP_DISPATCH_LOADER_DYNAMIC`, no struct constructors, out-of-date as success: the
+  swapchain reads that result all the same). Vulkan 1.3 is required, with dynamic rendering, synchronization2, timeline
+  semaphores, buffer device address, descriptor indexing and **`shaderDrawParameters`** (Slang's `SV_VertexID` needs it: the
+  validation layer said so); a device that lacks one is refused with the missing feature named. **`rhi::`**:
+  `Policy.hpp` (pure: `framesToWaitFor`, `slotOf`, present mode, surface format, extent, image count, what a framebuffer size of
+  zero means), `DeviceSelection` (pure: candidates, requirements, a score by kind and local memory, a device named by the cvar
+  if it can run the engine), `Instance` (the validation layer when asked and present, its messages written through
+  `logging::write` on the channel `vulkan.validation` and counted), `Device` (queues, VMA, with or without a surface; a counting
+  `gpu.heapN` `memory::Category` for each memory heap through VMA's device-memory callbacks, which `note` and `unnote` and so
+  have no limit and no budget yet; VMA keeps an empty block, so a count is zero when the device goes and not when the last
+  resource does), `Retirer` (`Retire.hpp`: a lock-free stack of owners stamped with the frame in progress, freed oldest first
+  when the timeline has passed the stamp; `Buffer` and `Image` retire themselves in their destructors, so a mesh dropped by a
+  job cannot be freed under a frame that reads it; 36 ns a `retire`), `FrameLoop` (`Frames.hpp`: **one timeline semaphore**,
+  1 to 3 frames in flight (the cvar `render.frames_in_flight`, 2 by default), a command pool for each slot, `begin`, `submit`,
+  `skip`, which submits an empty batch that still signals the timeline, `waitIdle`), `Swapchain` (a semaphore for each image,
+  recreation on out-of-date, a size of zero is a minimize and the frame is skipped), `OffscreenTarget` (clear, draw and read
+  back, for tests), `Barriers` (`scopeOf`, the pure `imageBarrier` and `transitionImage` with synchronization2) and
+  `RenderCvars` (`render.validation`, `render.gpu`, `render.present_mode`, `render.frames_in_flight`, all restart-only except the
+  present mode, defined through **`app::Options::defineCvars`**, which the application calls after the core cvars and before any layer is
+  read). **`window::Window`** (GLFW; resized, iconified and close requests are published on the event bus). **`shaders::`**:
+  `SlangCompiler` (**`libslang` in the process**, loaded by name at the first compile, 320 ms for the reference scene shader after
+  a 116 ms one-off start, against 490 ms for `slangc` as a process; includes are asked of the VFS as `shaders/common.slang`, so
+  the asset database's dependencies are exact; a diagnostic is `error[E...]` with ` --> file:line:col` on the next line),
+  `SlangImporter` (`.slang` to a `ShaderBinary` cooked in the binary format; a broken edit keeps the last good module and says
+  why) and `ShaderBinary` (the SPIR-V and the entry points with their stages, decoded with `shaderDecoder()`; **it holds no
+  `VkShaderModule`**: the owner of a pipeline rebuilds it when the resource's `version()` goes up and retires the old pipeline).
+  Without `slang.h` the importer is built to say that no compiler is available. **Measured** (Release, RTX 3060 Ti, offscreen):
+  an empty frame is 28.6 microseconds at two frames in flight (54.5 at one, 29.1 at three; 92 with the validation layer on).
+  Not there yet: the descriptor and bindless model, pipelines, the render graph, a mesh pool, `VK_EXT_memory_budget` and budgets
+  for the heaps, GPU timestamps for the profiler, synchronization validation, ImGui on a frame, and anything on Linux beyond the
+  syntax check (against Ubuntu 24.04's Vulkan 1.3.275 headers, which found a callback type that the SDK's headers hide). **Not
+  shown: a window.** Nothing here opened one; the swapchain, its semaphores and the surface path of the device are code that
+  compiles and has been read, until the owner's `Game --window --frames 12000 --stress` exits 0.
 - **ECS** (`Core/Include/ECS/`, `Core/Src/ECS/`, namespace `ecs`): `Entity` (32-bit index + 32-bit generation),
   `EntityAllocator` (slots, free list, aliveness), `ComponentPool<T>` (a sparse set per component type), `Registry`
   (`create`/`destroy`/`isAlive`, `add`/`get`/`tryGet`/`has`/`remove<T>`, `view<Ts...>()`) and `View`. Components are
@@ -736,9 +801,13 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   4 mutants did not compile under `-Werror` and were rewritten. **The 3 left cannot be told apart here:** the order the
   shards' totals are read in and the live floor under the exact peak (both only differ under a race), and the leak check
   that reads blocks and not bytes (it differs only after a block is freed with the wrong size, which is a mistake and
-  not something a test here should do on purpose). Not there yet: per-frame generations (phase 2), the profiler's counters (the live bytes of
-  each category as a plot), a check that an arena is used by one thread, anything that allocates through a category (no
-  engine code does yet), and anything on Linux beyond the syntax check.
+  not something a test here should do on purpose). **`Category::note(bytes)` and `unnote(bytes)`** (2026-10-21, ADR 009) are the
+  counting form for memory that someone else allocated (VMA's device memory, through the `gpu.heapN` categories): a category
+  with no limit counts a block it did not allocate (`ENGINE_ASSERT(limit == 0)`), 7.3 ns a pair with one thread and 10.6 with 16
+  (an `allocate` and `deallocate` of 4 KiB through the same category: 30 and 69 ns); 3 tests and 6 deliberate breakages, all
+  caught. Not there yet: per-frame generations (phase 2), the profiler's counters (the live bytes of
+  each category as a plot), a check that an arena is used by one thread, and anything on Linux beyond the syntax check.
+  Engine code that allocates through a category: the GPU heaps (counting only) and the asset database's layers.
 - **Assets** (`Core/Include/Assets/`, `Core/Src/Assets/`, namespace `assets`; the reasons and the numbers are in
   `Docs/adr/005-assets.md`): the files of the virtual file system that an importer takes, each turned into its cooked
   form once and again whenever what it was made from changes. **[D]** (2026-10-18, the owner's "code it"): **an asset's id
@@ -1051,11 +1120,15 @@ it sets the default of `log.level`); a problem is a
   garbage; `app::assetsCommand`), writes the result (an error as `error: ...`) and ticks after each line so
   that a change is in effect before the next; a line over the console's limit is refused without being kept whole.
   `mountMod(name, folder)` mounts one later, with the limits as they are then. `Game`'s `main` makes one and, with
-  `--console`, runs the console on standard input. Not there yet: a main loop and a window, a name for the application
+  `--console`, runs the console on standard input. **`Options::defineCvars`** (2026-10-21, ADR 009) is a function the
+  application calls right after the core's cvars are defined and before any layer is read, so that a program's own cvars (the
+  `render.*` ones) take their values from `config/cvars.json`, the settings file, the environment and the command line; a restart
+  cvar defined after `create` would not (tested). `Game --window` is `Game/Src/main.cpp`'s loop over `Render/` (below), not
+  the application's. Not there yet: a main loop owned by the application, a name for the application
   (it is `engine` until the owner picks one), reloading the settings file while running, a build id from the build, mods'
   own cvar files.
-- **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/` and
-  `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own) and registered with CTest as one entry per `TEST_CASE` (doctest). It
+- **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/`, `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own, and `Tests/Render/` and
+  `Tests/RenderGpu/`, which are `Render`'s: `RenderTests`, and `RenderGpuTests` under `-DENGINE_GPU_TESTS=ON`) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
   `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
   `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/`, `Tests/Assets/`, `Tests/App/` and `Tests/Universe/`; helpers the
@@ -1081,7 +1154,16 @@ it sets the default of `log.level`); a problem is a
   wired up in `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies
   `main`): only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above
   for what is tested and how.
-- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`. Sources globbed from `Game/Src/*.cpp` (a headless `main` that makes an `app::Application`, registers `JsonImporter` for `.json` and scans the assets). Owns
+- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core` and `Render`. Sources globbed from `Game/Src/*.cpp` (a `main` that makes an `app::Application`, registers `JsonImporter` for `.json` and `shaders::SlangImporter` for `.slang` and scans the assets; headless unless asked). `--window` opens a
+  window and runs the frame loop (a Window, an Instance with the validation the cvar asks for, a Device over the surface, a
+  Swapchain and a FrameLoop; each frame polls, ticks the application, acquires, clears to a colour that moves with dynamic rendering and presents; a
+  minimized window skips frames and waits for events); `--frames N` stops after N frames; `--stress` resizes the window every 500
+  frames, minimizes it every 2,000 and restores it a few dozen skipped frames later, and changes `render.present_mode` through the
+  console every 3,000; at the end it logs the frames drawn and skipped, the milliseconds of CPU for a frame, the swapchains made and the
+  validation messages, and **exits 1 if the validation layer said anything**; `--stress` forces the layer on (Release has `render.validation` off) and
+  exits 1 at once if it cannot be loaded. These options are Game's own and are taken out before
+  `app::parseCommandLine` sees the rest. Never run by the assistant: it opens a window (the owner's call, from the build's `Game`
+  folder: `Game.exe --window --frames 12000 --stress`). Owns
   `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
   guarded with `if(EXISTS ...)` (its input doesn't exist yet, so today it is skipped); the asset pipeline of the plan
@@ -1095,8 +1177,10 @@ it sets the default of `log.level`); a problem is a
   | Dear ImGui, docking branch | `imgui-docking/imgui` | v1.93.0-docking | editor and debug UI |
   | stb (`nothings/stb`) | `stb/stb` | tip of master (no tagged releases) | only `stb_image.h` is used |
   | tinygltf (`syoyo/tinygltf`) | `tinygltf/tinygltf` | v3.0.1 | glTF model loading |
+  | Vulkan Memory Allocator (`GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator`) | `vma` | v3.4.0 | GPU memory (`Render/` only; header-only, implemented in one file, `Render/Src/RHI/VmaImplementation.cpp`) |
 
-  They live under `Core/` (not the repo root) because `Core` is what links them. `imgui-docking/CMakeLists.txt`,
+  They live under `Core/` (not the repo root) because they were `Core`'s first; the targets are global, and `Render/` links
+  the graphics ones (GLFW, ImGui, stb, VMA) while `Core` links `glm` and `tinygltf`. `imgui-docking/CMakeLists.txt`,
   `stb/CMakeLists.txt` and `tinygltf/CMakeLists.txt` are all hand-written by us — imgui-docking's because upstream ships
   none at all, the latter two because upstream's own build (stb: none exists; tinygltf: tests, a fuzzer and examples)
   isn't what we want. imgui-docking's builds core ImGui + the GLFW/Vulkan backends; stb's is just an `INTERFACE` include
@@ -1113,14 +1197,16 @@ it sets the default of `log.level`); a problem is a
 
 - `find_package(Vulkan REQUIRED)` is called once, in the root `CMakeLists.txt`, before `add_subdirectory(Core)`. The
   resulting `Vulkan::Vulkan` target is therefore visible in every subdirectory added afterwards (`Core`,
-  `Core/Dependencies/imgui-docking`, ...) without repeating the call — don't re-add it there.
+  `Core/Dependencies/imgui-docking`, `Render`, ...) without repeating the call — don't re-add it there.
 - `Core/CMakeLists.txt` does `include(Dependencies.cmake)` before defining the `Core` target, so the
-  `glfw`/`glm`/`imgui`/`stb`/`tinygltf` targets exist by the time `Core` links against them. Build order is root → `Core`
-  (→ its own dependencies) → `Game`.
+  `glfw`/`glm`/`imgui`/`stb`/`tinygltf`/`VulkanMemoryAllocator` targets exist by the time `Core` and `Render` link against them. Build order is root → `Core`
+  (→ its own dependencies) → `Render` → `Game`. `Render/CMakeLists.txt` finds `slang.h` (under `$VULKAN_SDK/Include/slang`) and defines
+  `ENGINE_HAS_SLANG` for itself when it is there, asks VMA for Vulkan 1.3 only (`VMA_VULKAN_VERSION=1003000`: the oldest headers
+  the engine builds with are Ubuntu 24.04's) and compiles VMA's one implementation file without our warning flags.
 - Single-config generator (Ninja) is assumed throughout; there's no `$<CONFIG>`-subdirectory handling for multi-config
   generators (Visual Studio / Ninja Multi-Config) since they aren't used.
 - `EngineWarnings` (root `CMakeLists.txt`) is an `INTERFACE` target carrying `-Wall -Wextra -Wpedantic -Wshadow` for
-  C++. `Core`, `Game` and `CoreTests` link it `PRIVATE`, so it applies to compiling our code and is not passed on to
+  C++. `Core`, `Render`, `Game`, `CoreTests` and `RenderTests` link it `PRIVATE`, so it applies to compiling our code and is not passed on to
   what links `Core`. The dependencies are added with `add_subdirectory(... SYSTEM)` in `Core/Dependencies.cmake`, so
   their headers are system includes and are not held to it (today none of the five warns under these flags). A new
   target of ours links `EngineWarnings` too. No `-Werror` unless `-DENGINE_WARNINGS_AS_ERRORS=ON`, which CI passes.

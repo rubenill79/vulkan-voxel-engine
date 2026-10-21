@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
 #include <memory>
 #include <optional>
@@ -48,6 +49,13 @@ struct Options {
   std::string environmentVariable = "ENGINE_CVARS";
   /** What the program was asked at launch. */
   CommandLine commandLine;
+  /**
+   * The program's own cvars (the graphics layer's `render.*`, a game's), defined right after the core's and before any layer is
+   * read, so that the files, the environment and the command line reach them and their restart cvars are read once at
+   * `finishStartup`. A cvar defined after `create` would not take a restart cvar's value from the command line. Called on the
+   * thread that makes the application; the registry is the one `cvars()` gives.
+   */
+  std::function<void(cvar::Registry &)> defineCvars;
 };
 
 /**

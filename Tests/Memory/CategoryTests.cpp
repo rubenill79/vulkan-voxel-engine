@@ -538,3 +538,59 @@ TEST_CASE("a_limited_category_counts_a_block_as_live_from_the_moment_it_is_reser
   category.deallocate(second, 50);
   CHECK(category.liveBytes() == 0);
 }
+
+TEST_CASE("a_category_counts_a_block_that_something_else_allocated_like_one_of_its_own") {
+  // The way a GPU heap is counted: the driver allocates, the category only keeps the numbers.
+  Category category("test.memory.noted", CategoryOptions{.budget = 1000});
+  category.note(600);
+  category.note(500);
+  CategoryStats stats = category.stats();
+  CHECK(stats.liveBytes == 1100);
+  CHECK(stats.liveBlocks == 2);
+  CHECK(stats.allocations == 2);
+  CHECK(stats.refused == 0);
+  CHECK(stats.peakBytes == 1100);
+  CHECK(stats.overBudget());
+
+  category.unnote(600);
+  stats = category.stats();
+  CHECK(stats.liveBytes == 500);
+  CHECK(stats.liveBlocks == 1);
+  CHECK(stats.peakBytes == 1100);
+  CHECK_FALSE(stats.overBudget());
+  category.unnote(500);
+  CHECK(category.liveBytes() == 0);
+  CHECK(category.stats().liveBlocks == 0);
+}
+
+TEST_CASE("a_noted_block_and_an_allocated_one_add_up_in_the_same_category") {
+  Category category("test.memory.noted_and_allocated");
+  void *const block = category.allocate(256);
+  category.note(1024);
+  CHECK(category.stats().liveBytes == 1280);
+  CHECK(category.stats().liveBlocks == 2);
+  category.unnote(1024);
+  category.deallocate(block, 256);
+  CHECK(category.liveBytes() == 0);
+}
+
+TEST_CASE("noting_from_many_threads_at_once_loses_no_byte") {
+  Category category("test.memory.noted_threads");
+  constexpr int threads = 8;
+  constexpr int rounds = 5000;
+  std::latch ready(threads);
+  std::vector<std::thread> workers;
+  for (int t = 0; t < threads; ++t) {
+    workers.emplace_back([&] {
+      ready.arrive_and_wait();
+      for (int i = 0; i < rounds; ++i) {
+        category.note(8);
+      }
+    });
+  }
+  for (std::thread &worker : workers) {
+    worker.join();
+  }
+  CHECK(category.liveBytes() == std::uint64_t{threads} * rounds * 8);
+  CHECK(category.stats().liveBlocks == std::uint64_t{threads} * rounds);
+}

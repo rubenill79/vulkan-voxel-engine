@@ -10,8 +10,9 @@ include(Dependencies.cmake)
 
 file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 # The glob walks the whole folder, which includes doctest's own sources and examples, Tests/Fma/, which has a main() of
-# its own (see below), and Tests/CrashHelper/, a program of its own too.
-list(FILTER TEST_SOURCES EXCLUDE REGEX "/(Dependencies|Fma|CrashHelper)/")
+# its own (see below), Tests/CrashHelper/, a program of its own too, and Tests/Render/ and Tests/RenderGpu/, which are Render's
+# (below): the tests of Core do not link the graphics layer.
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/(Dependencies|Fma|CrashHelper|Render|RenderGpu)/")
 
 add_executable(CoreTests ${TEST_SOURCES})
 
@@ -55,4 +56,24 @@ if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/Fma/Fused.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=fast")
     add_test(NAME fma_build_of_the_math_tests COMMAND FmaTests)
     set_tests_properties(fma_build_of_the_math_tests PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+endif()
+
+# Render's tests (Docs/adr/009-graphics-foundation.md, section G). RenderTests is the parts that need no GPU (the policy functions,
+# the choice of a device, the retirement list, the shape of a validation line, the importer's pure parts): they run everywhere,
+# in the default run, and CI builds them. The tests that make a device are another program, RenderGpuTests, and are opt-in:
+# configure with -DENGINE_GPU_TESTS=ON and run `ctest -L gpu`. They never open a window (a window is a scripted run of Game).
+file(GLOB_RECURSE RENDER_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Render/*.cpp")
+add_executable(RenderTests ${RENDER_TEST_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/Support/TempDir.cpp")
+target_link_libraries(RenderTests PRIVATE Render EngineWarnings doctest::doctest_with_main)
+target_include_directories(RenderTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+doctest_discover_tests(RenderTests PROPERTIES TIMEOUT 120)
+
+option(ENGINE_GPU_TESTS "Build and register the tests that need a GPU (ctest -L gpu); off by default, CI does not set it" OFF)
+if(ENGINE_GPU_TESTS)
+    file(GLOB_RECURSE RENDER_GPU_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/RenderGpu/*.cpp")
+    add_executable(RenderGpuTests ${RENDER_GPU_TEST_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/Support/TempDir.cpp")
+    target_link_libraries(RenderGpuTests PRIVATE Render EngineWarnings doctest::doctest_with_main)
+    target_include_directories(RenderGpuTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    # A GPU test is allowed longer than a unit test: a device takes a moment to make and a shader to compile.
+    doctest_discover_tests(RenderGpuTests PROPERTIES TIMEOUT 300 LABELS gpu)
 endif()

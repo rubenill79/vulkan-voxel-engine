@@ -26,3 +26,6 @@ add_subdirectory(Dependencies/glm SYSTEM)
 add_subdirectory(Dependencies/imgui-docking SYSTEM)
 add_subdirectory(Dependencies/stb SYSTEM)
 add_subdirectory(Dependencies/tinygltf SYSTEM)
+# The Vulkan Memory Allocator (v3.4.0, MIT): a header-only library, an INTERFACE target with its include folder. Render/ links it
+# and compiles its implementation in one file (Render/Src/RHI/VmaImplementation.cpp).
+add_subdirectory(Dependencies/vma SYSTEM)

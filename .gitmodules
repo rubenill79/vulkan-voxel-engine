@@ -16,3 +16,6 @@
 [submodule "Tests/Dependencies/doctest"]
 	path = Tests/Dependencies/doctest
 	url = https://github.com/doctest/doctest.git
+[submodule "Core/Dependencies/vma"]
+	path = Core/Dependencies/vma
+	url = https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git

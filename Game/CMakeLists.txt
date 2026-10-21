@@ -11,7 +11,7 @@ target_compile_definitions(Game PUBLIC
 
 target_include_directories(Game PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Include/")
 
-target_link_libraries(Game PRIVATE Core EngineWarnings)
+target_link_libraries(Game PRIVATE Core Render EngineWarnings)
 
 # Slang shaders
 

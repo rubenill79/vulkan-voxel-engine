@@ -6,6 +6,8 @@
 #include <new>
 #include <utility>
 
+#include "Assert/Assert.hpp"
+
 namespace memory {
 
 namespace {
@@ -104,6 +106,19 @@ void Category::do_deallocate(void *pointer, std::size_t bytes, std::size_t align
   if (limit_ != 0) {
     exactLive_.fetch_sub(bytes, std::memory_order_relaxed);
   }
+}
+
+void Category::note(std::uint64_t bytes) noexcept {
+  ENGINE_ASSERT(limit_ == 0, "note() counts a block that is already allocated, which a limit cannot refuse");
+  Shard &shard = shards_[shardOfThisThread(shardCount)];
+  shard.allocatedBytes.fetch_add(bytes, std::memory_order_relaxed);
+  shard.allocations.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Category::unnote(std::uint64_t bytes) noexcept {
+  Shard &shard = shards_[shardOfThisThread(shardCount)];
+  shard.freedBytes.fetch_add(bytes, std::memory_order_relaxed);
+  shard.frees.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool Category::do_is_equal(std::pmr::memory_resource const &other) const noexcept { return this == &other; }

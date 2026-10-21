@@ -94,6 +94,18 @@ public:
    */
   void *tryAllocate(std::size_t bytes, std::size_t alignment = alignof(std::max_align_t)) noexcept;
 
+  /**
+   * @brief Count a block that something else allocated and owns: a GPU memory heap, where the driver is the allocator. It is
+   * the same count as an allocation (live bytes and blocks, the peak, the budget), without an upstream or a pointer. Only for a
+   * category with no `limit`: a limit has to refuse an allocation before it is made, and this one has been made already (a
+   * GPU heap is capped where it is allocated, in the allocator's own options).
+   * @param bytes The size of the block; give the same size to `unnote` when it goes.
+   */
+  void note(std::uint64_t bytes) noexcept;
+
+  /** @brief The block counted by `note` is gone. */
+  void unnote(std::uint64_t bytes) noexcept;
+
   /** @brief Bytes allocated and not yet given back (a sum over the threads' counters: a moment's view while others run). */
   std::uint64_t liveBytes() const noexcept;
 

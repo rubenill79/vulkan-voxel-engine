@@ -221,6 +221,9 @@ std::expected<void, std::string> Application::start() {
 
   // 4. The cvars, and the layers they are read from, the lowest first.
   core_.emplace(registry_);
+  if (options_.defineCvars) {
+    options_.defineCvars(registry_);
+  }
   readBaseConfig();
   readSettingsFile();
   if (!options_.environmentVariable.empty()) {

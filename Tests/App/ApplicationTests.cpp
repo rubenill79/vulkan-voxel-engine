@@ -222,6 +222,30 @@ TEST_CASE("the_settings_are_read_lowest_layer_first_so_the_command_line_wins") {
   }
 }
 
+TEST_CASE("the_programs_own_cvars_are_defined_before_the_layers_are_read_so_a_restart_one_takes_the_command_lines_value") {
+  CleanEnvironment const environment;
+  support::TempDir const dir;
+  REQUIRE(dir.write("state/settings.json", R"({"$version": 1, "game.slots": 5, "game.name": "from the file"})"));
+  setEnvironment(testVariable, "game.name=from the environment");
+
+  cvar::Cvar<std::uint32_t> slots;
+  cvar::Cvar<std::string> name;
+  app::Options options = optionsIn(dir);
+  options.commandLine.cvars = "game.slots=7";
+  options.defineCvars = [&](cvar::Registry &registry) {
+    slots = registry.define<std::uint32_t>("game.slots", 1u, cvar::Meta("Slots.").restartOnly());
+    name = registry.define<std::string>("game.name", std::string("default"), cvar::Meta("Name."));
+  };
+  auto application = start(options);
+
+  CHECK(application->startupProblems().empty());
+  CHECK(slots.get() == 7);                     // the command line is above the file, and the restart cvar is read once, here
+  CHECK(name.get() == "from the environment"); // the environment is above the file
+  auto const info = application->cvars().info("game.slots");
+  REQUIRE(info.has_value());
+  CHECK_FALSE(info->pendingRestart);
+}
+
 TEST_CASE("a_wrong_file_or_value_is_a_problem_line_and_what_is_right_is_still_used") {
   CleanEnvironment const environment;
   support::TempDir const dir;

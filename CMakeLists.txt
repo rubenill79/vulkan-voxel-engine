@@ -12,7 +12,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # subdirectory added afterwards (Core, Core/Dependencies/imgui-docking, ...) without repeating it.
 find_package(Vulkan REQUIRED)
 
-# Warnings policy. The flags live on an INTERFACE target that only our own targets (Core, Game, CoreTests)
+# Warnings policy. The flags live on an INTERFACE target that only our own targets (Core, Render, Game, CoreTests, RenderTests)
 # link, PRIVATE, so third-party code (glm, imgui, glfw, ...) is not held to them, and they don't spread to
 # whatever links Core. The dependencies are added with SYSTEM (Core/Dependencies.cmake), so their headers
 # stay quiet when our code includes them. Not -Werror by default: a new compiler version that adds a warning
@@ -27,10 +27,12 @@ if(ENGINE_WARNINGS_AS_ERRORS)
     target_compile_options(EngineWarnings INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-Werror>")
 endif()
 
-# Core: engine/runtime code as a static library, also owns the third-party dependencies
-# (GLFW, GLM, ImGui, stb, tinygltf) since it's the one that links them — see Core/CMakeLists.txt.
-# Game: the executable that links against Core.
+# Core: engine/runtime code as a static library (L0 and L1: no window, no Vulkan), which also adds the third-party
+# dependencies (GLFW, GLM, ImGui, stb, tinygltf, VMA) — see Core/CMakeLists.txt.
+# Render: the window and the graphics layer (L2) over Core — see Render/CMakeLists.txt.
+# Game: the executable that links against both.
 add_subdirectory(Core)
+add_subdirectory(Render)
 add_subdirectory(Game)
 
 # Tests: one executable (Tests/) that runs every test, registered with CTest. enable_testing() has to be
