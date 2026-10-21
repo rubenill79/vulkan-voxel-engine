@@ -33,6 +33,7 @@ using resources::Ref;
 using resources::ResourceState;
 using support::contains;
 using support::Setup;
+using support::warningsAbout;
 
 /** A database with the test importers and one for `.stack.json` files, and the way to run a frame over it. */
 struct Rig {
@@ -83,16 +84,6 @@ assets::Decoder<std::string> pickyDecoder(int *calls = nullptr) {
     }
     return text;
   };
-}
-
-std::size_t warningsAbout(std::shared_ptr<logging::MemorySink> const &sink, std::string_view channel, std::string_view part) {
-  std::size_t count = 0;
-  for (logging::MemorySink::Entry const &entry : sink->entries()) {
-    if (entry.channel == channel && entry.level == logging::Level::Warning && contains(entry.message, part)) {
-      ++count;
-    }
-  }
-  return count;
 }
 
 } // namespace

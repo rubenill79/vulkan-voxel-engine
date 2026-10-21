@@ -1,6 +1,7 @@
 #include "Assets/AssetDatabase.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <format>
 #include <fstream>
 #include <system_error>
@@ -41,6 +42,46 @@ bool acceptableSuffix(std::string const &suffix) {
          suffix.find('\\') == std::string::npos && !suffix.ends_with(sidecarSuffix);
 }
 
+/**
+ * Sort the manifest by path, make its text and put it in `file` through a temporary file renamed over the old one. This is
+ * nearly all of the cost of a manifest (the text), so it takes the manifest by value and touches nothing of the database: the
+ * job that `update` starts and the synchronous `saveManifest` both run it. Any thread; nothing is thrown out of it.
+ */
+std::expected<void, Error> writeManifestFile(Manifest manifest, fs::path const &file) noexcept {
+  try {
+    std::ranges::sort(manifest.assets, {}, &ManifestAsset::path);
+    std::string const text = dumpManifest(manifest);
+    if (text.empty()) {
+      return std::unexpected(Error{ErrorCode::Io, "the manifest could not be written as text"});
+    }
+
+    std::error_code error;
+    fs::create_directories(file.parent_path(), error);
+    fs::path temporary = file;
+    temporary += ".tmp";
+    {
+      std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+      out.write(text.data(), static_cast<std::streamsize>(text.size()));
+      out.flush();
+      if (!out) {
+        out.close();
+        fs::remove(temporary, error);
+        return std::unexpected(Error{ErrorCode::Io, std::format("cannot write {}", temporary.string())});
+      }
+    }
+    fs::rename(temporary, file, error);
+    if (error) {
+      std::string message = std::format("cannot replace {}: {}", file.string(), error.message());
+      std::error_code ignored;
+      fs::remove(temporary, ignored);
+      return std::unexpected(Error{ErrorCode::Io, std::move(message)});
+    }
+    return {};
+  } catch (std::exception const &exception) {
+    return std::unexpected(Error{ErrorCode::Io, std::format("the manifest could not be written: {}", exception.what())});
+  }
+}
+
 } // namespace
 
 /** What the table knows of one asset. */
@@ -76,6 +117,9 @@ AssetDatabase::~AssetDatabase() {
   // importers they call are owned by this object.
   shared_->cancelled.store(true);
   config_.jobs->wait(group_);
+  // A manifest write that was started is finished, not dropped: it carries what the last imports made, and a start that
+  // lacks it imports those again.
+  config_.jobs->wait(manifestGroup_);
 }
 
 void AssetDatabase::checkOwner() const {
@@ -494,11 +538,9 @@ std::size_t AssetDatabase::update(jobs::Budget budget) {
       ++installed;
     }
   }
-  if (manifestDirty_ && inFlight_ == 0) {
-    if (std::expected<void, Error> const saved = saveManifest(); !saved) {
-      logging::warning(channel, "the manifest could not be written: {}", saved.error().message);
-      manifestDirty_ = false; // not tried again every frame: the next change tries
-    }
+  collectManifestWrite(false);
+  if (manifestDirty_ && inFlight_ == 0 && !manifestWriting_) {
+    startManifestWrite();
   }
   return installed;
 }
@@ -509,6 +551,7 @@ void AssetDatabase::waitIdle() {
     config_.jobs->wait(group_);
     update(); // every result is in the queue by the time the group is done
   }
+  collectManifestWrite(true); // the last update may have started the write
 }
 
 std::expected<Bytes, Error> AssetDatabase::read(std::string_view path) {
@@ -611,6 +654,7 @@ DatabaseStats AssetDatabase::stats() const {
   DatabaseStats stats = counters_;
   stats.assets = assets_.size();
   stats.awaitingInstall = shared_->awaitingInstall.size();
+  stats.manifestWriting = !manifestGroup_.isDone(); // a group with nothing in it is done, so this is false when no write ran
   for (auto const &[path, asset] : assets_) {
     switch (asset.status) {
     case Status::Pending:
@@ -630,9 +674,9 @@ DatabaseStats AssetDatabase::stats() const {
   return stats;
 }
 
-std::expected<void, Error> AssetDatabase::saveManifest() {
+Manifest AssetDatabase::snapshotManifest() const {
   checkOwner();
-  ENGINE_ZONE("assets.save_manifest");
+  ENGINE_ZONE("assets.manifest_snapshot");
   Manifest manifest;
   manifest.cookVersion = cookFormatVersion;
   manifest.assets.reserve(assets_.size() + saved_.size());
@@ -644,33 +688,48 @@ std::expected<void, Error> AssetDatabase::saveManifest() {
   for (auto const &[path, record] : saved_) {
     manifest.assets.push_back(toManifest(path, record)); // a mod that is not mounted this run keeps its entries
   }
-  std::ranges::sort(manifest.assets, {}, &ManifestAsset::path);
-  std::string const text = dumpManifest(manifest);
-  if (text.empty()) {
-    return std::unexpected(Error{ErrorCode::Io, "the manifest could not be written as text"});
-  }
+  return manifest; // in table order; the writer sorts it
+}
 
-  fs::path const file = shared_->cache.manifestPath();
-  std::error_code error;
-  fs::create_directories(file.parent_path(), error);
-  fs::path temporary = file;
-  temporary += ".tmp";
-  {
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    out.flush();
-    if (!out) {
-      out.close();
-      fs::remove(temporary, error);
-      return std::unexpected(Error{ErrorCode::Io, std::format("cannot write {}", temporary.string())});
-    }
+void AssetDatabase::startManifestWrite() {
+  ENGINE_ASSERT(!manifestWriting_, "one manifest write at a time: they share a temporary file");
+  // The copy has everything installed so far. A change after it makes the manifest dirty again, and the next `update` that
+  // finds the write finished writes once more.
+  manifestDirty_ = false;
+  manifestWriting_ = true;
+  config_.jobs->submit(
+      manifestGroup_,
+      [shared = shared_, file = shared_->cache.manifestPath(), manifest = snapshotManifest()]() mutable noexcept {
+        if (std::expected<void, Error> written = writeManifestFile(std::move(manifest), file); !written) {
+          shared->manifestFailure = std::move(written.error()); // the owner thread says it, once, and clears it
+        }
+      },
+      jobs::Priority::Background, "assets manifest");
+}
+
+void AssetDatabase::collectManifestWrite(bool wait) {
+  if (!manifestWriting_) {
+    return;
   }
-  fs::rename(temporary, file, error);
-  if (error) {
-    std::string message = std::format("cannot replace {}: {}", file.string(), error.message());
-    std::error_code ignored;
-    fs::remove(temporary, ignored);
-    return std::unexpected(Error{ErrorCode::Io, std::move(message)});
+  if (wait) {
+    config_.jobs->wait(manifestGroup_);
+  } else if (!manifestGroup_.isDone()) {
+    return;
+  }
+  manifestWriting_ = false;
+  if (shared_->manifestFailure) {
+    // Said once: the manifest is dirty again only by a change, so a write that keeps failing is not tried every frame.
+    logging::warning(channel, "the manifest could not be written: {}", shared_->manifestFailure->message);
+    shared_->manifestFailure.reset();
+  }
+}
+
+std::expected<void, Error> AssetDatabase::saveManifest() {
+  checkOwner();
+  ENGINE_ZONE("assets.save_manifest");
+  collectManifestWrite(true);
+  if (std::expected<void, Error> written = writeManifestFile(snapshotManifest(), shared_->cache.manifestPath()); !written) {
+    return written;
   }
   manifestDirty_ = false;
   return {};

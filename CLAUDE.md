@@ -762,11 +762,18 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   kept. **`AssetDatabase`**: `addImporter`, `scan()` (makes the table, imports nothing), `apply(report)` (the VFS's changes
   from `rescan`, `mount` or `unmount`: new assets appear, gone ones go, an asset whose source, sidecar or dependency changed
   is pending, and one that something asked for is queued again at `Background` priority), `request`, `requestAll`, `update(jobs::Budget = unlimited)`
-  (once a frame: installs the finished imports, writes the manifest when everything has settled; **with a budget** the
+  (once a frame: installs the finished imports, starts the manifest write when everything has settled; **with a budget** the
   results the budget has no time for wait in an owner-thread backlog, behind the ones that finished earlier, so they are
   installed in the order they finished, at least one in every call; `stats().awaitingInstall` counts them and the `assets`
   command's status shows an `install:` line while there are any; `waitIdle`, `read` and the destructor ignore the budget;
-  the manifest is written only when nothing is in flight or waiting), `waitIdle`, `read(path)`
+  the manifest is written only when nothing is in flight or waiting, **and on a Background job** (`"assets manifest"`, a
+  zone of the profiler; ADR 007 B, 2026-10-21): `update` copies what the manifest says on the owner thread
+  (`snapshotManifest`, outside the budget) and the job sorts it, makes the text and writes the file (`writeManifestFile`,
+  the same bytes as before); one write at a time, a change that settles while it runs is written by the next one, and a
+  failure is said once, by the `update` that notices it (the manifest is dirty again only by a change);
+  `stats().manifestWriting` and a `manifest:` line of the `assets` status show a write in progress; `waitIdle`, the
+  destructor and `saveManifest` (still synchronous, on the calling thread) wait for it, and `collectGarbage` saves first as
+  before), `waitIdle`, `read(path)`
   (imports at once on the calling thread if it must), `info`, `list`, `dependentsOf`, `stats`, `saveManifest`,
   `collectGarbage`. An import is a job (`"asset import"`, a zone of the profiler) whose outcome returns through a queue and
   is installed by `update()` unless its **generation stamp** is old (the file changed again meanwhile: dropped, counted as
@@ -803,10 +810,25 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   names that repeat (Windows refuses to rename an open file; Linux only), the cache's listing not sorted (NTFS lists in
   name order; Linux only), a folder named like a cooked file listed as one (`file_size` fails on it anyway) and the
   application destroying the database after the jobs (the member order does the same; AddressSanitizer on Linux would see
-  it). The ids and keys the tests pin are this code's own output, goldens and not a proof. **Limits:** the parsed `Value`
+  it). The ids and keys the tests pin are this code's own output, goldens and not a proof. **The manifest write on a job**
+  (2026-10-21, ADR 007 B): 10 new tests (`Tests/Assets/ManifestJobTests.cpp`, on a pool with no workers, where only
+  `runQueued()` finishes the job, so "started and not finished" is a state a test can stand in, with no clock; four older tests
+  that assumed `update()` wrote the file now say where the job runs) and **31 deliberate breakages, 30 caught and 1
+  equivalent** (the early return of `collectManifestWrite` when nothing is writing: what follows is a no-op then). The first
+  pass (30 runs) caught 26, one did not compile (an unused parameter, rewritten) and **two were gaps**: nothing tested that a
+  failed `saveManifest()` returns its error and leaves the manifest dirty, and the `reset()` of the job's failure was redundant
+  (the job wrote an empty failure on success), so the job now stores a failure only and the owner thread clears it. **Measured**
+  (Release, `.json` assets, a throwaway program): `update()` with all the installs and the copy of the manifest takes 2.2 ms
+  at 3,000 assets and 7.8 ms at 10,000, against 15.5 ms and about 48 ms with the write inside it; the job (sort, text, file)
+  takes 10.3 and 33.2 ms (3.4 microseconds an asset) and `saveManifest()` on the calling thread 11.0 and 37.4 ms; with one
+  worker, the frames of `update(100 us)` over the whole run, imports included, had p50 0.1 microsecond, p99 2.7 and 3.6, and
+  **the longest 0.71 and 2.65 ms** (11.4 ms before, at 3,000), while the write ran 12.1 and 36.5 ms beside them. What is left
+  in the frame is the owner thread's copy of what the manifest says (which frame is the longest was not separated).
+  **Limits:** the parsed `Value`
   trees of an importer are not counted against a layer's budget, imports in parallel can together pass a layer's limit
-  (a refused one is not retried by itself), the manifest is one JSON file rewritten whole, and `read` of an asset being
-  imported waits for every import in flight. The run of the CI on a throwaway branch (ADR 005's third question) was done on 2026-10-19: green. Not there yet: dependencies on another asset's
+  (a refused one is not retried by itself), the manifest is one JSON file rewritten whole (on a job since 2026-10-21, so
+  no frame waits for it; the owner thread's copy of what it says is still in the frame, 2.65 ms at the longest frame of
+  10,000 assets), and `read` of an asset being imported waits for every import in flight. The run of the CI on a throwaway branch (ADR 005's third question) was done on 2026-10-19: green. Not there yet: dependencies on another asset's
   cooked result (a dependency is a file), a cap on the cache's size (`collectGarbage` is called by hand), imports with
   several outputs, importers for images, models and shaders (phase 2), a packed cache, reading the manifest in the
   background, cancellation of a running import, parsed `Value` trees counted against a layer's budget, anything on Linux.

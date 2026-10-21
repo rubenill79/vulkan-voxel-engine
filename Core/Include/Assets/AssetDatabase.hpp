@@ -28,6 +28,8 @@
 
 namespace assets {
 
+struct Manifest;
+
 namespace detail {
 class Shared;
 struct ImportTask;
@@ -151,6 +153,8 @@ struct DatabaseStats {
   std::uint64_t repaired = 0;
   /** @brief Finished imports that a budgeted `update` left for the next one. */
   std::size_t awaitingInstall = 0;
+  /** @brief Whether a job is writing the manifest right now (started by `update`, not finished). */
+  bool manifestWriting = false;
 };
 
 /** @brief What `collectGarbage` found. */
@@ -235,7 +239,11 @@ public:
    *
    * With a budget it stops installing when the time is up (always after at least one result, `Budget::allowsItem`) and
    * leaves the rest for the next call, in the order they finished; `stats().awaitingInstall` says how many wait. The manifest
-   * is written only when none is left. `waitIdle` and `read` do not stop: they install everything they wait for.
+   * is written only when none is left, and **on a job**: this call copies what the manifest says (a fraction of a microsecond
+   * an asset, outside the budget) and a Background job sorts it, makes the text and writes the file (3 to 4 microseconds an
+   * asset, nearly all of it the text). One write runs at a time; a change that comes while it runs is written by the next one, and a write
+   * that failed is said once, by the `update` that notices. `waitIdle` and `read` do not stop: they install everything they
+   * wait for.
    * @param budget The time this call may take; unlimited by default.
    * @return How many finished imports were installed (one that the file outran, because it changed again meanwhile, is
    * dropped and not counted).
@@ -245,7 +253,10 @@ public:
   /** @brief Whether no import is queued or running (their results may still wait for `update`). */
   bool idle() const noexcept { return inFlight_ == 0; }
 
-  /** @brief Run and wait until every queued import is done and its result installed. */
+  /**
+   * @brief Run and wait until every queued import is done and its result installed, and until the manifest write that
+   * `update` started, if there is one, has finished (so the file is there when this returns, as it always was).
+   */
   void waitIdle();
 
   /**
@@ -271,7 +282,8 @@ public:
   DatabaseStats stats() const;
 
   /**
-   * @brief Write the manifest now (also done by `update` when everything has settled).
+   * @brief Write the manifest now, on the calling thread, after waiting for the write that `update` started if one is
+   * running (two writers would share the temporary file). `update` writes it on a job when everything has settled.
    * @return What went wrong, if anything.
    */
   std::expected<void, Error> saveManifest();
@@ -295,6 +307,9 @@ private:
   Importer const *importerFor(std::string_view path) const;
   void checkOwner() const;
   void loadManifest(ScanSummary &summary);
+  Manifest snapshotManifest() const;
+  void startManifestWrite();
+  void collectManifestWrite(bool wait);
   Asset *find(std::string_view path);
   Asset const *find(std::string_view path) const;
   Asset *add(vfs::FileStat const &file, Importer const &importer, ScanSummary *summary);
@@ -313,8 +328,12 @@ private:
   std::thread::id owner_;
   bool scanned_ = false;
   bool manifestDirty_ = false;
+  /** A manifest write was started and `update` has not yet noticed that it finished. */
+  bool manifestWriting_ = false;
   std::size_t inFlight_ = 0;
   jobs::JobGroup group_;
+  /** The manifest write, a group of its own so that waiting for it does not wait for the imports. */
+  jobs::JobGroup manifestGroup_;
 
   std::vector<std::unique_ptr<Importer>> importers_;
   std::map<std::string, Importer const *, std::less<>> byName_;

@@ -87,6 +87,7 @@ TEST_CASE("the_application_makes_an_asset_database_that_the_program_fills_and_sc
 
   CHECK(textOfRead(*application, "data/a.json") == R"({"a":1})");
   application->tick();
+  application->assets().waitIdle(); // the tick starts the write on a job; this waits for it
   CHECK(fs::exists(dir.at("state") / "cache" / "assets" / "manifest.json")); // written when the imports settled
   CHECK(contains(application->status(), "assets: 2 (1 ready, 1 pending"));
 }

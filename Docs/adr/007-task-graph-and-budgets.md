@@ -217,14 +217,78 @@ would need a backlog built through the application's own workers).
 - **Install.** 3,000 imports finished and waiting: an install costs **1.25 microseconds** with no budget (3.75 ms for all; the
   call took 15.5 ms because the **manifest write, 11.75 ms for 3,000 assets, is in it**). In slices of 100 microseconds the
   3,000 took 20 frames, 0.75 microsecond an install, a frame at most 385 microseconds, and the last frame 11.4 ms: that is the
-  manifest. **The budget bounds the installs and not that write**, so a burst of imports still ends in one long frame (ADR 005
-  measured 48 ms for 10,000 assets). **[?]** Writing the manifest on a job (it is only a hint) is the follow-up; not done.
+  manifest. **The budget bounded the installs and not that write**, so a burst of imports ended in one long frame (ADR 005
+  measured 48 ms for 10,000 assets). The write is a job since 2026-10-21: see "The manifest write on a job" below.
 - **Spike S3's golden entries** in Debug went from 44 s to 85 s (the graph is two more passes at each worker count), and the
   fused control, which runs `--no-graph`, takes 33 s; Release 5.7 s and 3.6 s. The pinned entry's `TIMEOUT` is 900 s now. CI's
   two-processor runners took five times this machine's time before the change, so about 425 s are expected there in Debug.
 
 **Not verified:** anything on Linux beyond `clang -fsyntax-only` of every new and changed file (the graph and cancel tests are
 the first of ThreadSanitizer's to see in CI), and the editor's use of any of it.
+
+## The manifest write on a job (2026-10-21)
+
+The follow-up that the install measurement asked for, written on the owner's "code it". It is **[P]** like the rest of this
+record: the numbers below are a measurement on this machine, and the application has not run with it.
+
+**What changed.** `AssetDatabase::update()` no longer writes the manifest inside the frame. When the imports have settled and
+something changed it **copies what the manifest says** (`snapshotManifest()`, on the owner thread, outside the budget: the
+table is the owner thread's alone, so the copy cannot move) and submits a **Background job**, `"assets manifest"`, on a
+`JobGroup` of its own. The job sorts the copy by path, makes the text and writes the file through a temporary file renamed
+over the old one (`writeManifestFile`, the same code and the same bytes as the synchronous `saveManifest`). The rules:
+
+- **One write at a time**, since two would share the temporary file. A change that settles while one runs makes the manifest
+  dirty again, and the next `update` that finds the write finished starts another, so the last state reaches the disk after at
+  most two writes. The copy is made when the write starts, so what the file says is what had been installed at that moment.
+- **A failure is said once, by the owner thread.** A job that fails stores its `Error` (a plain `std::optional` that only a
+  failing job writes: the group's release and acquire order it with the owner's read) and the `update` that notices the end
+  of the write logs it and clears it. The dirty flag was cleared when the write started, so a write that keeps failing is not
+  tried again every frame, only after the next change, as before.
+- **`saveManifest()` stays synchronous** (`collectGarbage` needs the file written before it runs) and first waits for a write in
+  progress. `waitIdle()` waits for it too, so the file is there when it returns, as it always was. **The destructor waits for a
+  started write** after the imports: it is finished, not dropped, because it carries what the last imports made. A manifest that
+  was dirty and never started is not flushed at destruction (unchanged).
+- `stats().manifestWriting`, and a `manifest: being written by a background job` line in the `assets` status, only while it runs.
+
+**Measured** (Release, this machine, 3,000 and 10,000 `.json` assets with one dependency each, a throwaway program):
+
+| | 3,000 | 10,000 |
+|---|---|---|
+| `update()` with no budget: all the installs and the copy | 2.2 ms | 7.8 ms |
+| what `update()` did inside the frame before (`saveManifest()` on the calling thread) | 11.0 ms | 37.4 ms |
+| the job: sort, text, file | 10.3 ms (3.4 µs an asset) | 33.2 ms |
+| one worker, `update(100 µs)` frames until the write ended (140,078 and 66,630 of them: the 200 µs sleep asked between two was honoured as much less): frame p50 / p99 | 0.1 / 2.7 µs | 0.1 / 3.6 µs |
+| the same run, the longest frame (imports included) | **0.71 ms** | **2.65 ms** |
+| the write, beside those frames | 12.1 ms | 36.5 ms |
+
+Before, the last frame of a burst of 3,000 imports took 11.4 ms. What is left in the frame is the copy: at most 0.24 and 0.27
+microseconds an asset (the longest frame also holds up to 100 µs of installs; **which frame is the longest was not separated**),
+8 to 18 times less than the stall it replaces. Making the records shared (`shared_ptr<const Record>`, about 15 sites in
+`AssetDatabase.cpp`) would turn the copy into pointer copies; it is **not done**, and a measurement in a running frame should
+decide whether 2.65 ms at 10,000 assets is worth it.
+
+**Tests:** 10 new (`Tests/Assets/ManifestJobTests.cpp`) and four older ones changed to say where the job runs, 1157 CTest
+entries in all (was 1147), Debug and Release green under `-Werror`. The pool has no workers in them, so only `runQueued()` (or
+a wait) finishes the job and "started and not finished" is a state a test can stand in: the update that settles the imports
+returns with no file; the job's label and priority (`runQueued(Normal)` leaves it queued); a change that settles while the
+write is queued waits and is written by the next job; `saveManifest()`, `waitIdle()` and the destructor each wait for a queued
+write; a failing job says nothing until the owner's `update` finds it, then once, and a later change writes again; a failed
+`saveManifest()` returns its error and leaves the manifest dirty; the file is sorted by path though the table lists this
+run's assets before the entries kept from the last run; the console line.
+
+**Mutation testing:** 31 deliberate breakages of the new code, **30 caught and 1 equivalent**. The first pass (30 runs) caught
+26: one did not compile under `-Werror` (rewritten, then caught), and **two were gaps in the tests**, now closed: nothing
+checked that a failed `saveManifest()` returns its error or leaves the manifest dirty, and the `reset()` of the job's failure
+survived because the job also stored an empty failure on success, which made it redundant (the job now stores a failure only,
+and the owner clears it). **The 1 left cannot be told apart here:** the early return of `collectManifestWrite` when nothing is
+writing, since what follows is a no-op then (a wait on an empty group and a flag that is already false).
+
+**Not verified:** anything on Linux beyond `clang -fsyntax-only` of the changed files (the group's release and acquire around
+`manifestFailure`, and the job's file calls, are for the ThreadSanitizer job to see in CI; the order of the acquire load of
+`isDone()` is, like the countdown's, not something x86 can tell), a write that races a real-time file scanner (the write of
+10,000 assets took 36.5 ms of wall time beside the frames, but a scanner's effect on it was not looked at), and the
+application's own frame with the job running (`Application::tick()` calls `update` as before; no running program was
+looked at). The profiler zone `assets.manifest_snapshot` is a label and was not mutated.
 
 ## Consequences and costs
 

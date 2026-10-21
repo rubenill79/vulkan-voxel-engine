@@ -34,6 +34,9 @@ std::string statusText(assets::AssetDatabase const &database) {
     text += std::format("install: {} finished imports wait for a later frame (assets.install_budget_us)\n",
                         stats.awaitingInstall);
   }
+  if (stats.manifestWriting) {
+    text += "manifest: being written by a background job\n";
+  }
   text += std::format("cache: {}", database.cacheDirectory().string());
   return text;
 }

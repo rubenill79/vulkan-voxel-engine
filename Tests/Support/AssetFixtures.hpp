@@ -27,6 +27,7 @@
 #include "Assets/Manifest.hpp"
 #include "Events/EventBus.hpp"
 #include "Jobs/JobSystem.hpp"
+#include "Logging/Log.hpp"
 #include "Memory/Tracker.hpp"
 #include "Support/MemoryFiles.hpp"
 #include "Support/TempDir.hpp"
@@ -34,6 +35,17 @@
 namespace support {
 
 inline bool contains(std::string_view text, std::string_view part) { return text.find(part) != std::string_view::npos; }
+
+/** How many of the lines a `MemorySink` kept are warnings on `channel` with `part` in the text. */
+inline std::size_t warningsAbout(std::shared_ptr<logging::MemorySink> const &sink, std::string_view channel, std::string_view part) {
+  std::size_t count = 0;
+  for (logging::MemorySink::Entry const &entry : sink->entries()) {
+    if (entry.channel == channel && entry.level == logging::Level::Warning && contains(entry.message, part)) {
+      ++count;
+    }
+  }
+  return count;
+}
 
 inline std::string textOfBytes(assets::Bytes const &bytes) { return textOf({bytes.data(), bytes.size()}); }
 

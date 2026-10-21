@@ -45,17 +45,8 @@ using support::NamedImporter;
 using support::readText;
 using support::Setup;
 using support::tweakManifest;
+using support::warningsAbout;
 using support::WhisperImporter;
-
-std::size_t warningsAbout(std::shared_ptr<logging::MemorySink> const &sink, std::string_view channel, std::string_view part) {
-  std::size_t count = 0;
-  for (logging::MemorySink::Entry const &entry : sink->entries()) {
-    if (entry.channel == channel && entry.level == logging::Level::Warning && contains(entry.message, part)) {
-      ++count;
-    }
-  }
-  return count;
-}
 
 } // namespace
 
@@ -418,6 +409,7 @@ TEST_CASE("update_counts_the_results_it_installs_and_not_the_ones_the_file_outra
   database->request("b.txt");
   CHECK(setup.jobs.runQueued() == 2);
   CHECK(database->update() == 2);
+  CHECK(setup.jobs.runQueued() == 1); // the update that settled the imports started the manifest write
   CHECK(database->update() == 0);
 
   database->request("c.txt");
@@ -508,7 +500,8 @@ TEST_CASE("saving_the_manifest_writes_the_assets_with_a_result_and_leaves_no_tem
 
   std::error_code ignored;
   fs::remove(setup.manifest(), ignored);
-  database->update(); // what was saved is not saved again
+  database->update(); // what was saved is not saved again ...
+  database->waitIdle(); // ... and a write that update() had started would be finished by now
   CHECK_FALSE(fs::exists(setup.manifest()));
 }
 

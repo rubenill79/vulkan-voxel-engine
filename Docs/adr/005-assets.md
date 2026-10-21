@@ -147,7 +147,9 @@ each dependency's current stamp (a stat in the index, not a read). Whether the c
 the scan; it is found out when it is read (decision 4). The manifest is **only a hint**: a missing, damaged or other-version
 file costs imports, never correctness, and entries for a layer that is not mounted this run are kept and written back, so a
 mod that is unmounted for a session does not lose its cache. It is written through a temporary file and a rename, when every
-queued import has settled and something changed.
+queued import has settled and something changed. **Since 2026-10-21 the write is a Background job** (ADR 007, "The manifest
+write on a job"): `update` only copies what the manifest says, and the sorting, the text and the file are the job's; the
+bytes are the same.
 An import that finds the stamp changed but the bytes (and sidecar, and importer) the same **touches the record and runs no
 importer** ("unchanged"); a touched file is not a changed one.
 
@@ -255,8 +257,9 @@ resources, so a material on its texture needs a mechanism of its own (phase 2).
   file, not by itself.
 - **A layer's limit is fixed when its category is made**; the cvar is read then. Changing `assets.mod_memory_limit` later
   affects layers made after.
-- **The manifest is one JSON file rewritten whole** when imports settle: 254 ms and 16.7 MiB at 50,000 assets, on the
-  owner thread's `update`. It is a once-a-session cost at that size, and a binary or incremental form is the fix.
+- **The manifest is one JSON file rewritten whole** when imports settle: 254 ms and 16.7 MiB at 50,000 assets. It was on the
+  owner thread's `update`; since 2026-10-21 (ADR 007) it is on a job and the frame keeps only the copy of what it says (at most
+  0.27 microseconds an asset, measured at 10,000 assets), so a binary or incremental form now only shortens the job.
 - **`read` of an asset being imported waits for every import in flight**, not only its own (`waitIdle`), since the job
   system's wait is for a group. A frame that reads while a big background import runs can stall.
 - **The generation stamp makes a result for an old file free to throw away, and costs the work** (a long import of a file that

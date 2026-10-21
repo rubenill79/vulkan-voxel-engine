@@ -84,6 +84,13 @@ public:
    */
   std::deque<ImportOutcome> awaitingInstall;
 
+  /**
+   * @brief Why the manifest job could not write, if it could not. A job that fails sets it before it finishes (one that
+   * succeeds leaves it alone) and the owner thread reads and clears it after the job's group is done, so no lock is
+   * needed: one job at a time, and the group orders them.
+   */
+  std::optional<Error> manifestFailure;
+
 private:
   memory::Tracker *tracker_;
   std::function<std::uint64_t(std::string_view)> memoryLimit_;

@@ -127,12 +127,16 @@ TEST_CASE("the_manifest_is_written_only_when_every_finished_import_is_installed"
   Setup setup(0);
   auto const database = finishedImports(setup, 3);
   REQUIRE_FALSE(fs::exists(setup.manifest()));
+  // The write is a job, and a pool with no workers keeps it queued: `runQueued() == 0` says that none was started.
   CHECK(database->update(Budget::nanoseconds(0)) == 1);
-  CHECK_FALSE(fs::exists(setup.manifest())); // two results are still waiting
+  CHECK(setup.jobs.runQueued() == 0); // two results are still waiting
   CHECK(database->update(Budget::nanoseconds(0)) == 1);
+  CHECK(setup.jobs.runQueued() == 0);
+  CHECK(database->update(Budget::nanoseconds(0)) == 1);
+  CHECK(database->stats().manifestWriting); // the last one settled it
   CHECK_FALSE(fs::exists(setup.manifest()));
-  CHECK(database->update(Budget::nanoseconds(0)) == 1);
-  CHECK(fs::exists(setup.manifest())); // the last one settled it
+  database->waitIdle();
+  CHECK(fs::exists(setup.manifest()));
 }
 
 TEST_CASE("waiting_for_the_database_installs_the_whole_backlog_whatever_budget_the_frames_had") {
