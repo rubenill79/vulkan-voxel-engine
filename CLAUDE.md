@@ -30,7 +30,8 @@ headless application
 skeleton that starts these pieces in order, with their tests, and the graphics foundation (`Render/`, a library of its own
 over `Core`: a Vulkan instance and device with VMA, a frame loop paced by a timeline semaphore with the retirement of
 resources, a swapchain, an offscreen target, the window and Slang shaders as assets; ADR 009, **[P]** until the windowed
-run has been done). `Game` is a headless
+run has been done) and, on top of it, pictures and glTF models as assets, bindless textures, a mesh pool, pipelines built on jobs and a
+scene drawn camera-relative into offscreen images (ADR 010, **[P]**, committed 2026-10-27: no window yet). `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input; `--window` opens a window and clears it). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
 thread count; CI also runs it with the hashes pinned, which meets phase 1's exit criterion (2026-10-20). The headless half
@@ -162,7 +163,7 @@ the stack trace of a failed assertion and a crash report have names in them; see
 The code written so far (the ECS registry, the event bus, the resource cache, the job system, the virtual file
 system, the math layer, the log, the crash handler, the serialization layer, apart from its header `GlmTypes.hpp`,
 which describes glm's vectors, the cvars, the profiler, the memory layer, the asset database and the application skeleton) uses none of the third-party libraries
-(`Core` links `glm` and the thread library, and `tinygltf` privately). GLFW, ImGui, stb, Vulkan, VMA and the Slang compiler are `Render`'s. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
+(`Core` links `glm` and the thread library, and `tinygltf` privately, a line that nothing in `Core` uses any more). GLFW, ImGui, stb, tinygltf (its glTF importer), Vulkan, VMA and the Slang compiler are `Render`'s. To check that a dependency is wired up before real code uses it, add a throwaway `.cpp` that uses it, build
 it, and take it out again.
 
 Requires the Vulkan SDK installed and discoverable (`VULKAN_SDK` env var), used for `find_package(Vulkan)`, for `slang.h`
@@ -191,13 +192,20 @@ the math tests, and `RenderTests` and `RenderGpuTests`, the graphics layer's: se
   fuzzing of the loaders, once those exist.
 - **Image regression and budgets** for rendering, from phase 2: frozen poses compared with a tolerance, zero validation
   errors in a scripted run, performance numbers tracked.
-- **Render** (ADR 009 section G): **`RenderTests`** (`Tests/Render/`, 43 cases) holds what needs no GPU and runs everywhere, CI
+- **Render** (ADR 009 section G): **`RenderTests`** (`Tests/Render/`, 202 cases and 209,960 assertions since ADR 010; Debug 12.2 s
+  and Release 1.1 s) holds what needs no GPU and runs everywhere, CI
   included: the policy functions (which frame to wait for, the slot, present mode, surface format, extent, image count, what to do
   about a framebuffer), the scoring and feature check of devices on made-up candidates, the retirement list (8 threads
   retiring 100,000 things while frames advance), the text and counts of validation messages, the barrier fields, the shader
-  binary, the cvars and, where the SDK's `slang.dll` is found, the Slang compiler, the importer and a shader reloaded through the
+  binary, the cvars, the slot table, the range allocator, the upload ring, the pipeline keys, the scene's arithmetic (projection,
+  view, nodes, frame constants), the cooked texture and model formats with every refusal, the texture and glTF importers on
+  hostile input (a truncated or flipped file, a count of 10^9, a path that leaves the folder, JSON 100,000 levels deep) and the
+  chain from an edit of a picture or a model to the resource reloaded in place, and, where the SDK's `slang.dll` is found, the
+  Slang compiler, the importer and a shader reloaded through the
   asset database; **those say `skipped` and return when there is no compiler** (run `RenderTests -s` and look). **`RenderGpuTests`**
-  (`Tests/RenderGpu/`, 10 cases, a `gpu::World` that makes a device for no surface) renders offscreen and never opens a
+  (`Tests/RenderGpu/`, 85 cases and 46,717 assertions, Debug 14.8 s and Release 14.7 s, a `gpu::World` that makes a device for no
+  surface; the bindless set, uploads, textures, the mesh pool, models, pipelines and the scene, with **image regression**: a frozen
+  scene drawn offscreen and read back, compared with a tolerance of two levels, the same object at 1 m, 1 km, 1,000 km and 1 AU) renders offscreen and never opens a
   window; it is built only with `-DENGINE_GPU_TESTS=ON` and registered under the label `gpu` (`ctest -L gpu`, TIMEOUT 300), CI
   does not set it (no GPU there, no software Vulkan: ADR 009 question 3), a test says `skipped` when no GPU can run the engine,
   and **every test checks that the validation layer said nothing**. On this machine check `nvidia-smi` first, keep
@@ -346,8 +354,8 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   from `Core/Src/` (`CONFIGURE_DEPENDS`, so new files are picked up on reconfigure) and grouped by subsystem, as
   the headers and the tests are: `Core/Src/<Subsystem>/X.cpp` implements `Core/Include/<Subsystem>/X.hpp`, and
   `Tests/<Subsystem>/` tests it. Public headers live in `Core/Include` (the include dir). Links `glm` and
-  `Threads::Threads` `PUBLIC`, so anything linking `Core` gets these transitively (`tinygltf` privately: only the glTF
-  loader's `.cpp` includes its header). Since ADR 009 it links no window, no ImGui, no stb and no Vulkan and carries none of
+  `Threads::Threads` `PUBLIC`, so anything linking `Core` gets these transitively (`tinygltf` privately, a leftover: the glTF
+  importer is `Render`'s since ADR 010 and nothing in `Core` includes its header). Since ADR 009 it links no window, no ImGui, no stb and no Vulkan and carries none of
   Vulkan-Hpp's definitions: those are `Render`'s, so that a lower layer cannot include a graphics header because its target
   cannot see it. How the plan's layers map onto folders and libraries: `Core` (L0 and L1) and `Render` (L2) are two libraries;
   L3 and up are not decided yet.
@@ -382,11 +390,91 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   `VkShaderModule`**: the owner of a pipeline rebuilds it when the resource's `version()` goes up and retires the old pipeline).
   Without `slang.h` the importer is built to say that no compiler is available. **Measured** (Release, RTX 3060 Ti, offscreen):
   an empty frame is 28.6 microseconds at two frames in flight (54.5 at one, 29.1 at three; 92 with the validation layer on).
-  Not there yet: the descriptor and bindless model, pipelines, the render graph, a mesh pool, `VK_EXT_memory_budget` and budgets
-  for the heaps, GPU timestamps for the profiler, synchronization validation, ImGui on a frame, and anything on Linux beyond the
-  syntax check (against Ubuntu 24.04's Vulkan 1.3.275 headers, which found a callback type that the SDK's headers hide). **Not
-  shown: a window.** Nothing here opened one; the swapchain, its semaphores and the surface path of the device are code that
-  compiles and has been read, until the owner's `Game --window --frames 12000 --stress` exits 0.
+  **Slots, textures and models as assets (ADR 010, 2026-10-22, **[P]**, committed 2026-10-27).** `rhi::SlotTable`
+  (`RHI/SlotTable.hpp`): the CPU side of the bindless set's slots, an index and a generation, `release` parks a slot and
+  `reclaim(completedFrame)` hands it out again only after the frame that may still read it has completed, a stale generation is
+  refused, one mutex. **`textures::`** (`Render/Include/Textures/`): `TextureBinary` (kind `Image2D` or `Array2D`, format RGBA8 sRGB or
+  unorm, filter, size, layers, mips and one blob with every level of every layer, in the binary format; `validate` checks each
+  size against the others before anyone allocates; at most 16,384 on a side, 2,048 layers, 256 MiB cooked), `Mips.hpp`
+  (`buildLevels`: the chain is made **at import**, a 2 x 2 average in integers for data and in linear light for sRGB, with tables
+  made by `math::pow` so they are the same bits everywhere, one chain for each layer so tiles never bleed) and `TextureImporter`
+  (`.png .jpg .jpeg .tga .bmp`, sidecar `{"srgb", "mips", "filter"}`) with `TextureArrayImporter` (`.texarray.json`:
+  `{"tiles": [...]}`, a dependency on each tile, all one size). **The engine's one `stb_image` is defined in `TextureImporter.cpp`**
+  (PNG, JPEG, TGA and BMP only, `STBI_MAX_DIMENSIONS` 16384); `decodeImage(bytes, name, CookShape{layers, mips})` reads the size with
+  `stbi_info` and refuses the **whole texture's** cooked size (layers times levels) before it allocates a pixel. **`models::`**
+  (`Render/Include/Models/`): `ModelBinary` (nodes with the parent first, meshes of primitives with 32-byte vertices
+  `position, normal, texcoord`, `uint32` indices, bounds, the metallic-roughness subset of materials and its images, decoded and
+  mipped like any texture and **embedded in the model's blob**; `validate` is the one place that knows what a consistent model is)
+  and `GltfImporter` (`.glb .gltf`, tinygltf version 3: it parses the document and loads buffers but decodes no image and reads no
+  accessor, so the importer reads accessors itself with its own bounds checks; it refuses a required extension other than
+  `KHR_mesh_quantization`, a sparse accessor, a path that leaves the folder and a node reached twice, leaves out skins, morph
+  targets, animations, points and lines with **one warning that counts them**, and makes flat normals where a file has none; a file
+  it names is a dependency, and a texture a model names by path is embedded,
+  not an `AssetRef`, because the database does not track another asset's cooked result). `Game`'s `main` registers all three.
+  **Tested** by 118 new `RenderTests` cases (the pinned golden hashes of two cooked pictures and a cooked model among them) and,
+  for the 35 `.glb` of `vibe-coded` as a throwaway check, all cook (20,300 vertices, 379 images, 26.6 MiB, 115 ms in Debug).
+  **Mutation testing** (`tmp`-only harness, operator mutants in code only, one build and one whole run of `RenderTests` for each):
+  the picture, model-format and slot files 554 mutants (365 caught, 69 did not compile, 120 survived; a second pass and two tests
+  left 34 that cannot be told apart, listed in ADR 010), and `GltfImporter.cpp` 1,201 (961 caught, 108 did not compile, 132 left after
+  four passes, all of them equivalent or out of reach: 37 that tinygltf's own checks of ranges, strides, counts, component types,
+  indices and finite numbers refuse first, 27 that touch memory only, 25 of tinygltf's options and of the warnings it never gives,
+  16 choices of branch in the matrix's rotation that give the same quaternion to the last bit of a float, 15 values that are set
+  again before they are read, 11 edges that need about 256 MiB of input, 1 edge that no `double` holds). The survivors found gaps
+  in the tests (the accessor's own offset, strips and fans, a mirror on every axis of a matrix, a child of the first node in a file
+  with no scenes, a model file of exactly the most bytes, the exact text of the refusals of a data URI and of a percent escape) and
+  showed that **tinygltf version 3 checks accessor ranges, strides, counts, component types, indices and numbers that are not finite
+  before the importer does**, so the importer's own checks of those are defence in depth that no file reaches. `Core` still links tinygltf
+  privately (a line ADR 009 left for a loader that was to be in `Core`; nothing in `Core` includes it now, and removing it is a
+  scaffold change for the owner's call).
+  **Drawing a scene: the GPU half (ADR 010, 2026-10-22, **[P]**, committed 2026-10-27; the numbers and the findings are in the ADR's
+  "Result: the GPU half").** **`rhi::BindlessSet`** (`RHI/Bindless.hpp`): one descriptor set for the whole engine, a runtime
+  array of sampled images at binding 0 and a table of 64 samplers at binding 1 (four `SamplerKind`s), slot 0 the checkerboard of a
+  missing texture and slot 1 the grey of one still loading, a slot let go of through the `Retirer`, 128 bytes of push constants;
+  **`RingAllocator`** and **`Uploader`** (`RHI/Ring.hpp`, `Upload.hpp`): a staging ring (`render.staging_mb`) and **a byte budget a
+  frame** (`render.upload_budget_mb`, **16 by default, not the ADR's 64**: a 64 MiB copy takes 2.5 ms, 41% of a 164 Hz frame), the
+  copies recorded into the frame's own command buffer, so a texture or a mesh shows up a few frames after it was asked for and a
+  completion that arrives for a thing already let go is ignored; **`textures::GpuTextures`** and `ImageUpload` (a cooked texture to a
+  `VkImage` with its mips and a slot), **`rhi::RangeAllocator`** (a VMA virtual block, no GPU memory of its own), **`MeshPool`** and
+  `Mesh` (one big vertex buffer and one index buffer that meshes take ranges of, freed through the `Retirer`), **`models::GpuModels`**
+  and `GpuModel` (a cooked model's meshes and textures made resident, replaced in place when the asset reloads, `ready()` only when
+  everything it draws is there) and **`rhi::PipelineLibrary`** (`RHI/Pipelines.hpp`: a pipeline is built on a Background job from a
+  `GraphicsPipelineDesc` and the shader asset's `version()`, `get` returns null until it is ready, a persistent `VkPipelineCache`
+  in the state folder, the old pipeline retired when a shader is reloaded). **`scene::`** (`Scene/SceneTypes.hpp`, `ScenePass.hpp`,
+  `Render/Resources/shaders/scene.slang`, the engine's own shaders, in a folder of `Render/`: the GPU tests put the file into their
+  virtual file system through `ENGINE_RENDER_RESOURCES_DIR`, and nothing in `Game` mounts that folder yet): the
+  **camera-relative** scene (a `Camera` and an object's `Placement` are a frame and a `double` pose; `placeNodes` and `SceneList`
+  make, in `double`, each draw's offset from the camera and cast it last, through `universe::FrameTree::relative`, so the shader has no
+  world position in it), a **reverse-Z projection with an infinite far plane** (depth cleared to 0 and compared GREATER, `D32Sfloat`,
+  the y flip in the matrix), the **scene pass** into an HDR target (`R16G16B16A16Sfloat`: the base colour of a draw times its
+  texture times a sun and an ambient term) and the **present pass** (a full-screen triangle with Reinhard's curve and an exposure,
+  and the sRGB encoding when the target is not already sRGB); vertices are **pulled by address** from the mesh pool and a draw's data
+  and the frame's constants are read through pointers (buffer device address), so the only descriptor set is the bindless one.
+  **Measured** (Release, RTX 3060 Ti, idle GPU, a throwaway probe that is not in the repository): a pipeline for the real
+  `scene.slang` that nobody has built takes **9.7 to 10.4 ms** at the median (19 to 20 at the worst; the gate was 100) and **0.10 ms**
+  from the same cache or **0.08 ms** from a cache blob read back (27 KB); vertices **pulled against fetched** on the real chunk
+  mesher's output (1,152 chunks, 1,648,524 vertices, 824,262 triangles): identical pictures (0 of 3,686,400 pixels differ) and
+  **1.7418 against 1.7428 ms** at 2560 x 1440, so pulled stands; a copy beside a frame's work on a **transfer-only queue against the
+  graphics queue**: the transfer queue made the work finish **10.7% later at 16 MiB and 22.7% later at 64 MiB** (3.57 against 3.95 ms,
+  5.44 against 6.68), so the queues did not overlap and **one queue stands**. **Three findings that no reading made:** the front face
+  is **counter-clockwise** (the projection's y flip is what makes the picture upright in Vulkan's y-down framebuffer, and glTF's
+  faces stay counter-clockwise); Slang's `SV_InstanceID` leaves out the base instance and its `SV_VertexID` the base vertex, so a
+  shader that needs them reads `SV_VulkanInstanceID` and `SV_VulkanVertexID` (the first run of the pulled-against-fetched probe
+  drew from the wrong place, 2.5% of the pixels different and "34% faster": comparing the two pictures caught it, the timing alone
+  would have recorded a win). **Tested** by 41 new `RenderTests` cases and 75 new `RenderGpuTests` cases beyond the importers' (the
+  scene's: 11 pure and 17 GPU) and **295 deliberate breakages of the GPU half: 290 caught, 4 that cannot be told apart here and 1
+  redundant check removed** (`Bindless` 8 of 8, `Ring` 9 of 9, `Upload` 12 of 13, `GpuTextures` 18 of 19, `RangeAllocator` 12 of 12,
+  `MeshPool` 21 of 22, `GpuModels` 32 of 33, `Pipelines` 69 of 70, the scene 109 of 109 across `SceneTypes`, `ScenePass` and
+  `scene.slang`; the scene's first pass left two gaps, now closed: the order a frame's turn and an object's turn are composed in, and
+  a model that is not ready adding no draws). All 39 new or changed `.cpp` pass `clang -fsyntax-only` for x86_64 Linux against Ubuntu
+  24.04's headers under `-Werror`. **Not shown:** a window (nothing renders to a swapchain: the passes draw into offscreen images that
+  the tests read back), `Game --scene` (a fly camera needs input, ADR 012: not written), array textures on the GPU, the
+  metallic-roughness and normal maps, the cost of the real scene shader on a big scene, and anything run on Linux (so the pinned
+  `descriptionKey` golden is this machine's own output). **Not there yet:** the render graph (ADR 011), input, ImGui on a frame and
+  GPU timestamps for the profiler (ADR 012), `VK_EXT_memory_budget` and budgets for the heaps, a streaming budget for meshes and
+  textures, synchronization validation, and anything on Linux beyond the syntax check (against Ubuntu 24.04's Vulkan 1.3.275
+  headers, which found a callback type that the SDK's headers hide). **Not shown: a window.** Nothing here opened one; the swapchain,
+  its semaphores and the surface path of the device are code that compiles and has been read, until the owner's `Game --window
+  --frames 12000 --stress` exits 0.
 - **ECS** (`Core/Include/ECS/`, `Core/Src/ECS/`, namespace `ecs`): `Entity` (32-bit index + 32-bit generation),
   `EntityAllocator` (slots, free list, aliveness), `ComponentPool<T>` (a sparse set per component type), `Registry`
   (`create`/`destroy`/`isAlive`, `add`/`get`/`tryGet`/`has`/`remove<T>`, `view<Ts...>()`) and `View`. Components are
@@ -1180,7 +1268,8 @@ it sets the default of `log.level`); a problem is a
   | Vulkan Memory Allocator (`GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator`) | `vma` | v3.4.0 | GPU memory (`Render/` only; header-only, implemented in one file, `Render/Src/RHI/VmaImplementation.cpp`) |
 
   They live under `Core/` (not the repo root) because they were `Core`'s first; the targets are global, and `Render/` links
-  the graphics ones (GLFW, ImGui, stb, VMA) while `Core` links `glm` and `tinygltf`. `imgui-docking/CMakeLists.txt`,
+  the graphics ones (GLFW, ImGui, stb, VMA) and, privately, tinygltf (the glTF importer), while `Core` links `glm` (and still `tinygltf`
+  privately, a leftover that nothing uses). `imgui-docking/CMakeLists.txt`,
   `stb/CMakeLists.txt` and `tinygltf/CMakeLists.txt` are all hand-written by us — imgui-docking's because upstream ships
   none at all, the latter two because upstream's own build (stb: none exists; tinygltf: tests, a fuzzer and examples)
   isn't what we want. imgui-docking's builds core ImGui + the GLFW/Vulkan backends; stb's is just an `INTERFACE` include
@@ -1211,7 +1300,8 @@ it sets the default of `log.level`); a problem is a
   their headers are system includes and are not held to it (today none of the five warns under these flags). A new
   target of ours links `EngineWarnings` too. No `-Werror` unless `-DENGINE_WARNINGS_AS_ERRORS=ON`, which CI passes.
 - `#define STB_IMAGE_IMPLEMENTATION` (which pulls in `stb_image.h`'s actual function bodies, not just declarations) lives in
-  the one `.cpp` that calls into stb_image (the texture loader; it does not exist yet on this branch). Only one TU in the
+  the one `.cpp` that calls into stb_image (the texture loader, `Render/Src/Textures/TextureImporter.cpp`, with only PNG, JPEG, TGA and
+  BMP compiled in; the glTF importer decodes its pictures through that file's `decodeImage`). Only one TU in the
   whole program may define it, so don't add it anywhere else. tinygltf needs no such define: version 3 is built as a
   library of its own, and `TINYGLTF3_ENABLE_STB_IMAGE` stays off in it so that it never carries a second stb_image.
 

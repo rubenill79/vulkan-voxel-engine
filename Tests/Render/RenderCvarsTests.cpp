@@ -12,6 +12,10 @@ TEST_CASE("the_render_cvars_start_at_their_defaults_and_take_the_names_the_conso
   RenderCvars const cvars(registry);
 
   CHECK(cvars.framesInFlight.get() == 2);
+  CHECK(cvars.maxTextures.get() == 65536);
+  CHECK(cvars.anisotropy.get() == 1.0f);
+  CHECK(cvars.uploadBudgetMb.get() == 16);
+  CHECK(cvars.stagingMb.get() == 128);
   CHECK(cvars.gpu.get().empty());
   CHECK(cvars.presentMode.get() == PresentPreference::Fifo);
 #ifdef NDEBUG
@@ -58,4 +62,38 @@ TEST_CASE("frames_in_flight_is_held_between_1_and_the_most_the_loop_supports") {
   CHECK_FALSE(registry.set("render.frames_in_flight", "0"));
   CHECK_FALSE(registry.set("render.frames_in_flight", "4"));
   CHECK(cvars.framesInFlight.get() == 3);
+}
+
+TEST_CASE("the_texture_upload_and_filtering_cvars_are_held_to_their_ranges_and_only_the_anisotropy_is_live") {
+  cvar::Registry registry;
+  RenderCvars const cvars(registry);
+  registry.finishStartup();
+
+  CHECK(registry.set("render.anisotropy", "8"));
+  CHECK_FALSE(registry.info("render.anisotropy")->pendingRestart);
+  CHECK(cvars.anisotropy.get() == 8.0f);
+  CHECK_FALSE(registry.set("render.anisotropy", "0.5"));
+  CHECK_FALSE(registry.set("render.anisotropy", "17"));
+  CHECK(cvars.anisotropy.get() == 8.0f);
+
+  for (char const *name : {"render.max_textures", "render.upload_budget_mb", "render.staging_mb"}) {
+    CAPTURE(name);
+    CHECK(registry.set(name, "32"));
+    CHECK(registry.info(name)->pendingRestart);
+  }
+  // The values in use do not move until the next run.
+  CHECK(cvars.maxTextures.get() == 65536);
+  CHECK(cvars.uploadBudgetMb.get() == 16);
+  CHECK(cvars.stagingMb.get() == 128);
+
+  CHECK_FALSE(registry.set("render.max_textures", "15"));
+  CHECK_FALSE(registry.set("render.max_textures", "1048577"));
+  CHECK_FALSE(registry.set("render.upload_budget_mb", "0"));
+  CHECK_FALSE(registry.set("render.upload_budget_mb", "1025"));
+  CHECK_FALSE(registry.set("render.staging_mb", "0"));
+  CHECK_FALSE(registry.set("render.staging_mb", "4097"));
+  CHECK(registry.set("render.max_textures", "16"));
+  CHECK(registry.set("render.max_textures", "1048576"));
+  CHECK(registry.set("render.upload_budget_mb", "1024"));
+  CHECK(registry.set("render.staging_mb", "4096"));
 }

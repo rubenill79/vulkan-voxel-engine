@@ -1,0 +1,172 @@
+#include "Textures/TextureImporter.hpp"
+
+#include <cstring>
+#include <format>
+
+#include "Logging/Log.hpp"
+#include "Serialization/Binary.hpp"
+#include "Serialization/Convert.hpp"
+#include "Serialization/Json.hpp"
+#include "VFS/Path.hpp"
+
+// Only the formats the engine takes from files, so that a mod's file reaches no other decoder. Defined in this one file.
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_TGA
+#define STBI_ONLY_BMP
+#define STBI_NO_STDIO
+#define STBI_MAX_DIMENSIONS 16384
+#include "stb_image.h"
+
+namespace textures {
+
+namespace {
+
+logging::Channel const channel{"render.textures"};
+
+/** The sidecar's keys read into `settings`; a problem is the sentence that names the sidecar. */
+std::expected<void, std::string> readSettings(assets::ImportContext const &context, TextureSettings &settings) {
+  serialization::ReadReport const report = serialization::fromValue(context.settings(), settings);
+  std::string problems;
+  for (serialization::Issue const &issue : report.issues) {
+    std::string line = std::format("{}.meta: {}: {}", context.path(), issue.path, issue.message);
+    if (issue.severity == serialization::Severity::Warning) {
+      logging::warning(channel, "{}", line);
+    } else {
+      problems += problems.empty() ? "" : "\n";
+      problems += line;
+    }
+  }
+  if (!report.ok()) {
+    return std::unexpected(std::move(problems));
+  }
+  return {};
+}
+
+} // namespace
+
+std::expected<Rgba8, std::string> decodeImage(std::span<std::byte const> bytes, std::string_view name, CookShape shape) {
+  if (bytes.size() > static_cast<std::size_t>(INT32_MAX)) {
+    return std::unexpected(std::format("{}: the file is too large to be a picture", name));
+  }
+  auto const *const data = reinterpret_cast<stbi_uc const *>(bytes.data());
+  int const length = static_cast<int>(bytes.size());
+  int width = 0;
+  int height = 0;
+  int channels = 0;
+  if (!stbi_info_from_memory(data, length, &width, &height, &channels)) {
+    return std::unexpected(std::format("{}: not a PNG, JPEG, TGA or BMP picture that can be read ({})", name, stbi_failure_reason()));
+  }
+  // A top-down BMP says its height as a negative number, and `stbi_info` passes that on.
+  std::int64_t const rows = height < 0 ? -std::int64_t{height} : std::int64_t{height};
+  if (width <= 0 || rows <= 0 || width > static_cast<std::int64_t>(maxDimension) || rows > static_cast<std::int64_t>(maxDimension)) {
+    return std::unexpected(std::format("{}: {} x {} pixels, over the limit of {} on a side", name, width, rows, maxDimension));
+  }
+  std::uint32_t const levels = shape.mips ? fullMipCount(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(rows)) : 1;
+  std::uint64_t const cooked = chainBytes(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(rows), shape.layers, levels);
+  if (cooked > maxCookedBytes) {
+    return std::unexpected(std::format("{}: {} x {} pixels in {} layers and {} levels is {} bytes, over the limit of {} bytes", name, width, rows,
+                                       shape.layers, levels, cooked, maxCookedBytes));
+  }
+  stbi_uc *const pixels = stbi_load_from_memory(data, length, &width, &height, &channels, 4);
+  if (pixels == nullptr) {
+    return std::unexpected(std::format("{}: cannot decode the picture ({})", name, stbi_failure_reason()));
+  }
+  Rgba8 image;
+  image.width = static_cast<std::uint32_t>(width);
+  image.height = static_cast<std::uint32_t>(height);
+  image.pixels.assign(pixels, pixels + std::size_t{image.width} * image.height * 4);
+  stbi_image_free(pixels);
+  return image;
+}
+
+TextureBinary cookTexture(std::span<Rgba8 const> layers, TextureKind kind, TextureSettings const &settings) {
+  TextureBinary texture;
+  texture.kind = kind;
+  texture.format = settings.srgb ? TextureFormat::R8G8B8A8Srgb : TextureFormat::R8G8B8A8Unorm;
+  texture.filter = settings.filter;
+  texture.width = layers.front().width;
+  texture.height = layers.front().height;
+  texture.layers = static_cast<std::uint32_t>(layers.size());
+  texture.mips = settings.mips ? fullMipCount(texture.width, texture.height) : 1;
+  texture.bytes = buildLevels(layers, settings.srgb, texture.mips);
+  return texture;
+}
+
+std::expected<assets::Bytes, std::string> encodeTexture(TextureBinary const &texture, assets::ImportContext &context) {
+  std::expected<std::vector<std::uint8_t>, serialization::Issue> encoded = serialization::toBinary(texture);
+  if (!encoded) {
+    return std::unexpected(serialization::formatBinary(encoded.error(), context.path()));
+  }
+  assets::Bytes result(&context.memory());
+  result.resize(encoded->size());
+  std::memcpy(result.data(), encoded->data(), encoded->size());
+  return result;
+}
+
+std::expected<assets::Bytes, std::string> TextureImporter::import(assets::ImportContext &context) const {
+  TextureSettings settings;
+  if (std::expected<void, std::string> const read = readSettings(context, settings); !read) {
+    return std::unexpected(read.error());
+  }
+  std::expected<Rgba8, std::string> image = decodeImage(context.source(), context.path(), CookShape{1, settings.mips});
+  if (!image) {
+    return std::unexpected(std::move(image.error()));
+  }
+  TextureBinary const texture = cookTexture(std::span<Rgba8 const>(&*image, 1), TextureKind::Image2D, settings);
+  return encodeTexture(texture, context);
+}
+
+std::expected<assets::Bytes, std::string> TextureArrayImporter::import(assets::ImportContext &context) const {
+  std::string_view const text = context.sourceText();
+  std::expected<serialization::Value, serialization::Issue> parsed = serialization::parseJson(text, serialization::ParseLimits::untrusted());
+  if (!parsed) {
+    return std::unexpected(serialization::format(parsed.error(), context.path(), text));
+  }
+  TextureArrayFile file;
+  serialization::ReadReport const report = serialization::fromValue(*parsed, file);
+  std::string problems;
+  for (serialization::Issue const &issue : report.issues) {
+    std::string line = serialization::format(issue, context.path(), text);
+    if (issue.severity == serialization::Severity::Warning) {
+      logging::warning(channel, "{}", line);
+    } else {
+      problems += problems.empty() ? "" : "\n";
+      problems += line;
+    }
+  }
+  if (!report.ok()) {
+    return std::unexpected(std::move(problems));
+  }
+  if (file.tiles.empty() || file.tiles.size() > maxLayers) {
+    return std::unexpected(std::format("{}: a texture array has 1 to {} tiles, this lists {}", context.path(), maxLayers, file.tiles.size()));
+  }
+
+  std::vector<Rgba8> layers;
+  layers.reserve(file.tiles.size());
+  for (std::string const &tile : file.tiles) {
+    if (std::string_view const problem = vfs::pathProblem(tile); !problem.empty()) {
+      return std::unexpected(std::format("{}: the tile \"{}\" is not a path: {}", context.path(), tile, problem));
+    }
+    std::expected<assets::Bytes, std::string> bytes = context.readDependency(tile);
+    if (!bytes) {
+      return std::unexpected(std::format("{}: {}", context.path(), bytes.error()));
+    }
+    std::expected<Rgba8, std::string> image =
+        decodeImage(std::span<std::byte const>(bytes->data(), bytes->size()), tile, CookShape{static_cast<std::uint32_t>(file.tiles.size()), file.mips});
+    if (!image) {
+      return std::unexpected(std::format("{}: {}", context.path(), image.error()));
+    }
+    if (!layers.empty() && (image->width != layers.front().width || image->height != layers.front().height)) {
+      return std::unexpected(std::format("{}: the tile \"{}\" is {} x {} and the first is {} x {}: the tiles of an array are all one size",
+                                         context.path(), tile, image->width, image->height, layers.front().width, layers.front().height));
+    }
+    layers.push_back(std::move(*image));
+  }
+  TextureSettings const settings{file.srgb, file.mips, file.filter};
+  TextureBinary const texture = cookTexture(layers, TextureKind::Array2D, settings);
+  return encodeTexture(texture, context);
+}
+
+} // namespace textures

@@ -21,6 +21,16 @@ RenderCvars::RenderCvars(cvar::Registry &registry) {
   framesInFlight = registry.define<std::uint32_t>(
       "render.frames_in_flight", 2u,
       Meta("How many frames the CPU may get ahead of the GPU.").withRange(1, maxFramesInFlight).restartOnly());
+  maxTextures = registry.define<std::uint32_t>(
+      "render.max_textures", 65536u,
+      Meta("Slots of the bindless images array; the GPU's own limit lowers it.").withRange(16, 1048576).restartOnly());
+  anisotropy = registry.define<float>(
+      "render.anisotropy", 1.0f, Meta("Anisotropic filtering of the linear samplers, 1 is off; the GPU's limit applies.").withRange(1, 16));
+  uploadBudgetMb = registry.define<std::uint32_t>(
+      "render.upload_budget_mb", 16u,
+      Meta("The most megabytes of copies a frame records (the first queued upload always goes).").withUnit("MiB").withRange(1, 1024).restartOnly());
+  stagingMb = registry.define<std::uint32_t>(
+      "render.staging_mb", 128u, Meta("The staging ring that copies pass through.").withUnit("MiB").withRange(1, 4096).restartOnly());
 }
 
 } // namespace rhi

@@ -74,6 +74,8 @@ if(ENGINE_GPU_TESTS)
     add_executable(RenderGpuTests ${RENDER_GPU_TEST_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/Support/TempDir.cpp")
     target_link_libraries(RenderGpuTests PRIVATE Render EngineWarnings doctest::doctest_with_main)
     target_include_directories(RenderGpuTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    # The scene tests read the engine's own shaders from the source tree, as the base layer of a virtual file system.
+    target_compile_definitions(RenderGpuTests PRIVATE "ENGINE_RENDER_RESOURCES_DIR=\"${CMAKE_SOURCE_DIR}/Render/Resources\"")
     # A GPU test is allowed longer than a unit test: a device takes a moment to make and a shader to compile.
     doctest_discover_tests(RenderGpuTests PROPERTIES TIMEOUT 300 LABELS gpu)
 endif()

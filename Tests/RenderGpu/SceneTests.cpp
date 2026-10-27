@@ -1,0 +1,922 @@
+// The scene pass and the present pass on a real GPU (Docs/adr/010-drawing-a-scene.md, sections E and F): models from cooked files, drawn
+// with pulled vertices and bindless textures into an HDR image, tone-mapped into an offscreen target and read back. Frozen poses and
+// computed colours, with a tolerance of two levels (the first image regression of the plan's testing section), and the same object at
+// 1 m, 1 km, 1,000 km and 1 AU, which must give one picture: the render half of spike S1 in miniature. No window.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <format>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <doctest/doctest.h>
+
+#include "Assets/AssetDatabase.hpp"
+#include "Assets/AssetResources.hpp"
+#include "Assets/Importers.hpp"
+#include "BindlessRig.hpp"
+#include "Models/GltfImporter.hpp"
+#include "Models/GpuModels.hpp"
+#include "RHI/MeshPool.hpp"
+#include "RHI/Pipelines.hpp"
+#include "RHI/Upload.hpp"
+#include "Scene/ScenePass.hpp"
+#include "Support/AssetFixtures.hpp"
+#include "Support/GltfBuilders.hpp"
+#include "Support/ImageBuilders.hpp"
+#include "Textures/TextureImporter.hpp"
+#include "Universe/Frames.hpp"
+
+using namespace rhi;
+using namespace models;
+using namespace scene;
+using namespace shaders;
+using gpurig::at;
+using gpurig::near;
+using gpurig::Pixel;
+
+namespace {
+
+constexpr std::uint32_t side = 32;
+constexpr double halfPi = 1.5707963267948966;
+
+std::string readText(std::filesystem::path const &path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+/** What the present pass makes of a linear value: exposure, Reinhard, sRGB encoding, a byte. */
+std::uint8_t shown(double linear, double exposure = 1.0) {
+  double const hdr = linear * exposure;
+  double const mapped = hdr / (1.0 + hdr);
+  double const encoded = mapped <= 0.0031308 ? 12.92 * mapped : 1.055 * std::pow(mapped, 1.0 / 2.4) - 0.055;
+  return static_cast<std::uint8_t>(std::lround(encoded * 255.0));
+}
+
+Pixel shownColor(double r, double g, double b) { return {shown(r), shown(g), shown(b), 255}; }
+
+/** How a quad's file differs from the plain one. */
+struct QuadStyle {
+  /** The texture coordinates run from 0 to this. */
+  float uvMax = 1.0f;
+  /** glTF's wrap mode of the sampler: 33071 clamps, 10497 repeats. */
+  int wrap = 33071;
+  /** The primitive names no material at all. */
+  bool noMaterial = false;
+  /** The mesh is on a node under another that moves everything by half a metre along x. */
+  bool nested = false;
+  /** The triangles wind the other way round: seen from +z the quad is showing its back. */
+  bool reversed = false;
+};
+
+/** A quad of side 2 centred on the origin facing +z: its picture's top is at +y. */
+support::BinBuffer quadBin(float uvMax = 1.0f, bool reversed = false) {
+  support::BinBuffer bin;
+  bin.floats({-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0});
+  bin.floats({0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1});
+  bin.floats({0, uvMax, uvMax, uvMax, uvMax, 0, 0, 0});
+  if (reversed) {
+    bin.u16s({0, 2, 1, 0, 3, 2});
+  } else {
+    bin.u16s({0, 1, 2, 0, 2, 3});
+  }
+  return bin;
+}
+
+/** The picture of the textured quad: red, green on the top row; blue, white below. */
+std::vector<std::uint8_t> fourColorPng() {
+  std::vector<std::uint8_t> const pixels{255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+  return support::png(2, 2, pixels);
+}
+
+std::vector<std::uint8_t> flatPng(std::uint8_t red, std::uint8_t green, std::uint8_t blue) {
+  std::vector<std::uint8_t> pixels(2 * 2 * 4);
+  for (std::size_t i = 0; i < pixels.size(); i += 4) {
+    pixels[i] = red;
+    pixels[i + 1] = green;
+    pixels[i + 2] = blue;
+    pixels[i + 3] = 255;
+  }
+  return support::png(2, 2, pixels);
+}
+
+struct SceneWorld {
+  SceneWorld() {
+    setup.files.set("shaders/scene.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/scene.slang"));
+    database = std::make_unique<assets::AssetDatabase>(setup.config());
+    REQUIRE(database->addImporter(std::make_unique<SlangImporter>()));
+    REQUIRE(database->addImporter(std::make_unique<assets::JsonImporter>()));
+    REQUIRE(database->addImporter(std::make_unique<textures::TextureImporter>()));
+    REQUIRE(database->addImporter(std::make_unique<GltfImporter>()));
+  }
+
+  void put(std::string const &path, std::vector<std::uint8_t> const &bytes) {
+    setup.files.source->set(path, std::as_bytes(std::span(bytes.data(), bytes.size())));
+  }
+
+  void putText(std::string const &path, std::string const &text) { setup.files.set(path, text); }
+
+  /** `models/<stem>.gltf` with a quad, a material (JSON text) and, if `png` is not empty, its picture as the base colour. */
+  void putQuad(std::string const &stem, std::string const &factor, std::vector<std::uint8_t> const &png = {}, QuadStyle const &style = {}) {
+    support::GltfParts parts;
+    parts.meshes = style.noMaterial ? R"([{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3}]}])"
+                                    : R"([{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3,"material":0}]}])";
+    if (style.nested) {
+      parts.nodes = R"([{"translation":[0.5,0,0],"children":[1]},{"mesh":0}])";
+    }
+    parts.bufferViews = R"([{"buffer":0,"byteOffset":0,"byteLength":48,"target":34962},{"buffer":0,"byteOffset":48,"byteLength":48,"target":34962},)"
+                        R"({"buffer":0,"byteOffset":96,"byteLength":32,"target":34962},{"buffer":0,"byteOffset":128,"byteLength":12,"target":34963}])";
+    parts.accessors = R"([{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]},)"
+                      R"({"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":4,"type":"VEC2"},)"
+                      R"({"bufferView":3,"componentType":5123,"count":6,"type":"SCALAR"}])";
+    if (style.noMaterial) {
+      // no material: nothing else to write
+    } else if (png.empty()) {
+      parts.materials = std::format(R"([{{"pbrMetallicRoughness":{{"baseColorFactor":{}}}}}])", factor);
+    } else {
+      parts.materials = std::format(R"([{{"pbrMetallicRoughness":{{"baseColorFactor":{},"baseColorTexture":{{"index":0}}}}}}])", factor);
+      parts.textures = R"([{"source":0,"sampler":0}])";
+      parts.images = std::format(R"([{{"uri":"{}.png"}}])", stem);
+      parts.samplers = std::format(R"([{{"magFilter":9728,"minFilter":9728,"wrapS":{0},"wrapT":{0}}}])", style.wrap);
+      put("models/" + stem + ".png", png);
+    }
+    parts.bufferLength = 140;
+    parts.bufferUri = stem + ".bin";
+    std::string const json = support::gltfJson(parts);
+    put("models/" + stem + ".gltf", std::vector<std::uint8_t>(json.begin(), json.end()));
+    support::BinBuffer const bin = quadBin(style.uvMax, style.reversed);
+    put("models/" + stem + ".bin", bin.bytes);
+  }
+
+  void start() {
+    setup.files.files.rescan();
+    database->scan();
+    shaderResources = std::make_unique<assets::AssetResources<ShaderBinary>>(*database, setup.bus, shaderDecoder());
+    meshes = std::make_unique<assets::AssetResources<ModelBinary>>(*database, setup.bus, modelDecoder());
+  }
+
+  /** An edit of the files, seen by the database and delivered to the resources. */
+  void edit() {
+    database->apply(setup.files.files.rescan());
+    database->waitIdle();
+    database->update();
+    setup.bus.dispatch();
+  }
+
+  support::Setup setup;
+  std::unique_ptr<assets::AssetDatabase> database;
+  std::unique_ptr<assets::AssetResources<ShaderBinary>> shaderResources;
+  std::unique_ptr<assets::AssetResources<ModelBinary>> meshes;
+};
+
+/** True, with a message, when this machine has no Slang compiler: the test then says `skipped` and returns. */
+bool noCompiler(SceneWorld &assets) {
+  auto const shader = assets.shaderResources->acquire("shaders/scene.slang");
+  if (!shader.isReady() && shader.error().contains("Slang library was not found")) {
+    MESSAGE("skipped: no Slang compiler here: ", shader.error());
+    return true;
+  }
+  return false;
+}
+
+/** One object of a shot. */
+struct Item {
+  std::string path;
+  Placement placement;
+  glm::vec4 tint{1.0f};
+};
+
+struct Shot {
+  std::vector<std::uint8_t> pixels;
+  SceneStats stats;
+  bool presented = false;
+  std::uint32_t found = 0;
+};
+
+struct StageOptions {
+  std::uint32_t width = side;
+  std::uint32_t height = side;
+  std::uint32_t maxDraws = 16384;
+  std::array<float, 4> clear{0.0f, 0.0f, 0.0f, 1.0f};
+};
+
+/** The whole path from files to pixels, over a frame loop, with the offscreen target the picture is read from. */
+struct SceneStage {
+  SceneStage(gpu::World &world, SceneWorld &assets, StageOptions const &options = {}) : assets(assets), pixelWidth(options.width) {
+    auto bindless = BindlessSet::create(*world.device, {.maxTextures = 4096, .anisotropy = 1.0f});
+    REQUIRE_MESSAGE(bindless.has_value(), bindless.error());
+    set = std::move(*bindless);
+    loop = std::make_unique<FrameLoop>(*world.device, 2);
+    auto up = Uploader::create(*world.device, {.stagingBytes = 8 << 20, .budgetBytes = 8 << 20});
+    REQUIRE_MESSAGE(up.has_value(), up.error());
+    uploader = std::move(*up);
+    pool = std::make_unique<MeshPool>(*world.device, MeshPoolOptions{.vertexBytesPerPage = 1 << 20, .indexBytesPerPage = 1 << 18});
+    gpuModels = std::make_unique<GpuModels>(*world.device, *set, *uploader, *pool, *assets.meshes);
+    auto library = PipelineLibrary::create(*world.device, set->pipelineLayout(), assets.setup.jobs, *assets.shaderResources, {});
+    REQUIRE_MESSAGE(library.has_value(), library.error());
+    pipelines = std::move(*library);
+    makeTargets(world, options.width, options.height);
+    auto made = ScenePass::create(*world.device, *set, *pipelines, 2, {.maxDraws = options.maxDraws, .clearColor = options.clear});
+    REQUIRE_MESSAGE(made.has_value(), made.error());
+    pass = std::move(*made);
+
+    universe::FrameDesc root;
+    rootFrame = tree.add(root);
+    universe::FrameDesc distant;
+    distant.parent = rootFrame;
+    distant.fixed.position = bodyPosition;
+    bodyFrame = tree.add(distant);
+    locals.resize(tree.size());
+    tree.evaluateLocal(universe::Time{}, locals);
+  }
+
+  void makeTargets(gpu::World &world, std::uint32_t width, std::uint32_t height) {
+    auto made = SceneTargets::create(*world.device, *set, {width, height});
+    REQUIRE_MESSAGE(made.has_value(), made.error());
+    targets.emplace(std::move(*made));
+    auto out = OffscreenTarget::create(*world.device, {width, height});
+    REQUIRE_MESSAGE(out.has_value(), out.error());
+    target.emplace(std::move(*out));
+    pixelWidth = width;
+    pixelHeight = height;
+  }
+
+  /** One frame: collect, update, record the scene and the present pass, read back. */
+  Shot shoot(Camera const &camera, std::vector<Item> const &items, Sun const &sun, float exposure = 1.0f, bool encodeSrgb = true) {
+    Frame frame = loop->begin();
+    uploader->collect(loop->completed());
+    gpuModels->update(1 << 20);
+    pipelines->update();
+    uploader->record(frame);
+
+    Shot shot;
+    list.clear();
+    for (Item const &item : items) {
+      if (held.insert(item.path).second) {
+        gpuModels->acquire(item.path);
+      }
+      if (std::shared_ptr<GpuModel const> const model = gpuModels->find(item.path)) {
+        ++shot.found;
+        list.add(tree, locals, camera, item.placement, *model, item.tint);
+      }
+    }
+    FrameConstants const constants = makeFrameConstants(camera, static_cast<float>(pixelWidth) / static_cast<float>(pixelHeight), sun);
+    shot.stats = pass->record(frame, *targets, constants, list);
+    // The target is cleared to magenta: a pixel the present pass did not write is easy to see.
+    target->beginRendering(*frame.commands, {1.0f, 0.0f, 1.0f, 1.0f});
+    shot.presented = pass->recordPresent(*frame.commands, *targets, target->format(), target->extent(), exposure, encodeSrgb);
+    target->endRendering(*frame.commands);
+    target->recordReadback(*frame.commands);
+    loop->submit(frame);
+    loop->waitIdle();
+    uploader->collect(loop->completed());
+    std::span<std::uint8_t const> const pixels = target->pixels();
+    shot.pixels.assign(pixels.begin(), pixels.end());
+    return shot;
+  }
+
+  /** Frames until every item is found, the pipelines are built and the picture was made, or `limit` of them. */
+  Shot settle(Camera const &camera, std::vector<Item> const &items, Sun const &sun, float exposure = 1.0f, bool encodeSrgb = true, int limit = 80) {
+    Shot shot;
+    for (int i = 0; i < limit; ++i) {
+      shot = shoot(camera, items, sun, exposure, encodeSrgb);
+      if (shot.found == items.size() && shot.stats.pipelineReady && shot.presented) {
+        break;
+      }
+      pipelines->waitIdle();
+    }
+    return shot;
+  }
+
+  Pixel pixel(Shot const &shot, std::uint32_t x, std::uint32_t y) const { return at(shot.pixels, pixelWidth, x, y); }
+
+  SceneWorld &assets;
+  std::uint32_t pixelWidth;
+  std::uint32_t pixelHeight = 0;
+  std::unique_ptr<BindlessSet> set;
+  std::unique_ptr<FrameLoop> loop;
+  std::unique_ptr<Uploader> uploader;
+  std::unique_ptr<MeshPool> pool;
+  std::unique_ptr<GpuModels> gpuModels;
+  std::unique_ptr<PipelineLibrary> pipelines;
+  std::optional<SceneTargets> targets;
+  std::optional<OffscreenTarget> target;
+  std::unique_ptr<ScenePass> pass;
+  SceneList list;
+  universe::FrameTree tree;
+  std::vector<universe::Pose> locals;
+  std::set<std::string> held;
+  universe::FrameId rootFrame = 0;
+  universe::FrameId bodyFrame = 0;
+  glm::dvec3 const bodyPosition{1.5e11, -2.0e11, 3.0e11};
+};
+
+/** A camera at (0, 0, 2) looking down -z with a 90 degree field: a quad of side 2 at the origin covers the middle half of the picture. */
+Camera frontCamera(universe::FrameId frame = 0) {
+  Camera camera;
+  camera.frame = frame;
+  camera.position = {0.0, 0.0, 2.0};
+  camera.verticalFov = glm::radians(90.0f);
+  camera.nearPlane = 0.1f;
+  return camera;
+}
+
+Sun straightOn() {
+  Sun sun;
+  sun.direction = {0.0f, 0.0f, 1.0f};
+  sun.color = {1.0f, 1.0f, 1.0f};
+  sun.ambient = {0.0f, 0.0f, 0.0f};
+  return sun;
+}
+
+} // namespace
+
+TEST_CASE("a_textured_quad_facing_the_camera_shows_its_picture_in_four_quadrants_with_the_background_around_it") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("quad", "[1,1,1,1]", fourColorPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  Shot const shot = stage.settle(frontCamera(), {{"models/quad.gltf", {}, glm::vec4(1.0f)}}, straightOn());
+  REQUIRE(shot.found == 1);
+  REQUIRE(shot.stats.pipelineReady);
+  REQUIRE(shot.presented);
+  CHECK(shot.stats.drawn == 1);
+  CHECK(shot.stats.overflow == 0);
+
+  // The quad covers pixels 8 to 24 on each side; the picture's four colours are one to a quadrant, the red one at the top left.
+  CHECK(near(stage.pixel(shot, 12, 12), shownColor(1, 0, 0), 2));
+  CHECK(near(stage.pixel(shot, 20, 12), shownColor(0, 1, 0), 2));
+  CHECK(near(stage.pixel(shot, 12, 20), shownColor(0, 0, 1), 2));
+  CHECK(near(stage.pixel(shot, 20, 20), shownColor(1, 1, 1), 2));
+  // A tint multiplies the picture: the white texel takes it whole, the others keep what the tint lets through.
+  Shot const tinted = stage.settle(frontCamera(), {{"models/quad.gltf", {}, glm::vec4(1.0f, 0.5f, 0.25f, 1.0f)}}, straightOn());
+  CHECK(near(stage.pixel(tinted, 20, 20), shownColor(1, 0.5, 0.25), 2));
+  CHECK(near(stage.pixel(tinted, 12, 12), shownColor(1, 0, 0), 2));
+  CHECK(near(stage.pixel(tinted, 20, 12), shownColor(0, 0.5, 0), 2));
+  CHECK(near(stage.pixel(tinted, 12, 20), shownColor(0, 0, 0.25), 2));
+  // Outside it the HDR image holds the clear colour, black.
+  CHECK(near(stage.pixel(shot, 2, 2), Pixel{0, 0, 0, 255}, 2));
+  CHECK(near(stage.pixel(shot, 29, 29), Pixel{0, 0, 0, 255}, 2));
+  CHECK(near(stage.pixel(shot, 29, 2), Pixel{0, 0, 0, 255}, 2));
+  // Every pixel was written by the present pass: none is the magenta the target was cleared to.
+  for (std::uint32_t y = 0; y < side; ++y) {
+    for (std::uint32_t x = 0; x < side; ++x) {
+      CHECK_FALSE(near(stage.pixel(shot, x, y), Pixel{255, 0, 255, 255}, 2));
+    }
+  }
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_quad_is_shaded_by_the_angle_to_the_sun_and_the_ambient_light_and_tinted_by_the_draw") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("grey", "[0.5,0.5,0.5,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  std::vector<Item> const items{{"models/grey.gltf", {}, glm::vec4(1.0f)}};
+
+  // Sixty degrees from the normal: a diffuse term of one half, over an ambient tenth.
+  Sun sun;
+  sun.direction = {0.8660254f, 0.0f, 0.5f};
+  sun.color = {1.0f, 1.0f, 1.0f};
+  sun.ambient = {0.1f, 0.1f, 0.1f};
+  Shot shot = stage.settle(frontCamera(), items, sun);
+  REQUIRE(shot.stats.drawn == 1);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.3, 0.3, 0.3), 2));
+
+  // Behind the quad: no diffuse light, only the ambient.
+  sun.direction = {0.0f, 0.0f, -1.0f};
+  shot = stage.settle(frontCamera(), items, sun);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.05, 0.05, 0.05), 2));
+
+  // A coloured sun and a tint: the channels multiply.
+  sun.direction = {0.0f, 0.0f, 1.0f};
+  sun.color = {2.0f, 1.0f, 0.0f};
+  sun.ambient = {0.0f, 0.0f, 0.0f};
+  std::vector<Item> const tinted{{"models/grey.gltf", {}, glm::vec4(1.0f, 0.5f, 1.0f, 1.0f)}};
+  shot = stage.settle(frontCamera(), tinted, sun);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.5 * 2.0, 0.25 * 1.0, 0.0), 2));
+
+  // The exposure scales what the tone curve is given.
+  sun = straightOn();
+  shot = stage.settle(frontCamera(), items, sun, 4.0f);
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{shown(0.5, 4.0), shown(0.5, 4.0), shown(0.5, 4.0), 255}, 2));
+
+  // A quad turned 60 degrees about y has its normal turned too: the light on it is the cosine of the angle between normal and sun.
+  Item turned{"models/grey.gltf", {}, glm::vec4(1.0f)};
+  turned.placement.orientation = universe::axisAngle({0.0, 1.0, 0.0}, halfPi * 2.0 / 3.0);
+  shot = stage.settle(frontCamera(), {turned}, straightOn());
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.25, 0.25, 0.25), 2));
+  // And a scaled one is lit the same: the normal is brought back to length one.
+  turned.placement.scale = 0.5;
+  shot = stage.settle(frontCamera(), {turned}, straightOn());
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.25, 0.25, 0.25), 2));
+
+  // A very dark surface is on the straight part of the curve that encodes the colour.
+  std::vector<Item> const dark{{"models/grey.gltf", {}, glm::vec4(0.006f, 0.006f, 0.006f, 1.0f)}};
+  shot = stage.settle(frontCamera(), dark, straightOn());
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.003, 0.003, 0.003), 1));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_quad_turned_away_from_the_camera_is_culled_and_turned_back_it_is_drawn") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("grey", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  Item item{"models/grey.gltf", {}, glm::vec4(1.0f)};
+  item.placement.orientation = universe::axisAngle({0.0, 1.0, 0.0}, 2.0 * halfPi);
+  Shot shot = stage.settle(frontCamera(), {item}, straightOn());
+  REQUIRE(shot.stats.pipelineReady);
+  CHECK(shot.stats.drawn == 1);
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{0, 0, 0, 255}, 2));
+
+  item.placement.orientation = glm::dquat(1.0, 0.0, 0.0, 0.0);
+  shot = stage.settle(frontCamera(), {item}, straightOn());
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 1, 1), 2));
+  // The camera behind the quad, looking the other way: the same face is seen from its back, and is culled; turn the quad and it shows.
+  Camera behind = frontCamera();
+  behind.position = {0.0, 0.0, -2.0};
+  behind.orientation = universe::axisAngle({0.0, 1.0, 0.0}, 2.0 * halfPi);
+  shot = stage.settle(behind, {item}, straightOn());
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{0, 0, 0, 255}, 2));
+  // Turned to face it, the quad shows. The sun is on the other side, so only the ambient light reaches it.
+  item.placement.orientation = universe::axisAngle({0.0, 1.0, 0.0}, 2.0 * halfPi);
+  Sun ambientOnly = straightOn();
+  ambientOnly.color = {0.0f, 0.0f, 0.0f};
+  ambientOnly.ambient = {1.0f, 1.0f, 1.0f};
+  shot = stage.settle(behind, {item}, ambientOnly);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 1, 1), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_nearer_of_two_quads_wins_whatever_order_they_are_drawn_in") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  Item nearer{"models/white.gltf", {}, glm::vec4(1.0f, 0.0f, 0.0f, 1.0f)};
+  Item farther{"models/white.gltf", {}, glm::vec4(0.0f, 1.0f, 0.0f, 1.0f)};
+  farther.placement.position = {0.0, 0.0, -1.0};
+  // Seen from z = 2 the farther quad is the same size from further away: it is smaller on the screen and wholly behind the nearer one.
+  Shot shot = stage.settle(frontCamera(), {nearer, farther}, straightOn());
+  REQUIRE(shot.stats.drawn == 2);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 0, 0), 2));
+  shot = stage.settle(frontCamera(), {farther, nearer}, straightOn());
+  REQUIRE(shot.stats.drawn == 2);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 0, 0), 2));
+
+  // Bring the far one to the front: now it wins from either order.
+  nearer.placement.position = {0.0, 0.0, -2.0};
+  shot = stage.settle(frontCamera(), {nearer, farther}, straightOn());
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0, 1, 0), 2));
+  shot = stage.settle(frontCamera(), {farther, nearer}, straightOn());
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0, 1, 0), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_same_object_at_one_meter_one_kilometer_one_thousand_kilometers_and_one_au_gives_one_picture") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("four", "[1,1,1,1]", fourColorPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+
+  // The camera is in a frame that is 3.6e11 m from the root; the object is named in the root, a hundred billion metres from the camera's
+  // own frame, and it is scaled with its distance so that it keeps its apparent size.
+  Camera camera;
+  camera.frame = stage.bodyFrame;
+  camera.position = {0.0, 0.0, 0.0};
+  camera.verticalFov = glm::radians(90.0f);
+  camera.nearPlane = 0.1f;
+  glm::dvec3 const body = stage.bodyPosition;
+
+  std::vector<std::vector<std::uint8_t>> pictures;
+  for (double const distance : {1.0, 1.0e3, 1.0e6, 1.496e11}) {
+    for (glm::dvec2 const aside : {glm::dvec2(0.0, 0.0), glm::dvec2(0.25, 0.125)}) {
+      Item item;
+      item.path = "models/four.gltf";
+      item.placement.frame = stage.rootFrame;
+      item.placement.position = body + glm::dvec3(aside.x * distance, aside.y * distance, -distance);
+      item.placement.scale = distance / 2.0;
+      Shot const shot = stage.settle(camera, {item}, straightOn());
+      REQUIRE(shot.stats.drawn == 1);
+      pictures.push_back(shot.pixels);
+    }
+  }
+  // Pictures 0, 2, 4, 6 are the object straight ahead and 1, 3, 5, 7 are off to one side: within each kind the four distances agree.
+  for (std::size_t kind = 0; kind < 2; ++kind) {
+    for (std::size_t i = 1; i < 4; ++i) {
+      std::vector<std::uint8_t> const &first = pictures[kind];
+      std::vector<std::uint8_t> const &other = pictures[kind + 2 * i];
+      int worst = 0;
+      for (std::size_t byte = 0; byte < first.size(); ++byte) {
+        worst = std::max(worst, std::abs(int{first[byte]} - int{other[byte]}));
+      }
+      CHECK_MESSAGE(worst <= 1, "kind " << kind << ", distance " << i << ": the largest difference of a channel is " << worst);
+    }
+  }
+  // And they are pictures of the object: the straight-ahead one has its four colours in the middle.
+  std::vector<std::uint8_t> const &ahead = pictures[6];
+  CHECK(near(at(ahead, side, 12, 12), shownColor(1, 0, 0), 2));
+  CHECK(near(at(ahead, side, 20, 20), shownColor(1, 1, 1), 2));
+  CHECK(near(at(ahead, side, 2, 2), Pixel{0, 0, 0, 255}, 2));
+  // The off-centre one is not the centred one.
+  CHECK(pictures[7] != pictures[6]);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_pipeline_that_is_not_built_yet_draws_nothing_and_the_first_frames_say_so") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  Item const item{"models/white.gltf", {}, glm::vec4(1.0f)};
+  // No workers wait for the build here: the very first frame finds neither the model nor a pipeline.
+  Shot const first = stage.shoot(frontCamera(), {item}, straightOn());
+  CHECK_FALSE(first.stats.pipelineReady);
+  CHECK_FALSE(first.presented);
+  CHECK(first.stats.drawn == 0);
+  CHECK(near(stage.pixel(first, 16, 16), Pixel{255, 0, 255, 255}, 2));
+  Shot const later = stage.settle(frontCamera(), {item}, straightOn());
+  CHECK(later.stats.pipelineReady);
+  CHECK(later.presented);
+  CHECK(later.stats.drawn == 1);
+  CHECK(stage.pipelines->stats().built == 2);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("an_edited_picture_changes_the_scene_and_a_broken_one_keeps_the_last_good_picture") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("quad", "[1,1,1,1]", flatPng(255, 0, 0));
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  std::vector<Item> const items{{"models/quad.gltf", {}, glm::vec4(1.0f)}};
+  Shot shot = stage.settle(frontCamera(), items, straightOn());
+  REQUIRE(shot.stats.drawn == 1);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 0, 0), 2));
+
+  assets.put("models/quad.png", flatPng(0, 0, 255));
+  assets.edit();
+  for (int i = 0; i < 40; ++i) {
+    shot = stage.shoot(frontCamera(), items, straightOn());
+    if (near(stage.pixel(shot, 16, 16), shownColor(0, 0, 1), 2)) {
+      break;
+    }
+    // Until the new model is whole the old picture stays: never a half-loaded one (the missing checker or the loading grey).
+    CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 0, 0), 2));
+  }
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0, 0, 1), 2));
+
+  // A picture that is not a picture: the import fails, and the last good one is still what is drawn.
+  assets.put("models/quad.png", std::vector<std::uint8_t>(37, 0x5A));
+  assets.edit();
+  for (int i = 0; i < 6; ++i) {
+    shot = stage.shoot(frontCamera(), items, straightOn());
+    CHECK(near(stage.pixel(shot, 16, 16), shownColor(0, 0, 1), 2));
+  }
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("an_edited_shader_rebuilds_both_pipelines_and_a_broken_one_keeps_the_last_good_picture") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  std::vector<Item> const items{{"models/white.gltf", {}, glm::vec4(1.0f)}};
+  Shot shot = stage.settle(frontCamera(), items, straightOn());
+  REQUIRE(shot.stats.drawn == 1);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 1, 1), 2));
+  CHECK(stage.pipelines->stats().built == 2);
+
+  // The scene's fragment shader keeps only the green: a new version of the one module that both pipelines come from.
+  std::string source = readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/scene.slang");
+  std::string const from = "return float4(color.rgb * light, color.a);";
+  REQUIRE(source.find(from) != std::string::npos);
+  source.replace(source.find(from), from.size(), "return float4(color.rgb * light * float3(0.0, 1.0, 0.0), color.a);");
+  assets.putText("shaders/scene.slang", source);
+  assets.edit();
+  for (int i = 0; i < 40 && stage.pipelines->stats().built < 4; ++i) {
+    shot = stage.shoot(frontCamera(), items, straightOn());
+    stage.pipelines->waitIdle();
+  }
+  shot = stage.shoot(frontCamera(), items, straightOn());
+  CHECK(stage.pipelines->stats().built == 4);
+  CHECK(stage.pipelines->stats().swapped == 2);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0, 1, 0), 2));
+
+  // A shader that does not compile: the module stays the last good one, nothing is rebuilt, and the picture is the same.
+  assets.putText("shaders/scene.slang", "this is not a shader {");
+  assets.edit();
+  for (int i = 0; i < 6; ++i) {
+    shot = stage.shoot(frontCamera(), items, straightOn());
+    stage.pipelines->waitIdle();
+  }
+  CHECK(stage.pipelines->stats().built == 4);
+  CHECK(stage.pipelines->stats().failed == 0);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0, 1, 0), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("draws_past_the_frames_buffer_are_left_out_and_counted") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets, {.maxDraws = 2});
+  std::vector<Item> items;
+  for (int i = 0; i < 3; ++i) {
+    Item item{"models/white.gltf", {}, glm::vec4(1.0f)};
+    item.placement.position = {0.0, 0.0, -static_cast<double>(i)};
+    items.push_back(item);
+  }
+  Shot const shot = stage.settle(frontCamera(), items, straightOn());
+  CHECK(shot.stats.drawn == 2);
+  CHECK(shot.stats.overflow == 1);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 1, 1), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_targets_can_be_made_again_at_another_size_and_give_their_slot_back") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  std::vector<Item> const items{{"models/white.gltf", {}, glm::vec4(1.0f)}};
+  Shot shot = stage.settle(frontCamera(), items, straightOn());
+  REQUIRE(shot.stats.drawn == 1);
+  std::uint32_t const liveWith = stage.set->counts().live;
+
+  for (std::uint32_t const pixels : {16u, 48u, 32u}) {
+    stage.makeTargets(world, pixels, pixels);
+    shot = stage.settle(frontCamera(), items, straightOn());
+    CHECK(shot.stats.drawn == 1);
+    CHECK(shot.pixels.size() == std::size_t{pixels} * pixels * 4);
+    CHECK(near(stage.pixel(shot, pixels / 2, pixels / 2), shownColor(1, 1, 1), 2));
+  }
+  // The old targets' slots went back: the live count is what it was with one set of targets.
+  CHECK(stage.set->counts().live == liveWith);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_node_above_the_mesh_moves_it_and_a_primitive_with_no_material_is_white") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("nested", "[0.25,0.25,0.25,1]", {}, {.noMaterial = true, .nested = true});
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  Shot const shot = stage.settle(frontCamera(), {{"models/nested.gltf", {}, glm::vec4(1.0f)}}, straightOn());
+  REQUIRE(shot.stats.drawn == 1);
+  // Half a metre along x at two metres from a 90 degree camera is a quarter of the half-width: 4 pixels of 32. The quad covers 12 to 28.
+  CHECK(near(stage.pixel(shot, 14, 16), shownColor(1, 1, 1), 2));
+  CHECK(near(stage.pixel(shot, 26, 16), shownColor(1, 1, 1), 2));
+  CHECK(near(stage.pixel(shot, 10, 16), Pixel{0, 0, 0, 255}, 2));
+  CHECK(near(stage.pixel(shot, 30, 16), Pixel{0, 0, 0, 255}, 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_sampler_that_repeats_tiles_the_picture_where_one_that_clamps_stretches_its_edge") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("tiles", "[1,1,1,1]", fourColorPng(), {.uvMax = 2.0f, .wrap = 10497});
+  assets.putQuad("edge", "[1,1,1,1]", fourColorPng(), {.uvMax = 2.0f, .wrap = 33071});
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  // The quad covers 8 to 24; the picture, repeated, has two texels of 4 pixels in each of its two repeats along each side.
+  Shot shot = stage.settle(frontCamera(), {{"models/tiles.gltf", {}, glm::vec4(1.0f)}}, straightOn());
+  REQUIRE(shot.stats.drawn == 1);
+  CHECK(near(stage.pixel(shot, 10, 10), shownColor(1, 0, 0), 2));
+  CHECK(near(stage.pixel(shot, 14, 10), shownColor(0, 1, 0), 2));
+  CHECK(near(stage.pixel(shot, 10, 14), shownColor(0, 0, 1), 2));
+  CHECK(near(stage.pixel(shot, 14, 14), shownColor(1, 1, 1), 2));
+  CHECK(near(stage.pixel(shot, 18, 10), shownColor(1, 0, 0), 2));
+  CHECK(near(stage.pixel(shot, 22, 10), shownColor(0, 1, 0), 2));
+  CHECK(near(stage.pixel(shot, 18, 18), shownColor(1, 0, 0), 2));
+  CHECK(near(stage.pixel(shot, 22, 22), shownColor(1, 1, 1), 2));
+  CHECK(near(stage.pixel(shot, 22, 14), shownColor(1, 1, 1), 2));
+  CHECK(near(stage.pixel(shot, 18, 22), shownColor(0, 0, 1), 2));
+  // Clamped, the same coordinates past 1 give the last texel: the picture once, then its right and bottom edge stretched.
+  shot = stage.settle(frontCamera(), {{"models/edge.gltf", {}, glm::vec4(1.0f)}}, straightOn());
+  REQUIRE(shot.stats.drawn == 1);
+  CHECK(near(stage.pixel(shot, 10, 10), shownColor(1, 0, 0), 2));
+  CHECK(near(stage.pixel(shot, 14, 10), shownColor(0, 1, 0), 2));
+  CHECK(near(stage.pixel(shot, 18, 10), shownColor(0, 1, 0), 2));
+  CHECK(near(stage.pixel(shot, 18, 18), shownColor(1, 1, 1), 2));
+  CHECK(near(stage.pixel(shot, 10, 22), shownColor(0, 0, 1), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_wide_target_keeps_its_proportions_and_the_clear_colour_is_the_background") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets, {.width = 64, .height = 32, .clear = {0.25f, 0.5f, 0.75f, 1.0f}});
+  Shot const shot = stage.settle(frontCamera(), {{"models/white.gltf", {}, glm::vec4(1.0f)}}, straightOn());
+  REQUIRE(shot.stats.drawn == 1);
+  REQUIRE(shot.pixels.size() == 64 * 32 * 4);
+  // The field of view is the vertical one: the quad, 2 metres at 2 metres, is half the height and a square, 16 pixels, in the middle.
+  Pixel const background = shownColor(0.25, 0.5, 0.75);
+  CHECK(near(stage.pixel(shot, 32, 16), shownColor(1, 1, 1), 2));
+  CHECK(near(stage.pixel(shot, 25, 9), shownColor(1, 1, 1), 2));
+  CHECK(near(stage.pixel(shot, 38, 22), shownColor(1, 1, 1), 2));
+  CHECK(near(stage.pixel(shot, 22, 16), background, 2));
+  CHECK(near(stage.pixel(shot, 42, 16), background, 2));
+  CHECK(near(stage.pixel(shot, 32, 6), background, 2));
+  CHECK(near(stage.pixel(shot, 32, 26), background, 2));
+  CHECK(near(stage.pixel(shot, 2, 2), background, 2));
+  CHECK(near(stage.pixel(shot, 61, 29), background, 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_exposure_scales_what_the_tone_curve_is_given_and_the_encoding_flag_leaves_the_curve_unencoded") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  std::vector<Item> const items{{"models/white.gltf", {}, glm::vec4(1.0f)}};
+  // A value of 1 through Reinhard is a half; not encoded, that is a byte of 128 (127.5), encoded 188.
+  Shot shot = stage.settle(frontCamera(), items, straightOn(), 1.0f, false);
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{128, 128, 128, 255}, 1));
+  shot = stage.settle(frontCamera(), items, straightOn(), 3.0f, false);
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{191, 191, 191, 255}, 1));
+  shot = stage.settle(frontCamera(), items, straightOn(), 0.0f, true);
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{0, 0, 0, 255}, 1));
+  shot = stage.settle(frontCamera(), items, straightOn(), 1.0f, true);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 1, 1), 1));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("scene_targets_refuse_no_size_and_the_slot_follows_the_images_through_moves") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  CHECK_FALSE(SceneTargets::create(*world.device, *stage.set, {0, 16}).has_value());
+  CHECK_FALSE(SceneTargets::create(*world.device, *stage.set, {16, 0}).has_value());
+  CHECK_FALSE(ScenePass::create(*world.device, *stage.set, *stage.pipelines, 0, {}).has_value());
+  CHECK_FALSE(ScenePass::create(*world.device, *stage.set, *stage.pipelines, 2, {.maxDraws = 0}).has_value());
+  CHECK(ScenePass::create(*world.device, *stage.set, *stage.pipelines, 1, {.maxDraws = 1}).has_value());
+
+  std::uint32_t const base = stage.set->counts().live;
+  auto first = SceneTargets::create(*world.device, *stage.set, {8, 8});
+  REQUIRE_MESSAGE(first.has_value(), first.error());
+  CHECK(stage.set->counts().live == base + 1);
+
+  // A move gives the slot to the new owner and leaves the old one with none: letting go of the old one frees nothing.
+  std::optional<SceneTargets> second;
+  second.emplace(std::move(*first));
+  rhi::Slot const slot = second->colorSlot();
+  first = std::unexpected(std::string("moved"));
+  CHECK(stage.set->counts().live == base + 1);
+  CHECK(stage.set->isLive(slot));
+
+  // Assigning over targets gives their slot back, and takes the other's.
+  auto other = SceneTargets::create(*world.device, *stage.set, {4, 4});
+  REQUIRE_MESSAGE(other.has_value(), other.error());
+  CHECK(stage.set->counts().live == base + 2);
+  rhi::Slot const otherSlot = other->colorSlot();
+  *second = std::move(*other);
+  CHECK(stage.set->counts().live == base + 1);
+  CHECK_FALSE(stage.set->isLive(slot));
+  CHECK(stage.set->isLive(otherSlot));
+  CHECK(second->extent().width == 4);
+  other = std::unexpected(std::string("moved"));
+  CHECK(stage.set->counts().live == base + 1);
+  CHECK(stage.set->isLive(otherSlot));
+
+  // Assigning to itself changes nothing.
+  SceneTargets *const alias = &*second;
+  *second = std::move(*alias);
+  CHECK(stage.set->counts().live == base + 1);
+  CHECK(stage.set->isLive(second->colorSlot()));
+
+  second.reset();
+  CHECK(stage.set->counts().live == base);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("two_models_in_one_pool_are_drawn_from_their_own_ranges_of_indices") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("plain", "[1,1,1,1]");
+  assets.putQuad("flipped", "[1,1,1,1]", {}, {.reversed = true});
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  Sun ambientOnly = straightOn();
+  ambientOnly.color = {0.0f, 0.0f, 0.0f};
+  ambientOnly.ambient = {1.0f, 1.0f, 1.0f};
+  Shot shot = stage.settle(frontCamera(), {{"models/plain.gltf", {}, glm::vec4(1.0f)}}, ambientOnly);
+  REQUIRE(shot.stats.drawn == 1);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 1, 1), 2));
+
+  // The second model winds its triangles the other way round: from the front it shows its back and is culled, from behind it shows.
+  Item flipped{"models/flipped.gltf", {}, glm::vec4(1.0f)};
+  shot = stage.settle(frontCamera(), {flipped}, ambientOnly);
+  REQUIRE(shot.stats.drawn == 1);
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{0, 0, 0, 255}, 2));
+  flipped.placement.orientation = universe::axisAngle({0.0, 1.0, 0.0}, 2.0 * halfPi);
+  shot = stage.settle(frontCamera(), {flipped}, ambientOnly);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 1, 1), 2));
+  // In one frame each keeps its own: the plain one shows, the flipped one stays culled beside it.
+  Item plain{"models/plain.gltf", {}, glm::vec4(1.0f, 0.0f, 0.0f, 1.0f)};
+  plain.placement.position = {-1.0, 0.0, 0.0};
+  flipped.placement.orientation = glm::dquat(1.0, 0.0, 0.0, 0.0);
+  flipped.placement.position = {1.0, 0.0, 0.0};
+  shot = stage.settle(frontCamera(), {plain, flipped}, ambientOnly);
+  REQUIRE(shot.stats.drawn == 2);
+  CHECK(near(stage.pixel(shot, 10, 16), shownColor(1, 0, 0), 2));
+  CHECK(near(stage.pixel(shot, 22, 16), Pixel{0, 0, 0, 255}, 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_model_that_is_not_ready_adds_no_draws") {
+  GPU_WORLD(world);
+  auto set = BindlessSet::create(*world.device, {});
+  REQUIRE_MESSAGE(set.has_value(), set.error());
+  // One primitive whose mesh was never filled, on a node that draws it.
+  GpuModel model(**set);
+  model.primitives.emplace_back();
+  model.meshRanges.push_back({0, 1});
+  ModelNode drawn;
+  drawn.mesh = 0;
+  model.nodes.push_back(drawn);
+  REQUIRE_FALSE(model.ready());
+
+  universe::FrameTree tree;
+  universe::FrameId const root = tree.add(universe::FrameDesc{});
+  std::vector<universe::Pose> locals(tree.size());
+  tree.evaluateLocal(universe::Time{}, locals);
+  Camera camera;
+  camera.frame = root;
+  Placement placement;
+  placement.frame = root;
+  SceneList list;
+  CHECK(list.add(tree, locals, camera, placement, model) == 0);
+  CHECK(list.data().empty());
+  CHECK(list.calls().empty());
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}

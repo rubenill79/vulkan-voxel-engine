@@ -63,6 +63,18 @@ Inspected inspect(vk::raii::PhysicalDevice &physical, vk::SurfaceKHR surface) {
                              f12.descriptorBindingPartiallyBound == vk::True && f12.descriptorBindingSampledImageUpdateAfterBind == vk::True &&
                              f12.shaderSampledImageArrayNonUniformIndexing == vk::True;
 
+    vk::PhysicalDeviceFeatures const &core = chain.get<vk::PhysicalDeviceFeatures2>().features;
+    result.caps.samplerAnisotropy = core.samplerAnisotropy == vk::True;
+    result.caps.maxSamplerAnisotropy = result.caps.samplerAnisotropy ? properties.limits.maxSamplerAnisotropy : 1.0f;
+    result.caps.multiDrawIndirect = core.multiDrawIndirect == vk::True;
+    result.caps.drawIndirectFirstInstance = core.drawIndirectFirstInstance == vk::True;
+    result.caps.shaderInt64 = core.shaderInt64 == vk::True;
+    auto const limits = physical.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceVulkan12Properties>();
+    auto const &p12 = limits.get<vk::PhysicalDeviceVulkan12Properties>();
+    result.caps.maxBindlessSampledImages =
+        std::min(p12.maxPerStageDescriptorUpdateAfterBindSampledImages, p12.maxDescriptorSetUpdateAfterBindSampledImages);
+    result.caps.maxBindlessSamplers = std::min(p12.maxPerStageDescriptorUpdateAfterBindSamplers, p12.maxDescriptorSetUpdateAfterBindSamplers);
+
     // The optional features, each asked only if its extension is listed.
     if (hasExtension(extensions, VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
       auto const rayQuery = physical.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceRayQueryFeaturesKHR>();
@@ -98,6 +110,7 @@ Inspected inspect(vk::raii::PhysicalDevice &physical, vk::SurfaceKHR surface) {
   gpu.canPresent = presenting.has_value();
   result.queueFamily = presenting ? *presenting : any.value_or(0);
 
+  // (The core features and the update-after-bind limits of `caps` were filled in above, where the features were read.)
   result.caps.name = gpu.name;
   result.caps.type = gpu.type;
   result.caps.apiVersion = gpu.apiVersion;
@@ -190,12 +203,18 @@ std::expected<std::unique_ptr<Device>, std::string> Device::create(Instance &ins
         .bufferDeviceAddress = vk::True,
     };
     vk::PhysicalDeviceVulkan13Features features13{.pNext = &features12, .synchronization2 = vk::True, .dynamicRendering = vk::True};
+    // The core features that are only asked for when the GPU has them.
+    vk::PhysicalDeviceFeatures2 features2{.pNext = &features13};
+    features2.features.samplerAnisotropy = gpu.caps.samplerAnisotropy ? vk::True : vk::False;
+    features2.features.multiDrawIndirect = gpu.caps.multiDrawIndirect ? vk::True : vk::False;
+    features2.features.drawIndirectFirstInstance = gpu.caps.drawIndirectFirstInstance ? vk::True : vk::False;
+    features2.features.shaderInt64 = gpu.caps.shaderInt64 ? vk::True : vk::False;
     std::vector<char const *> extensions;
     if (needsSurface) {
       extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     }
     vk::DeviceCreateInfo const deviceInfo{
-        .pNext = &features13,
+        .pNext = &features2,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queueInfo,
         .enabledExtensionCount = static_cast<std::uint32_t>(extensions.size()),

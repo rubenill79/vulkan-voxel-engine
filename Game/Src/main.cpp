@@ -21,6 +21,7 @@
 #include "App/CommandLine.hpp"
 #include "Assets/Importers.hpp"
 #include "Logging/Log.hpp"
+#include "Models/GltfImporter.hpp"
 #include "RHI/Barriers.hpp"
 #include "RHI/Device.hpp"
 #include "RHI/Frames.hpp"
@@ -29,6 +30,7 @@
 #include "RHI/Swapchain.hpp"
 #include "RHI/Validation.hpp"
 #include "Shaders/SlangImporter.hpp"
+#include "Textures/TextureImporter.hpp"
 #include "Window/Window.hpp"
 
 namespace {
@@ -259,10 +261,13 @@ int main(int argc, char **argv) {
   }
   app::Application &application = **created;
 
-  // The assets: the importers this program knows (data files and Slang shaders), then a scan, which imports nothing; an asset
-  // is imported when something asks for it (`assets import` in the console, a system that reads it).
+  // The assets: the importers this program knows (data files, Slang shaders, pictures, texture arrays and glTF models), then a scan,
+  // which imports nothing; an asset is imported when something asks for it (`assets import` in the console, a system that reads it).
   application.assets().addImporter(std::make_unique<assets::JsonImporter>());
   application.assets().addImporter(std::make_unique<shaders::SlangImporter>());
+  application.assets().addImporter(std::make_unique<textures::TextureImporter>());
+  application.assets().addImporter(std::make_unique<textures::TextureArrayImporter>());
+  application.assets().addImporter(std::make_unique<models::GltfImporter>());
   application.assets().scan();
 
   if (game->window) {

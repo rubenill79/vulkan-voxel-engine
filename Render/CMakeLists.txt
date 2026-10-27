@@ -27,7 +27,8 @@ target_compile_definitions(Render PUBLIC
 # Vulkan::Vulkan is resolved by the root CMakeLists.txt (find_package(Vulkan REQUIRED)), before the subdirectories.
 # The window, ImGui and stb are public: the headers of Render hand out a GLFW window and a Vulkan handle.
 target_link_libraries(Render PUBLIC Core glfw imgui stb Vulkan::Vulkan)
-target_link_libraries(Render PRIVATE VulkanMemoryAllocator EngineWarnings)
+# tinygltf privately: only Models/GltfImporter.cpp includes its header (version 3, a C parser that reads no accessor and no image).
+target_link_libraries(Render PRIVATE VulkanMemoryAllocator tinygltf EngineWarnings)
 
 # The Slang compiler, in the process (the probe of ADR 009 section F: 320 ms for the reference scene shader after a 116 ms
 # one-off start, against 490 ms as a process, and the includes come from the virtual file system). Only its header is needed at

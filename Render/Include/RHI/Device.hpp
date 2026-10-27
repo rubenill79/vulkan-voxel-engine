@@ -33,6 +33,18 @@ struct DeviceCaps {
   std::uint64_t deviceLocalBytes = 0;
   /** Nanoseconds a timestamp query's tick takes. */
   float timestampPeriod = 0.0f;
+  /** Core features that are enabled when the GPU has them (nothing refuses a GPU without them: a sampler just has no anisotropy). */
+  bool samplerAnisotropy = false;
+  float maxSamplerAnisotropy = 1.0f;
+  bool multiDrawIndirect = false;
+  bool drawIndirectFirstInstance = false;
+  bool shaderInt64 = false;
+  /**
+   * The most sampled images and samplers a pipeline layout can have in one update-after-bind set (the smaller of the per-stage and
+   * the per-set limit), for the bindless set (Docs/adr/010-drawing-a-scene.md, section A); zero if the GPU did not say.
+   */
+  std::uint32_t maxBindlessSampledImages = 0;
+  std::uint32_t maxBindlessSamplers = 0;
   /** Offered and recorded; not enabled until something asks for them. */
   bool rayQuery = false;
   bool accelerationStructure = false;
