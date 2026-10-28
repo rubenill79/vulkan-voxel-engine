@@ -10,6 +10,7 @@
 
 #include <vulkan/vulkan_raii.hpp>
 
+#include "Graph/Graph.hpp"
 #include "RHI/Bindless.hpp"
 #include "RHI/Device.hpp"
 #include "RHI/Frames.hpp"
@@ -19,47 +20,17 @@
 
 /**
  * @file
- * The first two passes, by hand (Docs/adr/010-drawing-a-scene.md, section F): the scene into an HDR colour image with a reverse-Z depth
- * image, and a full-screen triangle that tone-maps the HDR image into whatever target the caller has begun rendering to. Plain functions
- * that record into a command buffer with the barriers in front of them: the render graph of a later record replaces the order they are
- * called in, not what they do.
+ * The first two passes (Docs/adr/010-drawing-a-scene.md, section F): the scene into an HDR colour image with a reverse-Z depth image, and
+ * a full-screen triangle that tone-maps the HDR image into a destination. They are passes of a render graph (Docs/adr/011-render-graph.md):
+ * `addScene` and `addPresent` declare what each reads and writes, and the graph makes the images, the barriers and the begin and end of
+ * the rendering; what a pass records is the draws.
  */
 namespace scene {
 
+namespace graph = rhi::graph;
+
 inline constexpr vk::Format hdrFormat = vk::Format::eR16G16B16A16Sfloat;
 inline constexpr vk::Format depthFormat = vk::Format::eD32Sfloat;
-
-/** @brief The images the scene is drawn into. The HDR image is also shown to the present pass through a slot of the bindless set. */
-class SceneTargets {
-public:
-  /** @brief The reason for a failure is a sentence (out of memory, or no slot left). */
-  static std::expected<SceneTargets, std::string> create(rhi::Device &device, rhi::BindlessSet &bindless, vk::Extent2D extent);
-
-  SceneTargets(SceneTargets &&other) noexcept;
-  SceneTargets &operator=(SceneTargets &&other) noexcept;
-  SceneTargets(SceneTargets const &) = delete;
-  SceneTargets &operator=(SceneTargets const &) = delete;
-  /** @brief Gives the slot back (the index is reused once the frame in progress has completed) and retires the images. */
-  ~SceneTargets();
-
-  vk::Extent2D extent() const noexcept { return color_.extent(); }
-  rhi::Image const &color() const noexcept { return color_; }
-  rhi::Image const &depth() const noexcept { return depth_; }
-  rhi::Slot colorSlot() const noexcept { return *slot_; }
-
-private:
-  friend class ScenePass;
-  SceneTargets(rhi::BindlessSet &bindless, rhi::Image color, rhi::Image depth, rhi::Slot slot)
-      : bindless_(&bindless), color_(std::move(color)), depth_(std::move(depth)), slot_(slot) {}
-
-  void release() noexcept;
-
-  rhi::BindlessSet *bindless_ = nullptr;
-  rhi::Image color_;
-  rhi::Image depth_;
-  std::optional<rhi::Slot> slot_;
-  vk::ImageLayout colorLayout_ = vk::ImageLayout::eUndefined;
-};
 
 struct SceneStats {
   /** Draws recorded. */
@@ -68,6 +39,15 @@ struct SceneStats {
   std::uint32_t overflow = 0;
   /** False when the pipeline was not built yet: nothing was drawn and the image holds the clear colour. */
   bool pipelineReady = false;
+};
+
+/** @brief What the present pass does with the HDR image on its way to the destination. */
+struct PresentOptions {
+  float exposure = 1.0f;
+  /** For a destination that is not an sRGB format (the hardware encodes those). */
+  bool encodeSrgb = true;
+  /** What the destination is cleared to before the full-screen triangle, so that a pixel the pass did not write (a pipeline not built yet) is a known colour. */
+  std::array<float, 4> clear{0.0f, 0.0f, 0.0f, 1.0f};
 };
 
 class ScenePass {
@@ -85,24 +65,32 @@ public:
                                                                        std::uint32_t framesInFlight, Options const &options);
 
   /**
-   * @brief Record the scene into `frame`'s commands: write the constants and the draws to the slot's buffer, move the targets to the
-   * attachment layouts, draw in the order of the list, and leave the HDR image readable by the present pass.
+   * @brief Add the scene pass to `graph` (ADR 011): a raster pass that clears a new HDR image and a new reverse-Z depth image, draws `list`
+   * in the order of its calls, and reads the mesh pool `meshes` (the vertices by address, the indices as an index buffer). Returns the HDR
+   * image, for the passes that read it.
+   *
+   * The pass writes the constants and the draws to the frame slot's buffer when it records. **`constants`, `list` and `stats` must outlive
+   * `Executor::run`**, which is when the function the pass returns runs; `stats`, when not null, is written then.
    */
-  SceneStats record(rhi::Frame const &frame, SceneTargets &targets, FrameConstants const &constants, SceneList const &list);
+  graph::ImageId addScene(graph::Graph &graph, graph::MemoryId meshes, vk::Extent2D extent, FrameConstants const &constants, SceneList const &list,
+                          SceneStats *stats = nullptr);
 
   /**
-   * @brief Tone-map the HDR image into the rendering that `commands` has begun on a colour attachment of `destination`'s format and
-   * `extent`. Call after `record` in the same frame. `encodeSrgb` is for a target that is not an sRGB format (the hardware encodes those).
-   * @return False when the pipeline was not built yet: nothing was drawn.
+   * @brief Add the present pass: a full-screen triangle that tone-maps `hdr` into `destination` (an image of `destinationFormat`),
+   * which it clears first. `drawn`, when not null, is set to whether the pipeline was ready (when it was not, the destination holds the clear
+   * colour); it must outlive `Executor::run`.
    */
-  bool recordPresent(vk::raii::CommandBuffer &commands, SceneTargets &targets, vk::Format destination, vk::Extent2D extent, float exposure = 1.0f,
-                     bool encodeSrgb = true);
+  void addPresent(graph::Graph &graph, graph::ImageId hdr, graph::ImageId destination, vk::Format destinationFormat, PresentOptions const &options = {},
+                  bool *drawn = nullptr);
 
   /** @brief The description of the scene pipeline and of the present pipeline for a target of this format. */
   rhi::GraphicsPipelineDesc sceneDesc() const;
   rhi::GraphicsPipelineDesc presentDesc(vk::Format destination) const;
 
 private:
+  SceneStats drawScene(graph::PassContext &context, FrameConstants const &constants, SceneList const &list);
+  bool drawPresent(graph::PassContext &context, graph::ImageId hdr, vk::Format destination, PresentOptions const &options);
+
   ScenePass(rhi::BindlessSet &bindless, rhi::PipelineLibrary &pipelines, Options options) : bindless_(bindless), pipelines_(pipelines), options_(std::move(options)) {}
 
   rhi::BindlessSet &bindless_;

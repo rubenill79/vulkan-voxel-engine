@@ -19,6 +19,9 @@ ENGINE_ENUM(PresentPreference, "render.PresentMode", ENGINE_ENUMERATOR(Fifo), EN
  *
  * - `render.validation`: load the Vulkan validation layer and send what it says to the log, channel `vulkan.validation`. Restart.
  *   On in a Debug build, off in a Release one.
+ * - `render.sync_validation`: ask the validation layer for its synchronization validation too (a hazard between two commands is a
+ *   message like any other, ADR 011). It slows the run, so it is off by default; the GPU tests and `Game --window --stress` turn it
+ *   on. Needs `render.validation`. Restart.
  * - `render.gpu`: the name of the GPU to use, as the log lists it; empty is the best one (a discrete card first). Restart.
  * - `render.present_mode`: `Fifo` (wait for the display), `Mailbox` (the newest image, no tearing) or `Immediate` (tearing). A
  *   mode the surface does not offer is `Fifo`.
@@ -32,12 +35,16 @@ ENGINE_ENUM(PresentPreference, "render.PresentMode", ENGINE_ENUMERATOR(Fifo), EN
  * - `render.upload_budget_mb`: the most megabytes of copies one frame records (`Uploader`'s budget; the first queued upload always
  *   goes). 16 by default: a 64 MiB copy measured 2.5 ms on the reference GPU, 41% of a 164 Hz frame. Restart.
  * - `render.staging_mb`: the staging ring that the copies pass through, 1 to 4,096 megabytes, 128 by default. Restart.
+ * - `render.transient_keep_frames`: the rounds of a frame slot that the render graph keeps a transient image that nothing asked for
+ *   (ADR 011), 0 to 60, 3 by default: after that the image is retired and its memory goes back. A resize that settles has its old
+ *   images given back after this many frames of each slot. Restart.
  */
 class RenderCvars {
 public:
   explicit RenderCvars(cvar::Registry &registry);
 
   cvar::Cvar<bool> validation;
+  cvar::Cvar<bool> syncValidation;
   cvar::Cvar<std::string> gpu;
   cvar::Cvar<PresentPreference> presentMode;
   cvar::Cvar<std::uint32_t> framesInFlight;
@@ -45,6 +52,7 @@ public:
   cvar::Cvar<float> anisotropy;
   cvar::Cvar<std::uint32_t> uploadBudgetMb;
   cvar::Cvar<std::uint32_t> stagingMb;
+  cvar::Cvar<std::uint32_t> transientKeepFrames;
 };
 
 } // namespace rhi

@@ -241,8 +241,10 @@ TEST_CASE("a_mesh_dropped_before_its_copy_is_recorded_leaves_the_next_mesh_in_it
   REQUIRE(heir.has_value());
   CHECK(heir->pageIndex() == 0);
   CHECK(heir->vertexOffset() == offset);
-  // The stale copy and the new one are recorded in this frame, the stale one first: the range ends up with the new bytes.
+  // The dropped mesh's two copies (vertices and indices) are still queued: the uploader drops them when it records this frame, so nothing
+  // is written twice into the range (two copies with nothing between them have no order, which the synchronization layer reported).
   rig.uploader->record(two);
+  CHECK(rig.uploader->stats().cancelled == 2);
   rig.loop.submit(two);
   rig.loop.waitIdle();
   rig.uploader->collect(rig.loop.completed());

@@ -31,7 +31,10 @@ skeleton that starts these pieces in order, with their tests, and the graphics f
 over `Core`: a Vulkan instance and device with VMA, a frame loop paced by a timeline semaphore with the retirement of
 resources, a swapchain, an offscreen target, the window and Slang shaders as assets; ADR 009, **[P]** until the windowed
 run has been done) and, on top of it, pictures and glTF models as assets, bindless textures, a mesh pool, pipelines built on jobs and a
-scene drawn camera-relative into offscreen images (ADR 010, **[P]**, committed 2026-10-27: no window yet). `Game` is a headless
+scene drawn camera-relative into offscreen images (ADR 010, **[P]**, committed 2026-10-27: no window yet) and, over that, a render
+graph (ADR 011, **[P]**, coded 2026-10-27, not committed: passes that declare what they read and write, the barriers, layouts and attachment
+operations derived, transient images pooled for each frame slot, the plan readable as data; the scene and the window's clear are drawn
+through it). `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input; `--window` opens a window and clears it). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
 thread count; CI also runs it with the hashes pinned, which meets phase 1's exit criterion (2026-10-20). The headless half
@@ -145,8 +148,9 @@ cd build/Game && ./Game.exe   # ./Game on Linux
 
 # A window: ./Game.exe --window [--frames N] [--stress] clears a window to a moving colour on the frame loop. --stress resizes,
 # minimizes and changes the present mode on a schedule, turns the validation layer on whatever `render.validation` says (a Release
-# build has it off) and exits 1 if the layer is missing or said anything (the scripted run of ADR 009: `--window --frames 12000
-# --stress`). It opens a window, so it is the owner's to run, not an automated check.
+# build has it off) and its synchronization checks too (`render.sync_validation`, ADR 011), and exits 1 if the layer is missing or said
+# anything (the scripted run of ADR 009: `--window --frames 12000 --stress`). It opens a window, so it is the owner's to run, not an
+# automated check. In it the `render graph [text | dot]` console command shows the last frame's plan.
 
 # The tests that need a GPU (and never a window) are off by default: configure with -DENGINE_GPU_TESTS=ON, run `ctest -L gpu`
 
@@ -192,24 +196,29 @@ the math tests, and `RenderTests` and `RenderGpuTests`, the graphics layer's: se
   fuzzing of the loaders, once those exist.
 - **Image regression and budgets** for rendering, from phase 2: frozen poses compared with a tolerance, zero validation
   errors in a scripted run, performance numbers tracked.
-- **Render** (ADR 009 section G): **`RenderTests`** (`Tests/Render/`, 202 cases and 209,960 assertions since ADR 010; Debug 12.2 s
-  and Release 1.1 s) holds what needs no GPU and runs everywhere, CI
+- **Render** (ADR 009 section G): **`RenderTests`** (`Tests/Render/`, 292 cases and 367,055 assertions since ADR 011; Debug 13.7 s
+  and Release 1.3 s) holds what needs no GPU and runs everywhere, CI
   included: the policy functions (which frame to wait for, the slot, present mode, surface format, extent, image count, what to do
   about a framebuffer), the scoring and feature check of devices on made-up candidates, the retirement list (8 threads
   retiring 100,000 things while frames advance), the text and counts of validation messages, the barrier fields, the shader
   binary, the cvars, the slot table, the range allocator, the upload ring, the pipeline keys, the scene's arithmetic (projection,
-  view, nodes, frame constants), the cooked texture and model formats with every refusal, the texture and glTF importers on
+  view, nodes, frame constants), the render graph's usage table, its barriers (every pair of usages, and a hazard simulator written
+  apart from the graph that plays the barriers of random graphs back and must find none, with the control that takes one barrier out and
+  must find a hazard), its compile (culling, lifetimes, each refusal with its message), its text as a golden, its `dot` through a small
+  parser and its budgets, the cooked texture and model formats with every refusal, the texture and glTF importers on
   hostile input (a truncated or flipped file, a count of 10^9, a path that leaves the folder, JSON 100,000 levels deep) and the
   chain from an edit of a picture or a model to the resource reloaded in place, and, where the SDK's `slang.dll` is found, the
   Slang compiler, the importer and a shader reloaded through the
   asset database; **those say `skipped` and return when there is no compiler** (run `RenderTests -s` and look). **`RenderGpuTests`**
-  (`Tests/RenderGpu/`, 85 cases and 46,717 assertions, Debug 14.8 s and Release 14.7 s, a `gpu::World` that makes a device for no
-  surface; the bindless set, uploads, textures, the mesh pool, models, pipelines and the scene, with **image regression**: a frozen
+  (`Tests/RenderGpu/`, 104 cases and 47,284 assertions, Debug 24.0 s and Release 25.1 s, a `gpu::World` that makes a device for no
+  surface; the bindless set, uploads, textures, the mesh pool, models, pipelines, the render graph's executor and pools and the scene, with **image regression**: a frozen
   scene drawn offscreen and read back, compared with a tolerance of two levels, the same object at 1 m, 1 km, 1,000 km and 1 AU) renders offscreen and never opens a
   window; it is built only with `-DENGINE_GPU_TESTS=ON` and registered under the label `gpu` (`ctest -L gpu`, TIMEOUT 300), CI
   does not set it (no GPU there, no software Vulkan: ADR 009 question 3), a test says `skipped` when no GPU can run the engine,
-  and **every test checks that the validation layer said nothing**. On this machine check `nvidia-smi` first, keep
-  the runs short, and do not run it while the owner is playing.
+  and **every test checks that the validation layer said nothing, with its synchronization checks on** (`render.sync_validation`,
+  ADR 011: a barrier a pass lacks is a message like any other). On this machine check `nvidia-smi` first, keep
+  the runs short, and do not run it while the owner is playing. A single case run with doctest's `-s` crashes in
+  `UploadTests.cpp` (a dangling string in a stringified `CHECK`; older than the graph): run without `-s`.
 - **Not tested:** glue code, editor layout, anything quicker to look at than to assert. No mocks of Vulkan.
 
 How it runs: CTest labels (`unit`, `golden`, `gpu`) once there is more than one kind, where the default run is `unit`
@@ -327,7 +336,12 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   half of spike S1 (a tree of frames with analytic poses, camera-relative offsets as the only place a `float` is made), and
   `009-graphics-foundation.md`, whose three questions (a `Render` library of its own beside `Core`, VMA as a submodule, GPU
   tests opt-in with no software Vulkan in CI) were taken as answered with the recommendations when the owner said "code it" on
-  2026-10-21, and which is written (with its "Result": the measurements, 160 of 165 breakages caught, and what is not shown).
+  2026-10-21, and which is written (with its "Result": the measurements, 160 of 165 breakages caught, and what is not shown), and
+  `010-drawing-a-scene.md`, whose three questions (vertices pulled from addresses, a model's images inside its cooked blob, no GPU texture
+  compression) were taken as answered with "all recommended" on 2026-10-21, and which is written with its two "Result" sections, and
+  `011-render-graph.md`, **proposed 2026-10-27, its three questions taken as answered with "all recommended" the same day, coded the same day and not committed, with its "Result"**: passes that declare their reads and writes, barriers, layouts and
+  attachment operations derived from them, transient images pooled for each frame slot, a graph that can be read as data; the answers are
+  declaration order with no scheduler, transients per slot with no aliasing yet, and synchronization validation as an opt-in oracle.
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan (`S3/` is the exception for now: see its last
@@ -447,7 +461,8 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   world position in it), a **reverse-Z projection with an infinite far plane** (depth cleared to 0 and compared GREATER, `D32Sfloat`,
   the y flip in the matrix), the **scene pass** into an HDR target (`R16G16B16A16Sfloat`: the base colour of a draw times its
   texture times a sun and an ambient term) and the **present pass** (a full-screen triangle with Reinhard's curve and an exposure,
-  and the sRGB encoding when the target is not already sRGB); vertices are **pulled by address** from the mesh pool and a draw's data
+  and the sRGB encoding when the target is not already sRGB), both **added to a render graph** by `scene::addScene` and `addPresent`
+  (below: `SceneTargets` and the hand-written transitions are gone); vertices are **pulled by address** from the mesh pool and a draw's data
   and the frame's constants are read through pointers (buffer device address), so the only descriptor set is the bindless one.
   **Measured** (Release, RTX 3060 Ti, idle GPU, a throwaway probe that is not in the repository): a pipeline for the real
   `scene.slang` that nobody has built takes **9.7 to 10.4 ms** at the median (19 to 20 at the worst; the gate was 100) and **0.10 ms**
@@ -469,12 +484,49 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   24.04's headers under `-Werror`. **Not shown:** a window (nothing renders to a swapchain: the passes draw into offscreen images that
   the tests read back), `Game --scene` (a fly camera needs input, ADR 012: not written), array textures on the GPU, the
   metallic-roughness and normal maps, the cost of the real scene shader on a big scene, and anything run on Linux (so the pinned
-  `descriptionKey` golden is this machine's own output). **Not there yet:** the render graph (ADR 011), input, ImGui on a frame and
+  `descriptionKey` golden is this machine's own output). **Not there yet:** input, ImGui on a frame and
   GPU timestamps for the profiler (ADR 012), `VK_EXT_memory_budget` and budgets for the heaps, a streaming budget for meshes and
-  textures, synchronization validation, and anything on Linux beyond the syntax check (against Ubuntu 24.04's Vulkan 1.3.275
+  textures, and anything on Linux beyond the syntax check (against Ubuntu 24.04's Vulkan 1.3.275
   headers, which found a callback type that the SDK's headers hide). **Not shown: a window.** Nothing here opened one; the swapchain,
   its semaphores and the surface path of the device are code that compiles and has been read, until the owner's `Game --window
   --frames 12000 --stress` exits 0.
+  **The render graph (ADR 011, 2026-10-27, **[P]**, coded and not committed; the measurements and where the code differs from the record
+  are in the ADR's "Result").** The first step was **a real bug that synchronization validation found** in the upload batch (a mesh dropped
+  while its copy is queued has its range reused, and `Uploader::record` wrote the stale copy and the next mesh's into that range with
+  nothing between them: 12 `SYNC-HAZARD-WRITE-AFTER-WRITE` messages in 2 `MeshPoolTests` cases, a bug that passes on this GPU): **a
+  `BufferTarget` has a `CancelToken` that the mesh's `Pending` block sets in `Mesh::retire` before its ranges go to the `Retirer`, and `record`
+  drops a copy whose token is set** (`UploadStats::cancelled`). **`render.sync_validation`** (`Instance`, `VK_EXT_layer_settings`
+  `validate_sync`, restart, off by default) is on in every GPU test and in `Game --stress`. **`graph::`** (`Render/Include/Graph/`,
+  namespace `rhi::graph`): **`Usage.hpp`** is a closed table of 19 usages (`ColorWrite`, `ColorBlend`, `DepthWrite`, `DepthRead`, the sampled,
+  storage, transfer, vertex, index, indirect, uniform and address reads, `GeometryRead` (address and index together: a mesh pool idles in
+  it), `HostRead`, `Present`), each with its exact stage, access, layout, flag and the kinds of pass that may declare it, and
+  **`barrierBetween`**, the one pure function every barrier comes from (read after read in one layout is none; a write after reads is an
+  execution dependency only; a first use of an image with no contents has no source stage). **`Graph`** (`Graph.hpp`, nothing touches a GPU):
+  `createImage`, `importImage`, `importMemory`, `addPass(name, kind, setup)` with `PassBuilder` (`colorOutput`, `depthOutput`, `depthTest`,
+  `sampled`, `readImage`, `writeImage`, `readMemory`, `writeMemory`, `keep`; the setup returns the record function) in an order that is the
+  reference, **no scheduler**; `compile()` culls, finds lifetimes and the stage of each first use, derives one list of barriers before
+  each pass, the load and store operations and the flags of each transient, the transient, peak and **aliasable bytes**, and checks the
+  declarations (an `ENGINE_CHECK` that names the pass and the resource); `formatText` and `formatDot` write the `Plan` (plain data).
+  **`Execute.hpp`**: `TransientPool` (one pool for each frame slot, images found by description and flags, kept `render.transient_keep_frames`
+  rounds (3) after the last ask and then retired, a bindless slot for a transient a shader samples) and `Executor::run` (one
+  `vkCmdPipelineBarrier2` before each live pass, the begin and end of a raster pass's dynamic rendering, the imports' final barriers; each
+  pass a profiler zone `render.pass.<name>`; a graph with a problem records nothing). **`scene::addScene` and `addPresent`** add the scene's
+  passes (`SceneTargets` and every hand-written transition are gone; the upload pass is added only when the uploader has something queued;
+  `OffscreenTarget::recordCopyOut` copies out with no transition). **`render graph [text | dot]`** is a console command
+  (`GraphCommand.hpp`). `Game --window`'s clear is a graph too (compiled, not run). **Measured** (Release, RTX 3060 Ti, idle GPU):
+  compile **4.1 µs for 20 passes and 30 resources and 68.6 µs for 200 and 300** (gate 50 µs; a quadratic peak scan was found by the large
+  case and replaced by a sweep); an empty graph adds **0 to 1 µs** to the empty frame (26.4 to 28.8 µs) and a clear through the graph costs
+  **3 to 5 µs more than by hand**; the scene frame's barriers are **5 in 3 calls against 5 in 5 by hand and 7 in 4 against 6 in 6 on an
+  upload frame** (one entry more there: the pool's out-of-and-back barriers, with the uploader's own on top); the scene through the graph
+  gives **0 pixels different** from the hand-written passes on four scenes; **a pool for each slot against one pool and a full barrier
+  overlaps better by 1.2 to 4.2%** on a chain of dependent passes (the best case for it: ADR 011 question 2, whose answer stands, and whose
+  number the owner may want to read), and the same frames ran 30% apart depending only on where the images landed in memory. **Tested** by
+  89 cases of `RenderTests` and 14 of `RenderGpuTests` (a hazard simulator written apart from the graph plays random plans back; a control
+  takes one barrier out; every refusal's message; the golden text; a size that changes every seven frames for 200 frames keeps at most two
+  sizes) and **645 deliberate breakages of the graph's pure code: 86 did not compile, 529 caught, 25 that cannot be told apart and 5 lines of redundant code removed** (the GPU half, `Execute` and the scene's two functions, is not mutation-tested yet). **Not shown:** a window; the bindless textures' first use
+  and the uploader's own transitions and buffer barrier are **outside the graph** (the graph does not yet own every barrier of a frame);
+  multisampled transients (`rhi::Image::create` makes one sample); aliasing (the report says zero for the scene); a cached plan; GPU
+  timestamps; anything on Linux beyond the syntax check of the 20 changed or new `.cpp`.
 - **ECS** (`Core/Include/ECS/`, `Core/Src/ECS/`, namespace `ecs`): `Entity` (32-bit index + 32-bit generation),
   `EntityAllocator` (slots, free list, aliveness), `ComponentPool<T>` (a sparse set per component type), `Registry`
   (`create`/`destroy`/`isAlive`, `add`/`get`/`tryGet`/`has`/`remove<T>`, `view<Ts...>()`) and `View`. Components are
@@ -1244,11 +1296,13 @@ it sets the default of `log.level`); a problem is a
   for what is tested and how.
 - **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core` and `Render`. Sources globbed from `Game/Src/*.cpp` (a `main` that makes an `app::Application`, registers `JsonImporter` for `.json` and `shaders::SlangImporter` for `.slang` and scans the assets; headless unless asked). `--window` opens a
   window and runs the frame loop (a Window, an Instance with the validation the cvar asks for, a Device over the surface, a
-  Swapchain and a FrameLoop; each frame polls, ticks the application, acquires, clears to a colour that moves with dynamic rendering and presents; a
-  minimized window skips frames and waits for events); `--frames N` stops after N frames; `--stress` resizes the window every 500
+  Swapchain and a FrameLoop; each frame polls, ticks the application, acquires, clears to a colour that moves through a render graph of one raster
+  pass over the imported swapchain image (the submit waits on the acquire at the stage the plan says first touches it) and presents, and
+  logs the graph's text on the first frame; a minimized window skips frames and waits for events; the `render graph [text | dot]` command
+  is added to the console here); `--frames N` stops after N frames; `--stress` resizes the window every 500
   frames, minimizes it every 2,000 and restores it a few dozen skipped frames later, and changes `render.present_mode` through the
   console every 3,000; at the end it logs the frames drawn and skipped, the milliseconds of CPU for a frame, the swapchains made and the
-  validation messages, and **exits 1 if the validation layer said anything**; `--stress` forces the layer on (Release has `render.validation` off) and
+  validation messages, and **exits 1 if the validation layer said anything**; `--stress` forces the layer and its synchronization checks on (Release has `render.validation` off) and
   exits 1 at once if it cannot be loaded. These options are Game's own and are taken out before
   `app::parseCommandLine` sees the rest. Never run by the assistant: it opens a window (the owner's call, from the build's `Game`
   folder: `Game.exe --window --frames 12000 --stress`). Owns

@@ -34,10 +34,22 @@ struct UploadOptions {
   vk::DeviceSize budgetBytes = vk::DeviceSize{16} << 20;
 };
 
-/** @brief A place in a buffer. */
+/** @brief Set to true by the owner of an upload's destination when it lets the destination go (see `BufferTarget::cancelled`). */
+using CancelToken = std::shared_ptr<std::atomic<bool> const>;
+
+/**
+ * @brief A place in a buffer.
+ *
+ * `cancelled` is for a destination whose owner can give it back before the copy is recorded (a mesh's range in a pool, which another
+ * mesh takes once the frame in progress has completed): **the owner sets the token before it hands the destination to the `Retirer`**, and
+ * a copy whose token is set when `Uploader::record` comes to it is dropped, its completion destroyed without being called. Without that
+ * the stale copy and the next owner's copy could land in one command buffer with nothing between them, whose order is undefined (what
+ * the synchronization validation layer found in `MeshPool`, Docs/adr/011-render-graph.md).
+ */
 struct BufferTarget {
   vk::Buffer buffer{};
   vk::DeviceSize offset = 0;
+  CancelToken cancelled = nullptr; // a default initializer, so that `BufferTarget{buffer, offset}` stays free of the missing-field warning
 };
 
 /**
@@ -72,6 +84,8 @@ struct UploadStats {
   std::uint64_t dedicated = 0;
   /** The ring's bytes in use. */
   std::uint64_t stagingUsed = 0;
+  /** Queued copies dropped because their destination was let go before they were recorded (`BufferTarget::cancelled`). */
+  std::uint64_t cancelled = 0;
 };
 
 /**
@@ -98,7 +112,10 @@ public:
   std::expected<void, UploadError> upload(BufferTarget target, std::span<std::uint8_t const> bytes, Completion done = {});
   std::expected<void, UploadError> upload(ImageTarget target, std::span<std::uint8_t const> bytes, Completion done = {});
 
-  /** @brief Append the copies of as many queued uploads as the budget allows to `frame`'s commands. @return The bytes recorded. */
+  /**
+   * @brief Append the copies of as many queued uploads as the budget allows to `frame`'s commands. A copy whose `BufferTarget::cancelled`
+   * is set is dropped here instead (its staging bytes are freed at once and it spends none of the budget). @return The bytes recorded.
+   */
   std::uint64_t record(Frame const &frame);
 
   /** @brief Free the staging of every frame up to `completed` (the frame loop's `completed()`) and run their completions, in order. @return How many ran. */
@@ -148,6 +165,7 @@ private:
   std::atomic<std::uint64_t> bytes_{0};
   std::atomic<std::uint64_t> frameLimited_{0};
   std::atomic<std::uint64_t> dedicated_{0};
+  std::atomic<std::uint64_t> cancelled_{0};
   std::atomic<std::uint64_t> inFlightCount_{0};
 };
 

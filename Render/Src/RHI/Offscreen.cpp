@@ -45,6 +45,10 @@ void OffscreenTarget::endRendering(vk::raii::CommandBuffer &commands) { commands
 void OffscreenTarget::recordReadback(vk::raii::CommandBuffer &commands) {
   transitionImage(commands, color_.handle(), layout_, vk::ImageLayout::eTransferSrcOptimal);
   layout_ = vk::ImageLayout::eTransferSrcOptimal;
+  recordCopyOut(commands);
+}
+
+void OffscreenTarget::recordCopyOut(vk::raii::CommandBuffer &commands) {
   vk::BufferImageCopy const region{
       .bufferOffset = 0,
       .bufferRowLength = 0,

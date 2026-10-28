@@ -1,5 +1,6 @@
 #include "RHI/Upload.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <utility>
 
@@ -80,20 +81,41 @@ std::expected<void, UploadError> Uploader::upload(ImageTarget target, std::span<
 
 std::uint64_t Uploader::record(Frame const &frame) {
   std::vector<Request> batch;
+  std::vector<Request> dropped;
   std::uint64_t total = 0;
+  // Pairs with the fence in `Mesh::retire`: the owner of a destination sets its token, then the retirer reads the frame in progress; this
+  // frame has begun, so a thread that sets a token this call does not see is stamped with this frame or a later one, and the range it
+  // frees cannot be taken by another copy before this frame has completed (the copy recorded here, if any, is done by then).
+  std::atomic_thread_fence(std::memory_order_seq_cst);
   {
     std::lock_guard lock(queueMutex_);
     while (!queue_.empty()) {
+      Request &front = queue_.front();
+      if (!front.isImage && front.buffer.cancelled && front.buffer.cancelled->load(std::memory_order_acquire)) {
+        dropped.push_back(std::move(front));
+        queue_.pop_front();
+        continue;
+      }
       // The first upload always goes: a budget that is spent still makes progress, and an upload larger than the budget arrives.
-      if (!batch.empty() && total + queue_.front().size > budgetBytes_) {
+      if (!batch.empty() && total + front.size > budgetBytes_) {
         frameLimited_.fetch_add(1, std::memory_order_relaxed);
         break;
       }
-      total += queue_.front().size;
-      batch.push_back(std::move(queue_.front()));
+      total += front.size;
+      batch.push_back(std::move(front));
       queue_.pop_front();
     }
   }
+  for (Request const &request : dropped) {
+    if (request.ticket != 0) {
+      // Nothing reads the staging bytes now: the range is free for the next upload.
+      bool const released = ring_.release(request.ticket);
+      ENGINE_ASSERT(released, "a staging range was released twice");
+      (void)released;
+    }
+  }
+  cancelled_.fetch_add(dropped.size(), std::memory_order_relaxed);
+  dropped.clear(); // destroys the completions without calling them, and retires a staging buffer of its own
   if (batch.empty()) {
     return 0;
   }
@@ -172,6 +194,7 @@ UploadStats Uploader::stats() const {
   result.bytes = bytes_.load(std::memory_order_relaxed);
   result.frameLimited = frameLimited_.load(std::memory_order_relaxed);
   result.dedicated = dedicated_.load(std::memory_order_relaxed);
+  result.cancelled = cancelled_.load(std::memory_order_relaxed);
   result.stagingUsed = ring_.used();
   return result;
 }

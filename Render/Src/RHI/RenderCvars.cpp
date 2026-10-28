@@ -12,6 +12,9 @@ RenderCvars::RenderCvars(cvar::Registry &registry) {
   validation = registry.define<bool>(
       "render.validation", validationDefault,
       Meta("Load the Vulkan validation layer and write what it says to the log (channel vulkan.validation).").restartOnly());
+  syncValidation = registry.define<bool>(
+      "render.sync_validation", false,
+      Meta("Also ask the validation layer for synchronization validation (needs render.validation); it slows the run down.").restartOnly());
   gpu = registry.define<std::string>(
       "render.gpu", std::string{}, Meta("The GPU to use, by the name the log lists; empty is the best one.").restartOnly());
   presentMode = registry.define<PresentPreference>(
@@ -31,6 +34,9 @@ RenderCvars::RenderCvars(cvar::Registry &registry) {
       Meta("The most megabytes of copies a frame records (the first queued upload always goes).").withUnit("MiB").withRange(1, 1024).restartOnly());
   stagingMb = registry.define<std::uint32_t>(
       "render.staging_mb", 128u, Meta("The staging ring that copies pass through.").withUnit("MiB").withRange(1, 4096).restartOnly());
+  transientKeepFrames = registry.define<std::uint32_t>(
+      "render.transient_keep_frames", 3u,
+      Meta("Rounds of a frame slot the render graph keeps a transient image nothing asked for, before it is given back.").withRange(0, 60).restartOnly());
 }
 
 } // namespace rhi

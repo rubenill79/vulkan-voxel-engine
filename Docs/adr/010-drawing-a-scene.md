@@ -1,8 +1,9 @@
 # ADR 010: Drawing a scene: descriptors, pipelines, textures and meshes as assets, and the first two passes
 
 Status: **proposed 2026-10-21; the three owner questions were answered the same day, "all recommended"; coding began 2026-10-22 and
-the half that needs no GPU (slots, cooked textures and models, the texture and glTF importers) is written and tested, see "Result"
-at the end; the GPU half is not written.**
+both halves are written, tested and measured: the one that needs no GPU (slots, cooked textures and models, the texture and glTF
+importers) and the GPU half (bindless set, uploads, mesh pool, pipelines on jobs, the scene and present passes), see the two "Result"
+sections at the end; committed as 435c79b on 2026-10-27. The render graph that replaces its hand-written passes is ADR 011.**
 The design is **[P]** until the coding's measurements and the scene have run; the three answers are the owner's word (question 1 keeps
 the gate written under it). It is the second piece of
 phase 2 (the plan's section 8), after ADR 009 (`Render/`: device, memory, frames, retirement, shaders as assets). ADR 009 stopped

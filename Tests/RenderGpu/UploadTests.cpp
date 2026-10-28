@@ -307,3 +307,123 @@ TEST_CASE("eight_threads_queueing_uploads_while_the_frame_thread_records_lose_no
   CHECK(frames >= total / (64 * 1024));
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
+
+TEST_CASE("a_buffer_copy_whose_destination_was_let_go_is_dropped_before_it_is_recorded_and_spends_none_of_the_budget") {
+  GPU_WORLD(world);
+  FrameLoop loop(*world.device, 2);
+  auto uploader = makeUploader(world, 1 << 20, 4096);
+  Buffer target = makeDevice(world, 16384);
+  Buffer readback = makeReadback(world, 16384);
+  auto const token = std::make_shared<std::atomic<bool>>(false);
+  std::vector<std::uint8_t> const letGo = pattern(3000, 1);
+  std::vector<std::uint8_t> const kept = pattern(3000, 2);
+  int ranLetGo = 0;
+  int ranKept = 0;
+  REQUIRE(uploader->upload(BufferTarget{target.handle(), 0, token}, letGo, [&] { ++ranLetGo; }).has_value());
+  REQUIRE(uploader->upload(BufferTarget{target.handle(), 8192}, kept, [&] { ++ranKept; }).has_value());
+  CHECK(uploader->stats().queued == 2);
+  token->store(true);
+
+  // Without the token the first copy would fill the 4096-byte budget and the second would wait for the next frame.
+  std::uint64_t const recorded = runFrame(loop, *uploader, [&](vk::raii::CommandBuffer &commands) {
+    commands.copyBuffer(target.handle(), readback.handle(), vk::BufferCopy{8192, 0, 3000});
+    makeVisibleToHost(commands);
+  });
+  CHECK(recorded == 3000);
+  UploadStats const stats = uploader->stats();
+  CHECK(stats.cancelled == 1);
+  CHECK(stats.uploads == 1);
+  CHECK(stats.bytes == 3000);
+  CHECK(stats.queued == 0);
+  CHECK(stats.frameLimited == 0);
+  CHECK(stats.stagingUsed == 0); // the dropped copy's staging bytes came back at once, the other's after the frame
+  CHECK(ranLetGo == 0);          // destroyed, never called
+  CHECK(ranKept == 1);
+  readback.invalidate();
+  CHECK(std::memcmp(readback.mapped(), kept.data(), kept.size()) == 0);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_token_set_after_the_copy_was_recorded_changes_nothing_and_a_token_that_is_never_set_leaves_its_copy_alone") {
+  GPU_WORLD(world);
+  FrameLoop loop(*world.device, 2);
+  auto uploader = makeUploader(world, 1 << 20, 16 << 20);
+  Buffer target = makeDevice(world, 8192);
+  Buffer readback = makeReadback(world, 8192);
+  auto const late = std::make_shared<std::atomic<bool>>(false);
+  auto const never = std::make_shared<std::atomic<bool>>(false);
+  std::vector<std::uint8_t> const first = pattern(1024, 3);
+  std::vector<std::uint8_t> const second = pattern(1024, 4);
+  int ran = 0;
+  REQUIRE(uploader->upload(BufferTarget{target.handle(), 0, late}, first, [&] { ++ran; }).has_value());
+  REQUIRE(uploader->upload(BufferTarget{target.handle(), 4096, never}, second, [&] { ++ran; }).has_value());
+
+  Frame frame = loop.begin();
+  CHECK(uploader->record(frame) == 2048);
+  late->store(true); // too late: the copy is in the command buffer, and the range cannot be taken before this frame has completed
+  frame.commands->copyBuffer(target.handle(), readback.handle(), vk::BufferCopy{0, 0, 1024});
+  frame.commands->copyBuffer(target.handle(), readback.handle(), vk::BufferCopy{4096, 4096, 1024});
+  makeVisibleToHost(*frame.commands);
+  loop.submit(frame);
+  loop.waitIdle();
+  CHECK(uploader->collect(loop.completed()) == 2);
+  CHECK(ran == 2);
+  CHECK(uploader->stats().cancelled == 0);
+  readback.invalidate();
+  CHECK(std::memcmp(readback.mapped(), first.data(), first.size()) == 0);
+  CHECK(std::memcmp(static_cast<std::uint8_t const *>(readback.mapped()) + 4096, second.data(), second.size()) == 0);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_cancelled_copy_that_has_a_staging_buffer_of_its_own_gives_it_back_and_the_ring_is_whole_afterwards") {
+  GPU_WORLD(world);
+  FrameLoop loop(*world.device, 2);
+  auto uploader = makeUploader(world, 4096, 16 << 20);
+  Buffer target = makeDevice(world, 16384);
+  auto const token = std::make_shared<std::atomic<bool>>(true);
+  std::vector<std::uint8_t> const big = pattern(8192, 5); // larger than the ring: a staging buffer of its own
+  int ran = 0;
+  REQUIRE(uploader->upload(BufferTarget{target.handle(), 0, token}, big, [&] { ++ran; }).has_value());
+  CHECK(uploader->stats().dedicated == 1);
+  CHECK(runFrame(loop, *uploader, [](vk::raii::CommandBuffer &) {}) == 0);
+  CHECK(uploader->stats().cancelled == 1);
+  CHECK(uploader->stats().uploads == 0);
+  CHECK(ran == 0);
+  // The ring still hands out its whole capacity after the dropped copies (a ticket that was never released would hold it).
+  std::vector<std::uint8_t> const whole = pattern(4096, 6);
+  REQUIRE(uploader->upload(BufferTarget{target.handle(), 0}, whole).has_value());
+  CHECK(runFrame(loop, *uploader, [](vk::raii::CommandBuffer &) {}) == 4096);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_synchronization_layer_set_through_the_instance_reports_two_unordered_copies_into_one_range_and_not_two_ordered_ones") {
+  GPU_WORLD(world);
+  if (!world.instance->syncValidationRequested()) {
+    MESSAGE("skipped: the loader has no VK_EXT_layer_settings, so the synchronization validation could not be asked for");
+    return;
+  }
+  FrameLoop loop(*world.device, 2);
+  Buffer from = makeDevice(world, 1024);
+  Buffer other = makeDevice(world, 1024);
+  Buffer target = makeDevice(world, 1024);
+  auto twoCopies = [&](bool ordered) {
+    Frame frame = loop.begin();
+    frame.commands->copyBuffer(from.handle(), target.handle(), vk::BufferCopy{0, 0, 1024});
+    if (ordered) {
+      vk::MemoryBarrier2 const barrier{.srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+                                       .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                       .dstStageMask = vk::PipelineStageFlagBits2::eCopy,
+                                       .dstAccessMask = vk::AccessFlagBits2::eTransferWrite};
+      frame.commands->pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+    }
+    frame.commands->copyBuffer(other.handle(), target.handle(), vk::BufferCopy{0, 0, 1024});
+    loop.submit(frame);
+    loop.waitIdle();
+  };
+  twoCopies(true);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+  twoCopies(false);
+  // The control of every synchronization test: the layer must be able to say something, or its silence means nothing.
+  CHECK(world.validationMessages() >= 1);
+  CHECK(world.validationText().find("SYNC-HAZARD-WRITE-AFTER-WRITE") != std::string::npos);
+}

@@ -1,6 +1,7 @@
 #include "RHI/MeshPool.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <limits>
@@ -73,6 +74,12 @@ void Mesh::retire() noexcept {
   if (page_ == nullptr) {
     return;
   }
+  // A copy of this mesh that is still queued must never be recorded after the ranges go back: the next mesh to take them would have its
+  // own copy beside it with nothing between the two. The flag is set first and the retirer reads the frame in progress after it; the
+  // uploader's `record` fences and then reads the flag (the Dekker pairing that makes the stamp of this retirement the frame that is
+  // recording, or later, whenever the copy was not seen as dropped).
+  pending_->cancelled.store(true, std::memory_order_release);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
   // The ranges go back once the frame in progress has completed: that frame, and any earlier one, may still draw this mesh. The deleter
   // holds the state, so the page it frees into is still there; a page whose pool and last mesh are both gone is destroyed after it.
   state_->meshes.fetch_sub(1, std::memory_order_relaxed);
@@ -168,16 +175,18 @@ std::expected<Mesh, MeshError> MeshPool::create(Uploader &uploader, std::span<st
   }
   mesh.vertexCount_ = vertexCount;
   mesh.indexCount_ = static_cast<std::uint32_t>(indices.size() / sizeof(std::uint32_t));
-  mesh.pending_ = std::make_shared<std::atomic<int>>(2);
+  mesh.pending_ = std::make_shared<Mesh::Pending>();
+  mesh.pending_->count.store(2, std::memory_order_relaxed);
 
-  // Whatever fails from here on drops `mesh`, which gives the ranges back through the retirer; a copy already queued is recorded first
-  // (the queue is in order), so it can never land after the bytes of the mesh that takes the range next.
-  auto const finished = [pending = mesh.pending_]() noexcept { pending->fetch_sub(1, std::memory_order_release); };
-  auto queued = uploader.upload(BufferTarget{mesh.page_->vertexBuffer.handle(), mesh.vertexRange_.offset}, vertices, finished);
+  // Whatever fails from here on drops `mesh`, which sets `cancelled` before it gives the ranges back through the retirer, so a copy
+  // already queued is dropped by the uploader and can never land beside (or after) the bytes of the mesh that takes the range next.
+  auto const finished = [pending = mesh.pending_]() noexcept { pending->count.fetch_sub(1, std::memory_order_release); };
+  CancelToken const cancelled(mesh.pending_, &mesh.pending_->cancelled); // shares the allocation of `pending_`
+  auto queued = uploader.upload(BufferTarget{mesh.page_->vertexBuffer.handle(), mesh.vertexRange_.offset, cancelled}, vertices, finished);
   if (!queued) {
     return std::unexpected(queued.error() == UploadError::StagingFull ? MeshError::StagingFull : MeshError::OutOfMemory);
   }
-  queued = uploader.upload(BufferTarget{mesh.page_->indexBuffer.handle(), mesh.indexRange_.offset}, indices, finished);
+  queued = uploader.upload(BufferTarget{mesh.page_->indexBuffer.handle(), mesh.indexRange_.offset, cancelled}, indices, finished);
   if (!queued) {
     // Only the vertex copy is queued: it would take the count to one and the mesh is dropped, so nothing reads that count.
     return std::unexpected(queued.error() == UploadError::StagingFull ? MeshError::StagingFull : MeshError::OutOfMemory);

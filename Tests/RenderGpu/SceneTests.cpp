@@ -21,6 +21,7 @@
 #include "Assets/AssetResources.hpp"
 #include "Assets/Importers.hpp"
 #include "BindlessRig.hpp"
+#include "Graph/Execute.hpp"
 #include "Models/GltfImporter.hpp"
 #include "Models/GpuModels.hpp"
 #include "RHI/MeshPool.hpp"
@@ -225,6 +226,7 @@ struct SceneStage {
     auto made = ScenePass::create(*world.device, *set, *pipelines, 2, {.maxDraws = options.maxDraws, .clearColor = options.clear});
     REQUIRE_MESSAGE(made.has_value(), made.error());
     pass = std::move(*made);
+    executor = std::make_unique<graph::Executor>(*world.device, set.get(), graph::ExecutorOptions{.framesInFlight = 2, .keepFrames = 3});
 
     universe::FrameDesc root;
     rootFrame = tree.add(root);
@@ -236,10 +238,8 @@ struct SceneStage {
     tree.evaluateLocal(universe::Time{}, locals);
   }
 
+  /** The picture's size changes with the target: the graph makes the HDR and depth images for whatever size the frame asks for. */
   void makeTargets(gpu::World &world, std::uint32_t width, std::uint32_t height) {
-    auto made = SceneTargets::create(*world.device, *set, {width, height});
-    REQUIRE_MESSAGE(made.has_value(), made.error());
-    targets.emplace(std::move(*made));
     auto out = OffscreenTarget::create(*world.device, {width, height});
     REQUIRE_MESSAGE(out.has_value(), out.error());
     target.emplace(std::move(*out));
@@ -247,13 +247,16 @@ struct SceneStage {
     pixelHeight = height;
   }
 
-  /** One frame: collect, update, record the scene and the present pass, read back. */
+  /**
+   * One frame, made by the render graph: collect, update, then an upload pass (only when something is queued: the graph cannot know that
+   * the uploader has nothing to copy, and a barrier for an empty pass is a cost), the scene pass and the present pass into the offscreen
+   * target, and the read-back.
+   */
   Shot shoot(Camera const &camera, std::vector<Item> const &items, Sun const &sun, float exposure = 1.0f, bool encodeSrgb = true) {
     Frame frame = loop->begin();
     uploader->collect(loop->completed());
     gpuModels->update(1 << 20);
     pipelines->update();
-    uploader->record(frame);
 
     Shot shot;
     list.clear();
@@ -267,18 +270,49 @@ struct SceneStage {
       }
     }
     FrameConstants const constants = makeFrameConstants(camera, static_cast<float>(pixelWidth) / static_cast<float>(pixelHeight), sun);
-    shot.stats = pass->record(frame, *targets, constants, list);
+
+    bool const uploads = uploader->stats().queued > 0;
+    frameGraph.clear();
+    // The mesh pool is read by every draw and written by the uploads: it idles in the state the scene reads it in.
+    graph::MemoryId const meshes = frameGraph.importMemory(
+        "mesh pool", graph::MemoryImport{.bytes = 0, .startsIn = graph::Usage::GeometryRead, .endsIn = graph::Usage::GeometryRead});
+    if (uploads) {
+      frameGraph.addPass("upload", graph::PassKind::Transfer, [&](graph::PassBuilder &builder) {
+        builder.writeMemory(meshes, graph::Usage::TransferDst);
+        builder.keep();
+        return graph::RecordFunction([this](graph::PassContext &context) { uploader->record(context.frame()); });
+      });
+    }
+    graph::ImageId const hdr = pass->addScene(frameGraph, meshes, {pixelWidth, pixelHeight}, constants, list, &shot.stats);
+    graph::ImageImport import;
+    import.desc = graph::ImageDesc{target->format(), target->extent()};
+    import.image = target->color().handle();
+    import.view = target->color().view();
+    import.startsIn = std::nullopt;
+    import.endsIn = graph::Usage::TransferSrc;
+    import.usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc;
+    graph::ImageId const back = frameGraph.importImage("target", import);
     // The target is cleared to magenta: a pixel the present pass did not write is easy to see.
-    target->beginRendering(*frame.commands, {1.0f, 0.0f, 1.0f, 1.0f});
-    shot.presented = pass->recordPresent(*frame.commands, *targets, target->format(), target->extent(), exposure, encodeSrgb);
-    target->endRendering(*frame.commands);
-    target->recordReadback(*frame.commands);
+    pass->addPresent(frameGraph, hdr, back, target->format(),
+                     PresentOptions{.exposure = exposure, .encodeSrgb = encodeSrgb, .clear = {1.0f, 0.0f, 1.0f, 1.0f}}, &shot.presented);
+    lastRun = executor->run(frameGraph, frame);
+    if (uploads) {
+      lastUploadRun = lastRun;
+    }
+    target->recordCopyOut(*frame.commands);
     loop->submit(frame);
     loop->waitIdle();
     uploader->collect(loop->completed());
     std::span<std::uint8_t const> const pixels = target->pixels();
     shot.pixels.assign(pixels.begin(), pixels.end());
     return shot;
+  }
+
+  /** `count` frames of the same picture, for the pool to let go of what a change of size left in it. */
+  void flush(Camera const &camera, std::vector<Item> const &items, Sun const &sun, int count = 8) {
+    for (int i = 0; i < count; ++i) {
+      shoot(camera, items, sun);
+    }
   }
 
   /** Frames until every item is found, the pipelines are built and the picture was made, or `limit` of them. */
@@ -305,9 +339,12 @@ struct SceneStage {
   std::unique_ptr<MeshPool> pool;
   std::unique_ptr<GpuModels> gpuModels;
   std::unique_ptr<PipelineLibrary> pipelines;
-  std::optional<SceneTargets> targets;
   std::optional<OffscreenTarget> target;
   std::unique_ptr<ScenePass> pass;
+  std::unique_ptr<graph::Executor> executor;
+  graph::Graph frameGraph;
+  graph::ExecuteStats lastRun;
+  graph::ExecuteStats lastUploadRun;
   SceneList list;
   universe::FrameTree tree;
   std::vector<universe::Pose> locals;
@@ -676,7 +713,7 @@ TEST_CASE("draws_past_the_frames_buffer_are_left_out_and_counted") {
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
-TEST_CASE("the_targets_can_be_made_again_at_another_size_and_give_their_slot_back") {
+TEST_CASE("the_scene_can_be_drawn_at_another_size_and_the_pool_gives_the_old_images_slot_back") {
   GPU_WORLD(world);
   SceneWorld assets;
   assets.putQuad("white", "[1,1,1,1]");
@@ -688,6 +725,7 @@ TEST_CASE("the_targets_can_be_made_again_at_another_size_and_give_their_slot_bac
   std::vector<Item> const items{{"models/white.gltf", {}, glm::vec4(1.0f)}};
   Shot shot = stage.settle(frontCamera(), items, straightOn());
   REQUIRE(shot.stats.drawn == 1);
+  stage.flush(frontCamera(), items, straightOn());
   std::uint32_t const liveWith = stage.set->counts().live;
 
   for (std::uint32_t const pixels : {16u, 48u, 32u}) {
@@ -697,7 +735,9 @@ TEST_CASE("the_targets_can_be_made_again_at_another_size_and_give_their_slot_bac
     CHECK(shot.pixels.size() == std::size_t{pixels} * pixels * 4);
     CHECK(near(stage.pixel(shot, pixels / 2, pixels / 2), shownColor(1, 1, 1), 2));
   }
-  // The old targets' slots went back: the live count is what it was with one set of targets.
+  // The pool keeps an image a few rounds of its slot and then lets it go, with its bindless slot: after enough frames at the last size
+  // the live count is what it was with the first one (an HDR image in the set for each frame slot).
+  stage.flush(frontCamera(), items, straightOn());
   CHECK(stage.set->counts().live == liveWith);
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
@@ -803,7 +843,7 @@ TEST_CASE("the_exposure_scales_what_the_tone_curve_is_given_and_the_encoding_fla
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
-TEST_CASE("scene_targets_refuse_no_size_and_the_slot_follows_the_images_through_moves") {
+TEST_CASE("the_scene_pass_refuses_no_frame_in_flight_and_no_draw") {
   GPU_WORLD(world);
   SceneWorld assets;
   assets.putQuad("white", "[1,1,1,1]");
@@ -812,47 +852,9 @@ TEST_CASE("scene_targets_refuse_no_size_and_the_slot_follows_the_images_through_
     return;
   }
   SceneStage stage(world, assets);
-  CHECK_FALSE(SceneTargets::create(*world.device, *stage.set, {0, 16}).has_value());
-  CHECK_FALSE(SceneTargets::create(*world.device, *stage.set, {16, 0}).has_value());
   CHECK_FALSE(ScenePass::create(*world.device, *stage.set, *stage.pipelines, 0, {}).has_value());
   CHECK_FALSE(ScenePass::create(*world.device, *stage.set, *stage.pipelines, 2, {.maxDraws = 0}).has_value());
   CHECK(ScenePass::create(*world.device, *stage.set, *stage.pipelines, 1, {.maxDraws = 1}).has_value());
-
-  std::uint32_t const base = stage.set->counts().live;
-  auto first = SceneTargets::create(*world.device, *stage.set, {8, 8});
-  REQUIRE_MESSAGE(first.has_value(), first.error());
-  CHECK(stage.set->counts().live == base + 1);
-
-  // A move gives the slot to the new owner and leaves the old one with none: letting go of the old one frees nothing.
-  std::optional<SceneTargets> second;
-  second.emplace(std::move(*first));
-  rhi::Slot const slot = second->colorSlot();
-  first = std::unexpected(std::string("moved"));
-  CHECK(stage.set->counts().live == base + 1);
-  CHECK(stage.set->isLive(slot));
-
-  // Assigning over targets gives their slot back, and takes the other's.
-  auto other = SceneTargets::create(*world.device, *stage.set, {4, 4});
-  REQUIRE_MESSAGE(other.has_value(), other.error());
-  CHECK(stage.set->counts().live == base + 2);
-  rhi::Slot const otherSlot = other->colorSlot();
-  *second = std::move(*other);
-  CHECK(stage.set->counts().live == base + 1);
-  CHECK_FALSE(stage.set->isLive(slot));
-  CHECK(stage.set->isLive(otherSlot));
-  CHECK(second->extent().width == 4);
-  other = std::unexpected(std::string("moved"));
-  CHECK(stage.set->counts().live == base + 1);
-  CHECK(stage.set->isLive(otherSlot));
-
-  // Assigning to itself changes nothing.
-  SceneTargets *const alias = &*second;
-  *second = std::move(*alias);
-  CHECK(stage.set->counts().live == base + 1);
-  CHECK(stage.set->isLive(second->colorSlot()));
-
-  second.reset();
-  CHECK(stage.set->counts().live == base);
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
@@ -918,5 +920,46 @@ TEST_CASE("a_model_that_is_not_ready_adds_no_draws") {
   CHECK(list.add(tree, locals, camera, placement, model) == 0);
   CHECK(list.data().empty());
   CHECK(list.calls().empty());
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_scene_frame_through_the_graph_has_the_hand_written_frames_barriers_in_fewer_calls") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("quad", "[1,1,1,1]", fourColorPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  std::vector<Item> const items{{"models/quad.gltf", {}, glm::vec4(1.0f)}};
+  Shot const shot = stage.settle(frontCamera(), items, straightOn());
+  REQUIRE(shot.stats.drawn == 1);
+  stage.shoot(frontCamera(), items, straightOn());
+
+  // The hand-written frame of ADR 010 had five image transitions, each its own call: the HDR image to the attachment layout, the depth
+  // image to its layout, the HDR image to the shader-read layout, the target to the attachment layout and the target to the copy source
+  // (and, on a frame with an upload, the uploader's one memory barrier for the buffers: a sixth).
+  constexpr std::uint32_t handWrittenBarriers = 5;
+  constexpr std::uint32_t handWrittenCalls = 5;
+  graph::ExecuteStats const &steady = stage.lastRun;
+  REQUIRE(steady.recorded);
+  CHECK(steady.passes == 2);
+  CHECK(steady.transients == 2);
+  CHECK(steady.barriers <= handWrittenBarriers);
+  CHECK(steady.barrierCalls <= handWrittenCalls);
+  MESSAGE("steady frame: ", steady.barriers, " barriers in ", steady.barrierCalls, " calls (hand-written: ", handWrittenBarriers, " in ", handWrittenCalls, ")");
+  CHECK(steady.barriers == 5);
+  CHECK(steady.barrierCalls == 3);
+
+  // A frame with an upload has the pool's two more: out of the state it is read in for the copy and back for the draws. That is one
+  // entry more than the hand-written frame (6) in two calls fewer, and the uploader's own barrier, which stays because the textures it
+  // uploads are outside the graph, comes on top of both: ADR 011 says so in its Result.
+  graph::ExecuteStats const &upload = stage.lastUploadRun;
+  REQUIRE(upload.recorded);
+  CHECK(upload.passes == 3);
+  CHECK(upload.barrierCalls < handWrittenCalls + 1);
+  MESSAGE("upload frame: ", upload.barriers, " barriers in ", upload.barrierCalls, " calls (hand-written: ", handWrittenBarriers + 1, " in ", handWrittenCalls + 1, ")");
+  CHECK(upload.barriers == steady.barriers + 2);
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

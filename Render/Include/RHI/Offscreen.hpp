@@ -39,6 +39,12 @@ public:
   void recordReadback(vk::raii::CommandBuffer &commands);
 
   /**
+   * @brief Copy the image into the readback buffer when something else (a render graph that imported the image and leaves it in
+   * `TransferSrc`) has already put it in `eTransferSrcOptimal`: no transition, and the host barrier of `recordReadback`.
+   */
+  void recordCopyOut(vk::raii::CommandBuffer &commands);
+
+  /**
    * @brief The pixels, row by row from the top, four bytes each, once the frame that recorded `recordReadback` has completed
    * (`FrameLoop::waitIdle`, or the timeline having reached it).
    */

@@ -13,16 +13,19 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "App/Application.hpp"
+#include "Assert/Assert.hpp"
 #include "App/CommandLine.hpp"
 #include "Assets/Importers.hpp"
+#include "Graph/Execute.hpp"
+#include "Graph/GraphCommand.hpp"
 #include "Logging/Log.hpp"
 #include "Models/GltfImporter.hpp"
-#include "RHI/Barriers.hpp"
 #include "RHI/Device.hpp"
 #include "RHI/Frames.hpp"
 #include "RHI/Instance.hpp"
@@ -82,8 +85,9 @@ std::expected<GameArguments, std::string> takeGameArguments(std::vector<std::str
 }
 
 /**
- * Frames of a window: the swapchain, the frame loop and a clear colour that moves. Returns the exit code: 0, or 1 if the
- * graphics could not start or the validation layer said something.
+ * Frames of a window: the swapchain, the frame loop and a clear colour that moves, drawn by the render graph (a swapchain image imported
+ * with no contents and left to be presented, and one pass that clears it). Returns the exit code: 0, or 1 if the graphics could not start
+ * or the validation layer said something.
  */
 int runWindowed(app::Application &application, rhi::RenderCvars const &render, GameArguments const &game) {
   window::WindowOptions windowOptions;
@@ -97,8 +101,10 @@ int runWindowed(app::Application &application, rhi::RenderCvars const &render, G
   rhi::InstanceOptions instanceOptions;
   instanceOptions.application = application.options().application;
   // A scripted run passes when the layer said nothing, which means something only if the layer is there: --stress turns it on
-  // whatever the cvar says (a Release build has it off) and fails if the machine cannot load it.
+  // whatever the cvar says (a Release build has it off) and fails if the machine cannot load it. It asks for the layer's
+  // synchronization validation too (`render.sync_validation`), so a hazard between two commands fails the run as well.
   instanceOptions.validation = render.validation.get() || game.stress;
+  instanceOptions.syncValidation = render.syncValidation.get() || game.stress;
   instanceOptions.extensions = extensions;
   auto instance = rhi::Instance::create(instanceOptions);
   if (!instance) {
@@ -130,6 +136,17 @@ int runWindowed(app::Application &application, rhi::RenderCvars const &render, G
     return 1;
   }
   rhi::FrameLoop loop(**device, render.framesInFlight.get());
+  rhi::graph::Executor executor(**device, nullptr, rhi::graph::ExecutorOptions{.framesInFlight = render.framesInFlight.get(), .keepFrames = render.transientKeepFrames.get()});
+  rhi::graph::Graph frameGraph;
+  // `render graph` shows the last frame's plan; the console outlives this function's graph, so it reads it through a pointer that is
+  // taken away when the frames stop.
+  auto const shownGraph = std::make_shared<rhi::graph::Graph const *>(&frameGraph);
+  application.console().addCommand(
+      "render", rhi::graph::renderUsage, "Show the render graph of the last frame, as text or as Graphviz.",
+      [shownGraph](std::span<std::string const> arguments) {
+        rhi::graph::Graph const *const graph = *shownGraph;
+        return rhi::graph::renderCommand(arguments, graph != nullptr && graph->compiled() ? &graph->plan() : nullptr);
+      });
 
   // What the window tells the engine arrives on the bus; a line each shows the path works end to end.
   events::Subscription const onResized = application.bus().subscribe<window::Resized>(
@@ -185,25 +202,31 @@ int runWindowed(app::Application &application, rhi::RenderCvars const &render, G
       ++skipped;
       continue;
     }
-    rhi::transitionImage(*frame.commands, target->image, vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal);
     float const phase = static_cast<float>(frame.number % 600) / 600.0f * 6.2831853f;
-    vk::RenderingAttachmentInfo attachment;
-    attachment.imageView = target->view;
-    attachment.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
-    attachment.loadOp = vk::AttachmentLoadOp::eClear;
-    attachment.storeOp = vk::AttachmentStoreOp::eStore;
-    attachment.clearValue = vk::ClearValue{vk::ClearColorValue{std::array<float, 4>{
-        0.25f + 0.2f * std::sin(phase), 0.25f + 0.2f * std::sin(phase + 2.1f), 0.25f + 0.2f * std::sin(phase + 4.2f), 1.0f}}};
-    vk::RenderingInfo rendering;
-    rendering.renderArea = vk::Rect2D{{0, 0}, (*swapchain)->extent()};
-    rendering.layerCount = 1;
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachments = &attachment;
-    frame.commands->beginRendering(rendering);
-    frame.commands->endRendering();
-    rhi::transitionImage(*frame.commands, target->image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::ePresentSrcKHR);
+    rhi::graph::ImageImport backbuffer;
+    backbuffer.desc = rhi::graph::ImageDesc{(*swapchain)->format(), (*swapchain)->extent()};
+    backbuffer.image = target->image;
+    backbuffer.view = target->view;
+    backbuffer.startsIn = std::nullopt; // an acquired image has no contents
+    backbuffer.endsIn = rhi::graph::Usage::Present;
+    frameGraph.clear();
+    rhi::graph::ImageId const back = frameGraph.importImage("backbuffer", backbuffer);
+    frameGraph.addPass("clear", rhi::graph::PassKind::Raster, [&](rhi::graph::PassBuilder &builder) {
+      builder.colorOutput(back, rhi::graph::AttachmentOp::clearColor(0.25f + 0.2f * std::sin(phase), 0.25f + 0.2f * std::sin(phase + 2.1f),
+                                                                      0.25f + 0.2f * std::sin(phase + 4.2f), 1.0f));
+      return rhi::graph::RecordFunction([](rhi::graph::PassContext &) {});
+    });
+    rhi::graph::ExecuteStats const run = executor.run(frameGraph, frame);
+    if (drawn == 0 && run.recorded) {
+      logging::info(channel, "the render graph of the first frame:\n{}", application.console().execute("render graph").text);
+    }
+    // The graph is one clear of an imported image: a problem in its plan is a mistake of the program, said on the log, and not a frame to skip
+    // (the acquire's semaphore is already signalled, and only a submit that waits on it can give it back).
+    ENGINE_CHECK(run.recorded, "the graph of the window's clear has a problem");
     rhi::SubmitSync sync;
     sync.wait = frame.imageAvailable;
+    // The semaphore of the acquire must be waited at the stage that first uses the image, which the plan knows.
+    sync.waitStage = frameGraph.plan().resources[back.index].firstStage;
     sync.signal = target->renderFinished;
     loop.submit(frame, sync);
     (*swapchain)->present(*target);
@@ -211,6 +234,7 @@ int runWindowed(app::Application &application, rhi::RenderCvars const &render, G
     ++drawn;
   }
 
+  *shownGraph = nullptr;
   loop.waitIdle();
   double const seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   std::uint64_t const messages = rhi::validationCounts().total() - validationBefore.total();

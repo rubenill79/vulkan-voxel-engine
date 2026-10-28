@@ -66,7 +66,7 @@ public:
   ~Mesh();
 
   explicit operator bool() const noexcept { return page_ != nullptr; }
-  bool ready() const noexcept { return pending_ && pending_->load(std::memory_order_acquire) == 0; }
+  bool ready() const noexcept { return pending_ && pending_->count.load(std::memory_order_acquire) == 0; }
 
   std::uint32_t vertexCount() const noexcept { return vertexCount_; }
   std::uint32_t indexCount() const noexcept { return indexCount_; }
@@ -87,6 +87,12 @@ private:
   friend class MeshPool;
   struct Page;
   struct State;
+  /** What the mesh and the uploader's completions share: how many copies are still to complete, and whether the mesh was let go. */
+  struct Pending {
+    std::atomic<int> count{0};
+    /** Set by `retire` before the ranges go to the retirer; the uploader drops a queued copy that finds it set. */
+    std::atomic<bool> cancelled{false};
+  };
   void retire() noexcept;
 
   std::shared_ptr<State> state_;
@@ -96,8 +102,8 @@ private:
   Range indexRange_{};
   std::uint32_t vertexCount_ = 0;
   std::uint32_t indexCount_ = 0;
-  /** Starts at two (the vertex copy and the index copy) and each completion takes one off; the uploader's completions hold the pointer too. */
-  std::shared_ptr<std::atomic<int>> pending_;
+  /** `count` starts at two (the vertex copy and the index copy) and each completion takes one off; the uploader's completions and tokens hold it too. */
+  std::shared_ptr<Pending> pending_;
 };
 
 /**

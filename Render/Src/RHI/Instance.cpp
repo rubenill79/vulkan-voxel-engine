@@ -46,8 +46,9 @@ bool hasName(std::vector<vk::ExtensionProperties> const &list, char const *name)
 } // namespace
 
 Instance::Instance(vk::raii::Context context, vk::raii::Instance instance, vk::raii::DebugUtilsMessengerEXT messenger,
-                   std::uint32_t loaderVersion) noexcept
-    : context_(std::move(context)), instance_(std::move(instance)), messenger_(std::move(messenger)), loaderVersion_(loaderVersion) {}
+                   std::uint32_t loaderVersion, bool syncValidation) noexcept
+    : context_(std::move(context)), instance_(std::move(instance)), messenger_(std::move(messenger)), loaderVersion_(loaderVersion),
+      syncValidation_(syncValidation) {}
 
 Instance::~Instance() = default;
 
@@ -63,12 +64,24 @@ std::expected<std::unique_ptr<Instance>, std::string> Instance::create(InstanceO
     std::vector<char const *> layers;
     std::vector<char const *> extensions(options.extensions.begin(), options.extensions.end());
     bool validation = options.validation;
+    bool syncValidation = false;
     if (validation) {
       std::vector<vk::LayerProperties> const available = context.enumerateInstanceLayerProperties();
       bool const found = std::ranges::any_of(available, [](vk::LayerProperties const &p) { return std::strcmp(p.layerName, validationLayer) == 0; });
       if (found && hasName(context.enumerateInstanceExtensionProperties(), VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
         layers.push_back(validationLayer);
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        if (options.syncValidation) {
+          // The setting travels in the instance's `pNext`, through an extension that the loader or the layer provides.
+          std::string const layerName = validationLayer;
+          if (hasName(context.enumerateInstanceExtensionProperties(), VK_EXT_LAYER_SETTINGS_EXTENSION_NAME) ||
+              hasName(context.enumerateInstanceExtensionProperties(layerName), VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) {
+            extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+            syncValidation = true;
+          } else {
+            logging::warning(renderChannel, "render.sync_validation is on but the Vulkan loader has no {}: running without it", VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+          }
+        }
       } else {
         logging::warning(renderChannel, "render.validation is on but {} is not installed (the Vulkan SDK has it): running without", validationLayer);
         validation = false;
@@ -82,7 +95,17 @@ std::expected<std::unique_ptr<Instance>, std::string> Instance::create(InstanceO
         .engineVersion = 1,
         .apiVersion = VK_API_VERSION_1_3,
     };
+    vk::Bool32 const settingValue = vk::True;
+    vk::LayerSettingEXT const syncSetting{
+        .pLayerName = validationLayer,
+        .pSettingName = "validate_sync",
+        .type = vk::LayerSettingTypeEXT::eBool32,
+        .valueCount = 1,
+        .pValues = &settingValue,
+    };
+    vk::LayerSettingsCreateInfoEXT const settings{.settingCount = 1, .pSettings = &syncSetting};
     vk::InstanceCreateInfo const info{
+        .pNext = syncValidation ? &settings : nullptr,
         .pApplicationInfo = &application,
         .enabledLayerCount = static_cast<std::uint32_t>(layers.size()),
         .ppEnabledLayerNames = layers.data(),
@@ -103,9 +126,10 @@ std::expected<std::unique_ptr<Instance>, std::string> Instance::create(InstanceO
       messenger = vk::raii::DebugUtilsMessengerEXT(instance, messengerInfo);
     }
 
-    logging::info(renderChannel, "Vulkan instance: loader {}.{}.{}, validation {}", VK_API_VERSION_MAJOR(loaderVersion),
-                  VK_API_VERSION_MINOR(loaderVersion), VK_API_VERSION_PATCH(loaderVersion), validation ? "on" : "off");
-    return std::unique_ptr<Instance>(new Instance(std::move(context), std::move(instance), std::move(messenger), loaderVersion));
+    logging::info(renderChannel, "Vulkan instance: loader {}.{}.{}, validation {}{}", VK_API_VERSION_MAJOR(loaderVersion),
+                  VK_API_VERSION_MINOR(loaderVersion), VK_API_VERSION_PATCH(loaderVersion), validation ? "on" : "off",
+                  syncValidation ? " with synchronization validation" : "");
+    return std::unique_ptr<Instance>(new Instance(std::move(context), std::move(instance), std::move(messenger), loaderVersion, syncValidation));
   } catch (vk::SystemError const &error) {
     return std::unexpected(std::format("cannot make a Vulkan instance: {}", error.what()));
   } catch (std::exception const &error) {

@@ -30,6 +30,7 @@ public:
     rhi::InstanceOptions options;
     options.application = "engine-gpu-tests";
     options.validation = true;
+    options.syncValidation = true; // a hazard between two commands is a validation message, so every test below checks for it too
     auto made = rhi::Instance::create(options);
     if (!made) {
       skipReason = made.error();
