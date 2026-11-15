@@ -30,9 +30,11 @@ endif()
 # Core: engine/runtime code as a static library (L0 and L1: no window, no Vulkan), which also adds the third-party
 # dependencies (GLFW, GLM, ImGui, stb, tinygltf, VMA) — see Core/CMakeLists.txt.
 # Render: the window and the graphics layer (L2) over Core — see Render/CMakeLists.txt.
-# Game: the executable that links against both.
+# Editor: the in-engine editor's windows (L4) over Render and the documents of Core — see Editor/CMakeLists.txt.
+# Game: the executable that links against all of them.
 add_subdirectory(Core)
 add_subdirectory(Render)
+add_subdirectory(Editor)
 add_subdirectory(Game)
 
 # Tests: one executable (Tests/) that runs every test, registered with CTest. enable_testing() has to be

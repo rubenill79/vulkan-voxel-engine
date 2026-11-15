@@ -250,6 +250,11 @@ int main(int argc, char **argv) {
     return 2;
   }
   if (game->scene) {
+    // The editor layer goes on top of the base game and the mods: a scene that was saved from the window is the file that is read.
+    if (auto const mounted = application.mountEditorLayer(); !mounted) {
+      logging::error(channel, "cannot mount the editor layer: {}", mounted.error().message);
+      return 1;
+    }
     return runScene(application, *render);
   }
   if (game->window) {

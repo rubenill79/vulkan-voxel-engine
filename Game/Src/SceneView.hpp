@@ -8,6 +8,7 @@
 #include <string>
 
 #include "Assets/AssetResources.hpp"
+#include "Edit/Document.hpp"
 #include "Frame/FrameInput.hpp"
 #include "Frame/Viewer.hpp"
 #include "Input/Actions.hpp"
@@ -18,12 +19,18 @@
 #include "Scene/ScenePass.hpp"
 #include "SceneData.hpp"
 #include "SceneState.hpp"
+#include "Workspace/Workspace.hpp"
 
 /**
  * @file
  * The first scene in a window (Docs/adr/012-input-ui-and-gpu-timing.md, section H): `scenes/demo.scene.json` read as an asset (an edit rebuilds the scene
  * while it runs), its models held on the GPU, the keyboard and the mouse turned into `Controls` for a `SceneState`, and the scene and present passes added
  * to each frame's graph. What the viewer gives it is the device, the services and the window; this is the game's part.
+ *
+ * **The scene file is edited in the window** (Docs/adr/013-inspector-and-undo.md, section H): the scene is a working copy of the file, an `edit::Document`
+ * that an inspector window shows with undo, redo and Save (Ctrl+Z, Ctrl+Y, Ctrl+S, into the editor layer, so the file in the game's folder is never
+ * touched). The `SceneState` is rebuilt from the *document*, whenever its revision goes up; the file on disk reaches the document through `sync`, which
+ * replaces a clean copy, adopts the editor's own save coming back, and puts a banner up when the file changed under edits that are not saved.
  */
 namespace game {
 
@@ -52,7 +59,10 @@ private:
 
   std::expected<void, std::string> registerActions();
   Controls controlsFrom(input::InputState const &input) const;
+  /** Follow the file on disk with the document, and the document with the scene: rebuild when the copy's revision has gone up. */
   void applyEdits();
+  /** Make the scene of `file` (the last good one stays if it is not usable) and hold the models it names. */
+  bool rebuild(SceneFile const &file);
 
   frame::Viewer &viewer_;
   std::string scenePath_;
@@ -64,7 +74,11 @@ private:
   std::unique_ptr<models::GpuModels> gpuModels_;
   std::unique_ptr<scene::ScenePass> pass_;
   resources::Ref<SceneFile> sceneRef_;
-  std::uint32_t appliedVersion_ = 0;
+  /** The working copy of the scene file and the editor that shows it (the workspace is declared after the document, so it is destroyed first). */
+  std::unique_ptr<edit::Document> document_;
+  std::unique_ptr<editor::Workspace> workspace_;
+  /** The revision of `document_` that `state_` was last built from. */
+  std::uint64_t appliedRevision_ = 0;
   std::string lastError_;
 
   SceneState state_;

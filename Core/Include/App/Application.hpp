@@ -156,6 +156,26 @@ public:
    */
   std::expected<vfs::Report, vfs::Error> mountMod(std::string name, std::filesystem::path const &folder);
 
+  /** @brief The name of the layer that `mountEditorLayer` mounts. */
+  static constexpr std::string_view editorLayerName = "editor";
+
+  /**
+   * @brief Mount the **editor layer** on top of everything mounted so far (Docs/adr/013-inspector-and-undo.md, section F): `<state>/editor`, made
+   * if it is not there, trusted (it is this person's own files, written by the editor) and with no memory limit for its assets. The editor saves a
+   * document there under the document's own virtual path, so the saved file wins over the base game's and a mod's and the original is never
+   * touched. A program that has an editor asks for it once, after the mods of the command line; a mod mounted later would be above it.
+   * @return What the mount changed, or why it could not be done (a second call is refused).
+   */
+  std::expected<vfs::Report, vfs::Error> mountEditorLayer();
+  /** @brief The folder of the editor layer, `<state>/editor`: where a save is written (`edit::saveToLayer`). */
+  std::filesystem::path editorLayerDirectory() const;
+
+  /**
+   * @brief Look at the files again, as the `assets rescan` command does: scan every layer, tell the asset database what changed (so that the
+   * assets whose source changed are imported again when something asks for them) and return the report. Call it from the owner thread.
+   */
+  vfs::Report rescanFiles();
+
   /**
    * @brief Write what the user has set (the user layer of the cvars) to `settingsFile()`: through a temporary file that
    * is renamed over the old one, so a failure never leaves half a file.

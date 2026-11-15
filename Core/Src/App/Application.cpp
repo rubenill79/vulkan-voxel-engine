@@ -15,6 +15,7 @@
 #include "App/MemoryCommand.hpp"
 #include "App/ProfileCommand.hpp"
 #include "Assert/Assert.hpp"
+#include "Edit/LayerFile.hpp"
 #include "Platform/Directories.hpp"
 #include "Platform/ProcessMemory.hpp"
 #include "Profiler/Profiler.hpp"
@@ -294,9 +295,10 @@ std::expected<void, std::string> Application::start() {
   assetConfig.cacheDirectory = stateDirectory_ / "cache" / "assets";
   assetConfig.memory = &memory_;
   assetConfig.bus = &bus_;
-  // Asked from the job threads, once for each layer: the engine's and the base game's layers are not limited, a mod's is.
+  // Asked from the job threads, once for each layer: the engine's, the base game's and the editor's layers are not limited (the editor's files
+  // are this person's own), a mod's is.
   assetConfig.memoryLimit = [this](std::string_view layer) -> std::uint64_t {
-    return layer == "base" || layer == "engine" ? 0 : core_->assetsModMemoryLimit.get();
+    return layer == "base" || layer == "engine" || layer == editorLayerName ? 0 : core_->assetsModMemoryLimit.get();
   };
   assets_ = std::make_unique<assets::AssetDatabase>(std::move(assetConfig));
 
@@ -404,6 +406,39 @@ std::expected<vfs::Report, vfs::Error> Application::mountMod(std::string name, s
     assets_->apply(*mounted); // a no-op until the program has scanned; after that, the mod's files become assets
   }
   return mounted;
+}
+
+std::filesystem::path Application::editorLayerDirectory() const { return edit::editorLayerDirectory(stateDirectory_); }
+
+std::expected<vfs::Report, vfs::Error> Application::mountEditorLayer() {
+  std::filesystem::path const folder = editorLayerDirectory();
+  std::error_code error;
+  std::filesystem::create_directories(folder, error);
+  if (error) {
+    vfs::Error failure;
+    failure.message = std::format("cannot make {}: {}", folder.string(), error.message());
+    logging::warning(channel, "cannot mount the editor layer: {}", failure.message);
+    return std::unexpected(std::move(failure));
+  }
+  std::expected<vfs::Report, vfs::Error> mounted = vfs_.mount(std::string(editorLayerName), vfs::directorySource(folder), vfs::Limits::trusted());
+  if (!mounted) {
+    logging::warning(channel, "cannot mount the editor layer from {}: {}", folder.string(), mounted.error().message);
+    return mounted;
+  }
+  logging::info(channel, "mounted the editor layer from {}: {} files replaced", folder.string(), mounted->changes.size());
+  logSkipped(std::string(editorLayerName), mounted->skipped);
+  if (assets_) {
+    assets_->apply(*mounted);
+  }
+  return mounted;
+}
+
+vfs::Report Application::rescanFiles() {
+  vfs::Report report = vfs_.rescan();
+  if (assets_) {
+    assets_->apply(report);
+  }
+  return report;
 }
 
 std::expected<std::filesystem::path, std::string> Application::saveSettings() {

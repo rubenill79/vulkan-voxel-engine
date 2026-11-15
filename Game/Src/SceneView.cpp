@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <format>
 #include <initializer_list>
 
@@ -44,7 +45,12 @@ SceneView::SceneView(frame::Viewer &viewer, std::string scenePath)
       sceneResources_(viewer.application().assets(), viewer.application().bus(), assets::typedJsonDecoder<SceneFile>()),
       pool_(viewer.device(), rhi::MeshPoolOptions{.vertexBytesPerPage = vk::DeviceSize{16} << 20, .indexBytesPerPage = vk::DeviceSize{4} << 20}) {}
 
-SceneView::~SceneView() = default;
+SceneView::~SceneView() {
+  // A save that was asked for just before the window closed is written: the job system drops what is still queued when it goes.
+  if (workspace_ != nullptr) {
+    workspace_->waitForSaves();
+  }
+}
 
 std::expected<void, std::string> SceneView::registerActions() {
   input::ActionMap &actions = viewer_.application().actions();
@@ -97,7 +103,6 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
   if (!view->sceneRef_.isReady()) {
     return std::unexpected(std::format("cannot read the scene {}: {}", view->scenePath_, view->sceneRef_.error()));
   }
-  view->appliedVersion_ = view->sceneRef_.version();
   if (std::expected<void, std::string> const applied = view->state_.apply(*view->sceneRef_); !applied) {
     return std::unexpected(std::format("the scene {} is not usable: {}", view->scenePath_, applied.error()));
   }
@@ -106,20 +111,31 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
       view->gpuModels_->acquire(model);
     }
   }
+
+  // The working copy of the file, and the editor that shows it. The workspace's Save writes into the editor layer (mounted by `main` before the
+  // scene is read, so that an earlier save is the file that was just read).
+  view->document_ = edit::Document::make<SceneFile>(std::filesystem::path(view->scenePath_).filename().string(), *view->sceneRef_, view->scenePath_,
+                                                    view->sceneRef_.version());
+  editor::WorkspaceOptions editorOptions;
+  assets::AssetDatabase &database = viewer.application().assets();
+  editorOptions.assetKnown = [&database](std::string_view path) { return database.info(path).has_value(); };
+  view->workspace_ = std::make_unique<editor::Workspace>(viewer.application(), std::move(editorOptions));
+  SceneView *const self = view.get();
+  editor::DocumentHooks hooks;
+  hooks.reload = [self](edit::Document &document) { document.resolveReload(*self->sceneRef_, self->sceneRef_.version()); };
+  view->workspace_->add(*view->document_, std::move(hooks));
+  view->appliedRevision_ = view->document_->revision();
+
   logging::info(channel, "scene {}: {} frames, {} objects, {} places, {} models", view->scenePath_, view->state_.tree().size(),
                 view->state_.world().objects.size(), view->state_.world().places.size(), view->state_.world().models.size());
   return view;
 }
 
-void SceneView::applyEdits() {
-  if (!sceneRef_.isReady() || sceneRef_.version() == appliedVersion_) {
-    return;
-  }
-  appliedVersion_ = sceneRef_.version();
-  if (std::expected<void, std::string> const applied = state_.apply(*sceneRef_); !applied) {
+bool SceneView::rebuild(SceneFile const &file) {
+  if (std::expected<void, std::string> const applied = state_.apply(file); !applied) {
     lastError_ = applied.error();
-    logging::error(channel, "the edited scene {} is not usable, keeping the last good one: {}", scenePath_, lastError_);
-    return;
+    logging::error(channel, "the scene {} is not usable, keeping the last good one: {}", scenePath_, lastError_);
+    return false;
   }
   lastError_.clear();
   for (std::string const &model : state_.world().models) {
@@ -127,8 +143,23 @@ void SceneView::applyEdits() {
       gpuModels_->acquire(model);
     }
   }
-  logging::info(channel, "scene {} rebuilt: {} frames, {} objects, {} places", scenePath_, state_.tree().size(), state_.world().objects.size(),
-                state_.world().places.size());
+  return true;
+}
+
+void SceneView::applyEdits() {
+  // The file on disk reaches the working copy: a clean copy takes it, our own save coming back is recognized, and a copy with edits that are
+  // not saved keeps them and asks (the banner).
+  if (sceneRef_.isReady()) {
+    document_->sync(*sceneRef_, sceneRef_.version());
+  }
+  // The scene follows the copy. A gesture (a drag) goes through here once a frame, each time with the value at that moment.
+  if (document_->revision() != appliedRevision_) {
+    appliedRevision_ = document_->revision();
+    if (rebuild(document_->get<SceneFile>())) {
+      logging::debug(channel, "scene {} rebuilt: {} frames, {} objects, {} places", scenePath_, state_.tree().size(), state_.world().objects.size(),
+                     state_.world().places.size());
+    }
+  }
 }
 
 void SceneView::beforeFrame(frame::Viewer &viewer, frame::LoopState &) {
@@ -141,6 +172,7 @@ void SceneView::beforeFrame(frame::Viewer &viewer, frame::LoopState &) {
   } else if (!input.down(input::MouseButton::Right)) {
     viewer.window().setCursorCaptured(false);
   }
+  workspace_->update();
   applyEdits();
   gpuModels_->update(std::uint64_t{4} << 20);
 }
@@ -207,6 +239,12 @@ void SceneView::widgets() {
   if (windows == nullptr || !windows->visible() || !state_.hasWorld()) {
     return;
   }
+  // The editor shares the debug windows' switch (F1): the menu bar, then a window for each document.
+  if (ImGui::BeginMainMenuBar()) {
+    workspace_->drawMenu();
+    ImGui::EndMainMenuBar();
+  }
+  workspace_->drawWindows();
   ImGui::SetNextWindowPos(ImVec2(16.0f, 48.0f), ImGuiCond_FirstUseEver);
   if (!ImGui::Begin("Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::End();

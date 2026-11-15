@@ -10,9 +10,9 @@ include(Dependencies.cmake)
 
 file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 # The glob walks the whole folder, which includes doctest's own sources and examples, Tests/Fma/, which has a main() of
-# its own (see below), Tests/CrashHelper/, a program of its own too, and Tests/Render/ and Tests/RenderGpu/, which are Render's
-# (below): the tests of Core do not link the graphics layer.
-list(FILTER TEST_SOURCES EXCLUDE REGEX "/(Dependencies|Fma|CrashHelper|Render|RenderGpu)/")
+# its own (see below), Tests/CrashHelper/, a program of its own too, and Tests/Render/, Tests/RenderGpu/ and Tests/Editor/, which are
+# Render's and the editor's (below): the tests of Core do not link the graphics layer.
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/(Dependencies|Fma|CrashHelper|Render|RenderGpu|Editor)/")
 
 add_executable(CoreTests ${TEST_SOURCES})
 
@@ -67,6 +67,14 @@ add_executable(RenderTests ${RENDER_TEST_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/S
 target_link_libraries(RenderTests PRIVATE Render EngineWarnings doctest::doctest_with_main)
 target_include_directories(RenderTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 doctest_discover_tests(RenderTests PROPERTIES TIMEOUT 120)
+
+# The editor's tests (Docs/adr/013-inspector-and-undo.md): the inspector and the workspace drawn on a headless ImGui context that is fed
+# mouse and keyboard events, with no GPU and no window; they run everywhere and CI builds them.
+file(GLOB_RECURSE EDITOR_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Editor/*.cpp")
+add_executable(EditorTests ${EDITOR_TEST_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/Support/TempDir.cpp")
+target_link_libraries(EditorTests PRIVATE Editor EngineWarnings doctest::doctest_with_main)
+target_include_directories(EditorTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+doctest_discover_tests(EditorTests PROPERTIES TIMEOUT 120)
 
 option(ENGINE_GPU_TESTS "Build and register the tests that need a GPU (ctest -L gpu); off by default, CI does not set it" OFF)
 if(ENGINE_GPU_TESTS)

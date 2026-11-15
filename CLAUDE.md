@@ -34,7 +34,9 @@ run has been done) and, on top of it, pictures and glTF models as assets, bindle
 scene drawn camera-relative into offscreen images (ADR 010, **[P]**, committed 2026-10-27: no window yet) and, over that, a render
 graph (ADR 011, **[P]**, coded 2026-10-27, committed as 2d54d1d: passes that declare what they read and write, the barriers, layouts and attachment
 operations derived, transient images pooled for each frame slot, the plan readable as data; the scene and the window's clear are drawn
-through it). `Game` is a headless
+through it) and, as the first piece of phase 3, documents with undo, a reflection-driven inspector and a first editor window (ADR 013, **[P]**, coded
+2026-11-15, not committed: `Core/Include/Edit/` for the pure half and a new `Editor` library for the ImGui half; `Game --scene` has an Inspector window
+for its scene file). `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input; `--window` opens a window and clears it). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
 thread count; CI also runs it with the hashes pinned, which meets phase 1's exit criterion (2026-10-20). The headless half
@@ -184,7 +186,7 @@ tested and how. There is no linter configured yet.
 
 Test what can go wrong silently and what can't be checked by eye, and nothing else. Tests live in `Tests/`, mirroring the
 layers (`Tests/<Layer>/`), and are one executable, `CoreTests`, registered with CTest (plus `FmaTests`, a second build of
-the math tests, and `RenderTests` and `RenderGpuTests`, the graphics layer's: see below).
+the math tests, `RenderTests` and `RenderGpuTests`, the graphics layer's, and `EditorTests`, the editor's: see below).
 
 - **Unit tests** for the contracts of the low-level layers (L0 and L1: containers, ECS, events, jobs, math, serialization,
   VFS). A new low-level piece lands with its tests: the contract, plus the failure modes that stay hidden (stale handles,
@@ -219,6 +221,15 @@ the math tests, and `RenderTests` and `RenderGpuTests`, the graphics layer's: se
   ADR 011: a barrier a pass lacks is a message like any other). On this machine check `nvidia-smi` first, keep
   the runs short, and do not run it while the owner is playing. A single case run with doctest's `-s` crashes in
   `UploadTests.cpp` (a dangling string in a stringified `CHECK`; older than the graph): run without `-s`.
+- **Editor** (ADR 013): **`EditorTests`** (`Tests/Editor/`, 54 cases and 613 assertions, no GPU and no window, so they need no special machine and are built with everything else, one CTest entry for each case; not run on Linux yet, only syntax-checked)
+  draws the inspector and the workspace on a **headless ImGui context** (`Tests/Editor/EditorHarness.hpp`: a `Screen` with `frame`, `hover`, `click`,
+  `drag`, `press`, `type`, `tap` and `item(name)`, which says where an item was drawn, because the inspector's `InspectorOptions::onItem` (and
+  `WorkspaceOptions::onItem`) names each item by its path and a suffix: `$.items[1]#remove`, `$.tags#key`, `$.model#unknown`, `reload`, `keep-mine`,
+  `toolbar.save`, `menu.undo`, `menu.inspect.<n>`). No test depends on the font or on the layout; what the context cannot show (the text that is drawn,
+  how a drag feels) is not tested. **A click on an item of a menu that is off leaves the menu open, and an open menu takes the first click on another
+  window for itself**: a test closes the menu first (the mutation pass showed a toolbar test that had tested nothing for this reason). The pure half
+  (`Tests/Edit/`, 96 cases: `History`, `Document` with a model-based run of random sets, gestures, undos, redos and saves, `LayerFile`, the walker's golden
+  text) and the Application's editor layer (`Tests/App/ApplicationEditorLayerTests.cpp`, 9 cases) are in `CoreTests`.
 - **Not tested:** glue code, editor layout, anything quicker to look at than to assert. No mocks of Vulkan.
 
 How it runs: CTest labels (`unit`, `golden`, `gpu`) once there is more than one kind, where the default run is `unit`
@@ -342,11 +353,19 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   `011-render-graph.md`, **proposed 2026-10-27, its three questions taken as answered with "all recommended" the same day, coded the same day and committed as 2d54d1d, with its "Result"**: passes that declare their reads and writes, barriers, layouts and
   attachment operations derived from them, transient images pooled for each frame slot, a graph that can be read as data; the answers are
   declaration order with no scheduler, transients per slot with no aliasing yet, and synchronization validation as an opt-in oracle; and
-  `012-input-ui-and-gpu-timing.md`, **proposed 2026-11-07, its four questions taken as answered with the recommendations on 2026-11-14, coded and tested 2026-11-15 with its "Result", NOT committed and never run in a window**: input as engine-owned keys with
+  `012-input-ui-and-gpu-timing.md`, **proposed 2026-11-07, its four questions taken as answered with the recommendations on 2026-11-14, coded and tested 2026-11-15 with its "Result", committed as 33580ac and pushed, never run in a window**: input as engine-owned keys with
   names and named, rebindable actions (events on the bus, GLFW only in `Window`), ImGui drawn by our own renderer as the last pass of the graph
   (bindless texture slots as `ImTextureID`; ImGui's stock Vulkan backend stalls the queue with `vkQueueWaitIdle` on every new glyph), GPU
   timestamps at the boundaries between passes read back without waiting and calibrated to the profiler's clock, a `frame::Viewer` that owns
-  the windowed loop, and `Game --scene` as the render half of spike S1.
+  the windowed loop, and `Game --scene` as the render half of spike S1; and
+  `013-inspector-and-undo.md`, **proposed 2026-11-15, its four questions taken as answered with the recommendations the same day ("all recommended"), coded and tested the same day with its "Result", not committed, never run in a window** (the first piece of phase 3): a
+  document is a working copy of a described value (a loaded resource is shared and read-only, so it is never edited in place) with a revision
+  and a history; every change is `setValue` by path, an edit is `{path, before, after}` and a gesture is the unit of undo; the inspector is a pure
+  walker over (type, object) with an ImGui visitor; the answers are that Save writes into an `editor` layer (so the hand-written file and its
+  comments are never touched), that a change on disk under unsaved edits shows a banner with Reload and Keep mine, that the pure half lives in
+  `Core/Include/Edit/` and the drawing in a new `Editor` library, and that undo is per document. The code differs from the record in a few places that the
+  "Result" lists: a sequence is drawn a page at a time and not through a clipper, adding to or removing from a sequence is an edit of the whole sequence,
+  a save is recognized as ours by value (the last eight), and the shortcuts read the raw bindings (ImGui's capture flag is up over any clicked window).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan (`S3/` is the exception for now: see its last
@@ -376,8 +395,8 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   `Threads::Threads` `PUBLIC`, so anything linking `Core` gets these transitively (`tinygltf` privately, a leftover: the glTF
   importer is `Render`'s since ADR 010 and nothing in `Core` includes its header). Since ADR 009 it links no window, no ImGui, no stb and no Vulkan and carries none of
   Vulkan-Hpp's definitions: those are `Render`'s, so that a lower layer cannot include a graphics header because its target
-  cannot see it. How the plan's layers map onto folders and libraries: `Core` (L0 and L1) and `Render` (L2) are two libraries;
-  L3 and up are not decided yet.
+  cannot see it. How the plan's layers map onto folders and libraries: `Core` (L0 and L1), `Render` (L2) and `Editor` (L4's
+  first piece) are three libraries; L3 and the rest of L4 and up are not decided yet.
 - **`Render/`** (L2; `Render/CMakeLists.txt`, `Render/Include/<Subsystem>/`, `Render/Src/<Subsystem>/`, `Tests/Render/` and
   `Tests/RenderGpu/`; the reasons and the numbers are in `Docs/adr/009-graphics-foundation.md`): the window and the graphics
   layer, a static library over `Core` that links `Core`, GLFW, ImGui, stb and `Vulkan::Vulkan` `PUBLIC` and VMA privately, and
@@ -532,7 +551,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   and the uploader's own transitions and buffer barrier are **outside the graph** (the graph does not yet own every barrier of a frame);
   multisampled transients (`rhi::Image::create` makes one sample); aliasing (the report says zero for the scene); a cached plan; GPU
   timestamps (written since: ADR 012, below); anything on Linux beyond the syntax check of the 20 changed or new `.cpp`.
-  **Input, the UI, GPU timing, the viewer and a first scene (ADR 012, coded 2026-11-15, **[P]**, NOT committed and never run in a window; the
+  **Input, the UI, GPU timing, the viewer and a first scene (ADR 012, coded 2026-11-15, **[P]**, committed as 33580ac, never run in a window; the
   numbers, the findings and the mutation results are in the ADR's "Result").** **`window::Window`** publishes input events on the bus through
   `GlfwInput.hpp` (a pure translation table; GLFW appears nowhere else) and captures the cursor on request. **`frame::Viewer`**
   (`Render/Include/Frame/`) owns the windowed loop (poll, `Application::tick`, input, the UI's new frame, the program's hooks `beforeFrame`,
@@ -559,6 +578,33 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   of ticks has 24 mutants (21 caught, 3 equivalent, listed in the ADR). **Not shown:** a window, the UI pass's own cost, anything on Linux beyond the
   syntax check (38 new or changed `.cpp` pass it; it found that Vulkan-Hpp's `getResults` is a struct in the SDK and a `std::pair` in Ubuntu's
   1.3.275 headers).
+- **`Editor/`** (L4; `Editor/CMakeLists.txt`, `Editor/Include/{Inspector,Workspace}/`, `Editor/Src/`, `Tests/Editor/`; ADR 013, coded 2026-11-15, **[P]**, not
+  committed, never run in a window): a static library over `Render` and `Core` that draws with ImGui and has no Vulkan of its own; `Game` links it.
+  **`editor::Inspector`** is the walker's ImGui visitor: a widget for each kind (a checkbox, a drag or an input for numbers with the range, speed and unit
+  of the descriptor, a text box that commits when it is left, an enum combo, a colour picker with ImGui's `Float` flag so that the components that were not
+  touched keep their bits, an asset row that says whether the database knows the path, an entity row, optionals with a checkbox, sequences and maps with Add
+  and Remove), **drawn a page at a time** (`InspectorOptions::rowsPerPage`, 100: ImGui's clipper needs rows of one height, and the cost of a frame is the
+  page, whatever the length). It never changes the value itself: it collects `Command`s while it walks and hands them to the `Document` after the walk
+  (`DrawResult{rows, edits}`), a drag is a gesture that ends when the item is let go, and a refusal is shown on the row. `reset()` forgets the pages and
+  the texts (a document that was replaced). `InspectorOptions{localizer, assetKnown, rowsPerPage, onItem}`. **`editor::Workspace`** holds the documents
+  (`add(document, DocumentHooks)`, entries numbered from 1, a window each with the id `###inspector.<n>` that the title does not change; `windowTitle` is the
+  name and a star while there are unsaved edits), the **Edit menu** (`drawMenu`: Undo and Redo named with the edit's label, Save, and an Inspect item for
+  each document), the **toolbar**, the **banner** of a conflict with **Reload** and **Keep mine**, and three actions registered on the application's
+  `ActionMap`: `edit.undo` (Ctrl+Z), `edit.redo` (Ctrl+Y and Ctrl+Shift+Z, redo wins when both match) and `edit.save` (Ctrl+S) on **the focused document's own
+  history** (a click in a window makes its document the focused one). **The shortcuts read the raw bindings, not `ActionMap::pressed`**, because ImGui's
+  keyboard-capture flag is up over any window that has been clicked; they do nothing while the game has the cursor, while a text box has the keyboard
+  or while an item is held. **Save** is a job (`editor save`, Background): the snapshot is made on the owner thread, `saveToLayer` writes it, and `update()`,
+  once a frame, installs the finished saves, marks the document clean at the snapshot's state and rescans the files so that the asset database reimports
+  the file (`waitForSaves()` for a program that closes). A gesture that was open when its window was collapsed or hidden is ended. **`Game --scene`**
+  has an Inspector window for `scenes/demo.scene.json`: `SceneView` keeps the working copy of the scene file, calls `sync` once a frame, rebuilds the scene
+  from the document's revision (a drag changes the world in the frame that follows, a refused scene keeps the last good one) and, in its destructor, waits
+  for a save that was asked for; the editor shares the debug windows' switch (F1); `--scene-check` has 103 more lines of checks for it. **Measured**
+  (Release, a headless context with no renderer): an empty window is 1.7 to 2.8 microseconds a frame, the scene file's inspector 40 to 57, **a page of 100 rows
+  126 to 187 and of 500 rows 0.90 to 0.95 ms (1.2 to 1.9 microseconds a row), whatever the length of the sequence**, an edit of a position holds 871 bytes
+  and undoes in about 1 microsecond. **Tested** by `EditorTests` (54 cases, 613 assertions; see "Testing") and **156 deliberate breakages of the drawn half,
+  130 caught and 26 that cannot be told apart** (5 of the workspace and 21 of the inspector, almost all of them the text that is drawn, which nothing reads;
+  the ADR lists them). **Not shown:** a window (how a drag feels, the layout, the look of the banner and the menu, F1 and Ctrl+S in the real viewer: the
+  owner's `Game.exe --scene`), an offscreen image of the inspector, anything on Linux beyond the syntax check of the 17 new or changed `.cpp`.
 - **ECS** (`Core/Include/ECS/`, `Core/Src/ECS/`, namespace `ecs`): `Entity` (32-bit index + 32-bit generation),
   `EntityAllocator` (slots, free list, aliveness), `ComponentPool<T>` (a sparse set per component type), `Registry`
   (`create`/`destroy`/`isAlive`, `add`/`get`/`tryGet`/`has`/`remove<T>`, `view<Ts...>()`) and `View`. Components are
@@ -631,7 +677,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   unsubscribed during a dispatch is not called again in it; one subscribed during it hears only later events; calling
   `dispatch()` from a listener asserts. Single-threaded, listeners must not throw. No priorities, filters or ECS hooks
   (component added/removed) yet; publishing from jobs is not wired up (the bus is single-threaded).
-- **Input** (`Core/Include/Input/`, `Core/Src/Input/`, namespace `input`; ADR 012, coded 2026-11-15, **[P]**, uncommitted): the engine's own
+- **Input** (`Core/Include/Input/`, `Core/Src/Input/`, namespace `input`; ADR 012, coded 2026-11-15, **[P]**, committed as 33580ac): the engine's own
   keys and actions, with GLFW nowhere in `Core`. `Key` (a stable name for each, `keyName` and `keyFromName`), `MouseButton`, `Modifiers`;
   events on the bus (`KeyEvent`, `MouseButtonEvent`, `CursorMoved`, `Scrolled`, `TextInput`, `FocusChanged`, `CursorCaptureChanged`);
   `InputState` (pure: a press and a release inside one frame are both seen, losing focus releases everything, and the UI's capture flags
@@ -642,6 +688,34 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   function) and publishes them. **Tested** by 65 cases in `Tests/Input/` plus 9 in `Tests/App/ApplicationInputTests.cpp` and 6 for the GLFW
   table; **204 deliberate breakages of the input layer: 203 caught, 1 that cannot be told apart here** (`key.lookup_end_check`). Not shown:
   real GLFW events, the cursor capture and text input in a window.
+- **Edit** (`Core/Include/Edit/`, `Core/Src/Edit/`, namespace `edit`; ADR 013, coded 2026-11-15, **[P]**, not committed): documents, undo and the walk that an
+  inspector is made of, with no ImGui in it. **`Document`** (`Document.hpp`) is a working copy of a described value (`Document::make<T>(name, value, path,
+  version)`; a loaded resource is shared and read-only, so it is never edited in place) with a `revision()` that moves for a set, an undo, a redo and a
+  replacement (what a program polls to rebuild) and a `History`. Every change is `set(path, Value[, label])` over `serialization::setValue`, which is all or
+  nothing: a refused set changes nothing and `lastRefusal()` says why with the reader's path; an edit is `{path, before, after}` with `before` what the place
+  held, and setting what it already holds records nothing. `beginGesture` and `endGesture` make a drag one entry (a set of another place, an undo and a
+  save end it); `undo`, `redo` and their labels. **Save** is `prepareSave()`, a `SaveSnapshot{text, state, value}` made on the owner thread (canonical JSON
+  with one final line end; refused for a value that cannot be written, such as a NaN), and `markSaved(snapshot)`, which makes clean **the state the
+  snapshot was made of**, so an edit made while the file was being written keeps the document dirty. **`sync(resource, version)`** is how the file reaches
+  the copy: `Unchanged` (the version it was made from or an older one), `Replaced` (a clean copy takes the new one and its history goes), `Adopted` (the
+  file holds what the copy holds, or **one of our last eight saves coming back**, so a person who went on editing is not asked about it) or `Conflict`
+  (somebody else's change under unsaved edits: the copy is left as it is, asked once for each version); `resolveReload` and `resolveKeepMine` are the two
+  answers of the banner. One thread (`ENGINE_ASSERT`). **`History`** (`History.hpp`): two stacks bounded by **bytes** (`HistoryOptions::maxBytes`, 32 MiB),
+  counted in an optional `memory::Category` through `note` and `unnote`, a clean state that survives going back to it and is lost for good when a new edit
+  drops it or the budget does, the oldest edit dropped first and an edit larger than the whole budget dropped at once. **`Walk.hpp`**: `walk(type, object,
+  visitor, options)` is the one traversal (`Visitor`: `leaf`, `beginGroup`, `endGroup`, `window` for the page of a long sequence or map, `truncated`; a
+  `Widget` kind for each leaf from the descriptor's range, unit, colour and read-only notes; a depth limit that gives a group as a leaf), `defaultValue(type)`
+  (what a new element or a new optional holds) and `dumpRows`, the text form the golden test pins. **`LayerFile.hpp`**: `editorLayerDirectory`,
+  `layerFilePath(directory, virtualPath)` (the names joined, so it cannot leave the folder) and `saveToLayer` (a temporary file renamed over the old one).
+  **`Localizer.hpp`**: `Localizer` and `IdentityLocalizer`, where an inspector's tooltips come from. **The editor layer** (`app::Application`):
+  `mountEditorLayer()` mounts `<state>/editor` on top of everything mounted so far, trusted, with **no limit on the assets' memory** (it is the owner's own
+  file) and no mod's limit on depth; the editor saves a document there under the document's own virtual path, so the saved file wins over the base game's
+  and a mod's and the hand-written original (comments and all) is never touched; `editorLayerDirectory()`; `rescanFiles()` (what `assets rescan` does,
+  made callable). **Tested** by 96 cases (`Tests/Edit/`) and 9 (`Tests/App/ApplicationEditorLayerTests.cpp`); **287 deliberate breakages of `Core/Src/Edit/` and
+  the application's editor layer: 276 caught and 11 that cannot be told apart** (the first pass of 290 caught 215, 11 did not compile, 50 were gaps in the
+  tests and 2 were dead lines, removed from `Document.cpp`; the 11 are listed in the ADR). Not there yet: element-wise insert and erase of a sequence (an
+  edit of the whole sequence is 1.28 MB for 10,000 floats and 427 bytes for an edit of one element), a history counted in a category by any program,
+  a second kind of document, anything on Linux beyond the syntax check.
 - **Resources** (`Core/Include/Resources/`, header-only, namespace `resources`): `ResourceCache<T>`, the CPU side of
   loaded assets. One cache per resource type, owned by whichever system needs it (no global manager), built from a
   loader function `AssetId -> std::expected<T, std::string>`, so it needs no files and no GPU. `acquire(id)` returns an
@@ -811,7 +885,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   `FmaTests` also compiles the Universe tests and `Frames.cpp` with `-mfma -O2`. **Mutation testing:** 269 deliberate breakages, 265 caught. The first pass caught 246 and found **10 gaps in the tests**, now closed (a quaternion with all four parts, a first frame that has a parent, a spin axis of length 0.99 and 1.01, an orbit with a tilted fixed orientation, a double-double sum whose high parts cancel, `atan2` near 2^-1000, the division's third term, arguments within 2^-20 of a multiple of pi/2, and the last two terms of the arctangent series); 6 breakages did not compile under `-Werror` and were rewritten. **The 4 left cannot be told apart here** (ADR 008 gives the reasons): 2^27 for Veltkamp's 2^27 + 1 (exact on 2 x 10^8 random pairs either way), the last bit of word 36 of the 2/pi table (never read), the `+ 1` of a negation at the fraction's 190th bit, and the scan bound that needs 96 leading zero bits. 1147 CTest entries, Debug and Release. Not shown: anything on Linux beyond the syntax check of the eight new `.cpp` files and the spike. Not there yet: an ECS
   component for a position (`{frame, local}`, phase 5), the world's storage, a mod's
   bodies as data (the entries below are the start of it), `Free` frames being stepped by a simulation, N-body or non-Keplerian orbits, a hyperbolic orbit (eccentricity
-  over 0.99). **Frames as data** (`FrameData.hpp`, `Core/Src/Universe/FrameData.cpp`; ADR 012, 2026-11-15, **[P]**, uncommitted): `FrameEntry` (a
+  over 0.99). **Frames as data** (`FrameData.hpp`, `Core/Src/Universe/FrameData.cpp`; ADR 012, 2026-11-15, **[P]**, committed as 33580ac): `FrameEntry` (a
   described struct: name, parent by name, position, a turn as an angle in degrees and an axis, and `Fixed`, `Orbit` or `Spin` with its elements in
   degrees and seconds) and `buildFrames(entries, tree)`, which **checks every field before `FrameTree::add` can reach an `ENGINE_CHECK`** (a name
   used twice, an unknown or later parent, a depth over 32, a number that is not finite, an axis with no direction when the angle is not zero, an
@@ -939,7 +1013,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   cannot be told apart here:** the release fence in `push`, the acquire fence and the acquire read of `head` in `copyWindow`
   (x86 and `-O0` make them no-ops: the Linux ThreadSanitizer job of CI is the real check; it ran on 2026-10-19 and
   reported no race, but these four mutants were not tried under it), and the number
-  a frame carries (a label that is only shown). **GPU tracks** (ADR 012, 2026-11-15, uncommitted): `profiler::gpuTrack(name)` (at most
+  a frame carries (a label that is only shown). **GPU tracks** (ADR 012, 2026-11-15, committed as 33580ac): `profiler::gpuTrack(name)` (at most
   8, `noGpuTrack` after that) and `profiler::recordGpu(track, name, beginNs, endNs)` put zones whose times the GPU measured into a ring of their own
   (the same capacity and the same "a full ring keeps the newest" rule; a zone with no name is left out, one that ends where it began is kept);
   `Capture::gpuTracks` carries them, `summarize` counts them like threads and marks them (`stats.gpu`), and the Chrome trace puts them in a
@@ -1322,8 +1396,8 @@ it sets the default of `log.level`); a problem is a
   the application's. Not there yet: a main loop owned by the application, a name for the application
   (it is `engine` until the owner picks one), reloading the settings file while running, a build id from the build, mods'
   own cvar files.
-- **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/`, `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own, and `Tests/Render/` and
-  `Tests/RenderGpu/`, which are `Render`'s: `RenderTests`, and `RenderGpuTests` under `-DENGINE_GPU_TESTS=ON`) and registered with CTest as one entry per `TEST_CASE` (doctest). It
+- **`Tests/`**: one executable, `CoreTests`, built from every `.cpp` under `Tests/` (except `Tests/Dependencies/`, `Tests/Fma/` and `Tests/CrashHelper/`, which have a `main()` of their own, and `Tests/Render/`,
+  `Tests/RenderGpu/` and `Tests/Editor/`, which are `Render`'s and the editor's: `RenderTests`, `RenderGpuTests` under `-DENGINE_GPU_TESTS=ON` and `EditorTests`) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
   `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
   `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/`, `Tests/Assets/`, `Tests/App/` and `Tests/Universe/`; helpers the
@@ -1349,7 +1423,7 @@ it sets the default of `log.level`); a problem is a
   wired up in `Tests/Dependencies.cmake` the way Core's are in `Core/Dependencies.cmake` (`doctest_with_main` supplies
   `main`): only the tests link it, which is why it is not with the others in `Core/Dependencies/`. See "Testing" above
   for what is tested and how.
-- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core` and `Render`. Sources globbed from `Game/Src/*.cpp` (a `main` that makes an `app::Application`, registers `JsonImporter` for `.json` and `shaders::SlangImporter` for `.slang` and scans the assets; headless unless asked). `--window` opens a
+- **`Game/`**: the executable (`Game/CMakeLists.txt`), links `Core`, `Render` and `Editor`. Sources globbed from `Game/Src/*.cpp` (a `main` that makes an `app::Application`, registers `JsonImporter` for `.json` and `shaders::SlangImporter` for `.slang` and scans the assets; headless unless asked). `--window` opens a
   window and runs the frame loop (a Window, an Instance with the validation the cvar asks for, a Device over the surface, a
   Swapchain and a FrameLoop; each frame polls, ticks the application, acquires, clears to a colour that moves through a render graph of one raster
   pass over the imported swapchain image (the submit waits on the acquire at the stage the plan says first touches it) and presents, and
@@ -1360,7 +1434,7 @@ it sets the default of `log.level`); a problem is a
   validation messages, and **exits 1 if the validation layer said anything**; `--stress` forces the layer and its synchronization checks on (Release has `render.validation` off) and
   exits 1 at once if it cannot be loaded. These options are Game's own and are taken out before
   `app::parseCommandLine` sees the rest. Never run by the assistant: it opens a window (the owner's call, from the build's `Game`
-  folder: `Game.exe --window --frames 12000 --stress`). **`--scene`** (ADR 012, coded 2026-11-15, uncommitted, never run in a window) opens
+  folder: `Game.exe --window --frames 12000 --stress`). **`--scene`** (ADR 012, coded 2026-11-15, committed as 33580ac, never run in a window) opens
   the window on `frame::Viewer` and flies a camera through `Game/Resources/scenes/demo.scene.json`: the Sun, the Earth on its Kepler orbit with its
   body turning and a surface frame, the Moon, cubes of 1, 3 and 10 m and a 4 km ground, as data (`universe::FrameEntry`) that reloads live and
   keeps the last good scene when an edit is wrong; WASD and the mouse steer, the wheel scales a speed that follows the distance to the nearest

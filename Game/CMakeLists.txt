@@ -29,7 +29,7 @@ endif()
 
 target_include_directories(Game PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Include/")
 
-target_link_libraries(Game PRIVATE Core Render EngineWarnings)
+target_link_libraries(Game PRIVATE Core Render Editor EngineWarnings)
 
 # (The test of `Game --scene-check` is registered in the root CMakeLists.txt: an `add_test` here would run before `enable_testing()`.)
 

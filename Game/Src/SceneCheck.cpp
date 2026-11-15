@@ -1,20 +1,28 @@
 #include "SceneCheck.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "Assert/Assert.hpp"
 #include "Assets/AssetResources.hpp"
+#include "Edit/Document.hpp"
+#include "Edit/Walk.hpp"
 #include "Logging/Log.hpp"
 #include "Models/ModelBinary.hpp"
 #include "SceneData.hpp"
 #include "SceneState.hpp"
+#include "Serialization/Access.hpp"
+#include "Serialization/Convert.hpp"
+#include "Serialization/Json.hpp"
 
 namespace game {
 
@@ -615,6 +623,100 @@ void checkHandover(Checker &check) {
 
 } // namespace
 
+/** Counts the rows of each kind that the inspector would be given for a value (every group open, a page of rows at most). */
+struct RowCounter final : edit::Visitor {
+  std::array<std::size_t, 16> counts{};
+  std::size_t rows = 0;
+  void leaf(edit::Row const &row) override {
+    ++rows;
+    ++counts[static_cast<std::size_t>(row.widget)];
+  }
+  bool beginGroup(edit::Row const &row) override {
+    ++rows;
+    ++counts[static_cast<std::size_t>(row.widget)];
+    return true;
+  }
+  void endGroup(edit::Row const &) override {}
+  std::size_t of(edit::Widget widget) const { return counts[static_cast<std::size_t>(widget)]; }
+};
+
+serialization::Path pathOf(std::string_view text) {
+  auto parsed = serialization::parsePath(text);
+  ENGINE_CHECK(parsed.has_value(), "a path of the check does not parse");
+  return std::move(*parsed);
+}
+
+/**
+ * The scene file as a document (Docs/adr/013-inspector-and-undo.md, section H): the rows the inspector would draw for it, an edit that goes through the same
+ * `buildWorld` the file does, an edit that does not (the last good scene stays), undo, and the text a save writes reading back to the same scene.
+ */
+void checkDocument(Checker &check, SceneFile const &file) {
+  std::unique_ptr<edit::Document> document = edit::Document::make<SceneFile>("demo.scene.json", file, "scenes/demo.scene.json", 1);
+  check(!document->dirty() && document->revision() == 0, "the scene's working copy starts clean at revision 0");
+
+  RowCounter counter;
+  edit::walk(document->type(), document->object(), counter);
+  logging::info(channel, "the inspector would be given {} rows (text {}, real {}, vector {}, color {}, choice {}, sequence {}, struct {}, optional {})", counter.rows,
+                counter.of(edit::Widget::Text), counter.of(edit::Widget::Real), counter.of(edit::Widget::Vector), counter.of(edit::Widget::Color),
+                counter.of(edit::Widget::Choice), counter.of(edit::Widget::Sequence), counter.of(edit::Widget::Struct), counter.of(edit::Widget::Optional));
+  check(counter.of(edit::Widget::Sequence) >= 3 && counter.of(edit::Widget::Text) > file.objects.size() && counter.of(edit::Widget::Vector) > file.objects.size() &&
+            counter.of(edit::Widget::Color) == file.objects.size() && counter.of(edit::Widget::Choice) >= file.frames.size(),
+        "the scene's frames, objects and places are rows of the kinds a person edits (names, vectors, a colour for each object, a motion for each frame)");
+
+  // A good edit: the first cube-sized object moves, through the document, and the world built from it has the new place.
+  auto const cube = std::ranges::find(file.objects, "cube 1 m", &SceneObject::name);
+  check(cube != file.objects.end(), "the scene has the cube of 1 m");
+  if (cube == file.objects.end()) {
+    return;
+  }
+  std::size_t const index = static_cast<std::size_t>(cube - file.objects.begin());
+  std::string const where = std::format("$.objects[{}].position", index);
+  serialization::Value const moved = serialization::Value::array({serialization::Value::real(3.0), serialization::Value::real(8.0), serialization::Value::real(0.5)});
+  edit::SetOutcome const outcome = document->set(pathOf(where), moved, "cube 1 m position");
+  check(outcome.applied && outcome.changed && document->dirty() && document->revision() == 1, "an edit of a position is applied, changes the copy and makes it dirty");
+  SceneState edited;
+  (void)edited.apply(file);
+  check(edited.apply(document->get<SceneFile>()).has_value(), "and the edited scene is built by the same reader as the file");
+  auto const movedObject = std::ranges::find(edited.world().objects, "cube 1 m", &ResolvedObject::name);
+  check(movedObject != edited.world().objects.end() && movedObject->placement.position == glm::dvec3(3.0, 8.0, 0.5), "the object is where the edit put it");
+  check(document->undoLabel() == "cube 1 m position", "the menu would say what undo takes back");
+
+  // A refused edit: a frame that does not exist is a good string for the document and a bad scene for the reader. The scene stays as it was.
+  std::size_t const objectsBefore = edited.world().objects.size();
+  std::string const frameBefore = edited.frameName();
+  document->set(pathOf(std::format("$.objects[{}].frame", index)), serialization::Value::string("nowhere"), "frame");
+  std::expected<void, std::string> const refused = edited.apply(document->get<SceneFile>());
+  check(!refused.has_value() && contains(refused.error(), "cube 1 m") && contains(refused.error(), "nowhere"),
+        std::format("a scene that names a frame that does not exist is refused, naming the object and the frame{}", refused ? "" : ": " + refused.error()));
+  check(edited.world().objects.size() == objectsBefore && edited.frameName() == frameBefore &&
+            std::ranges::find(edited.world().objects, "cube 1 m", &ResolvedObject::name)->placement.position == glm::dvec3(3.0, 8.0, 0.5),
+        "and the scene keeps the last good one, camera and objects");
+
+  // Undo takes both edits back, one at a time, to the file's own scene and a clean copy.
+  check(document->undo() && document->undo() && !document->dirty() && document->canRedo(), "undo twice takes the copy back to the file's, clean, with redo ready");
+  SceneState original;
+  (void)original.apply(file);
+  SceneState undone;
+  check(undone.apply(document->get<SceneFile>()).has_value() &&
+            std::ranges::find(undone.world().objects, "cube 1 m", &ResolvedObject::name)->placement.position ==
+                std::ranges::find(original.world().objects, "cube 1 m", &ResolvedObject::name)->placement.position,
+        "and the scene built from it is the file's scene");
+
+  // What a save writes: text that the engine's own reader takes back to the same scene, with the format's version in it.
+  document->redo();
+  std::expected<edit::SaveSnapshot, std::string> const snapshot = document->prepareSave();
+  check(snapshot.has_value(), "the scene can be saved");
+  if (snapshot) {
+    check(contains(snapshot->text, "\"$version\""), "the text of a save carries the version of the format");
+    SceneFile reread;
+    std::expected<serialization::ReadReport, serialization::Issue> const read = serialization::loadJson(snapshot->text, reread);
+    SceneState fromText;
+    check(read.has_value() && read->ok() && fromText.apply(reread).has_value() &&
+              std::ranges::find(fromText.world().objects, "cube 1 m", &ResolvedObject::name)->placement.position == glm::dvec3(3.0, 8.0, 0.5),
+          "and it reads back, through the file's reader, to the edited scene");
+  }
+}
+
 int runSceneCheck(app::Application &application, std::string const &scenePath) {
   Checker check;
 
@@ -756,6 +858,7 @@ int runSceneCheck(app::Application &application, std::string const &scenePath) {
   checkSteering(check);
   checkDistances(check);
   checkHandover(check);
+  checkDocument(check, *file);
 
   logging::info(channel, "{}", check.problems == 0 ? "all checks passed" : std::format("{} checks failed", check.problems));
   return check.problems == 0 ? 0 : 1;
