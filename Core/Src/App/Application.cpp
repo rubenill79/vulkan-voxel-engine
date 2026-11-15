@@ -48,6 +48,36 @@ struct FileText {
   std::string error;
 };
 
+/** Write `text` to `file` (in `directory`, made if it is not there) through a temporary file renamed over the old one: a failure never leaves half a file. */
+std::expected<void, std::string> writeFileAtomically(std::filesystem::path const &directory, std::filesystem::path const &file,
+                                                     std::string const &text) {
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error) {
+    return std::unexpected(std::format("cannot make {}: {}", directory.string(), error.message()));
+  }
+  std::filesystem::path temporary = file;
+  temporary += ".tmp";
+  {
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.flush();
+    if (!out) {
+      out.close();
+      std::filesystem::remove(temporary, error);
+      return std::unexpected(std::format("cannot write {}", temporary.string()));
+    }
+  }
+  std::filesystem::rename(temporary, file, error);
+  if (error) {
+    std::string message = std::format("cannot replace {}: {}", file.string(), error.message());
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    return std::unexpected(std::move(message));
+  }
+  return {};
+}
+
 FileText readTextFile(std::filesystem::path const &file) {
   FileText result;
   std::error_code error;
@@ -182,6 +212,7 @@ std::expected<void, std::string> Application::start() {
     stateDirectory_ = platform::userStateDirectory(options_.application);
   }
   settingsFile_ = stateDirectory_ / "settings.json";
+  bindingsFile_ = stateDirectory_ / "bindings.json";
 
   levelBefore_ = logging::defaultLevel();
   logging::Options logOptions;
@@ -205,7 +236,19 @@ std::expected<void, std::string> Application::start() {
     }
   }
 
-  // 3. The base game's files.
+  // 3. The engine's own resources, then the base game's files on top of them.
+  if (!options_.engineDirectory.empty()) {
+    std::expected<vfs::Report, vfs::Error> mounted =
+        vfs_.mount("engine", vfs::directorySource(options_.engineDirectory), vfs::Limits::trusted());
+    if (!mounted) {
+      std::string message = std::format("cannot mount the engine's resources at {}: {}", options_.engineDirectory.string(),
+                                        mounted.error().message);
+      logging::error(channel, "{}", message);
+      return std::unexpected(std::move(message));
+    }
+    logging::info(channel, "engine resources: {}, {} files", options_.engineDirectory.string(), vfs_.fileCount());
+    logSkipped("engine", mounted->skipped);
+  }
   if (!options_.baseDirectory.empty()) {
     std::expected<vfs::Report, vfs::Error> mounted =
         vfs_.mount("base", vfs::directorySource(options_.baseDirectory), vfs::Limits::trusted());
@@ -251,9 +294,9 @@ std::expected<void, std::string> Application::start() {
   assetConfig.cacheDirectory = stateDirectory_ / "cache" / "assets";
   assetConfig.memory = &memory_;
   assetConfig.bus = &bus_;
-  // Asked from the job threads, once for each layer: the base game's layer is not limited, a mod's is.
+  // Asked from the job threads, once for each layer: the engine's and the base game's layers are not limited, a mod's is.
   assetConfig.memoryLimit = [this](std::string_view layer) -> std::uint64_t {
-    return layer == "base" ? 0 : core_->assetsModMemoryLimit.get();
+    return layer == "base" || layer == "engine" ? 0 : core_->assetsModMemoryLimit.get();
   };
   assets_ = std::make_unique<assets::AssetDatabase>(std::move(assetConfig));
 
@@ -272,6 +315,11 @@ std::expected<void, std::string> Application::start() {
       problems_.push_back(std::format("--mod {}: {}", folder.string(), mounted.error().message)); // (mountMod logged it)
     }
   }
+
+  // 8. Input: the state listens on the bus, and the bindings file is read before any action is registered, so that each of its
+  // entries waits for its action (the engine's, the game's or a mod's) instead of being thrown away.
+  input_.connect(bus_);
+  readBindingsFile();
 
   addCommands();
   logging::info(channel, "ready: {} job workers, {} files in {} layers, {} cvars", jobs_->workerCount(),
@@ -326,6 +374,23 @@ void Application::readSettingsFile() {
   addReport(registry_.loadDocument(cvar::Layer::User, file.text, load), {});
 }
 
+void Application::readBindingsFile() {
+  FileText const file = readTextFile(bindingsFile_);
+  std::string const name = bindingsFile_.string();
+  if (!file.found) {
+    logging::debug(channel, "no bindings file yet: {}", name);
+    return;
+  }
+  if (!file.error.empty()) {
+    addProblem(std::format("{}: {}", name, file.error));
+    return;
+  }
+  input::BindingsReport const report = actions_.loadBindings(file.text, name);
+  for (std::string const &line : report.problems) {
+    addProblem(line);
+  }
+}
+
 std::expected<vfs::Report, vfs::Error> Application::mountMod(std::string name, std::filesystem::path const &folder) {
   std::expected<vfs::Report, vfs::Error> mounted = vfs_.mount(name, vfs::directorySource(folder), core_->modLimits());
   if (!mounted) {
@@ -342,33 +407,25 @@ std::expected<vfs::Report, vfs::Error> Application::mountMod(std::string name, s
 }
 
 std::expected<std::filesystem::path, std::string> Application::saveSettings() {
-  std::string text = registry_.dumpLayer(cvar::Layer::User);
-  std::error_code error;
-  std::filesystem::create_directories(stateDirectory_, error);
-  if (error) {
-    return std::unexpected(std::format("cannot make {}: {}", stateDirectory_.string(), error.message()));
-  }
-  std::filesystem::path temporary = settingsFile_;
-  temporary += ".tmp";
-  {
-    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-    file.write(text.data(), static_cast<std::streamsize>(text.size()));
-    file.flush();
-    if (!file) {
-      file.close();
-      std::filesystem::remove(temporary, error);
-      return std::unexpected(std::format("cannot write {}", temporary.string()));
-    }
-  }
-  std::filesystem::rename(temporary, settingsFile_, error);
-  if (error) {
-    std::string message = std::format("cannot replace {}: {}", settingsFile_.string(), error.message());
-    std::error_code ignored;
-    std::filesystem::remove(temporary, ignored);
-    return std::unexpected(std::move(message));
+  std::expected<void, std::string> const written = writeFileAtomically(stateDirectory_, settingsFile_, registry_.dumpLayer(cvar::Layer::User));
+  if (!written) {
+    return std::unexpected(written.error());
   }
   logging::info(channel, "settings saved to {}", settingsFile_.string());
   return settingsFile_;
+}
+
+std::expected<std::filesystem::path, std::string> Application::saveBindings() {
+  std::expected<std::string, std::string> text = actions_.dumpBindings();
+  if (!text) {
+    return std::unexpected(std::move(text.error()));
+  }
+  std::expected<void, std::string> const written = writeFileAtomically(stateDirectory_, bindingsFile_, *text);
+  if (!written) {
+    return std::unexpected(written.error());
+  }
+  logging::info(channel, "bindings saved to {}", bindingsFile_.string());
+  return bindingsFile_;
 }
 
 void Application::tick() {
@@ -378,6 +435,8 @@ void Application::tick() {
     // Installs the imports that finished, as many as `assets.install_budget_us` allows; their events are delivered just below.
     assets_->update(core_->assetInstallBudget());
   }
+  // A new input frame opens before the events of the window are delivered into it: the edges of the last one are gone, the levels stay.
+  input_.beginFrame();
   bus_.dispatch();
 }
 

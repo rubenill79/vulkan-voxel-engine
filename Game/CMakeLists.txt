@@ -9,9 +9,29 @@ target_compile_definitions(Game PUBLIC
     RESOURCES_PATH="$<IF:$<CONFIG:Release>,./Resources/,${CMAKE_CURRENT_SOURCE_DIR}/Resources/>"
 )
 
+# The engine's own resources (Render/Resources: the shaders of the UI and the scene) are the layer `engine` of the file system, below the game's.
+# Like the game's, they are read from the source tree except in Release, which looks beside the executable, where they are copied after the build.
+target_compile_definitions(Game PUBLIC
+    ENGINE_RESOURCES_PATH="$<IF:$<CONFIG:Release>,./EngineResources/,${CMAKE_SOURCE_DIR}/Render/Resources/>"
+)
+add_custom_command(TARGET Game POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_SOURCE_DIR}/Render/Resources" "$<TARGET_FILE_DIR:Game>/EngineResources"
+    VERBATIM
+)
+
+# The game's own resources (scenes, models, pictures): read from the source tree except in Release, which looks beside the executable.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources")
+    add_custom_command(TARGET Game POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources" "$<TARGET_FILE_DIR:Game>/Resources"
+        VERBATIM
+    )
+endif()
+
 target_include_directories(Game PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Include/")
 
 target_link_libraries(Game PRIVATE Core Render EngineWarnings)
+
+# (The test of `Game --scene-check` is registered in the root CMakeLists.txt: an `add_test` here would run before `enable_testing()`.)
 
 # Slang shaders
 

@@ -1,0 +1,89 @@
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+
+#include "Assets/AssetResources.hpp"
+#include "Frame/FrameInput.hpp"
+#include "Frame/Viewer.hpp"
+#include "Input/Actions.hpp"
+#include "Models/GpuModels.hpp"
+#include "Models/ModelBinary.hpp"
+#include "RHI/MeshPool.hpp"
+#include "Resources/ResourceCache.hpp"
+#include "Scene/ScenePass.hpp"
+#include "SceneData.hpp"
+#include "SceneState.hpp"
+
+/**
+ * @file
+ * The first scene in a window (Docs/adr/012-input-ui-and-gpu-timing.md, section H): `scenes/demo.scene.json` read as an asset (an edit rebuilds the scene
+ * while it runs), its models held on the GPU, the keyboard and the mouse turned into `Controls` for a `SceneState`, and the scene and present passes added
+ * to each frame's graph. What the viewer gives it is the device, the services and the window; this is the game's part.
+ */
+namespace game {
+
+class SceneView {
+public:
+  /** @brief Register the camera's actions, make the GPU services and read the scene. The reason for a failure is a sentence (a scene that does not read is one). */
+  static std::expected<std::unique_ptr<SceneView>, std::string> create(frame::Viewer &viewer, std::string scenePath);
+
+  ~SceneView();
+  SceneView(SceneView const &) = delete;
+  SceneView &operator=(SceneView const &) = delete;
+
+  /** @name The viewer's hooks. @{ */
+  /** Captures the cursor while the right button is held, applies an edited scene file, and lets the models' GPU copies move on. */
+  void beforeFrame(frame::Viewer &viewer, frame::LoopState &state);
+  /** Moves the camera and the clock from this frame's input and adds the scene and present passes. */
+  void draw(frame::FrameInput const &input);
+  /** The scene's own window, shown with the debug windows. */
+  void widgets();
+  /** @} */
+
+  SceneState const &state() const noexcept { return state_; }
+
+private:
+  SceneView(frame::Viewer &viewer, std::string scenePath);
+
+  std::expected<void, std::string> registerActions();
+  Controls controlsFrom(input::InputState const &input) const;
+  void applyEdits();
+
+  frame::Viewer &viewer_;
+  std::string scenePath_;
+
+  // Destroyed in reverse: the scene's reference before the cache it came from, the GPU models before their pool and the resources they read.
+  assets::AssetResources<models::ModelBinary> modelResources_;
+  assets::AssetResources<SceneFile> sceneResources_;
+  rhi::MeshPool pool_;
+  std::unique_ptr<models::GpuModels> gpuModels_;
+  std::unique_ptr<scene::ScenePass> pass_;
+  resources::Ref<SceneFile> sceneRef_;
+  std::uint32_t appliedVersion_ = 0;
+  std::string lastError_;
+
+  SceneState state_;
+  std::set<std::string> held_;
+
+  // What the passes read when the frame is recorded: they must outlive `Executor::run`, so they live here and not in `draw`.
+  scene::SceneList list_;
+  scene::FrameConstants constants_{};
+  scene::SceneStats stats_;
+  bool presented_ = false;
+  float exposure_ = 1.0f;
+
+  // The camera's, the clock's and the places' actions.
+  input::ActionId left_, right_, forward_, back_, up_, down_, boost_, warpFaster_, warpSlower_;
+  std::vector<input::ActionId> places_;
+
+  // What the window asked for with the mouse, to be applied to the next step.
+  std::optional<std::size_t> pendingGoTo_;
+  int pendingWarp_ = 0;
+};
+
+} // namespace game

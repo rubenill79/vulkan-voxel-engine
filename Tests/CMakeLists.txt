@@ -46,7 +46,7 @@ if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
     file(GLOB FMA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Math/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Universe/*.cpp"
          "${CMAKE_CURRENT_SOURCE_DIR}/Fma/*.cpp")
     # (The copy of Frames.cpp in this program comes before Core's in the link, so Core's is not used here.)
-    add_executable(FmaTests ${FMA_SOURCES} "${PROJECT_SOURCE_DIR}/Core/Src/Universe/Frames.cpp")
+    add_executable(FmaTests ${FMA_SOURCES} "${PROJECT_SOURCE_DIR}/Core/Src/Universe/Frames.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Universe/FrameData.cpp")
     target_link_libraries(FmaTests PRIVATE Core EngineWarnings doctest::doctest)
     target_include_directories(FmaTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     # -O2 in every build type: the compiler fuses only when it optimizes, so at -O0 (Debug) this program would pass

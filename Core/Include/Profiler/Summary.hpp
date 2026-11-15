@@ -25,6 +25,8 @@ struct ZoneStats {
 struct ThreadStats {
   std::string name;
   std::uint32_t id = 0;
+  /** @brief A GPU track and not a thread (`Capture::gpuTracks`): its `id` is a number among the GPU's, not among the threads'. */
+  bool gpu = false;
   std::uint64_t zones = 0;
   /** @brief The time the thread was inside a zone that no other zone contains: the sum of the outermost durations. */
   std::uint64_t busyNs = 0;
@@ -45,7 +47,7 @@ struct FrameStats {
 struct Summary {
   /** @brief By self time, the largest first (then by total time, then by name). */
   std::vector<ZoneStats> zones;
-  /** @brief By `ThreadTrack::id`. */
+  /** @brief By `ThreadTrack::id`, the threads first and then the GPU's tracks. */
   std::vector<ThreadStats> threads;
   FrameStats frames;
   /** @brief From the first zone's begin to the last one's end, over all threads: the time `busyNs` is a share of. */

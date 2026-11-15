@@ -16,6 +16,8 @@ namespace {
 /** The track of the frames: a thread id that no thread has (they start at 1). */
 constexpr std::uint32_t frameTrack = 0;
 constexpr int processId = 1;
+/** The GPU's tracks are a process of their own in the trace (Perfetto groups them under it), and a thread there for each track. */
+constexpr int gpuProcessId = 2;
 
 /** Events are collected in a string and handed to the stream in pieces, so a trace of millions of zones is never whole in memory. */
 constexpr std::size_t flushSize = std::size_t{1} << 16;
@@ -74,6 +76,11 @@ void writeChromeTrace(Capture const &capture, std::ostream &out, TraceOptions co
       consider(zone.beginNs);
     }
   }
+  for (ThreadTrack const &gpu : capture.gpuTracks) {
+    for (ZoneRecord const &zone : gpu.zones) {
+      consider(zone.beginNs);
+    }
+  }
   for (FrameRecord const &frame : capture.frames) {
     consider(frame.beginNs);
   }
@@ -90,9 +97,9 @@ void writeChromeTrace(Capture const &capture, std::ostream &out, TraceOptions co
     chunk += first ? "" : ",\n";
     first = false;
   };
-  auto const metadata = [&](std::uint32_t track, char const *what, std::string_view argument, bool text) {
+  auto const metadata = [&](int process, std::uint32_t track, char const *what, std::string_view argument, bool text) {
     begin();
-    chunk += std::format("{{\"ph\":\"M\",\"pid\":{},\"tid\":{},\"name\":\"{}\",\"args\":{{\"{}\":", processId, track, what,
+    chunk += std::format("{{\"ph\":\"M\",\"pid\":{},\"tid\":{},\"name\":\"{}\",\"args\":{{\"{}\":", process, track, what,
                          text ? "name" : "sort_index");
     if (text) {
       appendName(chunk, argument);
@@ -106,11 +113,19 @@ void writeChromeTrace(Capture const &capture, std::ostream &out, TraceOptions co
   chunk += std::format("{{\"ph\":\"M\",\"pid\":{},\"name\":\"process_name\",\"args\":{{\"name\":", processId);
   appendName(chunk, options.processName);
   chunk += "}}";
-  metadata(frameTrack, "thread_name", "Frames", true);
-  metadata(frameTrack, "thread_sort_index", "0", false);
+  metadata(processId, frameTrack, "thread_name", "Frames", true);
+  metadata(processId, frameTrack, "thread_sort_index", "0", false);
   for (ThreadTrack const &thread : capture.threads) {
-    metadata(thread.id, "thread_name", thread.name, true);
-    metadata(thread.id, "thread_sort_index", std::to_string(thread.id), false);
+    metadata(processId, thread.id, "thread_name", thread.name, true);
+    metadata(processId, thread.id, "thread_sort_index", std::to_string(thread.id), false);
+  }
+  if (!capture.gpuTracks.empty()) {
+    begin();
+    chunk += std::format("{{\"ph\":\"M\",\"pid\":{},\"name\":\"process_name\",\"args\":{{\"name\":\"GPU\"}}}}", gpuProcessId);
+    for (ThreadTrack const &gpu : capture.gpuTracks) {
+      metadata(gpuProcessId, gpu.id, "thread_name", gpu.name, true);
+      metadata(gpuProcessId, gpu.id, "thread_sort_index", std::to_string(gpu.id), false);
+    }
   }
 
   for (FrameRecord const &frame : capture.frames) {
@@ -130,6 +145,22 @@ void writeChromeTrace(Capture const &capture, std::ostream &out, TraceOptions co
       }
       begin();
       chunk += std::format("{{\"ph\":\"X\",\"cat\":\"zone\",\"pid\":{},\"tid\":{},\"name\":", processId, thread.id);
+      appendName(chunk, capture.names[zone.name]);
+      chunk += ",\"ts\":";
+      appendMicroseconds(chunk, zone.beginNs - origin);
+      chunk += ",\"dur\":";
+      appendMicroseconds(chunk, zone.endNs >= zone.beginNs ? zone.endNs - zone.beginNs : 0);
+      chunk += '}';
+      flush(false);
+    }
+  }
+  for (ThreadTrack const &gpu : capture.gpuTracks) {
+    for (ZoneRecord const &zone : gpu.zones) {
+      if (zone.name >= capture.names.size()) {
+        continue;
+      }
+      begin();
+      chunk += std::format("{{\"ph\":\"X\",\"cat\":\"gpu\",\"pid\":{},\"tid\":{},\"name\":", gpuProcessId, gpu.id);
       appendName(chunk, capture.names[zone.name]);
       chunk += ",\"ts\":";
       appendMicroseconds(chunk, zone.beginNs - origin);

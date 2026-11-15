@@ -100,6 +100,18 @@ struct FrameMark {
   std::uint64_t ns = 0;
 };
 
+/**
+ * The ring of a GPU track. Its zones come from one place and are rare (a few dozen a frame), so a lock does for writer and reader both:
+ * zone number n is in `zones[n % capacity]`, `count` is how many were ever added.
+ */
+struct GpuRing {
+  GpuRing(std::string name_, std::size_t capacity_) : name(std::move(name_)), zones(capacity_), capacity(capacity_) {}
+  std::string name;
+  std::vector<RawZone> zones;
+  std::size_t capacity;
+  std::uint64_t count = 0;
+};
+
 /** Everything the profiler keeps. Made on first use and never destroyed: a thread that ends after `main` still uses it. */
 struct Registry {
   std::mutex mutex; // the rings, the configuration and the serial numbers
@@ -108,6 +120,9 @@ struct Registry {
   std::uint32_t nextSerial = 1;
   std::atomic<std::uint64_t> droppedUnbuffered{0};
   std::atomic<bool> warnedAboutLimit{false};
+
+  std::mutex gpuMutex; // the GPU tracks, with their zones
+  std::vector<std::unique_ptr<GpuRing>> gpuRings;
 
   std::mutex frameMutex;
   std::array<FrameMark, maxFrameMarks> marks{};
@@ -220,6 +235,38 @@ void record(char const *name, std::uint64_t beginNs, std::uint64_t endNs) noexce
   buffer->push(name, beginNs, endNs);
 }
 
+GpuTrack gpuTrack(std::string_view name) {
+  Registry &state = registry();
+  // The ring's size is the configuration's, read under the lock that guards it; the two locks are never held together.
+  std::size_t capacity = 0;
+  {
+    std::lock_guard lock(state.mutex);
+    capacity = state.config.eventsPerThread;
+  }
+  std::lock_guard lock(state.gpuMutex);
+  for (std::size_t i = 0; i < state.gpuRings.size(); ++i) {
+    if (state.gpuRings[i]->name == name) {
+      return static_cast<GpuTrack>(i);
+    }
+  }
+  if (state.gpuRings.size() >= maxGpuTracks) {
+    return noGpuTrack;
+  }
+  state.gpuRings.push_back(std::make_unique<GpuRing>(std::string(name), capacity));
+  return static_cast<GpuTrack>(state.gpuRings.size() - 1);
+}
+
+void recordGpu(GpuTrack track, char const *name, std::uint64_t beginNs, std::uint64_t endNs) noexcept {
+  Registry &state = registry();
+  std::lock_guard lock(state.gpuMutex);
+  if (track >= state.gpuRings.size()) {
+    return; // `noGpuTrack`, or a track that does not exist
+  }
+  GpuRing &ring = *state.gpuRings[track];
+  ring.zones[static_cast<std::size_t>(ring.count % ring.capacity)] = {beginNs, endNs, name};
+  ++ring.count;
+}
+
 void markFrame() noexcept {
   if (!enabled()) {
     return;
@@ -243,6 +290,11 @@ void clear() {
                   [](std::unique_ptr<ThreadBuffer> const &buffer) { return !buffer->alive.load(std::memory_order_acquire); });
     state.droppedUnbuffered.store(0, std::memory_order_relaxed);
     state.warnedAboutLimit.store(false, std::memory_order_relaxed);
+  }
+  {
+    // The GPU's tracks go with their zones (and their memory): whoever records on one asks `gpuTrack` for its number each time.
+    std::lock_guard lock(state.gpuMutex);
+    state.gpuRings.clear();
   }
   std::lock_guard lock(state.frameMutex);
   state.markedFrom = state.markCount;
@@ -301,6 +353,42 @@ Capture capture() {
     });
     result.droppedZones += thread.track.dropped;
     result.threads.push_back(std::move(thread.track));
+  }
+
+  // The GPU's tracks: copied whole under their lock (no writer can be in the middle of a zone), named and sorted like a thread's.
+  std::vector<RawThread> rawGpu;
+  {
+    std::lock_guard lock(state.gpuMutex);
+    rawGpu.reserve(state.gpuRings.size());
+    for (std::size_t i = 0; i < state.gpuRings.size(); ++i) {
+      GpuRing const &ring = *state.gpuRings[i];
+      RawThread &track = rawGpu.emplace_back();
+      track.track.name = ring.name;
+      track.track.id = static_cast<std::uint32_t>(i + 1);
+      // A clear takes the whole ring away (`gpuRings.clear()`), so a ring that exists starts at zone 0: what the wrap overwrote is what was dropped.
+      std::uint64_t const first = ring.count > ring.capacity ? ring.count - ring.capacity : 0;
+      track.track.dropped = first;
+      track.zones.reserve(static_cast<std::size_t>(ring.count - first));
+      for (std::uint64_t n = first; n < ring.count; ++n) {
+        track.zones.push_back(ring.zones[static_cast<std::size_t>(n % ring.capacity)]);
+      }
+    }
+  }
+  result.gpuTracks.reserve(rawGpu.size());
+  for (RawThread &gpu : rawGpu) {
+    // Added in the order of their begin with the outer one first, so there is nothing to reverse; the stable sort only puts a zone
+    // that began at the same moment as a longer one after it.
+    gpu.track.zones.reserve(gpu.zones.size());
+    for (RawZone const &zone : gpu.zones) {
+      if (zone.name != nullptr && zone.end >= zone.begin) {
+        gpu.track.zones.push_back({zone.begin, zone.end, nameIndex(zone.name)});
+      }
+    }
+    std::ranges::stable_sort(gpu.track.zones, [](ZoneRecord const &a, ZoneRecord const &b) {
+      return a.beginNs != b.beginNs ? a.beginNs < b.beginNs : a.endNs > b.endNs;
+    });
+    result.droppedZones += gpu.track.dropped;
+    result.gpuTracks.push_back(std::move(gpu.track));
   }
 
   std::lock_guard lock(state.frameMutex);

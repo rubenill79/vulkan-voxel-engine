@@ -2,11 +2,13 @@
 
 #include <format>
 #include <mutex>
+#include <optional>
 
 #include <GLFW/glfw3.h>
 
 #include "Assert/Assert.hpp"
 #include "Logging/Log.hpp"
+#include "Window/GlfwInput.hpp"
 
 namespace window {
 
@@ -65,6 +67,51 @@ std::expected<std::unique_ptr<Window>, std::string> Window::create(WindowOptions
       self->bus_->publish(CloseRequested{});
     }
   });
+
+  // The keyboard and the mouse, as the engine's own events (ADR 012, section C). ImGui's platform backend installs its callbacks after
+  // these and calls them in turn (its `install_callbacks` chains to what was there), so both see every event.
+  glfwSetKeyCallback(handle, [](GLFWwindow *w, int token, int /*scancode*/, int action, int mods) {
+    Window *const self = ownerOf(w);
+    if (self == nullptr || self->bus_ == nullptr) {
+      return;
+    }
+    input::Key const key = keyFromGlfw(token);
+    std::optional<input::ButtonAction> const what = actionFromGlfw(action);
+    if (key != input::Key::None && what) {
+      self->bus_->publish(input::KeyEvent{key, *what, modifiersFromGlfw(mods)});
+    }
+  });
+  glfwSetMouseButtonCallback(handle, [](GLFWwindow *w, int button, int action, int mods) {
+    Window *const self = ownerOf(w);
+    if (self == nullptr || self->bus_ == nullptr) {
+      return;
+    }
+    std::optional<input::MouseButton> const which = mouseButtonFromGlfw(button);
+    std::optional<input::ButtonAction> const what = actionFromGlfw(action);
+    if (which && what) {
+      self->bus_->publish(input::MouseButtonEvent{*which, *what, modifiersFromGlfw(mods)});
+    }
+  });
+  glfwSetCursorPosCallback(handle, [](GLFWwindow *w, double x, double y) {
+    if (Window *const self = ownerOf(w); self != nullptr && self->bus_ != nullptr) {
+      self->bus_->publish(input::CursorMoved{{x, y}});
+    }
+  });
+  glfwSetScrollCallback(handle, [](GLFWwindow *w, double x, double y) {
+    if (Window *const self = ownerOf(w); self != nullptr && self->bus_ != nullptr) {
+      self->bus_->publish(input::Scrolled{{x, y}});
+    }
+  });
+  glfwSetCharCallback(handle, [](GLFWwindow *w, unsigned int codepoint) {
+    if (Window *const self = ownerOf(w); self != nullptr && self->bus_ != nullptr) {
+      self->bus_->publish(input::TextInput{static_cast<char32_t>(codepoint)});
+    }
+  });
+  glfwSetWindowFocusCallback(handle, [](GLFWwindow *w, int focused) {
+    if (Window *const self = ownerOf(w); self != nullptr && self->bus_ != nullptr) {
+      self->bus_->publish(input::FocusChanged{focused == GLFW_TRUE});
+    }
+  });
   return result;
 }
 
@@ -98,6 +145,31 @@ void Window::waitEvents(double seconds) { glfwWaitEventsTimeout(seconds); }
 bool Window::shouldClose() const { return glfwWindowShouldClose(window_) == GLFW_TRUE; }
 
 void Window::requestClose() { glfwSetWindowShouldClose(window_, GLFW_TRUE); }
+
+void Window::setCursorCaptured(bool captured) {
+  if (captured == cursorCaptured_) {
+    return;
+  }
+  cursorCaptured_ = captured;
+  glfwSetInputMode(window_, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+  if (glfwRawMouseMotionSupported() == GLFW_TRUE) {
+    glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, captured ? GLFW_TRUE : GLFW_FALSE);
+  }
+  if (bus_ != nullptr) {
+    bus_->publish(input::CursorCaptureChanged{captured});
+  }
+}
+
+bool Window::focused() const { return glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE; }
+
+std::string Window::keyLabel(input::Key key) const {
+  int const token = glfwKeyOf(key);
+  if (token == GLFW_KEY_UNKNOWN) {
+    return {};
+  }
+  char const *const name = glfwGetKeyName(token, 0);
+  return name != nullptr ? std::string(name) : std::string();
+}
 
 std::pair<std::uint32_t, std::uint32_t> Window::framebufferSize() const {
   int width = 0;

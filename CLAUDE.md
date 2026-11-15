@@ -32,7 +32,7 @@ over `Core`: a Vulkan instance and device with VMA, a frame loop paced by a time
 resources, a swapchain, an offscreen target, the window and Slang shaders as assets; ADR 009, **[P]** until the windowed
 run has been done) and, on top of it, pictures and glTF models as assets, bindless textures, a mesh pool, pipelines built on jobs and a
 scene drawn camera-relative into offscreen images (ADR 010, **[P]**, committed 2026-10-27: no window yet) and, over that, a render
-graph (ADR 011, **[P]**, coded 2026-10-27, not committed: passes that declare what they read and write, the barriers, layouts and attachment
+graph (ADR 011, **[P]**, coded 2026-10-27, committed as 2d54d1d: passes that declare what they read and write, the barriers, layouts and attachment
 operations derived, transient images pooled for each frame slot, the plan readable as data; the scene and the window's clear are drawn
 through it). `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input; `--window` opens a window and clears it). A first spike, S3 (`Spikes/S3/`,
@@ -339,9 +339,14 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   2026-10-21, and which is written (with its "Result": the measurements, 160 of 165 breakages caught, and what is not shown), and
   `010-drawing-a-scene.md`, whose three questions (vertices pulled from addresses, a model's images inside its cooked blob, no GPU texture
   compression) were taken as answered with "all recommended" on 2026-10-21, and which is written with its two "Result" sections, and
-  `011-render-graph.md`, **proposed 2026-10-27, its three questions taken as answered with "all recommended" the same day, coded the same day and not committed, with its "Result"**: passes that declare their reads and writes, barriers, layouts and
+  `011-render-graph.md`, **proposed 2026-10-27, its three questions taken as answered with "all recommended" the same day, coded the same day and committed as 2d54d1d, with its "Result"**: passes that declare their reads and writes, barriers, layouts and
   attachment operations derived from them, transient images pooled for each frame slot, a graph that can be read as data; the answers are
-  declaration order with no scheduler, transients per slot with no aliasing yet, and synchronization validation as an opt-in oracle.
+  declaration order with no scheduler, transients per slot with no aliasing yet, and synchronization validation as an opt-in oracle; and
+  `012-input-ui-and-gpu-timing.md`, **proposed 2026-11-07, its four questions taken as answered with the recommendations on 2026-11-14, coded and tested 2026-11-15 with its "Result", NOT committed and never run in a window**: input as engine-owned keys with
+  names and named, rebindable actions (events on the bus, GLFW only in `Window`), ImGui drawn by our own renderer as the last pass of the graph
+  (bindless texture slots as `ImTextureID`; ImGui's stock Vulkan backend stalls the queue with `vkQueueWaitIdle` on every new glyph), GPU
+  timestamps at the boundaries between passes read back without waiting and calibrated to the profiler's clock, a `frame::Viewer` that owns
+  the windowed loop, and `Game --scene` as the render half of spike S1.
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan (`S3/` is the exception for now: see its last
@@ -482,15 +487,15 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   `scene.slang`; the scene's first pass left two gaps, now closed: the order a frame's turn and an object's turn are composed in, and
   a model that is not ready adding no draws). All 39 new or changed `.cpp` pass `clang -fsyntax-only` for x86_64 Linux against Ubuntu
   24.04's headers under `-Werror`. **Not shown:** a window (nothing renders to a swapchain: the passes draw into offscreen images that
-  the tests read back), `Game --scene` (a fly camera needs input, ADR 012: not written), array textures on the GPU, the
+  the tests read back), `Game --scene` (written since: ADR 012, below), array textures on the GPU, the
   metallic-roughness and normal maps, the cost of the real scene shader on a big scene, and anything run on Linux (so the pinned
-  `descriptionKey` golden is this machine's own output). **Not there yet:** input, ImGui on a frame and
-  GPU timestamps for the profiler (ADR 012), `VK_EXT_memory_budget` and budgets for the heaps, a streaming budget for meshes and
+  `descriptionKey` golden is this machine's own output). **Not there yet:** (input, ImGui on a frame and GPU timestamps for the profiler
+  were written afterwards: ADR 012, below), `VK_EXT_memory_budget` and budgets for the heaps, a streaming budget for meshes and
   textures, and anything on Linux beyond the syntax check (against Ubuntu 24.04's Vulkan 1.3.275
   headers, which found a callback type that the SDK's headers hide). **Not shown: a window.** Nothing here opened one; the swapchain,
   its semaphores and the surface path of the device are code that compiles and has been read, until the owner's `Game --window
   --frames 12000 --stress` exits 0.
-  **The render graph (ADR 011, 2026-10-27, **[P]**, coded and not committed; the measurements and where the code differs from the record
+  **The render graph (ADR 011, 2026-10-27, **[P]**, coded and committed as 2d54d1d; the measurements and where the code differs from the record
   are in the ADR's "Result").** The first step was **a real bug that synchronization validation found** in the upload batch (a mesh dropped
   while its copy is queued has its range reused, and `Uploader::record` wrote the stale copy and the next mesh's into that range with
   nothing between them: 12 `SYNC-HAZARD-WRITE-AFTER-WRITE` messages in 2 `MeshPoolTests` cases, a bug that passes on this GPU): **a
@@ -510,7 +515,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   **`Execute.hpp`**: `TransientPool` (one pool for each frame slot, images found by description and flags, kept `render.transient_keep_frames`
   rounds (3) after the last ask and then retired, a bindless slot for a transient a shader samples) and `Executor::run` (one
   `vkCmdPipelineBarrier2` before each live pass, the begin and end of a raster pass's dynamic rendering, the imports' final barriers; each
-  pass a profiler zone `render.pass.<name>`; a graph with a problem records nothing). **`scene::addScene` and `addPresent`** add the scene's
+  pass a profiler zone `render.record.<name>` (the CPU's time to record it; was `render.pass.<name>` until ADR 012); a graph with a problem records nothing). **`scene::addScene` and `addPresent`** add the scene's
   passes (`SceneTargets` and every hand-written transition are gone; the upload pass is added only when the uploader has something queued;
   `OffscreenTarget::recordCopyOut` copies out with no transition). **`render graph [text | dot]`** is a console command
   (`GraphCommand.hpp`). `Game --window`'s clear is a graph too (compiled, not run). **Measured** (Release, RTX 3060 Ti, idle GPU):
@@ -519,14 +524,41 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   **3 to 5 µs more than by hand**; the scene frame's barriers are **5 in 3 calls against 5 in 5 by hand and 7 in 4 against 6 in 6 on an
   upload frame** (one entry more there: the pool's out-of-and-back barriers, with the uploader's own on top); the scene through the graph
   gives **0 pixels different** from the hand-written passes on four scenes; **a pool for each slot against one pool and a full barrier
-  overlaps better by 1.2 to 4.2%** on a chain of dependent passes (the best case for it: ADR 011 question 2, whose answer stands, and whose
-  number the owner may want to read), and the same frames ran 30% apart depending only on where the images landed in memory. **Tested** by
+  overlaps better by 1.2 to 4.2%** on a chain of dependent passes (the best case for it: ADR 011 question 2, which the owner settled on 2026-11-07 by keeping it **[D]**, and whose
+  number is in the ADR's Result), and the same frames ran 30% apart depending only on where the images landed in memory. **Tested** by
   89 cases of `RenderTests` and 14 of `RenderGpuTests` (a hazard simulator written apart from the graph plays random plans back; a control
   takes one barrier out; every refusal's message; the golden text; a size that changes every seven frames for 200 frames keeps at most two
   sizes) and **645 deliberate breakages of the graph's pure code: 86 did not compile, 529 caught, 25 that cannot be told apart and 5 lines of redundant code removed** (the GPU half, `Execute` and the scene's two functions, is not mutation-tested yet). **Not shown:** a window; the bindless textures' first use
   and the uploader's own transitions and buffer barrier are **outside the graph** (the graph does not yet own every barrier of a frame);
   multisampled transients (`rhi::Image::create` makes one sample); aliasing (the report says zero for the scene); a cached plan; GPU
-  timestamps; anything on Linux beyond the syntax check of the 20 changed or new `.cpp`.
+  timestamps (written since: ADR 012, below); anything on Linux beyond the syntax check of the 20 changed or new `.cpp`.
+  **Input, the UI, GPU timing, the viewer and a first scene (ADR 012, coded 2026-11-15, **[P]**, NOT committed and never run in a window; the
+  numbers, the findings and the mutation results are in the ADR's "Result").** **`window::Window`** publishes input events on the bus through
+  `GlfwInput.hpp` (a pure translation table; GLFW appears nowhere else) and captures the cursor on request. **`frame::Viewer`**
+  (`Render/Include/Frame/`) owns the windowed loop (poll, `Application::tick`, input, the UI's new frame, the program's hooks `beforeFrame`,
+  `draw` and `widgets` with a plain `FrameInput`, the UI pass, submit, present, the timestamps' read-back, the frame mark); the same hook runs
+  against an `OffscreenTarget` in the tests. **`ui::Context`** (`Render/Include/UI/`) is the one ImGui context (docking on, viewports off, the
+  layout file written and read back, input forwarded to `InputState`, a captured cursor handing the keyboard back to the game),
+  **`ui::ImGuiRenderer`** draws ImGui's data as the last pass of the graph with `Render/Resources/shaders/ui.slang` (`ImTextureData` served
+  through the `Uploader` and the bindless set, so a bigger atlas goes up into the same slot; the vertex buffer grows; the sRGB encoding when the
+  target is not sRGB; **no `vkQueueWaitIdle`**, which ImGui's stock backend calls on every new glyph), and **`debug::DebugWindows`**
+  (`Render/Include/Debug/`) has Frame (a history of times), Render graph and Console, shown by the action `debug.windows` (F1).
+  **`rhi::TimestampPool`** (`RHI/Timestamps.hpp`): a query pool for each frame slot with room for 128 boundaries, a timestamp at each boundary
+  between the graph's passes, read back when the slot's frame has completed (never waited for), and a `GpuClock` (valid bits, period, a pair
+  calibrated against `profiler::now()` with the device time domain only, bracketed by the profiler's clock on both sides and taken again after a
+  second); the arithmetic of ticks (`timestampMask`, `elapsedTicks`, `signedElapsedTicks`) is pure and right across a wrap. The zones are the
+  profiler's GPU tracks (`gpu.pass.<name>` beside the CPU's `render.record.<name>`). **`render.gpu_timing`** (live, **off by default**) times the
+  GPU; the viewer times it by itself while the cvar is on, the profiler is enabled or the debug windows are visible. **Measured** (Release, RTX 3060 Ti,
+  idle GPU, three runs): timestamps on cost **0.45 to 0.67 microseconds on an empty frame (1.7 to 2.5%) and 2.9 to 4.0 on a frame of about 0.5 ms
+  (0.59 to 0.81%)**: over the ADR's 1% bar for an empty frame, hence off by default. **Tested** by 36 new `RenderTests` cases and 25 new
+  `RenderGpuTests` cases (the UI pass drawn offscreen and read back: a rectangle, y down, alpha, a clip, sRGB, text from the atlas as a bindless
+  texture, a bigger font, any engine texture as a widget, no UI adding no pass, the renderer going while the context stays; the timestamps
+  per pass, off writing nothing, a frame cut short counted, the GPU frame never longer than the wall clock's), every GPU case with the validation
+  layer and its synchronization checks on and zero messages in Debug and Release (129 cases, 100,847 assertions in Release). **Not
+  mutation-tested:** `Viewer`, `Context`, `ImGuiRenderer`, `DebugWindows`, `GlfwInput`'s table and `TimestampPool`'s GPU half; the pure arithmetic
+  of ticks has 24 mutants (21 caught, 3 equivalent, listed in the ADR). **Not shown:** a window, the UI pass's own cost, anything on Linux beyond the
+  syntax check (38 new or changed `.cpp` pass it; it found that Vulkan-Hpp's `getResults` is a struct in the SDK and a `std::pair` in Ubuntu's
+  1.3.275 headers).
 - **ECS** (`Core/Include/ECS/`, `Core/Src/ECS/`, namespace `ecs`): `Entity` (32-bit index + 32-bit generation),
   `EntityAllocator` (slots, free list, aliveness), `ComponentPool<T>` (a sparse set per component type), `Registry`
   (`create`/`destroy`/`isAlive`, `add`/`get`/`tryGet`/`has`/`remove<T>`, `view<Ts...>()`) and `View`. Components are
@@ -599,6 +631,17 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   unsubscribed during a dispatch is not called again in it; one subscribed during it hears only later events; calling
   `dispatch()` from a listener asserts. Single-threaded, listeners must not throw. No priorities, filters or ECS hooks
   (component added/removed) yet; publishing from jobs is not wired up (the bus is single-threaded).
+- **Input** (`Core/Include/Input/`, `Core/Src/Input/`, namespace `input`; ADR 012, coded 2026-11-15, **[P]**, uncommitted): the engine's own
+  keys and actions, with GLFW nowhere in `Core`. `Key` (a stable name for each, `keyName` and `keyFromName`), `MouseButton`, `Modifiers`;
+  events on the bus (`KeyEvent`, `MouseButtonEvent`, `CursorMoved`, `Scrolled`, `TextInput`, `FocusChanged`, `CursorCaptureChanged`);
+  `InputState` (pure: a press and a release inside one frame are both seen, losing focus releases everything, and the UI's capture flags
+  (`wantsKeyboard`, `wantsMouse`) block the game's queries); `ActionMap` with `ActionDesc` and `Binding` (named actions that anyone registers,
+  default bindings, rebinding, two actions on one key reported, bindings of actions that are not registered kept and written back) and the
+  `bindings.json` document (versioned, in the state folder). `app::Application` owns the `InputState` and the `ActionMap` (`input()`,
+  `actions()`), and `tick()` ends the frame's input. `Window` (Render) translates GLFW's events through `GlfwInput.hpp`'s table (a pure
+  function) and publishes them. **Tested** by 65 cases in `Tests/Input/` plus 9 in `Tests/App/ApplicationInputTests.cpp` and 6 for the GLFW
+  table; **204 deliberate breakages of the input layer: 203 caught, 1 that cannot be told apart here** (`key.lookup_end_check`). Not shown:
+  real GLFW events, the cursor capture and text input in a window.
 - **Resources** (`Core/Include/Resources/`, header-only, namespace `resources`): `ResourceCache<T>`, the CPU side of
   loaded assets. One cache per resource type, owned by whichever system needs it (no global manager), built from a
   loader function `AssetId -> std::expected<T, std::string>`, so it needs no files and no GPU. `acquire(id)` returns an
@@ -766,9 +809,15 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   nothing. **Tested** by `Tests/Universe/` (clock, Kepler, poses, frames; the frame tree's golden hash is the same at 0, 1, 4 and
   16 workers) and `Tests/Math/DoubleDoubleTests.cpp` and `TrigDoubleTests.cpp`, all in Debug and Release under `-Werror`, and
   `FmaTests` also compiles the Universe tests and `Frames.cpp` with `-mfma -O2`. **Mutation testing:** 269 deliberate breakages, 265 caught. The first pass caught 246 and found **10 gaps in the tests**, now closed (a quaternion with all four parts, a first frame that has a parent, a spin axis of length 0.99 and 1.01, an orbit with a tilted fixed orientation, a double-double sum whose high parts cancel, `atan2` near 2^-1000, the division's third term, arguments within 2^-20 of a multiple of pi/2, and the last two terms of the arctangent series); 6 breakages did not compile under `-Werror` and were rewritten. **The 4 left cannot be told apart here** (ADR 008 gives the reasons): 2^27 for Veltkamp's 2^27 + 1 (exact on 2 x 10^8 random pairs either way), the last bit of word 36 of the 2/pi table (never read), the `+ 1` of a negation at the fraction's 190th bit, and the scan bound that needs 96 leading zero bits. 1147 CTest entries, Debug and Release. Not shown: anything on Linux beyond the syntax check of the eight new `.cpp` files and the spike. Not there yet: an ECS
-  component for a position (`{frame, local}`, phase 5), the world's storage, the renderer's use of `relative` (phase 2), a mod's
-  bodies as data, `Free` frames being stepped by a simulation, N-body or non-Keplerian orbits, a hyperbolic orbit (eccentricity
-  over 0.99).
+  component for a position (`{frame, local}`, phase 5), the world's storage, a mod's
+  bodies as data (the entries below are the start of it), `Free` frames being stepped by a simulation, N-body or non-Keplerian orbits, a hyperbolic orbit (eccentricity
+  over 0.99). **Frames as data** (`FrameData.hpp`, `Core/Src/Universe/FrameData.cpp`; ADR 012, 2026-11-15, **[P]**, uncommitted): `FrameEntry` (a
+  described struct: name, parent by name, position, a turn as an angle in degrees and an axis, and `Fixed`, `Orbit` or `Spin` with its elements in
+  degrees and seconds) and `buildFrames(entries, tree)`, which **checks every field before `FrameTree::add` can reach an `ENGINE_CHECK`** (a name
+  used twice, an unknown or later parent, a depth over 32, a number that is not finite, an axis with no direction when the angle is not zero, an
+  eccentricity over 0.99, a period that is not positive) and names the frame and the field in each refusal, so no file stops the program. `Game`'s
+  scene file is a list of them. 17 tests; 84 deliberate breakages: 82 caught, 2 defences that no file can reach (the text's separator for an
+  empty field, and the check that the tree accepts what `buildFrames` let through) and 1 dead default removed.
 - **Assert** (`Core/Include/Assert/Assert.hpp`, `Core/Src/Assert/Assert.cpp`, namespace `assertion`): `ENGINE_ASSERT(cond[,
   message])` is for the programmer's mistakes and exists only without `NDEBUG` (then the condition is not even
   evaluated, as with `assert`); `ENGINE_CHECK(cond[, message])` is always on, for state that must not go on in any build
@@ -890,7 +939,13 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   cannot be told apart here:** the release fence in `push`, the acquire fence and the acquire read of `head` in `copyWindow`
   (x86 and `-O0` make them no-ops: the Linux ThreadSanitizer job of CI is the real check; it ran on 2026-10-19 and
   reported no race, but these four mutants were not tried under it), and the number
-  a frame carries (a label that is only shown). Not there yet: GPU timestamps (phase 2), a live view in the editor, a
+  a frame carries (a label that is only shown). **GPU tracks** (ADR 012, 2026-11-15, uncommitted): `profiler::gpuTrack(name)` (at most
+  8, `noGpuTrack` after that) and `profiler::recordGpu(track, name, beginNs, endNs)` put zones whose times the GPU measured into a ring of their own
+  (the same capacity and the same "a full ring keeps the newest" rule; a zone with no name is left out, one that ends where it began is kept);
+  `Capture::gpuTracks` carries them, `summarize` counts them like threads and marks them (`stats.gpu`), and the Chrome trace puts them in a
+  process of their own, "GPU" (id 2), from the same origin as the threads. `rhi::TimestampPool` is the writer (Render, below). 13 tests
+  (`Tests/Profiler/GpuTrackTests.cpp`); **51 deliberate breakages: 50 caught and 1 equivalent** (`count >= capacity` at the edge of a full ring), 1
+  dead field removed. Not there yet: a live view in the editor, a
   cheaper clock (`rdtsc`: the clock is nearly all of the 49 ns and its tick is coarse; a measured follow-up), counters
   and plots (memory, queue lengths), links between a submit and the run of its job, arguments and colours on zones,
   and anything on Linux beyond the syntax check.
@@ -1305,8 +1360,18 @@ it sets the default of `log.level`); a problem is a
   validation messages, and **exits 1 if the validation layer said anything**; `--stress` forces the layer and its synchronization checks on (Release has `render.validation` off) and
   exits 1 at once if it cannot be loaded. These options are Game's own and are taken out before
   `app::parseCommandLine` sees the rest. Never run by the assistant: it opens a window (the owner's call, from the build's `Game`
-  folder: `Game.exe --window --frames 12000 --stress`). Owns
-  `Game/Resources/` (assets, shaders). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
+  folder: `Game.exe --window --frames 12000 --stress`). **`--scene`** (ADR 012, coded 2026-11-15, uncommitted, never run in a window) opens
+  the window on `frame::Viewer` and flies a camera through `Game/Resources/scenes/demo.scene.json`: the Sun, the Earth on its Kepler orbit with its
+  body turning and a surface frame, the Moon, cubes of 1, 3 and 10 m and a 4 km ground, as data (`universe::FrameEntry`) that reloads live and
+  keeps the last good scene when an edit is wrong; WASD and the mouse steer, the wheel scales a speed that follows the distance to the nearest
+  surface, the camera is handed from frame to frame as it flies (hysteresis 1.25), `time.*` actions run and warp the clock, and an ImGui "Scene"
+  window lists the places (the star, 1 AU, the planet, the moon's beacon, the ground); the `engine` layer of the file system is `Render/Resources`
+  (copied to `EngineResources` in a Release build). `--debug-ui` shows the debug windows from the start. **`--scene-check`** is the same logic with
+  no window and no GPU (154 checks: the frame tree and the models through the importers, every refusal, the steering and speed law, the handover,
+  the clock, a flight from 1 AU to the Moon's beacon); it is the CTest entry `game_scene_check` (registered in the root `CMakeLists.txt`, because an
+  `add_test` made before `enable_testing()` is dropped silently). Sources: `Game/Src/Scene{Data,State,View,Check}.cpp`. The owner's run:
+  `Game.exe --scene`. Owns
+  `Game/Resources/` (assets, shaders, `models/cube.gltf`, `models/checker.png`, `scenes/`). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
   guarded with `if(EXISTS ...)` (its input doesn't exist yet, so today it is skipped); the asset pipeline of the plan
   (A10) replaces it. There is no step for textures or models: nothing is copied yet.

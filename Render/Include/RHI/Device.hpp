@@ -33,6 +33,16 @@ struct DeviceCaps {
   std::uint64_t deviceLocalBytes = 0;
   /** Nanoseconds a timestamp query's tick takes. */
   float timestampPeriod = 0.0f;
+  /**
+   * How many low bits of a timestamp from the queue's family mean something (the rest are zero); 0 is a queue that cannot write them. A value of
+   * fewer than 64 bits wraps, which `RHI/Timestamps.hpp`'s functions handle.
+   */
+  std::uint32_t timestampValidBits = 0;
+  /**
+   * `VK_KHR_calibrated_timestamps` is listed with the device time domain among its domains, and the device is made with it: `Device::vulkan()`
+   * can answer `getCalibratedTimestampKHR` (a device timestamp read at the call, with the most it can be off by).
+   */
+  bool calibratedTimestamps = false;
   /** Core features that are enabled when the GPU has them (nothing refuses a GPU without them: a sampler just has no anisotropy). */
   bool samplerAnisotropy = false;
   float maxSamplerAnisotropy = 1.0f;

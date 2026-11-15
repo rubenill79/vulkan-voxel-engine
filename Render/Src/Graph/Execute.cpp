@@ -35,7 +35,7 @@ char const *zoneNameOf(std::string const &pass) {
   static std::mutex mutex;
   static std::unordered_set<std::string> names;
   std::lock_guard lock(mutex);
-  return names.insert("render.pass." + pass).first->c_str();
+  return names.insert("render.record." + pass).first->c_str();
 }
 
 } // namespace
@@ -221,7 +221,7 @@ std::uint32_t PassContext::textureOf(ImageId id) {
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 Executor::Executor(Device &device, BindlessSet *bindless, ExecutorOptions const &options)
-    : pool_(device, bindless, options.framesInFlight, options.keepFrames) {}
+    : pool_(device, bindless, options.framesInFlight, options.keepFrames), timestamps_(options.timestamps) {}
 
 void Executor::recordBarriers(vk::raii::CommandBuffer &commands, Plan const &plan, std::vector<PlannedBarrier> const &barriers, ExecuteStats &stats) {
   if (barriers.empty()) {
@@ -325,6 +325,9 @@ ExecuteStats Executor::run(Graph &graph, Frame const &frame) {
 
   vk::raii::CommandBuffer &commands = *frame.commands;
   bool const profiling = profiler::enabled();
+  // The GPU's time: a boundary before the first barrier, one after each pass and one after the final barriers (a pass's time includes the wait of
+  // its own barriers, and what the pass before it left running).
+  bool const timed = timestamps_ != nullptr && timestamps_->begin(frame);
   for (std::uint32_t p = 0; p < plan.passes.size(); ++p) {
     PlannedPass const &pass = plan.passes[p];
     if (pass.culled) {
@@ -344,12 +347,18 @@ ExecuteStats Executor::run(Graph &graph, Frame const &frame) {
     if (raster) {
       commands.endRendering();
     }
+    if (timed) {
+      timestamps_->boundary(frame, pass.name);
+    }
     ++stats.passes;
     if (profiling) {
       profiler::record(zoneNameOf(pass.name), begin, profiler::now());
     }
   }
   recordBarriers(commands, plan, plan.finalBarriers, stats);
+  if (timed && !plan.finalBarriers.empty()) {
+    timestamps_->boundary(frame, "final barriers");
+  }
   stats.recorded = true;
   last_ = stats;
   return stats;

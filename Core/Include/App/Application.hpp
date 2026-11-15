@@ -18,6 +18,8 @@
 #include "Cvar/CoreCvars.hpp"
 #include "Cvar/Cvar.hpp"
 #include "Events/EventBus.hpp"
+#include "Input/Actions.hpp"
+#include "Input/InputState.hpp"
 #include "Jobs/JobSystem.hpp"
 #include "Logging/Log.hpp"
 #include "Memory/Tracker.hpp"
@@ -41,6 +43,12 @@ struct Options {
   std::filesystem::path stateDirectory;
   /** The base game's files, mounted as the layer `base` with no limits. Empty: there is no base layer. */
   std::filesystem::path baseDirectory;
+  /**
+   * The engine's own resources (`Render/Resources/`: the shaders of the UI and the scene), mounted as the layer `engine`, trusted and with no
+   * limits, **below** `base`: the base game and a mod may replace a file of it, as they may replace any other. Empty: there is no such layer
+   * (a program with no window needs none).
+   */
+  std::filesystem::path engineDirectory;
   /** The console shows lines from this level up (`logging::Level::Off`: none). */
   logging::Level consoleLevel = logging::Level::Info;
   /** Whether to install the crash handler (a test of other things leaves it out). */
@@ -82,6 +90,9 @@ struct Options {
  *    program registers its importers and calls `scan()` once they are in (the application knows no asset types).
  * 7. The mods of `--mod` are mounted, each under the name of its folder, with the limits of the `vfs.mod_*` cvars (a mod
  *    that cannot be mounted is a problem line too).
+ * 8. The input state listens on the bus, and the player's bindings are read from `<state>/bindings.json` (ADR 012, section B).
+ *    That happens before anything has registered an action, so every entry of the file waits as a *kept* one and meets its
+ *    action when the engine, the game or a mod registers it; a file that is wrong is a problem line and changes nothing.
  *
  * The log, the crash handler and the assertion handler belong to the process, so there is one `Application` at a time
  * (`create` says so if there is another). The thread that made it owns the cvars and the bus: it also calls `tick`,
@@ -111,12 +122,21 @@ public:
   assets::AssetDatabase &assets() noexcept { return *assets_; }
   /** The categories of tracked memory: what allocates big blocks asks for its category here. */
   memory::Tracker &memory() noexcept { return memory_; }
+  /**
+   * The keyboard and the mouse as the window's events left them: a frame opens in `tick()`, which clears the edges and then delivers
+   * the events, so what a program reads after `tick()` is this frame's. A scripted run publishes the same events on `bus()`.
+   */
+  input::InputState &input() noexcept { return input_; }
+  /** The actions of this run and the player's bindings for them; the engine, the game and mods register theirs here. */
+  input::ActionMap &actions() noexcept { return actions_; }
   /** @} */
 
   Options const &options() const noexcept { return options_; }
   std::filesystem::path const &stateDirectory() const noexcept { return stateDirectory_; }
   /** @brief The user's cvar file, `<state>/settings.json`. It may not exist (yet). */
   std::filesystem::path const &settingsFile() const noexcept { return settingsFile_; }
+  /** @brief The player's key bindings, `<state>/bindings.json`. It may not exist (yet). */
+  std::filesystem::path const &bindingsFile() const noexcept { return bindingsFile_; }
   /** @brief The log file of this run, or empty if it could not be made. */
   std::filesystem::path const &logFile() const noexcept { return logFile_; }
   /** @brief What the crash handler was given: empty when it is not installed. */
@@ -144,9 +164,16 @@ public:
   std::expected<std::filesystem::path, std::string> saveSettings();
 
   /**
+   * @brief Write the player's bindings (what differs from the registered defaults, and the kept bindings of actions that nobody has
+   * registered) to `bindingsFile()`, through a temporary file renamed over the old one.
+   * @return The file, or what went wrong.
+   */
+  std::expected<std::filesystem::path, std::string> saveBindings();
+
+  /**
    * @brief One step of the program's loop, one frame: tell the profiler that a frame begins, check the memory budgets,
-   * install the asset imports that finished, and deliver the events that were published (cvar changes and asset updates
-   * among them). The program's main loop calls it once per frame.
+   * install the asset imports that finished, open the input frame (the edges of the last one are cleared) and deliver the
+   * events that were published (input, cvar changes and asset updates among them). The program's main loop calls it once per frame.
    */
   void tick();
 
@@ -177,11 +204,13 @@ private:
   void addProblem(std::string line);
   void addReport(cvar::Report const &report, std::string_view prefix);
   void readSettingsFile();
+  void readBindingsFile();
   void readBaseConfig();
 
   Options options_;
   std::filesystem::path stateDirectory_;
   std::filesystem::path settingsFile_;
+  std::filesystem::path bindingsFile_;
   std::filesystem::path logFile_;
   std::optional<crash::Options> crashOptions_;
   std::vector<std::string> problems_;
@@ -195,6 +224,8 @@ private:
   // one of its categories is gone by then (it says on the log what is not).
   memory::Tracker memory_;
   events::EventBus bus_;
+  input::InputState input_;
+  input::ActionMap actions_;
   cvar::Registry registry_;
   std::optional<cvar::CoreCvars> core_; // made after the log has started: its default for `log.level` is the log's
   cvar::Console console_;

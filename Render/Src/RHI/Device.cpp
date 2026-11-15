@@ -109,6 +109,16 @@ Inspected inspect(vk::raii::PhysicalDevice &physical, vk::SurfaceKHR surface) {
   gpu.hasGraphicsComputeQueue = any.has_value();
   gpu.canPresent = presenting.has_value();
   result.queueFamily = presenting ? *presenting : any.value_or(0);
+  if (result.queueFamily < families.size()) {
+    result.caps.timestampValidBits = families[result.queueFamily].timestampValidBits;
+  }
+
+  // Calibrated timestamps: optional, so a GPU without them is not refused. The extension must list the device domain, which is the one used.
+  if (hasExtension(extensions, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) &&
+      physical.getDispatcher()->vkGetPhysicalDeviceCalibrateableTimeDomainsKHR != nullptr) {
+    std::vector<vk::TimeDomainKHR> const domains = physical.getCalibrateableTimeDomainsKHR();
+    result.caps.calibratedTimestamps = std::ranges::find(domains, vk::TimeDomainKHR::eDevice) != domains.end();
+  }
 
   // (The core features and the update-after-bind limits of `caps` were filled in above, where the features were read.)
   result.caps.name = gpu.name;
@@ -212,6 +222,9 @@ std::expected<std::unique_ptr<Device>, std::string> Device::create(Instance &ins
     std::vector<char const *> extensions;
     if (needsSurface) {
       extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    }
+    if (gpu.caps.calibratedTimestamps) {
+      extensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
     }
     vk::DeviceCreateInfo const deviceInfo{
         .pNext = &features2,

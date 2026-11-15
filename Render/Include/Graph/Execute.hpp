@@ -13,6 +13,7 @@
 #include "RHI/Device.hpp"
 #include "RHI/Frames.hpp"
 #include "RHI/Resources.hpp"
+#include "RHI/Timestamps.hpp"
 
 /**
  * @file
@@ -136,6 +137,11 @@ struct ExecutorOptions {
   std::uint32_t framesInFlight = 2;
   /** The cvar `render.transient_keep_frames`: rounds of a slot an image may go unused before it is given back. */
   std::uint32_t keepFrames = 3;
+  /**
+   * The GPU's timestamps (ADR 012): the executor starts each frame's timing, writes a boundary after each pass and after the final barriers, and the
+   * pool reads the frame back when its slot comes round again. Null: no timing. It must outlive the executor and be made for the same number of slots.
+   */
+  TimestampPool *timestamps = nullptr;
 };
 
 /** @brief What `Executor::run` did, for the status and for the tests. */
@@ -184,6 +190,7 @@ private:
   void beginRendering(vk::raii::CommandBuffer &commands, PlannedPass const &pass);
 
   TransientPool pool_;
+  TimestampPool *timestamps_;
   std::vector<Resolved> resolved_;
   std::vector<vk::ImageMemoryBarrier2> imageBarriers_;
   std::vector<vk::MemoryBarrier2> memoryBarriers_;

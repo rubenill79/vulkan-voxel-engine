@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 /**
@@ -91,6 +92,33 @@ Config config();
 void record(char const *name, std::uint64_t beginNs, std::uint64_t endNs) noexcept;
 
 /**
+ * @brief A track of work that no thread did: the GPU's (Docs/adr/012-input-ui-and-gpu-timing.md, section F). What is on it was timed by someone
+ * else and arrives after the fact, already in `now()`'s time, so unlike a thread's zones it is written from one place (the renderer's readback of its
+ * timestamps) under a lock, and a capture shows it beside the threads (`Capture::gpuTracks`).
+ */
+using GpuTrack = std::uint32_t;
+/** @brief What `gpuTrack` returns when there is no room for another track, and what `recordGpu` ignores. */
+inline constexpr GpuTrack noGpuTrack = ~GpuTrack{0};
+/** @brief How many GPU tracks there may be (one for each queue that is timed). */
+inline constexpr std::size_t maxGpuTracks = 8;
+
+/**
+ * @brief The track called `name`, made if it is new (the same name is the same track). Its ring holds `Config::eventsPerThread` zones, as made now.
+ * `clear()` forgets the tracks with their zones, so a number is only good until then: whoever records asks again each time it does (a lookup
+ * under one lock, a few dozen nanoseconds, once for a frame's worth of zones).
+ * @return `noGpuTrack` when `maxGpuTracks` tracks exist.
+ */
+GpuTrack gpuTrack(std::string_view name);
+
+/**
+ * @brief Add a zone to a GPU track. The times are in `now()`'s clock (the caller converted them from the device's), `endNs` not before `beginNs`;
+ * the zones of a track nest properly and are added in the order of their begin, the outer one first, as one frame's are. Does nothing about
+ * `enabled()`: the caller decides. A full ring keeps the newest.
+ * @param name Must stay valid for the life of the program, as for `record`.
+ */
+void recordGpu(GpuTrack track, char const *name, std::uint64_t beginNs, std::uint64_t endNs) noexcept;
+
+/**
  * @brief Times the scope it is in, and records it as a zone when the scope ends (while the profiler is enabled).
  *
  * Use it through `ENGINE_ZONE`. It is not copyable or movable: it belongs to the scope.
@@ -118,7 +146,7 @@ private:
  */
 void markFrame() noexcept;
 
-/** @brief Forget what was recorded: zones, frame boundaries, and the rings of threads that have ended. Recording goes on. */
+/** @brief Forget what was recorded: zones, frame boundaries, the rings of threads that have ended and the GPU's tracks. Recording goes on. */
 void clear();
 
 /** @brief One zone that was recorded. */
@@ -163,16 +191,24 @@ struct Capture {
   std::vector<std::string> names;
   /** @brief By `ThreadTrack::id`. */
   std::vector<ThreadTrack> threads;
+  /**
+   * @brief The GPU's tracks, in the order they were made; a track's `id` is its number plus one and `alive` is true. Their zones are in `now()`'s
+   * time, like the threads', so one trace shows both.
+   */
+  std::vector<ThreadTrack> gpuTracks;
   /** @brief The frames that ended, oldest first. */
   std::vector<FrameRecord> frames;
   /** @brief Zones lost to the rings' wrap-around (`ThreadTrack::dropped`, added up) and to threads that had no ring. */
   std::uint64_t droppedZones = 0;
 
-  /** @brief How many zones there are, all threads together. */
+  /** @brief How many zones there are, all threads and GPU tracks together. */
   std::size_t zoneCount() const noexcept {
     std::size_t count = 0;
     for (ThreadTrack const &thread : threads) {
       count += thread.zones.size();
+    }
+    for (ThreadTrack const &track : gpuTracks) {
+      count += track.zones.size();
     }
     return count;
   }

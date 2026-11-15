@@ -1,7 +1,7 @@
 # ADR 011: The render graph: declared passes, barriers derived from usage, transient images, and a graph you can see
 
 Status: **proposed 2026-10-27; the three questions for the owner were answered the same day, "all recommended" (section "Questions for
-the owner"); coded the same day and not committed (section "Result", at the end).**
+the owner"); coded the same day, committed as 2d54d1d (section "Result", at the end); question 2 was settled by the owner on 2026-11-07 after reading the overlap number: a pool for each frame slot stays, **[D]**.**
 The design is **[P]** until the coding's measurements and the scene have run through it; the three answers are the owner's word (question 2
 keeps its measurement written under it, in "What the coding has to show"). It is the third piece of phase 2, after ADR 009
 (`Render/`: device, memory, frames, retirement, shaders as assets) and ADR 010 (descriptors, pipelines, textures and models as assets, the
@@ -215,8 +215,8 @@ between them (a check by range in the batch, once for each pair that overlaps: n
 - **`render graph [text | dot]`** is a console command (like `profile` and `assets`): the text lists the passes with the barriers between
   them and the transients with their lifetimes and the aliasable bytes; `dot` writes Graphviz that draws passes and resources and the
   barriers on the edges. The editor's panel (ADR 012) draws the same data live.
-- **Each pass is a zone of the profiler** (`render.pass.<name>`, the CPU's time to record it); **the hook for the GPU's time** (a timestamp
-  pair around each pass, read back a few frames late) is `PassContext`'s and is ADR 012's work.
+- **Each pass is a zone of the profiler** (`render.pass.<name>`, the CPU's time to record it; **ADR 012 renamed it `render.record.<name>`** and added the
+  GPU's, `gpu.pass.<name>`, from a timestamp at each boundary between passes, read back when the frame slot comes round).
 
 ### H. Synchronization validation as the oracle
 
@@ -263,7 +263,7 @@ between them (a check by range in the batch, once for each pair that overlaps: n
 transient image comes from a pool for each frame slot, pooled by description, with no aliasing and the aliasable bytes reported (the
 overlap measurement below is read before this is final: if frames do not overlap any better on the GPU, the question is asked again with
 the number; **read, 2026-10-27: a pool for each slot overlaps better by 1.2 to 4.2% on a chain of dependent passes, so the answer stands, and
-the number is in the Result for the owner**); (3) synchronization validation is a cvar, off by default, on in every GPU test and in `--window --stress`.
+the number is in the Result for the owner; **the owner read it on 2026-11-07 and said "keep it": a pool for each slot is decided, [D]**); (3) synchronization validation is a cvar, off by default, on in every GPU test and in `--window --stress`.
 
 Each has a recommendation first. The second is the one that costs memory; the others can change later at a known cost.
 
@@ -385,7 +385,7 @@ measurements showed, and where the code differs from the text above.
   `vkCmdPipelineBarrier2`**, the begin of the dynamic rendering of a raster pass with the planned attachments and a viewport and scissor of
   its area, the record function, the end of the rendering, then the barriers that leave the imports in their final states; a graph with a
   problem records nothing and says `recorded = false`, and the frame can still be submitted or skipped). **Each recorded pass is a zone of the
-  profiler, `render.pass.<name>`** (a test names them and shows that a culled pass has none).
+  profiler, `render.pass.<name>`** (since ADR 012 `render.record.<name>`; a test names them and shows that a culled pass has none).
 - **The scene through the graph** (`scene::addScene`, `scene::addPresent`): `addScene` makes the transients `scene.hdr` (`R16G16B16A16Sfloat`)
   and `scene.depth` (`D32Sfloat`), declares `colorOutput(clear)`, `depthOutput(clearDepth(0))` and `readMemory(meshes, GeometryRead)` and returns
   the HDR image; `addPresent` samples it into any destination. **`SceneTargets`, the old `ScenePass::record` and `recordPresent` and every
@@ -459,8 +459,8 @@ runs with the synchronization layer on and ends by asking that the validation ch
   microseconds (+4.2%)**, at 1280 x 720 **182.3 against 187.0 (+2.6%)**, at 2560 x 1440 **632.9 against 640.4 (+1.2%)**. So frames do overlap
   better with a pool for each slot, **by 1 to 4% on a frame made of nothing but a dependent chain, which is the best case for it**; the saving
   is small because the GPU already had little idle time between two such frames at these sizes. This is not "no gain", so question 2's
-  answer stands; it is also not a number that pays for 84.4 MiB at 1440p by itself, and **the owner may want to read it before the answer
-  is final**. Also found: the same frames ran in **141 and in 182 microseconds at 1280 x 720 depending on what was allocated and freed
+  answer stands; it is also not a number that pays for 84.4 MiB at 1440p by itself, so the owner was asked: **on 2026-11-07 the owner read it and kept the answer
+  (a pool for each slot, [D])**. The recommendation that went with it: reopen the question only if a real heap budget says that memory is the constraint (4K with three frames in flight and a large mesh pool, say), and try aliasing within a frame, whose bytes the report already counts, before sharing a pool. Also found: the same frames ran in **141 and in 182 microseconds at 1280 x 720 depending on what was allocated and freed
   before them** (the images land in different memory), a 30% swing that has nothing to do with overlap, which is why the test alternates
   the two forms and takes medians, and why a bound tighter than "the pool for each slot is not slower by more than 25%" would test the allocator.
 - **Synchronization validation**: the cost on the GPU suite was 15.8 s against 14.7 s when measured before the coding; every GPU test runs

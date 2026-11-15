@@ -1,0 +1,51 @@
+// The first scene (Docs/adr/012-input-ui-and-gpu-timing.md, section H): the render half of spike S1. A star, a planet on a Kepler orbit, the planet's body
+// (tilted, spinning), a surface frame on top of it and a moon: every length in metres, every angle in degrees, every period in seconds. The planet and the
+// moon are cubes the size of the real ones; the star is a cube the width of the Sun. Edit this file while the program runs and the scene is rebuilt (the
+// camera keeps its frame if the new file still has one of that name).
+{
+  "frames": [
+    {"name": "sol"},
+    // At periapsis on the +x axis of the star at the start of the clock.
+    {"name": "earth", "parent": "sol", "motion": "Orbit",
+     "orbit": {"semiMajorAxis": 1.495978707e11, "eccentricity": 0.0167, "periodSeconds": 31558149.8}},
+    // Its +z, the pole and the top face of the planet's cube, is tilted 50 degrees toward the star, so the surface is lit; the body turns once in 86164 s.
+    {"name": "earth.body", "parent": "earth", "motion": "Spin", "axis": [0, 1, 0], "angle": -50,
+     "spin": {"axis": [0, 0, 1], "periodSeconds": 86164.1}},
+    // 3 m above the top face of the planet's cube, so that the flat of the ground (a cube too) is above the face, whose corners a float cannot hold to a metre.
+    {"name": "earth.surface", "parent": "earth.body", "position": [0, 0, 6371003]},
+    {"name": "moon", "parent": "earth", "motion": "Orbit",
+     "orbit": {"semiMajorAxis": 3.844e8, "eccentricity": 0.0549, "inclination": 5.145, "longitudeOfAscendingNode": 125.08,
+               "argumentOfPeriapsis": 318.15, "meanAnomalyAtEpoch": 135.27, "periodSeconds": 2360591.5}}
+  ],
+
+  "sun": "sol",
+
+  "objects": [
+    {"name": "star", "frame": "sol", "scale": 1.392e9, "tint": [14, 10, 4]},
+    {"name": "planet", "frame": "earth.body", "scale": 1.2742e7, "tint": [0.35, 0.55, 1.0]},
+    {"name": "moon", "frame": "moon", "scale": 3.474e6, "tint": [0.8, 0.8, 0.78]},
+    {"name": "moon beacon", "frame": "moon", "position": [0, 0, 1737500], "scale": 1000, "tint": [1.0, 0.3, 0.25]},
+
+    // The ground: a cube 4 km wide whose top is the surface frame's plane (uniform scale only: it is as deep as it is wide).
+    {"name": "ground", "frame": "earth.surface", "position": [0, 0, -2000], "scale": 4000, "tint": [0.3, 0.55, 0.28]},
+    // Cubes of 1 m to 1 km in a row along +y, each with its foot on the ground: the same picture at every scale.
+    {"name": "cube 1 m", "frame": "earth.surface", "position": [0, 8, 0.5], "scale": 1, "tint": [1, 1, 1]},
+    {"name": "cube 3 m", "frame": "earth.surface", "position": [0, 16, 1.5], "scale": 3, "tint": [1, 0.8, 0.5]},
+    {"name": "cube 10 m", "frame": "earth.surface", "position": [0, 32, 5], "scale": 10, "tint": [0.6, 1, 0.7]},
+    {"name": "cube 30 m", "frame": "earth.surface", "position": [0, 70, 15], "scale": 30, "tint": [0.6, 0.8, 1]},
+    {"name": "cube 100 m", "frame": "earth.surface", "position": [0, 160, 50], "scale": 100, "tint": [1, 0.6, 0.9]},
+    {"name": "cube 300 m", "frame": "earth.surface", "position": [0, 400, 150], "scale": 300, "tint": [0.9, 0.9, 0.5]},
+    {"name": "cube 1 km", "frame": "earth.surface", "position": [0, 1100, 500], "scale": 1000, "tint": [0.7, 0.6, 1]},
+    // Turned, to see the faces and the picture's way up.
+    {"name": "turned cube", "frame": "earth.surface", "position": [-6, 12, 1.2], "scale": 2, "axis": [1, 1, 1], "angle": 40, "tint": [1, 1, 1]}
+  ],
+
+  // Keys 1 to 9 go to a place (the camera keeps its speed factor and looks at the point).
+  "places": [
+    {"name": "The star, close", "frame": "sol", "position": [-4.0e9, -4.0e9, 2.0e9], "lookAt": [0, 0, 0]},
+    {"name": "1 AU out", "frame": "sol", "position": [0, -1.5e11, 3.0e10], "lookAt": [0, 0, 0]},
+    {"name": "The planet", "frame": "earth", "position": [0, -3.0e7, 1.4e7], "lookAt": [0, 0, 0]},
+    {"name": "The moon's beacon", "frame": "moon", "position": [0, -6000, 1738300], "lookAt": [0, 0, 1737800]},
+    {"name": "The ground", "frame": "earth.surface", "position": [0, -5, 1.7], "lookAt": [0, 20, 2]}
+  ]
+}

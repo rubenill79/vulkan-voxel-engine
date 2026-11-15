@@ -56,10 +56,21 @@ Summary summarize(Capture const &capture) {
   bool anyZone = false;
   std::uint64_t first = 0;
   std::uint64_t last = 0;
+  // The GPU's tracks are summed like the threads' (their zones nest the same way) and come after them, marked.
+  std::vector<ThreadTrack const *> tracks;
+  tracks.reserve(capture.threads.size() + capture.gpuTracks.size());
   for (ThreadTrack const &thread : capture.threads) {
+    tracks.push_back(&thread);
+  }
+  for (ThreadTrack const &gpu : capture.gpuTracks) {
+    tracks.push_back(&gpu);
+  }
+  for (std::size_t t = 0; t < tracks.size(); ++t) {
+    ThreadTrack const &thread = *tracks[t];
     ThreadStats &stats = summary.threads.emplace_back();
     stats.name = thread.name;
     stats.id = thread.id;
+    stats.gpu = t >= capture.threads.size();
     stats.droppedZones = thread.dropped;
     std::vector<Open> stack;
     auto const close = [&] {

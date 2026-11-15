@@ -38,6 +38,10 @@ ENGINE_ENUM(PresentPreference, "render.PresentMode", ENGINE_ENUMERATOR(Fifo), EN
  * - `render.transient_keep_frames`: the rounds of a frame slot that the render graph keeps a transient image that nothing asked for
  *   (ADR 011), 0 to 60, 3 by default: after that the image is retired and its memory goes back. A resize that settles has its old
  *   images given back after this many frames of each slot. Restart.
+ * - `render.gpu_timing`: write a GPU timestamp at each boundary between a frame's passes and read them back (ADR 012, section F): the Frame window's
+ *   GPU time and the profiler's GPU track. Live, **off by default** (the measured cost of an empty frame was over the ADR's 1%): `frame::Viewer`
+ *   also times the GPU while the debug windows are shown and while the profiler is enabled, so the cvar is for wanting it with neither. The pools
+ *   stay made when it is off. Without timestamps on the queue it does nothing.
  */
 class RenderCvars {
 public:
@@ -53,6 +57,7 @@ public:
   cvar::Cvar<std::uint32_t> uploadBudgetMb;
   cvar::Cvar<std::uint32_t> stagingMb;
   cvar::Cvar<std::uint32_t> transientKeepFrames;
+  cvar::Cvar<bool> gpuTiming;
 };
 
 } // namespace rhi

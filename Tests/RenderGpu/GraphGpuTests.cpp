@@ -539,8 +539,8 @@ TEST_CASE("each_pass_that_is_recorded_is_a_zone_of_the_profiler_named_for_it_and
       ++zones[capture.names[zone.name]];
     }
   }
-  CHECK(zones["render.pass.clear shown"] == 1);
-  CHECK(zones["render.pass.copy out"] == 1);
-  CHECK(zones.count("render.pass.clear unseen") == 0);
+  CHECK(zones["render.record.clear shown"] == 1);
+  CHECK(zones["render.record.copy out"] == 1);
+  CHECK(zones.count("render.record.clear unseen") == 0);
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

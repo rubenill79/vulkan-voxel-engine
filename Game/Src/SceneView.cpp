@@ -1,0 +1,250 @@
+#include "SceneView.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <initializer_list>
+
+#include <imgui.h>
+
+#include "Assert/Assert.hpp"
+#include "Logging/Log.hpp"
+
+namespace game {
+
+namespace {
+
+logging::Channel const channel{"scene"};
+
+/** Radians of look for each pixel the captured cursor moves (about 0.126 degrees). */
+constexpr double mouseRadiansPerPixel = 0.0022;
+/** A frame that took longer than this (a drag of the window, a breakpoint) moves the camera as if it had taken this long. */
+constexpr double longestStep = 0.1;
+constexpr double astronomicalUnit = 1.495978707e11;
+
+bool isSrgb(vk::Format format) { return format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eR8G8B8A8Srgb; }
+
+/** A length for a person: metres up to a kilometre, kilometres up to a tenth of an AU, then AU. */
+std::string formatLength(double metres) {
+  double const magnitude = std::abs(metres);
+  if (magnitude < 1000.0) {
+    return std::format("{:.2f} m", metres);
+  }
+  if (magnitude < 0.1 * astronomicalUnit) {
+    return std::format("{:.3f} km", metres / 1000.0);
+  }
+  return std::format("{:.5f} AU", metres / astronomicalUnit);
+}
+
+} // namespace
+
+SceneView::SceneView(frame::Viewer &viewer, std::string scenePath)
+    : viewer_(viewer), scenePath_(std::move(scenePath)),
+      modelResources_(viewer.application().assets(), viewer.application().bus(), models::modelDecoder()),
+      sceneResources_(viewer.application().assets(), viewer.application().bus(), assets::typedJsonDecoder<SceneFile>()),
+      pool_(viewer.device(), rhi::MeshPoolOptions{.vertexBytesPerPage = vk::DeviceSize{16} << 20, .indexBytesPerPage = vk::DeviceSize{4} << 20}) {}
+
+SceneView::~SceneView() = default;
+
+std::expected<void, std::string> SceneView::registerActions() {
+  input::ActionMap &actions = viewer_.application().actions();
+  std::string problem;
+  auto const make = [&](std::string name, std::initializer_list<input::Binding> defaults) {
+    input::ActionDesc desc;
+    desc.defaults.assign(defaults.begin(), defaults.end());
+    std::expected<input::ActionId, std::string> id = actions.registerAction(name, std::move(desc));
+    if (!id) {
+      problem = std::format("cannot register the action {}: {}", name, id.error());
+      return input::ActionId{};
+    }
+    return *id;
+  };
+  using input::Key;
+  using input::keyBinding;
+  forward_ = make("camera.move_forward", {keyBinding(Key::W), keyBinding(Key::Up)});
+  back_ = make("camera.move_back", {keyBinding(Key::S), keyBinding(Key::Down)});
+  left_ = make("camera.move_left", {keyBinding(Key::A), keyBinding(Key::Left)});
+  right_ = make("camera.move_right", {keyBinding(Key::D), keyBinding(Key::Right)});
+  up_ = make("camera.move_up", {keyBinding(Key::E), keyBinding(Key::Space)});
+  down_ = make("camera.move_down", {keyBinding(Key::Q), keyBinding(Key::LeftControl)});
+  boost_ = make("camera.boost", {keyBinding(Key::LeftShift)});
+  warpFaster_ = make("time.faster", {keyBinding(Key::Period)});
+  warpSlower_ = make("time.slower", {keyBinding(Key::Comma)});
+  static constexpr Key digits[] = {Key::Digit1, Key::Digit2, Key::Digit3, Key::Digit4, Key::Digit5, Key::Digit6, Key::Digit7, Key::Digit8, Key::Digit9};
+  for (std::size_t i = 0; i < std::size(digits); ++i) {
+    places_.push_back(make(std::format("camera.place_{}", i + 1), {keyBinding(digits[i])}));
+  }
+  if (!problem.empty()) {
+    return std::unexpected(std::move(problem));
+  }
+  return {};
+}
+
+std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::Viewer &viewer, std::string scenePath) {
+  std::unique_ptr<SceneView> view(new SceneView(viewer, std::move(scenePath)));
+  if (std::expected<void, std::string> const registered = view->registerActions(); !registered) {
+    return std::unexpected(registered.error());
+  }
+  view->gpuModels_ = std::make_unique<models::GpuModels>(viewer.device(), viewer.bindless(), viewer.uploader(), view->pool_, view->modelResources_);
+  std::expected<std::unique_ptr<scene::ScenePass>, std::string> pass =
+      scene::ScenePass::create(viewer.device(), viewer.bindless(), viewer.pipelines(), viewer.frames().framesInFlight(), scene::ScenePass::Options{});
+  if (!pass) {
+    return std::unexpected(std::format("cannot make the scene pass: {}", pass.error()));
+  }
+  view->pass_ = std::move(*pass);
+
+  view->sceneRef_ = view->sceneResources_.acquire(view->scenePath_);
+  if (!view->sceneRef_.isReady()) {
+    return std::unexpected(std::format("cannot read the scene {}: {}", view->scenePath_, view->sceneRef_.error()));
+  }
+  view->appliedVersion_ = view->sceneRef_.version();
+  if (std::expected<void, std::string> const applied = view->state_.apply(*view->sceneRef_); !applied) {
+    return std::unexpected(std::format("the scene {} is not usable: {}", view->scenePath_, applied.error()));
+  }
+  for (std::string const &model : view->state_.world().models) {
+    if (view->held_.insert(model).second) {
+      view->gpuModels_->acquire(model);
+    }
+  }
+  logging::info(channel, "scene {}: {} frames, {} objects, {} places, {} models", view->scenePath_, view->state_.tree().size(),
+                view->state_.world().objects.size(), view->state_.world().places.size(), view->state_.world().models.size());
+  return view;
+}
+
+void SceneView::applyEdits() {
+  if (!sceneRef_.isReady() || sceneRef_.version() == appliedVersion_) {
+    return;
+  }
+  appliedVersion_ = sceneRef_.version();
+  if (std::expected<void, std::string> const applied = state_.apply(*sceneRef_); !applied) {
+    lastError_ = applied.error();
+    logging::error(channel, "the edited scene {} is not usable, keeping the last good one: {}", scenePath_, lastError_);
+    return;
+  }
+  lastError_.clear();
+  for (std::string const &model : state_.world().models) {
+    if (held_.insert(model).second) {
+      gpuModels_->acquire(model);
+    }
+  }
+  logging::info(channel, "scene {} rebuilt: {} frames, {} objects, {} places", scenePath_, state_.tree().size(), state_.world().objects.size(),
+                state_.world().places.size());
+}
+
+void SceneView::beforeFrame(frame::Viewer &viewer, frame::LoopState &) {
+  input::InputState const &input = viewer.application().input();
+  // Looking round takes the cursor while the right button is held; the UI keeps the button when it is over a panel.
+  if (!input.cursorCaptured()) {
+    if (input.pressed(input::MouseButton::Right) && !input.blocksMouse()) {
+      viewer.window().setCursorCaptured(true);
+    }
+  } else if (!input.down(input::MouseButton::Right)) {
+    viewer.window().setCursorCaptured(false);
+  }
+  applyEdits();
+  gpuModels_->update(std::uint64_t{4} << 20);
+}
+
+Controls SceneView::controlsFrom(input::InputState const &input) const {
+  input::ActionMap const &actions = viewer_.application().actions();
+  Controls controls;
+  controls.move = {actions.axis(input, left_, right_), actions.axis(input, down_, up_), actions.axis(input, back_, forward_)};
+  controls.boost = actions.down(input, boost_);
+  if (input.cursorCaptured()) {
+    controls.yaw = -input.cursorDelta().x * mouseRadiansPerPixel;
+    controls.pitch = -input.cursorDelta().y * mouseRadiansPerPixel;
+  }
+  if (!input.blocksMouse()) {
+    controls.wheel = input.scroll().y;
+  }
+  for (std::size_t i = 0; i < places_.size(); ++i) {
+    if (actions.pressed(input, places_[i])) {
+      controls.goTo = i;
+    }
+  }
+  if (actions.pressed(input, warpFaster_)) {
+    controls.warpStep = 1;
+  } else if (actions.pressed(input, warpSlower_)) {
+    controls.warpStep = -1;
+  }
+  return controls;
+}
+
+void SceneView::draw(frame::FrameInput const &input) {
+  ENGINE_ASSERT(state_.hasWorld(), "the scene is made before the first frame and replaced only by a good one");
+  Controls controls = controlsFrom(input.input);
+  if (pendingGoTo_) {
+    controls.goTo = pendingGoTo_;
+    pendingGoTo_.reset();
+  }
+  if (pendingWarp_ != 0) {
+    controls.warpStep = pendingWarp_;
+    pendingWarp_ = 0;
+  }
+  state_.step(controls, std::min(input.deltaSeconds, longestStep));
+
+  list_.clear();
+  for (ResolvedObject const &object : state_.world().objects) {
+    if (std::shared_ptr<models::GpuModel const> const model = gpuModels_->find(object.model)) {
+      list_.add(state_.tree(), state_.locals(), state_.camera(), object.placement, *model, object.tint);
+    }
+  }
+
+  scene::Sun sun;
+  sun.direction = state_.sunDirection();
+  sun.color = glm::vec3(3.0f, 2.85f, 2.6f);
+  sun.ambient = glm::vec3(0.04f, 0.045f, 0.06f);
+  float const aspect = static_cast<float>(input.extent.width) / static_cast<float>(std::max(input.extent.height, 1u));
+  constants_ = scene::makeFrameConstants(state_.camera(), aspect, sun);
+
+  rhi::graph::ImageId const hdr = pass_->addScene(input.graph, input.uploads, input.extent, constants_, list_, &stats_);
+  pass_->addPresent(input.graph, hdr, input.backbuffer, input.format,
+                    scene::PresentOptions{.exposure = exposure_, .encodeSrgb = !isSrgb(input.format), .clear = {0.0f, 0.0f, 0.0f, 1.0f}}, &presented_);
+}
+
+void SceneView::widgets() {
+  debugui::DebugWindows const *const windows = viewer_.debugWindows();
+  if (windows == nullptr || !windows->visible() || !state_.hasWorld()) {
+    return;
+  }
+  ImGui::SetNextWindowPos(ImVec2(16.0f, 48.0f), ImGuiCond_FirstUseEver);
+  if (!ImGui::Begin("Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::End();
+    return;
+  }
+  World const &world = state_.world();
+  scene::Camera const &camera = state_.camera();
+  ImGui::Text("Camera in frame \"%s\"", state_.frameName().c_str());
+  ImGui::Text("  at %.6g, %.6g, %.6g m", camera.position.x, camera.position.y, camera.position.z);
+  std::string const nearest = state_.nearestObject() ? world.objects[*state_.nearestObject()].name : std::string("nothing");
+  ImGui::Text("Nearest: %s at %s", nearest.c_str(), formatLength(state_.nearestDistance()).c_str());
+  ImGui::Text("Speed: %.4g m/s (x%.3g of the distance a second; wheel, shift x%.0f)", state_.speed(), state_.speedFactor(), SceneState::boostFactor);
+  double const days = universe::toSeconds(state_.clock()) / 86400.0;
+  ImGui::Text("Clock: %.4f days, warp x%lld", days, static_cast<long long>(state_.warp()));
+  if (ImGui::SmallButton("slower")) {
+    pendingWarp_ = -1;
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton("faster")) {
+    pendingWarp_ = 1;
+  }
+  ImGui::Separator();
+  for (std::size_t i = 0; i < world.places.size(); ++i) {
+    std::string const label = std::format("{}  {}", i + 1, world.places[i].name);
+    if (ImGui::Button(label.c_str())) {
+      pendingGoTo_ = i;
+    }
+  }
+  ImGui::Separator();
+  ImGui::SliderFloat("exposure", &exposure_, 0.05f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+  models::GpuModelStats const models = gpuModels_->stats();
+  ImGui::Text("%u draws, %u building, %llu swapped in, %s", stats_.drawn, models.building, static_cast<unsigned long long>(models.swaps),
+              stats_.pipelineReady ? "pipeline ready" : "pipeline building");
+  ImGui::Text("Handovers: %llu   Right button: look   WASD, E/Q: move", static_cast<unsigned long long>(state_.handovers()));
+  if (!lastError_.empty()) {
+    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "Scene file: %s", lastError_.c_str());
+  }
+  ImGui::End();
+}
+
+} // namespace game

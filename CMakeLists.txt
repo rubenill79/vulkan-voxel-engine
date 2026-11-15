@@ -40,6 +40,13 @@ add_subdirectory(Game)
 enable_testing()
 add_subdirectory(Tests)
 
+# The first scene's checks (`Game --scene-check`, ADR 012 section H): the committed scene file, the cube and its picture through the importers, the
+# camera's law and handovers and a scripted flight from 1 AU to the moon; no window, no GPU. It is registered here and not in Game/, because a test
+# added before enable_testing() is never seen by ctest. The state folder is the build's own, so a run touches nothing of the user's.
+add_test(NAME game_scene_check COMMAND Game --scene-check --state "${CMAKE_CURRENT_BINARY_DIR}/Game/scene-check-state"
+         WORKING_DIRECTORY "$<TARGET_FILE_DIR:Game>")
+set_tests_properties(game_scene_check PROPERTIES LABELS "unit" TIMEOUT 300)
+
 # Spikes: throwaway programs that each answer one question of the plan (Docs/ENGINE_PLAN.md section 8.1). Off by default, so
 # they cost nothing to anyone who is not running one, and a spike is deleted once its answer is in the plan.
 option(ENGINE_BUILD_SPIKES "Build the throwaway spikes of the plan (Spikes/)" OFF)

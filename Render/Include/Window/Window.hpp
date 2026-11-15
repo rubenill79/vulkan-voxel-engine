@@ -10,13 +10,17 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include "Events/EventBus.hpp"
+#include "Input/Events.hpp"
+#include "Input/Key.hpp"
 #include "RHI/Instance.hpp"
 
 struct GLFWwindow;
 
 /**
  * @file
- * The window (GLFW), with what happens to it published as events on the bus (Docs/adr/009-graphics-foundation.md, section E).
+ * The window (GLFW), with what happens to it published as events on the bus (Docs/adr/009-graphics-foundation.md, section E). Since
+ * ADR 012 (section C) that includes the keyboard and the mouse, as the engine's own `input::` events (`Input/Events.hpp`): GLFW's tokens
+ * are translated in `GlfwInput.hpp` and go no further than this class.
  * Everything here belongs to the main thread: GLFW requires it, and the events are published from `pollEvents`.
  */
 namespace window {
@@ -65,6 +69,18 @@ public:
   bool shouldClose() const;
   void requestClose();
 
+  /**
+   * @brief Capture the cursor for a mouse look (hidden, unbounded, with raw motion where the system has it) or give it back. Publishes
+   * `input::CursorCaptureChanged` when this changes anything. While the window is not focused the system lets go of the cursor and takes
+   * it again when the focus returns (`cursorCaptured()` stays true: the mode is the window's, the loss is the system's).
+   */
+  void setCursorCaptured(bool captured);
+  bool cursorCaptured() const noexcept { return cursorCaptured_; }
+  /** @brief Whether the window has the keyboard focus. */
+  bool focused() const;
+  /** @brief What a key says on the player's own keyboard (`"W"`, or `"Z"` where that position is Z), for a bindings screen; empty when the system has no name for it. */
+  std::string keyLabel(input::Key key) const;
+
   /** @brief The framebuffer's size in pixels. */
   std::pair<std::uint32_t, std::uint32_t> framebufferSize() const;
   bool iconified() const;
@@ -82,6 +98,7 @@ private:
 
   GLFWwindow *window_;
   events::EventBus *bus_;
+  bool cursorCaptured_ = false;
 };
 
 } // namespace window

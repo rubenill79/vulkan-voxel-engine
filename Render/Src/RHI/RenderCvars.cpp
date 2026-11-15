@@ -37,6 +37,10 @@ RenderCvars::RenderCvars(cvar::Registry &registry) {
   transientKeepFrames = registry.define<std::uint32_t>(
       "render.transient_keep_frames", 3u,
       Meta("Rounds of a frame slot the render graph keeps a transient image nothing asked for, before it is given back.").withRange(0, 60).restartOnly());
+  gpuTiming = registry.define<bool>(
+      "render.gpu_timing", false,
+      Meta("Write a GPU timestamp between a frame's passes and read them back, always. Off, the timestamps are still written while the debug windows "
+           "are shown or the profiler is on (ADR 012: about 1 to 2 microseconds a frame and 0.4 to 0.6% of a frame of half a millisecond)."));
 }
 
 } // namespace rhi
