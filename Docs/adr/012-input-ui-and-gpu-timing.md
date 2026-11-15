@@ -448,3 +448,10 @@ the PNG, the glTF and `scenes/demo.scene.json` while it runs and watches each re
 - **Not decided here and decided by what the coding finds:** the UI's font and its size on a 1440p display (ImGui's built-in font is
   small), whether the atlas wants an R8 format (the texture formats today are RGBA8 only), and whether the viewer's callback wants the
   application's `tick` inside it or around it.
+
+**Update (2026-11-15, the evening): the viewer and the UI pass have been in a window once.** The owner's first `Game.exe --window --frames 12000
+--stress` (Release, the validation layer and its synchronization checks on) ran `frame::Viewer` and, since `--stress` shows the debug windows,
+the UI pass: the first frame's graph in the log is `upload`, `clear` and `ui`, and the run drew 12,000 frames (150 skipped) through 25
+swapchains at 2.985 ms of CPU a frame, with no crash. It did not exit 0: the 10 validation messages were all the acquire hazard of the
+backbuffer's first barrier (ADR 011's amendment of 2026-11-15, not this ADR's code), and none came from the UI pass or the timestamps. What stays
+not shown is everything `--scene` does and a person's look at the UI.

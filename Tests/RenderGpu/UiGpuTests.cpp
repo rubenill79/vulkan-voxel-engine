@@ -573,6 +573,29 @@ TEST_CASE("frame: a program's function fills the graph the same way into an offs
     CHECK(recorded.stats.recorded);
     CHECK(recorded.stats.passes == 1);
     CHECK((recorded.backbufferFirstStage & vk::PipelineStageFlagBits2::eColorAttachmentOutput) == vk::PipelineStageFlagBits2::eColorAttachmentOutput);
+    // The two halves of the acquire's contract: the stage a windowed frame's submit waits at is the very stage the plan's first barrier of the
+    // image starts from (the first windowed run found the second missing: SYNC-HAZARD-WRITE-AFTER-READ against vkAcquireNextImageKHR).
+    {
+      graph::Plan const &plan = frameGraph.plan();
+      std::uint32_t backbuffer = graph::invalidIndex;
+      for (std::uint32_t i = 0; i < plan.resources.size(); ++i) {
+        if (plan.resources[i].name == "backbuffer") {
+          backbuffer = i;
+        }
+      }
+      REQUIRE(backbuffer != graph::invalidIndex);
+      int barriers = 0;
+      for (graph::PlannedPass const &pass : plan.passes) {
+        for (graph::PlannedBarrier const &barrier : pass.barriers) {
+          if (barrier.resource == backbuffer) {
+            ++barriers;
+            CHECK(barrier.barrier.oldLayout == vk::ImageLayout::eUndefined);
+            CHECK(barrier.barrier.srcStage == recorded.backbufferFirstStage);
+          }
+        }
+      }
+      CHECK(barriers == 1);
+    }
     target.recordCopyOut(*frame.commands);
     loop.submit(frame);
     loop.waitIdle();

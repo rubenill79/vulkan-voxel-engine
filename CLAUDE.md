@@ -353,7 +353,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   `011-render-graph.md`, **proposed 2026-10-27, its three questions taken as answered with "all recommended" the same day, coded the same day and committed as 2d54d1d, with its "Result"**: passes that declare their reads and writes, barriers, layouts and
   attachment operations derived from them, transient images pooled for each frame slot, a graph that can be read as data; the answers are
   declaration order with no scheduler, transients per slot with no aliasing yet, and synchronization validation as an opt-in oracle; and
-  `012-input-ui-and-gpu-timing.md`, **proposed 2026-11-07, its four questions taken as answered with the recommendations on 2026-11-14, coded and tested 2026-11-15 with its "Result", committed as 33580ac and pushed, never run in a window**: input as engine-owned keys with
+  `012-input-ui-and-gpu-timing.md`, **proposed 2026-11-07, its four questions taken as answered with the recommendations on 2026-11-14, coded and tested 2026-11-15 with its "Result", committed as 33580ac and pushed, run in a window once (the owner's `--window --stress` of 2026-11-15) and `--scene` never**: input as engine-owned keys with
   names and named, rebindable actions (events on the bus, GLFW only in `Window`), ImGui drawn by our own renderer as the last pass of the graph
   (bindless texture slots as `ImTextureID`; ImGui's stock Vulkan backend stalls the queue with `vkQueueWaitIdle` on every new glyph), GPU
   timestamps at the boundaries between passes read back without waiting and calibrated to the profiler's clock, a `frame::Viewer` that owns
@@ -553,7 +553,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   and the uploader's own transitions and buffer barrier are **outside the graph** (the graph does not yet own every barrier of a frame);
   multisampled transients (`rhi::Image::create` makes one sample); aliasing (the report says zero for the scene); a cached plan; GPU
   timestamps (written since: ADR 012, below); anything on Linux beyond the syntax check of the 20 changed or new `.cpp`.
-  **Input, the UI, GPU timing, the viewer and a first scene (ADR 012, coded 2026-11-15, **[P]**, committed as 33580ac, never run in a window; the
+  **Input, the UI, GPU timing, the viewer and a first scene (ADR 012, coded 2026-11-15, **[P]**, committed as 33580ac; its viewer, its UI pass and the debug windows ran in a window once, in the owner's `--window --frames 12000 --stress` of 2026-11-15 (12,000 frames, no crash, and no validation message but the acquire hazard of ADR 011's amendment), and `--scene` never; the
   numbers, the findings and the mutation results are in the ADR's "Result").** **`window::Window`** publishes input events on the bus through
   `GlfwInput.hpp` (a pure translation table; GLFW appears nowhere else) and captures the cursor on request. **`frame::Viewer`**
   (`Render/Include/Frame/`) owns the windowed loop (poll, `Application::tick`, input, the UI's new frame, the program's hooks `beforeFrame`,
@@ -577,7 +577,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   per pass, off writing nothing, a frame cut short counted, the GPU frame never longer than the wall clock's), every GPU case with the validation
   layer and its synchronization checks on and zero messages in Debug and Release (129 cases, 100,847 assertions in Release). **Not
   mutation-tested:** `Viewer`, `Context`, `ImGuiRenderer`, `DebugWindows`, `GlfwInput`'s table and `TimestampPool`'s GPU half; the pure arithmetic
-  of ticks has 24 mutants (21 caught, 3 equivalent, listed in the ADR). **Not shown:** a window, the UI pass's own cost, anything on Linux beyond the
+  of ticks has 24 mutants (21 caught, 3 equivalent, listed in the ADR). **Not shown:** `--scene` in a window (the camera, a real keyboard and mouse, the cursor capture; `--stress` shows the debug windows, so the UI pass drew and GPU timing, which follows them, was on), the UI pass's own cost, anything on Linux beyond the
   syntax check (38 new or changed `.cpp` pass it; it found that Vulkan-Hpp's `getResults` is a struct in the SDK and a `std::pair` in Ubuntu's
   1.3.275 headers).
 - **`Editor/`** (L4; `Editor/CMakeLists.txt`, `Editor/Include/{Inspector,Workspace}/`, `Editor/Src/`, `Tests/Editor/`; ADR 013, coded 2026-11-15, **[P]**, not

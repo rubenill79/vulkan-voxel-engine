@@ -556,10 +556,24 @@ the 1,500 random graphs of `random_graphs_compile_without_a_problem_...` see a t
 test fails; the whole run fails 6 cases and 1,760 assertions, all of them cases that this change touches); a control (`an_acquired_image_whose_first_barrier_has_no_source_stage_is_a_hazard_the_model_sees`) takes the source out of
 a plan and expects the model to say so, and that the same change to a transient's barrier is no hazard; three cases pin the plan (the scene
 frame's backbuffer: source stage, no source access, destination; an import with contents keeps the source of the use it was left in; a compute
-pass that first uses the image gives `ComputeShader` to the source and to the wait). With the change disabled the new cases, the random-graph test,
-the golden text and the scene-frame test fail (tried); with it, `RenderTests` 332 cases and 368,319 assertions, `RenderGpuTests` 129 cases and
-100,847 assertions with the validation layer and its synchronization checks on saying nothing, and 1,756 CTest entries in Release and 1,755 in
-Debug (no GPU) pass; the two changed `.cpp` pass the Linux syntax check.
+pass that first uses the image gives `ComputeShader` to the source and to the wait), and a fourth that a *later* barrier of an acquired image does
+not gain the first stage (the three-pass chain: compute, draw, sample); the viewer's half of the contract is pinned through `recordFrame` in
+`RenderGpuTests` (the stage the submit waits at is the source stage of the backbuffer's one first barrier). With the change disabled the new cases,
+the random-graph test, the golden text and the scene-frame test fail (tried), and so does the `recordFrame` check, on exactly that comparison.
+
+**Mutation pass over the new lines** (`Graph.cpp`, the condition and the one statement; run in a copy of the source tree, never in the owner's):
+the generic operators gave 7 mutants, 4 caught and 3 that did not compile (`&&` to `||` without parentheses, under `-Werror`), and 15 more were
+written by hand (each conjunct dropped, the `||` forms with their parentheses, the stage replaced by all commands, a fixed colour output and top
+of pipe, a source access added, the whole condition disabled): **12 caught and 3 that cannot be told apart**: `|=` for `=` (an image with no contents
+starts with an empty source, so both give the same stage), the destination widened with the first stage (the first barrier's destination already is
+the first use's stage), and the dropped `isImage` (a memory import with no contents never gets a first barrier). The first pass of the hand-written
+set found **one gap**: with `!touched` dropped, every later barrier of an acquired image also started from the first use's stage, which no test
+saw (over-synchronization, not a hazard, so the model could not see it); the chain case above closes it.
+
+**Verified.** `RenderTests` 333 cases and 368,329 assertions in Release (368,328 in Debug), the `RenderGpuTests` case that holds the new check passes
+(24 assertions, validation layer and synchronization checks saying nothing), 1,757 CTest entries in Release and 1,756 in Debug (no GPU label) pass,
+and the two changed test files pass the Linux syntax check. The whole GPU suite was last run in full before the `recordFrame` check was added
+(129 cases, 100,847 assertions, clean).
 
 **Not shown, and one thing the log only suggests.** That the windowed run is now clean: **the owner's rerun of `--window --frames 12000 --stress`
 is the test** (it exits 1 on any message). The first reports named a wider set of stages than the later ones. The layer's text gives that set as "the

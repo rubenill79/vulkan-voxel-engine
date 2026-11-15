@@ -459,6 +459,42 @@ TEST_CASE("a_compute_pass_that_first_uses_the_acquired_image_gives_its_stage_to_
   CHECK(barrier->barrier.newLayout == vk::ImageLayout::eGeneral);
 }
 
+TEST_CASE("only_the_first_barrier_of_an_acquired_image_starts_from_the_stage_of_its_first_use") {
+  // A source stage that is wider than the use before it is a wait for nothing: harmless to the hazard model, a cost to the GPU. The later
+  // barriers of an image that was acquired start from what the passes did to it, and the stage of the first use is not among them.
+  Graph graph;
+  ImageId const back = graph.importImage("back", swapchainImport());
+  ImageId const side = graph.createImage("side", colorDesc());
+  graph.addPass("fill", PassKind::Compute, [&](PassBuilder &b) {
+    b.writeImage(back, Usage::StorageWrite);
+    return noop();
+  });
+  graph.addPass("draw", PassKind::Raster, [&](PassBuilder &b) {
+    b.colorOutput(back, AttachmentOp::keep());
+    return noop();
+  });
+  graph.addPass("sample", PassKind::Raster, [&](PassBuilder &b) {
+    b.sampled(back);
+    b.colorOutput(side, AttachmentOp::clearColor(0, 0, 0, 0));
+    b.keep();
+    return noop();
+  });
+  Plan const &plan = graph.compile();
+  REQUIRE(plan.ok());
+  REQUIRE(plan.culledPasses == 0);
+  PlannedBarrier const *first = barrierOf(plan.passes[0], back.index);
+  PlannedBarrier const *second = barrierOf(plan.passes[1], back.index);
+  PlannedBarrier const *third = barrierOf(plan.passes[2], back.index);
+  REQUIRE(first != nullptr);
+  REQUIRE(second != nullptr);
+  REQUIRE(third != nullptr);
+  CHECK(first->barrier.srcStage == Stage::eComputeShader); // the acquire
+  CHECK(second->barrier.srcStage == Stage::eComputeShader); // what the compute pass did
+  CHECK(second->barrier.srcAccess == Access::eShaderStorageWrite);
+  CHECK(third->barrier.srcStage == Stage::eColorAttachmentOutput); // what the draw did, and not the compute stage of the first use
+  CHECK(third->barrier.srcAccess == Access::eColorAttachmentWrite);
+}
+
 TEST_CASE("a_transient_is_made_with_the_flags_of_the_live_passes_that_use_it_and_a_culled_pass_adds_none") {
   Graph graph;
   ImageId const back = graph.importImage("back", swapchainImport());
