@@ -144,7 +144,9 @@ struct ResourceState {
  *   visible); after a write too: that write is made visible as well.
  * - A layout transition is a write of its own, made at the barrier's destination: a later use in another stage waits for it (source
  *   access `eMemoryWrite`), and until then only the stages and accesses the barrier named can see the image.
- * - The first use of an image whose contents are undefined needs its transition and waits for nothing.
+ * - The first use of an image whose contents are undefined needs its transition and waits for nothing. (That is this function's rule, of two
+ *   usages: an image that is acquired, the swapchain's, is also made available by a semaphore, and `Graph::compile` gives the first barrier of
+ *   an import with no contents the stage of its first use as its source, which is what orders the transition after the submit's wait.)
  */
 std::optional<Barrier> advance(ResourceState &state, Scope const &use, bool isImage) noexcept;
 

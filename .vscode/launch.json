@@ -5,7 +5,8 @@
             "type": "cppdbg",
             "request": "launch",
             "program": "${command:cmake.launchTargetPath}",
-            "args": [],
+            /*"args": ["--scene"],*/
+            "args": ["--window", "--frames", "12000", "--stress"],
             "cwd": "${command:cmake.launchTargetDirectory}",
         },
         {
@@ -13,7 +14,8 @@
             "type": "cppdbg",
             "request": "launch",
             "program": "${command:cmake.launchTargetPath}",
-            "args": [],
+            /*"args": ["--scene"],*/
+            "args": ["--window", "--frames", "12000", "--stress"],
             "cwd": "${command:cmake.launchTargetDirectory}",
         }
     ]

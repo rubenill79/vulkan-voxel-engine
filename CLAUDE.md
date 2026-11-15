@@ -511,9 +511,11 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   `descriptionKey` golden is this machine's own output). **Not there yet:** (input, ImGui on a frame and GPU timestamps for the profiler
   were written afterwards: ADR 012, below), `VK_EXT_memory_budget` and budgets for the heaps, a streaming budget for meshes and
   textures, and anything on Linux beyond the syntax check (against Ubuntu 24.04's Vulkan 1.3.275
-  headers, which found a callback type that the SDK's headers hide). **Not shown: a window.** Nothing here opened one; the swapchain,
-  its semaphores and the surface path of the device are code that compiles and has been read, until the owner's `Game --window
-  --frames 12000 --stress` exits 0.
+  headers, which found a callback type that the SDK's headers hide). **A window: first run 2026-11-15.** The owner's `Game --window
+  --frames 12000 --stress` (Release, validation and synchronization validation on) drew 12,000 frames (150 skipped) through 25 swapchains, with resizes,
+  minimizes and all three present modes, and did not crash; **it did not exit 0**: 10 messages, all `SYNC-HAZARD-WRITE-AFTER-READ` on the swapchain image's first
+  transition against `vkAcquireNextImageKHR` (a plan with no source stage there: ADR 011's amendment), fixed the same day and **not yet run again**; the
+  layer stops a message id at 10, so a second hazard of the same id could hide behind it. The run is still the owner's to repeat until it exits 0.
   **The render graph (ADR 011, 2026-10-27, **[P]**, coded and committed as 2d54d1d; the measurements and where the code differs from the record
   are in the ADR's "Result").** The first step was **a real bug that synchronization validation found** in the upload batch (a mesh dropped
   while its copy is queued has its range reused, and `Uploader::record` wrote the stale copy and the next mesh's into that range with
@@ -525,7 +527,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   storage, transfer, vertex, index, indirect, uniform and address reads, `GeometryRead` (address and index together: a mesh pool idles in
   it), `HostRead`, `Present`), each with its exact stage, access, layout, flag and the kinds of pass that may declare it, and
   **`barrierBetween`**, the one pure function every barrier comes from (read after read in one layout is none; a write after reads is an
-  execution dependency only; a first use of an image with no contents has no source stage). **`Graph`** (`Graph.hpp`, nothing touches a GPU):
+  execution dependency only; a first use of an image with no contents has no source stage; **but `Graph::compile` gives the first barrier of an import with no contents, the swapchain's, the stage of its first use as its source**, because the acquire's semaphore is an access that the transition must be ordered after: the owner's first windowed run found the plan without it, as `SYNC-HAZARD-WRITE-AFTER-READ` against `vkAcquireNextImageKHR`, and the amendment at the end of ADR 011 has the story). **`Graph`** (`Graph.hpp`, nothing touches a GPU):
   `createImage`, `importImage`, `importMemory`, `addPass(name, kind, setup)` with `PassBuilder` (`colorOutput`, `depthOutput`, `depthTest`,
   `sampled`, `readImage`, `writeImage`, `readMemory`, `writeMemory`, `keep`; the setup returns the record function) in an order that is the
   reference, **no scheduler**; `compile()` culls, finds lifetimes and the stage of each first use, derives one list of barriers before

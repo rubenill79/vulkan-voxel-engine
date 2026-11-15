@@ -518,7 +518,7 @@ image regressions run with the synchronization layer on and compare pictures and
 
 - **A window.** The swapchain path of the graph (the imported backbuffer, the wait stage, the clear through the executor in a loop with
   resizes and minimizes) is code that compiles and that the offscreen tests exercise in everything but the swapchain; the owner's
-  `Game.exe --window --frames 12000 --stress` is its test.
+  `Game.exe --window --frames 12000 --stress` is its test. **It was run on 2026-11-15 and found a fault: see the amendment at the end.**
 - **Linux beyond the syntax check**: all 20 changed or new `.cpp` files pass `clang -fsyntax-only` for x86_64 Linux against Ubuntu 24.04's headers
   under `-Werror` (`Game/Src/main.cpp` and `SceneTests.cpp` with the two macros CMake defines supplied).
 - **A cached plan** (the known follow-up if the number grows), **aliasing** (the report says zero for the scene), **async compute**, **compute and
@@ -526,3 +526,47 @@ image regressions run with the synchronization layer on and compare pictures and
   **GPU timestamps** (the zone is the CPU's), **the editor's panel**, **multisampled images**, and a **bindless texture's first use as a
   graph usage**.
 - **Parallel recording** and **frame packets**: the record functions take what they read as arguments and are the seam, nothing more.
+
+## Amendment (2026-11-15): the acquire is an access of the image, found by the first windowed run
+
+The owner's first `Game.exe --window --frames 12000 --stress` (Release, validation and synchronization validation on) drew its 12,000 frames
+through 25 swapchains and ended with **10 validation messages, all `SYNC-HAZARD-WRITE-AFTER-READ`**: the `vkCmdPipelineBarrier2` that makes the
+backbuffer's first transition (`Undefined` to `ColorAttachmentOptimal`) "writes to VkImage ..., which was previously accessed by
+`vkAcquireNextImageKHR`", and "layout transition does not synchronize with these stages". The layer reports a message id 10 times and then
+stops (`duplicate_message_limit`), so **how many frames had it is not known, and a second hazard with the same id would be hidden behind it.**
+
+**The fault.** Section E says the submit waits on the acquire semaphore at the stage of the image's first use, and `Viewer` does
+(`SubmitSync::waitStage = Recorded::backbufferFirstStage`). That is half of the contract: a semaphore wait orders what comes after it **at the
+waited stage**, and the transition out of `Undefined` is a write that a barrier orders after the wait **only if the barrier's first scope has that
+stage in it**. The plan gave the first barrier of an image with no contents "no source stage" (the rule for a transient, whose pool slot is idle
+by the time the frame comes round), so nothing chained the transition to the semaphore: `{ None } -> { ColorAttachmentOutput }`.
+
+**Why nothing saw it.** The tests' hazard model took "imported with no contents" for "nothing happened before", and the offscreen tests have no
+acquire. The model and the offscreen runs agreed with the plan; the plan was wrong about the one thing that only a swapchain does.
+
+**The change.** In `Graph::compile`, **the first barrier of an image that is imported with no contents gets the stage of the image's first use
+(`PlannedResource::firstStage`) as its source stage**, with no source access: the stage the submit's wait must name and the stage the barrier
+starts from are one value, and `ImageImport::startsIn`'s comment says so. A transient keeps no source stage. Where an image is not acquired (a
+test's offscreen target) the source costs nothing: what it waits for is already over. `barrierBetween` is unchanged (it is a function of two
+usages and knows nothing of an acquire); the golden text of the scene frame now reads `{ ColorAttachmentOutput } None -> { ColorAttachmentOutput }
+{ ColorAttachmentWrite }` for the backbuffer.
+
+**Tests.** The model's `hazardIn` now hands an image imported with no contents over as **an access at its first stage** (the acquire), so
+the 1,500 random graphs of `random_graphs_compile_without_a_problem_...` see a transition that is not ordered after it (without the change that
+test fails; the whole run fails 6 cases and 1,760 assertions, all of them cases that this change touches); a control (`an_acquired_image_whose_first_barrier_has_no_source_stage_is_a_hazard_the_model_sees`) takes the source out of
+a plan and expects the model to say so, and that the same change to a transient's barrier is no hazard; three cases pin the plan (the scene
+frame's backbuffer: source stage, no source access, destination; an import with contents keeps the source of the use it was left in; a compute
+pass that first uses the image gives `ComputeShader` to the source and to the wait). With the change disabled the new cases, the random-graph test,
+the golden text and the scene-frame test fail (tried); with it, `RenderTests` 332 cases and 368,319 assertions, `RenderGpuTests` 129 cases and
+100,847 assertions with the validation layer and its synchronization checks on saying nothing, and 1,756 CTest entries in Release and 1,755 in
+Debug (no GPU) pass; the two changed `.cpp` pass the Linux syntax check.
+
+**Not shown, and one thing the log only suggests.** That the windowed run is now clean: **the owner's rerun of `--window --frames 12000 --stress`
+is the test** (it exits 1 on any message). The first reports named a wider set of stages than the later ones. The layer's text gives that set as "the
+destination stage mask" that the current synchronization defines (its hint says to put them in the barrier's `srcStageMask`): `ColorAttachmentOutput` alone in
+the later frames, and in the first ones also `AllTransfer`'s group (`Copy`, `Resolve`, `Blit`, `Clear`, `AccelerationStructureCopy`),
+`FragmentShader`, `ComputeShader` and `LateFragmentTests`, which are the destination stages of the barriers of a frame with an upload pass (the
+first frame's graph, as logged). **That reading is an inference from the text, not something shown**: the submit's wait is the same
+`ColorAttachmentOutput` in every frame, and that stage is in both sets, so a source of `ColorAttachmentOutput` is the one the layer's own hint
+asks for in all of them; if the first frames still complain after the rerun, the new log is the evidence. A GPU test cannot reproduce the fault: the
+tests make a device for no surface, so there is no acquire.

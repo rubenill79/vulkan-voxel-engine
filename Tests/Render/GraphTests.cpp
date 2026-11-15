@@ -395,6 +395,70 @@ TEST_CASE("each_resource_has_its_first_and_last_live_pass_and_the_stage_of_its_f
   CHECK(back.firstStage == Stage::eColorAttachmentOutput);
 }
 
+TEST_CASE("the_first_barrier_of_an_image_imported_with_no_contents_has_the_stage_of_its_first_use_as_its_source") {
+  // The swapchain image is made available by the semaphore of its acquire, which the submit waits on at the stage of the image's first use. The
+  // transition out of Undefined is a write that only a barrier with that stage in its first scope orders after the wait: a source of none was
+  // the fault that the first windowed run found: SYNC-HAZARD-WRITE-AFTER-READ against vkAcquireNextImageKHR on the swapchain images.
+  Graph graph;
+  SceneFrame const frame = addSceneFrame(graph);
+  Plan const &plan = graph.compile();
+  REQUIRE(plan.ok());
+  PlannedBarrier const *back = barrierOf(plan.passes[2], frame.back.index);
+  REQUIRE(back != nullptr);
+  CHECK(back->barrier.srcStage == Stage::eColorAttachmentOutput);
+  CHECK(back->barrier.srcStage == plan.resources[frame.back.index].firstStage); // the very stage the submit's wait names
+  CHECK(back->barrier.srcAccess == vk::AccessFlags2{});                         // nothing to make visible: the image has no contents
+  CHECK(back->barrier.dstStage == Stage::eColorAttachmentOutput);
+  CHECK(back->barrier.dstAccess == vk::AccessFlagBits2::eColorAttachmentWrite);
+  CHECK(back->barrier.oldLayout == vk::ImageLayout::eUndefined);
+  CHECK(back->barrier.newLayout == vk::ImageLayout::eColorAttachmentOptimal);
+  // A transient is not acquired: its pool's frame slot is idle by the time the frame comes round, and its first transition waits for nothing.
+  PlannedBarrier const *hdr = barrierOf(plan.passes[1], frame.hdr.index);
+  PlannedBarrier const *depth = barrierOf(plan.passes[1], frame.depth.index);
+  REQUIRE(hdr != nullptr);
+  REQUIRE(depth != nullptr);
+  CHECK(hdr->barrier.srcStage == vk::PipelineStageFlags2{});
+  CHECK(depth->barrier.srcStage == vk::PipelineStageFlags2{});
+}
+
+TEST_CASE("an_image_imported_with_contents_keeps_the_source_of_the_use_it_was_left_in_and_gains_no_stage") {
+  Graph graph;
+  ImageImport history = swapchainImport();
+  history.startsIn = Usage::SampledFragment;
+  history.endsIn = std::nullopt;
+  ImageId const image = graph.importImage("history", history);
+  graph.addPass("redraw", PassKind::Raster, [&](PassBuilder &b) {
+    b.colorOutput(image);
+    b.keep();
+    return noop();
+  });
+  Plan const &plan = graph.compile();
+  REQUIRE(plan.ok());
+  PlannedBarrier const *barrier = barrierOf(plan.passes[0], image.index);
+  REQUIRE(barrier != nullptr);
+  CHECK(barrier->barrier.srcStage == Stage::eFragmentShader); // what the last use read it in, and not the stage of the use that comes
+  CHECK(barrier->barrier.dstStage == Stage::eColorAttachmentOutput);
+  CHECK(barrier->barrier.oldLayout == vk::ImageLayout::eShaderReadOnlyOptimal);
+}
+
+TEST_CASE("a_compute_pass_that_first_uses_the_acquired_image_gives_its_stage_to_the_source_and_to_the_waits_stage") {
+  Graph graph;
+  ImageId const back = graph.importImage("back", swapchainImport());
+  graph.addPass("fill", PassKind::Compute, [&](PassBuilder &b) {
+    b.writeImage(back, Usage::StorageWrite);
+    return noop();
+  });
+  Plan const &plan = graph.compile();
+  REQUIRE(plan.ok());
+  PlannedBarrier const *barrier = barrierOf(plan.passes[0], back.index);
+  REQUIRE(barrier != nullptr);
+  CHECK(plan.resources[back.index].firstStage == Stage::eComputeShader);
+  CHECK(barrier->barrier.srcStage == Stage::eComputeShader);
+  CHECK(barrier->barrier.srcStage == plan.resources[back.index].firstStage);
+  CHECK(barrier->barrier.oldLayout == vk::ImageLayout::eUndefined);
+  CHECK(barrier->barrier.newLayout == vk::ImageLayout::eGeneral);
+}
+
 TEST_CASE("a_transient_is_made_with_the_flags_of_the_live_passes_that_use_it_and_a_culled_pass_adds_none") {
   Graph graph;
   ImageId const back = graph.importImage("back", swapchainImport());
@@ -476,7 +540,9 @@ TEST_CASE("the_scene_frame_has_the_barriers_its_declarations_need_and_no_other")
   CHECK(sampled->barrier.newLayout == Layout::eShaderReadOnlyOptimal);
   PlannedBarrier const *back = barrierOf(plan.passes[2], frame.back.index);
   REQUIRE(back);
-  CHECK(back->barrier.srcStage == vk::PipelineStageFlags2{});
+  // Its source is the stage the submit waits on the acquire at (the colour output), so that the transition is ordered after the wait.
+  CHECK(back->barrier.srcStage == Stage::eColorAttachmentOutput);
+  CHECK(back->barrier.srcAccess == vk::AccessFlags2{});
   CHECK(back->barrier.oldLayout == Layout::eUndefined);
   CHECK(back->barrier.newLayout == Layout::eColorAttachmentOptimal);
 
@@ -1286,7 +1352,7 @@ TEST_CASE("the_text_of_the_scene_frame_is_the_golden_text") {
       uses backbuffer as ColorWrite
     barrier before:
       scene.hdr: ColorWrite -> SampledFragment, ColorAttachmentOptimal -> ShaderReadOnlyOptimal, { ColorAttachmentOutput } { ColorAttachmentWrite } -> { FragmentShader } { ShaderSampledRead }
-      backbuffer: (nothing) -> ColorWrite, Undefined -> ColorAttachmentOptimal, None None -> { ColorAttachmentOutput } { ColorAttachmentWrite }
+      backbuffer: (nothing) -> ColorWrite, Undefined -> ColorAttachmentOptimal, { ColorAttachmentOutput } None -> { ColorAttachmentOutput } { ColorAttachmentWrite }
       colour backbuffer load don't care store
   after the last pass:
       backbuffer: ColorWrite -> Present, ColorAttachmentOptimal -> PresentSrcKHR, { ColorAttachmentOutput } { ColorAttachmentWrite } -> None None
@@ -1736,6 +1802,13 @@ std::optional<std::string> hazardIn(Plan const &plan, std::uint32_t resource) {
   std::optional<Scope> handedOver;
   if (r.origin == Origin::Imported && r.startsIn) {
     handedOver = scopeOf(*r.startsIn);
+  } else if (r.origin == Origin::Imported && r.kind == ResourceKind::Image && r.live()) {
+    // An image with no contents is made available by what the owner waits for at the stage of its first use (the swapchain's acquire, which the
+    // submit waits on at `firstStage`), and the validation layer counts the acquire as an access of the image: the first transition must be
+    // ordered after it. A model that took "no contents" for "nothing happened before" could not see a transition with no source stage.
+    Scope acquire;
+    acquire.stage = r.firstStage;
+    handedOver = acquire;
   }
   return graphtest::findHazard(handedOver, r.kind == ResourceKind::Image, stepsOf(plan, resource));
 }
@@ -1797,6 +1870,33 @@ TEST_CASE("random_graphs_compile_without_a_problem_and_every_barrier_of_every_re
   CHECK(passes > 6000);
   CHECK(culled > 500);
   CHECK(barriers > 4000);
+}
+
+TEST_CASE("an_acquired_image_whose_first_barrier_has_no_source_stage_is_a_hazard_the_model_sees") {
+  // The control of the acquire in the model: it was added after the first windowed run found the plan's fault, and a model that took "no
+  // contents" for "nothing happened before" had said nothing about it.
+  Graph graph;
+  SceneFrame const frame = addSceneFrame(graph);
+  Plan plan = graph.compile();
+  REQUIRE(plan.ok());
+  CHECK_FALSE(hazardIn(plan, frame.back.index));
+  bool found = false;
+  for (PlannedBarrier &barrier : plan.passes[2].barriers) {
+    if (barrier.resource == frame.back.index) {
+      barrier.barrier.srcStage = vk::PipelineStageFlags2{};
+      found = true;
+    }
+  }
+  REQUIRE(found);
+  std::optional<std::string> const hazard = hazardIn(plan, frame.back.index);
+  REQUIRE(hazard.has_value());
+  CHECK(hazard->find("the transition is not ordered after a read") != std::string::npos);
+  // The transients are not acquired: the same change to theirs is no hazard.
+  for (PlannedBarrier &barrier : plan.passes[1].barriers) {
+    barrier.barrier.srcStage = vk::PipelineStageFlags2{};
+  }
+  CHECK_FALSE(hazardIn(plan, frame.hdr.index));
+  CHECK_FALSE(hazardIn(plan, frame.depth.index));
 }
 
 TEST_CASE("taking_any_one_barrier_out_of_a_random_plan_is_a_hazard_the_model_sees") {

@@ -416,8 +416,16 @@ Plan const &Graph::compile() {
         }
         last = use.usage;
       }
-      std::optional<Barrier> const barrier = advance(state[index], merged, isImage);
+      std::optional<Barrier> barrier = advance(state[index], merged, isImage);
       if (barrier) {
+        // An image imported with no contents is made available by something outside the graph: the swapchain image, by the semaphore of its
+        // acquire, which the submit waits on at `firstStage`. The transition out of `Undefined` is a write, and it is ordered after that wait
+        // only by a barrier whose first scope has the wait's stage in it (a source of none is no dependency on the semaphore at all, and the
+        // synchronization validation says so: SYNC-HAZARD-WRITE-AFTER-READ against vkAcquireNextImageKHR, found by the first windowed run).
+        // Where the image is not acquired (a test's offscreen target) the same source costs nothing: what it waits for is already over.
+        if (isImage && !touched[index] && resource.origin == Origin::Imported && !resource.startsIn) {
+          barrier->srcStage |= resource.firstStage;
+        }
         planned.barriers.push_back(PlannedBarrier{index, resource.kind, lastUse[index], first, *barrier});
         ++plan.barrierCount;
       }

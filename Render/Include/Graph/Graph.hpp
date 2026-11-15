@@ -67,7 +67,11 @@ struct ImageImport {
   ImageDesc desc;
   vk::Image image{};
   vk::ImageView view{};
-  /** The last use the owner left it in; none is an image with no contents (the swapchain's, from the acquire). */
+  /**
+   * The last use the owner left it in; none is an image with no contents (the swapchain's, from the acquire). **Such an image is made available by
+   * something outside the graph**, and the submit must wait for it at `PlannedResource::firstStage`: the plan gives the image's first barrier that
+   * stage as its source, which is what orders the transition after the wait (a source of none is not a dependency on the semaphore).
+   */
   std::optional<Usage> startsIn;
   /** The state it must be left in (`Usage::Present` for the swapchain image); none is "whatever it ends in". */
   std::optional<Usage> endsIn;
