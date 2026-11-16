@@ -1460,7 +1460,7 @@ it sets the default of `log.level`); a problem is a
   | Dear ImGui, docking branch | `imgui-docking/imgui` | v1.93.0-docking | editor and debug UI |
   | stb (`nothings/stb`) | `stb/stb` | tip of master (no tagged releases) | only `stb_image.h` is used |
   | tinygltf (`syoyo/tinygltf`) | `tinygltf/tinygltf` | v3.0.1 | glTF model loading |
-  | Vulkan Memory Allocator (`GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator`) | `vma` | v3.4.0 | GPU memory (`Render/` only; header-only, implemented in one file, `Render/Src/RHI/VmaImplementation.cpp`) |
+  | Vulkan Memory Allocator (`GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator`) | `vma` | v3.5.0 | GPU memory (`Render/` only; header-only, implemented in one file, `Render/Src/RHI/VmaImplementation.cpp`) |
 
   They live under `Core/` (not the repo root) because they were `Core`'s first; the targets are global, and `Render/` links
   the graphics ones (GLFW, ImGui, stb, VMA) and, privately, tinygltf (the glTF importer), while `Core` links `glm` (and still `tinygltf`
