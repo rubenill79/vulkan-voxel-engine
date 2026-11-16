@@ -162,6 +162,44 @@ TEST_CASE("a_graph_with_a_problem_records_nothing_and_the_frame_can_still_be_sub
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
+namespace {
+
+int failedPoolChecks = 0;
+void countPoolFailure(assertion::Failure const &) { ++failedPoolChecks; }
+
+} // namespace
+
+TEST_CASE("a_frame_slot_past_the_pools_is_a_failed_check_and_changes_nothing_and_the_last_slot_still_works") {
+  GPU_WORLD(world);
+  TransientPool pool(*world.device, nullptr, 2, 3);
+  vk::ImageUsageFlags const usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc;
+  ImageDesc const desc{colorFormat, {4, 4}};
+  {
+    assertion::ScopedHandler const handler(&countPoolFailure);
+    failedPoolChecks = 0;
+    // A slot one past the end is the edge that an off-by-one would let through: each call says so and does nothing.
+    pool.beginRound(2);
+    CHECK(failedPoolChecks == 1);
+    CHECK(pool.acquire(2, desc, usage) == nullptr);
+    CHECK(failedPoolChecks == 2);
+    pool.endRound(2); // an end of a round that never began is quietly nothing: no check, no read past the slots
+    CHECK(failedPoolChecks == 2);
+    CHECK(pool.imageCount(2) == 0);
+    CHECK(pool.stats().made == 0);
+    CHECK(pool.stats().images == 0);
+    // The last slot of the pool is a slot.
+    pool.beginRound(1);
+    TransientPool::Entry *const entry = pool.acquire(1, desc, usage);
+    CHECK(entry != nullptr);
+    pool.endRound(1);
+    CHECK(failedPoolChecks == 2);
+  }
+  CHECK(pool.imageCount(1) == 1);
+  CHECK(pool.imageCount(0) == 0);
+  CHECK(pool.stats().made == 1);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
 TEST_CASE("an_image_of_the_same_description_is_the_same_image_in_a_slot_and_another_in_the_next_slot") {
   GPU_WORLD(world);
   Rig rig(world, 2);
