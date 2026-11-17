@@ -134,7 +134,6 @@ void TransientPool::endRound(std::uint32_t slot) {
   }
   std::erase_if(slots_[slot], [&](std::unique_ptr<Entry> &entry) {
     if (entry->used) {
-      entry->idleRounds = 0;
       return false;
     }
     ++entry->idleRounds;

@@ -17,11 +17,13 @@
 
 #include <doctest/doctest.h>
 
+#include "Assert/Assert.hpp"
 #include "Assets/AssetDatabase.hpp"
 #include "Assets/AssetResources.hpp"
 #include "Assets/Importers.hpp"
 #include "BindlessRig.hpp"
 #include "Graph/Execute.hpp"
+#include "Logging/Log.hpp"
 #include "Models/GltfImporter.hpp"
 #include "Models/GpuModels.hpp"
 #include "RHI/MeshPool.hpp"
@@ -61,6 +63,10 @@ std::uint8_t shown(double linear, double exposure = 1.0) {
 }
 
 Pixel shownColor(double r, double g, double b) { return {shown(r), shown(g), shown(b), 255}; }
+
+/** A handler for the test that expects a failed check: it counts it and lets the code go on to its guard. */
+int failedSceneChecks = 0;
+void countSceneFailure(assertion::Failure const &) { ++failedSceneChecks; }
 
 /** How a quad's file differs from the plain one. */
 struct QuadStyle {
@@ -204,6 +210,8 @@ struct StageOptions {
   std::uint32_t width = side;
   std::uint32_t height = side;
   std::uint32_t maxDraws = 16384;
+  /** The executor's frame slots. The scene pass always has two buffers: more slots let a test run a frame on one the pass has no buffer for. */
+  std::uint32_t executorSlots = 2;
   std::array<float, 4> clear{0.0f, 0.0f, 0.0f, 1.0f};
 };
 
@@ -226,7 +234,7 @@ struct SceneStage {
     auto made = ScenePass::create(*world.device, *set, *pipelines, 2, {.maxDraws = options.maxDraws, .clearColor = options.clear});
     REQUIRE_MESSAGE(made.has_value(), made.error());
     pass = std::move(*made);
-    executor = std::make_unique<graph::Executor>(*world.device, set.get(), graph::ExecutorOptions{.framesInFlight = 2, .keepFrames = 3});
+    executor = std::make_unique<graph::Executor>(*world.device, set.get(), graph::ExecutorOptions{.framesInFlight = options.executorSlots, .keepFrames = 3});
 
     universe::FrameDesc root;
     rootFrame = tree.add(root);
@@ -294,10 +302,15 @@ struct SceneStage {
     graph::ImageId const back = frameGraph.importImage("target", import);
     // The target is cleared to magenta: a pixel the present pass did not write is easy to see.
     pass->addPresent(frameGraph, hdr, back, target->format(),
-                     PresentOptions{.exposure = exposure, .encodeSrgb = encodeSrgb, .clear = {1.0f, 0.0f, 1.0f, 1.0f}}, &shot.presented);
-    lastRun = executor->run(frameGraph, frame);
+                     PresentOptions{.exposure = exposure, .encodeSrgb = encodeSrgb, .clear = presentClear}, &shot.presented);
+    Frame run = frame;
+    if (runSlot) {
+      run.slot = *runSlot;
+    }
+    lastRun = executor->run(frameGraph, run);
     if (uploads) {
       lastUploadRun = lastRun;
+      lastUploadPlan = frameGraph.plan();
     }
     target->recordCopyOut(*frame.commands);
     loop->submit(frame);
@@ -345,6 +358,12 @@ struct SceneStage {
   graph::Graph frameGraph;
   graph::ExecuteStats lastRun;
   graph::ExecuteStats lastUploadRun;
+  /** The plan of the last frame that had an upload (what the executor recorded, as data). */
+  graph::Plan lastUploadPlan;
+  /** When set, the frame is run on this slot of the executor instead of the frame loop's own. */
+  std::optional<std::uint32_t> runSlot;
+  /** What the present pass clears the target to: magenta, so that a pixel it did not write is easy to see. */
+  std::array<float, 4> presentClear{1.0f, 0.0f, 1.0f, 1.0f};
   SceneList list;
   universe::FrameTree tree;
   std::vector<universe::Pose> locals;
@@ -611,6 +630,51 @@ TEST_CASE("a_pipeline_that_is_not_built_yet_draws_nothing_and_the_first_frames_s
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
+TEST_CASE("the_destination_keeps_the_present_passs_clear_colour_in_every_channel_when_the_pipeline_is_not_ready") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  // Four different channels, so that a clear that reads one from another's place is seen (the magenta of the other tests has blue equal to alpha).
+  stage.presentClear = {0.2f, 0.4f, 0.6f, 0.8f};
+  Item const item{"models/white.gltf", {}, glm::vec4(1.0f)};
+  Shot const first = stage.shoot(frontCamera(), {item}, straightOn());
+  REQUIRE_FALSE(first.presented); // nothing is built yet: what the destination holds is the clear
+  CHECK(near(stage.pixel(first, 16, 16), Pixel{51, 102, 153, 204}, 1));
+  CHECK(near(stage.pixel(first, 0, 0), Pixel{51, 102, 153, 204}, 1));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_scene_whose_shader_never_compiles_finds_its_model_and_draws_nothing_and_binds_no_pipeline") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.putText("shaders/scene.slang", "this is not a shader {");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  Item const item{"models/white.gltf", {}, glm::vec4(1.0f)};
+  // The model loads and is found, so there is a draw to make; the pipeline never comes, so the pass must not bind one (a frame with draws and no pipeline).
+  Shot shot;
+  for (int i = 0; i < 30; ++i) {
+    shot = stage.shoot(frontCamera(), {item}, straightOn());
+    stage.pipelines->waitIdle();
+  }
+  CHECK(shot.found == 1);
+  CHECK_FALSE(shot.stats.pipelineReady);
+  CHECK_FALSE(shot.presented);
+  CHECK(shot.stats.drawn == 0);
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{255, 0, 255, 255}, 2));
+  CHECK(stage.pipelines->stats().built == 0);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
 TEST_CASE("an_edited_picture_changes_the_scene_and_a_broken_one_keeps_the_last_good_picture") {
   GPU_WORLD(world);
   SceneWorld assets;
@@ -710,6 +774,95 @@ TEST_CASE("draws_past_the_frames_buffer_are_left_out_and_counted") {
   CHECK(shot.stats.drawn == 2);
   CHECK(shot.stats.overflow == 1);
   CHECK(near(stage.pixel(shot, 16, 16), shownColor(1, 1, 1), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_frame_slot_past_the_scene_passs_buffers_draws_nothing_and_is_a_failed_check_and_the_last_slot_it_has_still_draws") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  // The executor has three slots and the scene pass two buffers: a frame run on the third is one the pass cannot draw.
+  SceneStage stage(world, assets, {.executorSlots = 3});
+  std::vector<Item> const items{Item{"models/white.gltf", {}, glm::vec4(1.0f)}};
+  Shot const settled = stage.settle(frontCamera(), items, straightOn());
+  REQUIRE(settled.stats.drawn == 1);
+  CHECK(near(stage.pixel(settled, 16, 16), shownColor(1, 1, 1), 2));
+
+  failedSceneChecks = 0;
+  Shot past;
+  {
+    assertion::ScopedHandler const handler(&countSceneFailure);
+    stage.runSlot = 2;
+    past = stage.shoot(frontCamera(), items, straightOn());
+    stage.runSlot.reset();
+  }
+  CHECK(failedSceneChecks == 1);
+  CHECK(past.stats.drawn == 0);
+  CHECK(past.presented);
+  CHECK(near(stage.pixel(past, 16, 16), shownColor(0, 0, 0), 2)); // the scene's clear colour: nothing was drawn over it
+
+  // The last slot the pass has still draws, and says nothing.
+  stage.runSlot = 1;
+  Shot const last = stage.shoot(frontCamera(), items, straightOn());
+  stage.runSlot.reset();
+  CHECK(failedSceneChecks == 1);
+  CHECK(last.stats.drawn == 1);
+  CHECK(near(stage.pixel(last, 16, 16), shownColor(1, 1, 1), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_scene_pass_warns_with_the_number_of_draws_that_did_not_fit_and_says_nothing_when_they_all_fit") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  auto const sceneWarnings = [](logging::MemorySink &sink) {
+    std::vector<std::string> messages;
+    for (logging::MemorySink::Entry const &entry : sink.entries()) {
+      if (entry.channel == "render.scene" && entry.level >= logging::Level::Warning) {
+        messages.push_back(entry.message);
+      }
+    }
+    return messages;
+  };
+  auto const item = [](double z) {
+    Item made{"models/white.gltf", {}, glm::vec4(1.0f)};
+    made.placement.position = {0.0, 0.0, z};
+    return made;
+  };
+
+  {
+    // Three draws for a buffer of two: each frame that has them all says that one was left out, and the frames before the model is found, with nothing to draw, say nothing.
+    auto const sink = std::make_shared<logging::MemorySink>();
+    logging::ScopedSink const scoped(sink);
+    SceneStage stage(world, assets, {.maxDraws = 2});
+    Shot const shot = stage.settle(frontCamera(), {item(0.0), item(-1.0), item(-2.0)}, straightOn());
+    REQUIRE(shot.stats.overflow == 1);
+    std::vector<std::string> const warnings = sceneWarnings(*sink);
+    REQUIRE_FALSE(warnings.empty());
+    for (std::string const &message : warnings) {
+      CHECK(message == "1 draws do not fit the frame's buffer of 2: they are left out");
+    }
+  }
+  {
+    // One draw for a buffer of two: nothing is left out, so nothing is said, frame after frame.
+    auto const sink = std::make_shared<logging::MemorySink>();
+    logging::ScopedSink const scoped(sink);
+    SceneStage stage(world, assets, {.maxDraws = 2});
+    Shot const shot = stage.settle(frontCamera(), {item(0.0)}, straightOn());
+    REQUIRE(shot.stats.drawn == 1);
+    CHECK(shot.stats.overflow == 0);
+    CHECK(sceneWarnings(*sink).empty());
+    stage.flush(frontCamera(), {item(0.0)}, straightOn(), 3);
+    CHECK(sceneWarnings(*sink).empty());
+  }
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
@@ -920,6 +1073,55 @@ TEST_CASE("a_model_that_is_not_ready_adds_no_draws") {
   CHECK(list.add(tree, locals, camera, placement, model) == 0);
   CHECK(list.data().empty());
   CHECK(list.calls().empty());
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("on_a_frame_with_an_upload_the_mesh_pool_is_made_ready_for_the_draws_before_the_scene_pass_and_not_left_to_the_end_of_the_frame") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("quad", "[1,1,1,1]", fourColorPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  std::vector<Item> const items{{"models/quad.gltf", {}, glm::vec4(1.0f)}};
+  Shot const shot = stage.settle(frontCamera(), items, straightOn());
+  REQUIRE(shot.stats.drawn == 1);
+  REQUIRE(stage.lastUploadRun.recorded);
+  graph::Plan const &plan = stage.lastUploadPlan;
+  REQUIRE(plan.ok());
+
+  // The scene pass declares that it reads the mesh pool, so the graph puts the barrier from the copy to the vertex pulling in front of it. Take
+  // the declaration away and the same number of barriers is still made, but the pool's second one is left to the end of the frame, after the
+  // draws that needed it (the vertices are read by address, which the validation layer cannot follow: only the plan shows it).
+  auto memoryBarriersBefore = [&](std::string const &name) {
+    std::vector<graph::PlannedBarrier> found;
+    for (graph::PlannedPass const &planned : plan.passes) {
+      if (planned.name == name) {
+        for (graph::PlannedBarrier const &barrier : planned.barriers) {
+          if (barrier.kind == graph::ResourceKind::Memory) {
+            found.push_back(barrier);
+          }
+        }
+      }
+    }
+    return found;
+  };
+  std::vector<graph::PlannedBarrier> const beforeUpload = memoryBarriersBefore("upload");
+  std::vector<graph::PlannedBarrier> const beforeScene = memoryBarriersBefore("scene");
+  REQUIRE(beforeUpload.size() == 1);
+  REQUIRE(beforeScene.size() == 1);
+  CHECK(plan.resources[beforeUpload[0].resource].name == "mesh pool");
+  CHECK(beforeUpload[0].from.value_or(graph::Usage::ColorWrite) == graph::Usage::GeometryRead);
+  CHECK(beforeUpload[0].to == graph::Usage::TransferDst);
+  CHECK(plan.resources[beforeScene[0].resource].name == "mesh pool");
+  CHECK(beforeScene[0].from.value_or(graph::Usage::ColorWrite) == graph::Usage::TransferDst);
+  CHECK(beforeScene[0].to == graph::Usage::GeometryRead);
+  CHECK(memoryBarriersBefore("present").empty());
+  for (graph::PlannedBarrier const &barrier : plan.finalBarriers) {
+    CHECK(barrier.kind != graph::ResourceKind::Memory);
+  }
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
