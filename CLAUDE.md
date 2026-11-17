@@ -198,8 +198,8 @@ the math tests, `RenderTests` and `RenderGpuTests`, the graphics layer's, and `E
   fuzzing of the loaders, once those exist.
 - **Image regression and budgets** for rendering, from phase 2: frozen poses compared with a tolerance, zero validation
   errors in a scripted run, performance numbers tracked.
-- **Render** (ADR 009 section G): **`RenderTests`** (`Tests/Render/`, 292 cases and 367,055 assertions since ADR 011; Debug 13.7 s
-  and Release 1.3 s) holds what needs no GPU and runs everywhere, CI
+- **Render** (ADR 009 section G): **`RenderTests`** (`Tests/Render/`, 333 cases and about 368,300 assertions; Debug 12.5 s
+  and Release 1.2 s) holds what needs no GPU and runs everywhere, CI
   included: the policy functions (which frame to wait for, the slot, present mode, surface format, extent, image count, what to do
   about a framebuffer), the scoring and feature check of devices on made-up candidates, the retirement list (8 threads
   retiring 100,000 things while frames advance), the text and counts of validation messages, the barrier fields, the shader
@@ -212,7 +212,7 @@ the math tests, `RenderTests` and `RenderGpuTests`, the graphics layer's, and `E
   chain from an edit of a picture or a model to the resource reloaded in place, and, where the SDK's `slang.dll` is found, the
   Slang compiler, the importer and a shader reloaded through the
   asset database; **those say `skipped` and return when there is no compiler** (run `RenderTests -s` and look). **`RenderGpuTests`**
-  (`Tests/RenderGpu/`, 104 cases and 47,284 assertions, Debug 24.0 s and Release 25.1 s, a `gpu::World` that makes a device for no
+  (`Tests/RenderGpu/`, 145 cases and 101,116 assertions, Debug 35.4 s and Release 34.5 s, a `gpu::World` that makes a device for no
   surface; the bindless set, uploads, textures, the mesh pool, models, pipelines, the render graph's executor and pools and the scene, with **image regression**: a frozen
   scene drawn offscreen and read back, compared with a tolerance of two levels, the same object at 1 m, 1 km, 1,000 km and 1 AU) renders offscreen and never opens a
   window; it is built only with `-DENGINE_GPU_TESTS=ON` and registered under the label `gpu` (`ctest -L gpu`, TIMEOUT 300), CI
@@ -549,7 +549,10 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   number is in the ADR's Result), and the same frames ran 30% apart depending only on where the images landed in memory. **Tested** by
   89 cases of `RenderTests` and 14 of `RenderGpuTests` (a hazard simulator written apart from the graph plays random plans back; a control
   takes one barrier out; every refusal's message; the golden text; a size that changes every seven frames for 200 frames keeps at most two
-  sizes) and **645 deliberate breakages of the graph's pure code: 86 did not compile, 529 caught, 25 that cannot be told apart and 5 lines of redundant code removed** (the GPU half, `Execute` and the scene's two functions, is not mutation-tested yet). **Not shown:** a window; the bindless textures' first use
+  sizes) and **645 deliberate breakages of the graph's pure code: 86 did not compile, 529 caught, 25 that cannot be told apart and 5 lines of redundant code removed** and, since 2026-11-17, **the GPU half** (`Execute`, `ScenePass` and the offscreen read-back: **320 deliberate breakages, 283 caught, 32 that cannot be told apart here
+  and 5 that are the harness's own artifacts**; the 76 that survived the first run gave 15 new `RenderGpuTests` cases, one redundant line removed (the second reset of a
+  pooled image's idle rounds), and a list of the 32 with their reasons: hardware-coherent host memory, restated defaults, values no pixel shows; ADR 011's
+  Result). **Not shown:** a window; the bindless textures' first use
   and the uploader's own transitions and buffer barrier are **outside the graph** (the graph does not yet own every barrier of a frame);
   multisampled transients (`rhi::Image::create` makes one sample); aliasing (the report says zero for the scene); a cached plan; GPU
   timestamps (written since: ADR 012, below); anything on Linux beyond the syntax check of the 20 changed or new `.cpp`.

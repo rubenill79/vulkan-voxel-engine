@@ -492,6 +492,10 @@ runs with the synchronization layer on and ends by asking that the validation ch
   `CHECK`); it runs fine without `-s` and in the whole suite. Older than this work (it is in the file as committed), not fixed here.
 - `formatDot` wrote the name of a pass as it was (a quote in a name made invalid Graphviz): found by the odd-name test, fixed.
 - The peak of the transients was quadratic (above): found by the large budget test, fixed.
+- **Two hazards of a long mutation run on this machine** (the GPU-half pass): the PC's sleep counts toward a build's timeout, so a night's sleep killed a run
+  and a timed-out build must be retried once and then left unjudged, never counted as a catch; and merging the survivors of three logs by their text lost a
+  trailing space (the harness cuts a line at 80 characters after stripping it), so **one site was silently skipped** until the keys of what had run were
+  compared with the keys of what should have. A run's last act is to compare what it did with what it was meant to do.
 
 **Mutation testing** (operator mutants by line, as for every piece, each file restored after its mutant):
 **The pure code** (`Graph.cpp`, `Usage.cpp`, `Report.cpp`, `GraphCommand.cpp`, `Usage.hpp`, `Graph.hpp`: 645 mutants, one build of `RenderTests` and a run of the
@@ -509,10 +513,58 @@ both negative (`live`, `needed`, `touched`, the dot's `writer`) and the sweep's 
 (observable only by clearing from inside a setup), the Raster bit of the pass-kind mask (`1 << 0` is `1 >> 0`), `eHostWrite & eMemoryWrite` in the
 mask of writing accesses (no usage writes with a host access, and a layout transition's `eMemoryWrite` is set without the mask), the pass-kind bits
 of the two state-only rows (`allowedIn` refuses those first) and the compile-time check of the table's order (row 0, and a check that holds: a
-table out of order is caught by the test that every usage has a row with its own name). **The GPU half** (`Execute.cpp`, `Execute.hpp`, the scene's `ScenePass.cpp` and `OffscreenTarget::recordCopyOut`: 313 sites) **was not mutation-tested**: the
-GPU was busy with something else when the run was due and the run takes about 90 minutes. What stands in for it: the executor's 13 cases and the scene's
-image regressions run with the synchronization layer on and compare pictures and barrier counts, and the earlier pass over `ScenePass` (ADR 010: 109 of
-109) covered the draw and present code that the graph now calls. **A mutation pass over those four files is still owed.**
+table out of order is caught by the test that every usage has a row with its own name). **The GPU half** (`Execute.cpp`, `Execute.hpp`, the scene's `ScenePass.cpp` and `OffscreenTarget`'s read-back) **was mutation-tested afterwards, on
+2026-11-16 and 17: 320 mutants**, each built and run against `RenderGpuTests` in a copy of the source tree (never in the owner's), about 45 seconds a mutant,
+with the one wall-clock test (`frames_of_a_pool_for_each_slot_overlap`) left out of the runs because a noisy minute could fail it for no fault.
+**19 did not compile** under `-Werror` (5 are the harness's own artifacts: a declaration, the second line of a call, a signature; **14 are refused for a reason
+that is not the mutation itself** (`&&` to `||` without parentheses, a removed statement that leaves a variable unused), **were written by hand** (`(void)x;`
+and the parenthesized forms) **and all 14 were caught**). Of the 301 that compile **225 were caught at once and 76 survived**. The survivors gave **15 new
+cases** (10 in `GraphGpuTests.cpp`, 5 in `SceneTests.cpp`) and a little fixture (`StageOptions::executorSlots`, `SceneStage::runSlot`, `presentClear` and
+`lastUploadPlan`). Each new test was then proved the way every test here is, by breakages it must fail (some 65 by hand, all caught in the end; three needed a
+test extended or added first, which is what they are for), and the survivors were run again: **44 of the 76 were caught and 32 are left, each judged below.
+Over the 320: 283 caught, 32 that cannot be told apart here, 5 artifacts, and one line of redundant code removed.** `RenderGpuTests` is now **145 cases and 101,116 assertions** (Debug 35.4 s, Release 34.5 s), every one with
+the validation layer and its synchronization checks on and zero messages.
+
+**The gaps the survivors showed, now closed:**
+
+- **The executor's refused runs.** A frame with no command buffer or a slot past the executor's, an imported image with no handle, a transient the pool cannot
+  make: each is a failed check, records nothing and leaves the frame submittable, and `lastStats()` says so (the exact number of failed checks tells `<=` from
+  `<`, and `||` crashes on the frame with no commands); the zero defaults of `ExecuteStats` and `TransientPoolStats`; a graph whose walk stops at the image it
+  could not resolve (a transient *after* the import, which the pool must never be asked for).
+- **The pool.** The two warnings of a transient asked for as a texture (no bindless set, no free slot), `clear()` (every image of every slot given back with
+  its bindless slot), the bounds of `PassContext::image`, `view`, `extentOf` and `textureOf`, a multisampled transient refused with a message that names the
+  samples, and **the idle rounds**: an image asked for again starts counting from zero and goes after more than `keepFrames` idle rounds in a row. That test
+  showed that **the two resets of the count, at the reuse and at the end of the round, covered for each other** (either alone survived): the one in
+  `endRound` is removed.
+- **The scene pass.** A frame slot past its buffers (a failed check, nothing drawn, and the last slot it has still draws: the stage needed an executor with more
+  slots than the pass has buffers), the present pass's clear colour **in all four channels** (every other test cleared to magenta, whose blue and alpha are
+  both 1, so a swap of those two went unseen), the warning that counts the draws that did not fit the frame's buffer (and silence when they all fit), a model that is
+  found while its shader never compiles (no pipeline is bound), and **the mesh pool's barrier before the scene pass**: the one survivor that **no count could
+  see**. With the scene pass's `readMemory` taken out the plan has the same number of barriers (the pool's second one moves to the end of the frame, after the
+  draws that read it) and the validation layer cannot follow vertices read by address, so the stage now keeps the plan of its last upload frame and the test
+  reads where each memory barrier is. Counting barriers cannot tell a barrier that moved.
+
+**The 32 that cannot be told apart here**, each with its reason:
+
+- **4 of hardware**: the frame's host-visible buffer and the read-back buffer are coherent on this GPU, so `buffer.flush()`, `readback_.invalidate()` and the
+  host-read barrier's range and count are no-ops here, and the validation layer does not model host reads. They are needed on a device with non-coherent host
+  memory and stay.
+- **4 in `alignUp`**: three are equivalent at its one call site (`sizeof(FrameConstants)` is not a multiple of 256); **`/` to `*` is not equivalent but
+  unobservable**: `drawsOffset_` is private and only a base address for the draws (the buffer would be about 24 MB), so the picture is the same. A `drawsOffset()`
+  getter would pin it, which is an API change made for a test: **left to the owner**.
+- **4 restatements of a pipeline default** (`depthCompare`, `depthWrite`, `frontFace` and the present pass's `cull`), kept as the lines that state the scene's
+  reverse-Z and winding contract.
+- **10 values that nothing reads or that change no pixel**: the HDR image's clear alpha (two: the present pass reads `.rgb`), `begin` while the profiler is
+  off, the present triangle's fourth vertex, second instance, first vertex and first instance (the shader reads `SV_VertexID`, which leaves out the base),
+  `drawIndexed`'s base vertex, the cached index buffer (bound again at every call) and `count >= 0` (saves recorded commands only).
+- **5 defaults that every constructor overwrites**: `ExecutorOptions::framesInFlight` and `keepFrames` (two mutants each) and `Entry::used`.
+- **3 resets in `TransientPool::stats`** (images, bytes, textures): a pair with the defaults of `TransientPoolStats`. A default of 1 is caught and so is a default
+  of 1 with the reset removed, but each half alone is covered by the other, so both stay.
+- **2 defensive**: `entry.slot && bindless_ != nullptr` as `||` (a disengaged optional reads as zeros, and index 0 is a reserved slot that
+  `BindlessSet::release` refuses) and `entry.slot.reset()` (a dropped entry is destroyed next).
+
+What the pass does **not** cover: `Viewer`, `Context`, `ImGuiRenderer`, `DebugWindows` and the GPU half of `TimestampPool`, which ADR 012 lists as not
+mutation-tested.
 
 **Not shown:**
 
