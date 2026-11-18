@@ -104,7 +104,8 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     }
     std::optional<universe::FrameId> const frame = world.frames.find(terrain.frame);
     if (!frame) {
-      return fail("frame", std::format("is \"{}\", which is not the name of a frame", terrain.frame));
+      // An empty name is what the Inspector makes when `terrain` is ticked: say what to do, not only what is wrong.
+      return fail("frame", std::format("is \"{}\", which is not the name of a frame{}", terrain.frame, terrain.frame.empty() ? ": name the frame the tile sits in" : ""));
     }
     if (!finite(terrain.position)) {
       return fail("position", "has a number that is not finite");

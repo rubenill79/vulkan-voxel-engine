@@ -3,6 +3,8 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <doctest/doctest.h>
 
@@ -47,6 +49,17 @@ std::unique_ptr<app::Application> begin(app::Options options) {
   std::string const why = created ? std::string() : created.error();
   REQUIRE_MESSAGE(created.has_value(), why);
   return std::move(*created);
+}
+
+/** The warnings of the application's channel whose text has `part`, from a run of the sink. */
+std::vector<std::string> warningsWith(logging::MemorySink const &sink, std::string_view part) {
+  std::vector<std::string> found;
+  for (logging::MemorySink::Entry const &entry : sink.entries()) {
+    if (entry.channel == "app" && entry.level == logging::Level::Warning && entry.message.find(part) != std::string::npos) {
+      found.push_back(entry.message);
+    }
+  }
+  return found;
 }
 
 } // namespace
@@ -221,4 +234,78 @@ TEST_CASE("the_editor_layer_holds_assets_over_the_limit_of_a_mods_layer_and_the_
   memory::Category const *category = application->memory().find("assets.editor");
   REQUIRE(category != nullptr);
   CHECK(category->stats().limit == 0);
+}
+
+// A saved file wins over the original, so a stale one hides what the repository's file says now (found 2026-11-19: a scene saved on 15 November hid the
+// terrain entry added since, and the log only counted "1 files replaced"). The mount names what it replaces.
+TEST_CASE("the_editor_layer_names_the_files_it_replaces_in_a_warning_and_not_the_ones_it_adds_or_leaves_alone") {
+  support::TempDir const dir;
+  dir.write("base/scenes/demo.scene.json", "{\"from\": \"base\"}");
+  dir.write("base/other.json", "{}");
+  dir.write("state/editor/scenes/demo.scene.json", "{\"from\": \"editor\"}");
+  dir.write("state/editor/only_here.json", "{}");
+  auto application = begin(optionsIn(dir));
+  auto const sink = std::make_shared<logging::MemorySink>();
+  logging::ScopedSink const scoped(sink);
+  auto mounted = application->mountEditorLayer();
+  REQUIRE(mounted.has_value());
+  CHECK(mounted->changes.size() == 2); // one replaced and one new
+
+  std::vector<std::string> const warnings = warningsWith(*sink, "the editor layer replaces");
+  REQUIRE(warnings.size() == 1);
+  std::string const &message = warnings[0];
+  CHECK(message.find("replaces 1 file of the layers below with a copy saved in") != std::string::npos);
+  CHECK(message.find(application->editorLayerDirectory().string()) != std::string::npos);
+  CHECK(message.find(": scenes/demo.scene.json (move a saved file out of that folder to see the original again)") != std::string::npos);
+  CHECK(message.find("other.json") == std::string::npos);     // the original that nothing replaces
+  CHECK(message.find("only_here.json") == std::string::npos); // a new file hides nothing
+}
+
+TEST_CASE("an_editor_layer_that_replaces_nothing_warns_of_nothing") {
+  support::TempDir const dir;
+  dir.write("base/a.json", "{}");
+  dir.write("state/editor/new.json", "{}");
+  auto application = begin(optionsIn(dir));
+  auto const sink = std::make_shared<logging::MemorySink>();
+  logging::ScopedSink const scoped(sink);
+  REQUIRE(application->mountEditorLayer().has_value());
+  CHECK(warningsWith(*sink, "editor layer").empty());
+}
+
+TEST_CASE("an_editor_layer_that_replaces_many_files_names_the_first_eight_in_path_order_and_counts_the_rest") {
+  support::TempDir const dir;
+  for (int i = 0; i < 11; ++i) {
+    std::string const name = std::string("f") + (i < 10 ? "0" : "") + std::to_string(i) + ".json";
+    dir.write("base/" + name, "{}");
+    dir.write("state/editor/" + name, "{\"saved\": true}");
+  }
+  auto application = begin(optionsIn(dir));
+  auto const sink = std::make_shared<logging::MemorySink>();
+  logging::ScopedSink const scoped(sink);
+  REQUIRE(application->mountEditorLayer().has_value());
+  std::vector<std::string> const warnings = warningsWith(*sink, "the editor layer replaces");
+  REQUIRE(warnings.size() == 1);
+  std::string const &message = warnings[0];
+  CHECK(message.find("replaces 11 files of the layers below with copies saved in") != std::string::npos);
+  CHECK(message.find(": f00.json, f01.json, f02.json, f03.json, f04.json, f05.json, f06.json, f07.json, and 3 more (") != std::string::npos);
+  CHECK(message.find("f08.json") == std::string::npos);
+  CHECK(message.find("f10.json") == std::string::npos);
+}
+
+TEST_CASE("exactly_eight_replaced_files_are_all_named_with_no_count_after_them") {
+  support::TempDir const dir;
+  for (int i = 0; i < 8; ++i) {
+    std::string const name = "g" + std::to_string(i) + ".json";
+    dir.write("base/" + name, "{}");
+    dir.write("state/editor/" + name, "{\"saved\": true}");
+  }
+  auto application = begin(optionsIn(dir));
+  auto const sink = std::make_shared<logging::MemorySink>();
+  logging::ScopedSink const scoped(sink);
+  REQUIRE(application->mountEditorLayer().has_value());
+  std::vector<std::string> const warnings = warningsWith(*sink, "the editor layer replaces");
+  REQUIRE(warnings.size() == 1);
+  CHECK(warnings[0].find("replaces 8 files") != std::string::npos);
+  CHECK(warnings[0].find(": g0.json, g1.json, g2.json, g3.json, g4.json, g5.json, g6.json, g7.json (move") != std::string::npos);
+  CHECK(warnings[0].find("more") == std::string::npos);
 }

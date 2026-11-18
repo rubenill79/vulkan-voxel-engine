@@ -58,8 +58,11 @@ inline constexpr std::uint32_t maxTerrainSamples = 512;
  * placed in a frame like an object. The document is an asset that the editor shows in a window of its own; an edit regenerates the tile.
  */
 struct SceneTerrain {
-  /** The virtual path of the generator document (`generators/terrain.generator.json`). */
-  std::string graph;
+  /**
+   * The virtual path of the generator document. The default is the demo's own, so that ticking `terrain` in the Inspector (an optional is made from the
+   * struct's defaults) gives an entry that names a document that exists; the frame has no default, since a frame is a name in this scene.
+   */
+  std::string graph = "generators/terrain.generator.json";
   /** The frame the tile sits in, and where in it the tile's first sample is (the corner with the smallest x and y; z is where height 0 would be). */
   std::string frame;
   glm::dvec3 position{0.0};

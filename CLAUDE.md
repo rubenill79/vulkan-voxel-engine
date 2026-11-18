@@ -231,7 +231,7 @@ the math tests, `RenderTests` and `RenderGpuTests`, the graphics layer's, and `E
   how a drag feels) is not tested. **A click on an item of a menu that is off leaves the menu open, and an open menu takes the first click on another
   window for itself**: a test closes the menu first (the mutation pass showed a toolbar test that had tested nothing for this reason). The pure half
   (`Tests/Edit/`, 96 cases: `History`, `Document` with a model-based run of random sets, gestures, undos, redos and saves, `LayerFile`, the walker's golden
-  text) and the Application's editor layer (`Tests/App/ApplicationEditorLayerTests.cpp`, 9 cases) are in `CoreTests`.
+  text) and the Application's editor layer (`Tests/App/ApplicationEditorLayerTests.cpp`, 13 cases) are in `CoreTests`.
 - **Not tested:** glue code, editor layout, anything quicker to look at than to assert. No mocks of Vulkan.
 
 How it runs: CTest labels (`unit`, `golden`, `gpu`) once there is more than one kind, where the default run is `unit`
@@ -730,8 +730,10 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   **`Localizer.hpp`**: `Localizer` and `IdentityLocalizer`, where an inspector's tooltips come from. **The editor layer** (`app::Application`):
   `mountEditorLayer()` mounts `<state>/editor` on top of everything mounted so far, trusted, with **no limit on the assets' memory** (it is the owner's own
   file) and no mod's limit on depth; the editor saves a document there under the document's own virtual path, so the saved file wins over the base game's
-  and a mod's and the hand-written original (comments and all) is never touched; `editorLayerDirectory()`; `rescanFiles()` (what `assets rescan` does,
-  made callable). **Tested** by 96 cases (`Tests/Edit/`) and 9 (`Tests/App/ApplicationEditorLayerTests.cpp`); **287 deliberate breakages of `Core/Src/Edit/` and
+  and a mod's and the hand-written original (comments and all) is never touched, **so a saved copy also hides every later change to the original: the mount says
+  so in a warning that names each file it replaces (the first eight, then a count) and the folder to move it out of** (found 2026-11-19, when a scene saved on
+  15 November hid the terrain entry added since and the log only counted "1 files replaced"); `editorLayerDirectory()`; `rescanFiles()` (what `assets rescan` does,
+  made callable). **Tested** by 96 cases (`Tests/Edit/`) and 13 (`Tests/App/ApplicationEditorLayerTests.cpp`; the last four, of 2026-11-19, are the warning that names what the layer replaces); **287 deliberate breakages of `Core/Src/Edit/` and
   the application's editor layer: 276 caught and 11 that cannot be told apart** (the first pass of 290 caught 215, 11 did not compile, 50 were gaps in the
   tests and 2 were dead lines, removed from `Document.cpp`; the 11 are listed in the ADR). Not there yet: element-wise insert and erase of a sequence (an
   edit of the whole sequence is 1.28 MB for 10,000 floats and 427 bytes for an edit of one element), a history counted in a category by any program,
@@ -1504,11 +1506,11 @@ it sets the default of `log.level`); a problem is a
   body turning and a surface frame, the Moon, cubes of 1, 3 and 10 m and a 4 km ground, as data (`universe::FrameEntry`) that reloads live and
   keeps the last good scene when an edit is wrong; WASD and the mouse steer, the wheel scales a speed that follows the distance to the nearest
   surface, the camera is handed from frame to frame as it flies (hysteresis 1.25), `time.*` actions run and warp the clock, and an ImGui "Scene"
-  window lists the places (the star, 1 AU, the planet, the moon's beacon, the ground, the terrain); **a `terrain` entry in the scene file (ADR 014) names a generator document whose tile, 192 x 192 samples
+  window lists the places (the star, 1 AU, the planet, the moon's beacon, the ground, the terrain); **a `terrain` entry in the scene file (ADR 014; `SceneTerrain::graph` defaults to the demo's document, so ticking `terrain` in the Inspector gives an entry that is refused for its frame alone, in words that say to name one) names a generator document whose tile, 192 x 192 samples
   from the demo's origin, is generated on the jobs, meshed and drawn like an object with a height ramp, and a second Inspector window edits the generator (its own history, its problems shown in the
   compiler's words, the last tile kept)**; the `engine` layer of the file system is `Render/Resources`
   (copied to `EngineResources` in a Release build). `--debug-ui` shows the debug windows from the start. **`--scene-check`** is the same logic with
-  no window and no GPU (213 checks, 37 of them the terrain's: the frame tree and the models through the importers, every refusal, the steering and speed law, the handover,
+  no window and no GPU (217 checks, 40 of them the terrain's: the frame tree and the models through the importers, every refusal, the steering and speed law, the handover,
   the clock, a flight from 1 AU to the Moon's beacon, the generator document and its tile); it is the CTest entry `game_scene_check` (registered in the root `CMakeLists.txt`, because an
   `add_test` made before `enable_testing()` is dropped silently). Sources: `Game/Src/Scene{Data,State,View,Check}.cpp` and `Game/Src/TerrainView.{hpp,cpp}`. The owner's run:
   `Game.exe --scene`. Owns

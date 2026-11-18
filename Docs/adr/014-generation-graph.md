@@ -424,6 +424,19 @@ with zero, the depth table's first values and a root pushed twice).
 - **The evaluator works a tile of 256 points at a time** (`tilePoints`) so that a step's registers stay in the first cache however long the batch is; the record had registers of the batch's length. The result does not depend
   on the tile (a test sweeps the sizes around it).
 
+### Found in the owner's first `--scene` run (2026-11-19)
+
+The run showed no terrain at all, and 125 seconds in the scene was refused: `$.terrain.graph is empty: a terrain needs a generator document` (the last good scene stayed on screen, as designed).
+Two things together. **A scene that the editor had saved on 15 November, in `<state>/editor/scenes/demo.scene.json`, shadowed the repository's file**: a saved file wins over the original by ADR 013's
+design, so the scene that was drawn had no `terrain` entry, and the startup log only said that the editor layer had replaced "1 files". The owner then ticked `terrain` in the scene's Inspector;
+an optional is made from the struct's defaults, so `graph` was empty. **The tests of this record could not see either**: they read the repository's files and never mount a person's editor layer. Three changes:
+the editor layer's mount now says in a warning which files it replaces in the layers below (the first eight, then a count, and the folder to move a copy out of); `SceneTerrain::graph` defaults to
+the demo's document, so a ticked `terrain` is refused for its frame alone, which has no sensible default; and that refusal now says to name the frame the tile sits in. Four new `CoreTests` cases
+(the warning names the replaced file and not an added one or an untouched one, says nothing when nothing is replaced, names the first eight in path order and counts the rest, and names exactly eight with no
+count) and four new checks in `--scene-check` (217 in all: the default, the refusal for the frame in words, a wrong name said as it is, and the entry that is accepted once a frame is typed in).
+**11 deliberate breakages of the new code, in a scratch copy, all caught** (the replaced-or-added test, the limit of eight at 7, 9, `<=` and `>=`, the separator before the first name, the singular, the
+early return for nothing replaced, the advice for an empty frame turned round, and the default graph taken out or changed); the whole of `CoreTests` passes in Debug (1,515 cases).
+
 ### A limitation, and what is not shown
 
 - **A drag installs nothing until it ends if one tile takes longer than the time between two edits.** Each edit cancels the queued pieces of the request before it, and only the newest result is installed, so a tile that

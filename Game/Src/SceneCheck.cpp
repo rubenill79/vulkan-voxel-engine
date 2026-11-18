@@ -237,6 +237,25 @@ void checkWorld(Checker &check) {
     largest.terrain->samples = 2;
     check(buildWorld(largest).has_value(), "and the smallest");
   }
+  // What the Inspector makes when `terrain` is ticked: the optional is the struct's defaults. It names the demo's generator document and is refused for
+  // its frame alone, in words that say what to do; once a frame is typed the entry is a scene.
+  {
+    check(SceneTerrain{}.graph == "generators/terrain.generator.json", "a terrain made from the defaults names the demo's generator document");
+    SceneFile ticked = tinyScene();
+    ticked.terrain = SceneTerrain{};
+    std::expected<World, std::string> const refusedFrame = buildWorld(ticked);
+    check(!refusedFrame.has_value() && refusedFrame.error() == "$.terrain.frame is \"\", which is not the name of a frame: name the frame the tile sits in",
+          std::format("a terrain made from the defaults is refused for its frame alone, saying what to do{}", refusedFrame ? "" : ": " + refusedFrame.error()));
+    ticked.terrain->frame = "nowhere";
+    std::expected<World, std::string> const wrongFrame = buildWorld(ticked);
+    check(!wrongFrame.has_value() && wrongFrame.error() == "$.terrain.frame is \"nowhere\", which is not the name of a frame",
+          "a frame name that is wrong is said as it is, with no advice to name one");
+    ticked.terrain->frame = "a";
+    std::expected<World, std::string> const typed = buildWorld(ticked);
+    check(typed.has_value() && typed->terrain.has_value() && typed->terrain->graph == "generators/terrain.generator.json" && typed->terrain->tile.count == 128 &&
+              typed->terrain->tile.spacing == 8.0,
+          "with a frame typed in, the entry made from the defaults is a terrain: the demo's document, 128 samples 8 m apart");
+  }
   {
     std::expected<World, std::string> const built = buildWorld(tinyScene());
     check(built.has_value(), "the tiny scene is accepted");

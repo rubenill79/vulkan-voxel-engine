@@ -142,6 +142,37 @@ void logSkipped(std::string_view layer, std::vector<vfs::Skipped> const &skipped
   }
 }
 
+/** How many of the files that the editor layer replaces are named in the log; the others are counted. */
+constexpr std::size_t maxEditorFilesNamed = 8;
+
+/**
+ * Name the files that the editor layer's saved copies replace in the layers below it (a `Modified` change when it is mounted; an `Added` file hides
+ * nothing). A saved file wins over the original, so a change made to the original afterwards is not seen until the saved copy is moved out of the
+ * folder: the count alone said that something was replaced and not what, and a stale saved scene hid a new entry of the repository's for a whole run.
+ */
+void logEditorFilesReplaced(std::filesystem::path const &folder, std::vector<vfs::Change> const &changes) {
+  std::vector<std::string_view> replaced;
+  for (vfs::Change const &change : changes) {
+    if (change.kind == vfs::ChangeKind::Modified) {
+      replaced.push_back(change.path);
+    }
+  }
+  if (replaced.empty()) {
+    return;
+  }
+  std::string names;
+  for (std::size_t i = 0; i < replaced.size() && i < maxEditorFilesNamed; ++i) {
+    names += i == 0 ? "" : ", ";
+    names += replaced[i];
+  }
+  if (replaced.size() > maxEditorFilesNamed) {
+    names += std::format(", and {} more", replaced.size() - maxEditorFilesNamed);
+  }
+  logging::warning(channel, "the editor layer replaces {} of the layers below with {} saved in {}: {} (move a saved file out of that folder to see the original again)",
+                   replaced.size() == 1 ? std::string("1 file") : std::format("{} files", replaced.size()), replaced.size() == 1 ? "a copy" : "copies", folder.string(),
+                   names);
+}
+
 /**
  * Read a line without its line end. A line longer than `limit` is kept only up to one byte
  * past it, so that the console refuses it, and read to its end. False at the end of the input.
@@ -425,7 +456,8 @@ std::expected<vfs::Report, vfs::Error> Application::mountEditorLayer() {
     logging::warning(channel, "cannot mount the editor layer from {}: {}", folder.string(), mounted.error().message);
     return mounted;
   }
-  logging::info(channel, "mounted the editor layer from {}: {} files replaced", folder.string(), mounted->changes.size());
+  logging::info(channel, "mounted the editor layer from {}: {} files added or replaced", folder.string(), mounted->changes.size());
+  logEditorFilesReplaced(folder, mounted->changes);
   logSkipped(std::string(editorLayerName), mounted->skipped);
   if (assets_) {
     assets_->apply(*mounted);
