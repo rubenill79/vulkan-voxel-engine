@@ -10,9 +10,9 @@ include(Dependencies.cmake)
 
 file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 # The glob walks the whole folder, which includes doctest's own sources and examples, Tests/Fma/, which has a main() of
-# its own (see below), Tests/CrashHelper/, a program of its own too, and Tests/Render/, Tests/RenderGpu/ and Tests/Editor/, which are
-# Render's and the editor's (below): the tests of Core do not link the graphics layer.
-list(FILTER TEST_SOURCES EXCLUDE REGEX "/(Dependencies|Fma|CrashHelper|Render|RenderGpu|Editor)/")
+# its own (see below), Tests/CrashHelper/ and Tests/GenFusedControl/, programs of their own too, and Tests/Render/, Tests/RenderGpu/ and
+# Tests/Editor/, which are Render's and the editor's (below): the tests of Core do not link the graphics layer.
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/(Dependencies|Fma|CrashHelper|GenFusedControl|Render|RenderGpu|Editor)/")
 
 add_executable(CoreTests ${TEST_SOURCES})
 
@@ -27,6 +27,8 @@ add_executable(CrashHelper CrashHelper/CrashHelper.cpp)
 target_link_libraries(CrashHelper PRIVATE Core EngineWarnings)
 add_dependencies(CoreTests CrashHelper)
 target_compile_definitions(CoreTests PRIVATE "ENGINE_CRASH_HELPER=\"$<TARGET_FILE:CrashHelper>\"")
+# The repository's root, for the test that reads the deterministic sources and looks for calls ADR 002 bans (Tests/Gen/BannedCallsTests.cpp).
+target_compile_definitions(CoreTests PRIVATE "ENGINE_SOURCE_DIR=\"${PROJECT_SOURCE_DIR}\"")
 
 # One CTest entry per TEST_CASE, found by asking the built executable for its list (a post-build step, so a
 # new test needs no CMake re-run). That is what gives each test its own pass/fail and its own timeout,
@@ -43,10 +45,13 @@ doctest_discover_tests(CoreTests PROPERTIES TIMEOUT 120)
 # also reports "skipped", exit code 77, on a CPU without FMA).
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" ENGINE_PROCESSOR)
 if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
+    # The evaluator's tests too (Tests/Gen/EvaluateTests.cpp, with the generation graph's own sources: its ops are deterministic code that calls
+    # the noise headers, which are compiled by whoever includes them), under the same condition: the very same pinned values.
     file(GLOB FMA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Math/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Universe/*.cpp"
-         "${CMAKE_CURRENT_SOURCE_DIR}/Fma/*.cpp")
-    # (The copy of Frames.cpp in this program comes before Core's in the link, so Core's is not used here.)
-    add_executable(FmaTests ${FMA_SOURCES} "${PROJECT_SOURCE_DIR}/Core/Src/Universe/Frames.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Universe/FrameData.cpp")
+         "${CMAKE_CURRENT_SOURCE_DIR}/Gen/Evaluate*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Fma/*.cpp")
+    # (The copy of Frames.cpp in this program comes before Core's in the link, so Core's is not used here; the same for the generation graph's.)
+    add_executable(FmaTests ${FMA_SOURCES} "${PROJECT_SOURCE_DIR}/Core/Src/Universe/Frames.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Universe/FrameData.cpp"
+                   "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Ops.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Program.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Evaluate.cpp")
     target_link_libraries(FmaTests PRIVATE Core EngineWarnings doctest::doctest)
     target_include_directories(FmaTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     # -O2 in every build type: the compiler fuses only when it optimizes, so at -O0 (Debug) this program would pass
@@ -56,6 +61,19 @@ if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/Fma/Fused.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=fast")
     add_test(NAME fma_build_of_the_math_tests COMMAND FmaTests)
     set_tests_properties(fma_build_of_the_math_tests PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+
+    # The control for the evaluator's pinned hash (Tests/GenFusedControl/GenFusedControl.cpp): the generation graph's own sources compiled to fuse
+    # (-ffp-contract=fast, which wins over Core's option because a source's options come last), which must give another hash than the pinned one. The
+    # sources are included from three wrapper files, so that the option is on these copies and not on the ones FmaTests builds under the engine's rule.
+    add_executable(GenFusedControl GenFusedControl/GenFusedControl.cpp GenFusedControl/FusedOps.cpp GenFusedControl/FusedProgram.cpp
+                   GenFusedControl/FusedEvaluate.cpp)
+    target_link_libraries(GenFusedControl PRIVATE Core EngineWarnings)
+    target_include_directories(GenFusedControl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(GenFusedControl PRIVATE -mfma -O2)
+    set_source_files_properties(GenFusedControl/FusedOps.cpp GenFusedControl/FusedProgram.cpp GenFusedControl/FusedEvaluate.cpp
+                                PROPERTIES COMPILE_OPTIONS "-ffp-contract=fast")
+    add_test(NAME gen_evaluator_that_may_fuse_gives_other_hashes COMMAND GenFusedControl)
+    set_tests_properties(gen_evaluator_that_may_fuse_gives_other_hashes PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 endif()
 
 # Render's tests (Docs/adr/009-graphics-foundation.md, section G). RenderTests is the parts that need no GPU (the policy functions,

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <format>
 #include <memory>
 #include <optional>
@@ -23,6 +24,9 @@
 #include "Assets/Importers.hpp"
 #include "BindlessRig.hpp"
 #include "Graph/Execute.hpp"
+#include "Gen/Generator.hpp"
+#include "Gen/Tile.hpp"
+#include "Gen/TileMesh.hpp"
 #include "Logging/Log.hpp"
 #include "Models/GltfImporter.hpp"
 #include "Models/GpuModels.hpp"
@@ -32,6 +36,7 @@
 #include "Scene/ScenePass.hpp"
 #include "Support/AssetFixtures.hpp"
 #include "Support/GltfBuilders.hpp"
+#include "Support/GenFixtures.hpp"
 #include "Support/ImageBuilders.hpp"
 #include "Textures/TextureImporter.hpp"
 #include "Universe/Frames.hpp"
@@ -277,6 +282,9 @@ struct SceneStage {
         list.add(tree, locals, camera, item.placement, *model, item.tint);
       }
     }
+    if (extraDraws) {
+      extraDraws(list, camera);
+    }
     FrameConstants const constants = makeFrameConstants(camera, static_cast<float>(pixelWidth) / static_cast<float>(pixelHeight), sun);
 
     bool const uploads = uploader->stats().queued > 0;
@@ -365,6 +373,8 @@ struct SceneStage {
   /** What the present pass clears the target to: magenta, so that a pixel it did not write is easy to see. */
   std::array<float, 4> presentClear{1.0f, 0.0f, 1.0f, 1.0f};
   SceneList list;
+  /** Draws a test adds to the frame's list itself, after the items' (a mesh that is not a model). */
+  std::function<void(SceneList &, Camera const &)> extraDraws;
   universe::FrameTree tree;
   std::vector<universe::Pose> locals;
   std::set<std::string> held;
@@ -1163,5 +1173,215 @@ TEST_CASE("a_scene_frame_through_the_graph_has_the_hand_written_frames_barriers_
   CHECK(upload.barrierCalls < handWrittenCalls + 1);
   MESSAGE("upload frame: ", upload.barriers, " barriers in ", upload.barrierCalls, " calls (hand-written: ", handWrittenBarriers + 1, " in ", handWrittenCalls + 1, ")");
   CHECK(upload.barriers == steady.barriers + 2);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+// --- A tile of the generation graph (Docs/adr/014-generation-graph.md, section E): the mesh that `gen::buildTileMesh` makes, drawn through the same scene pass ---
+
+namespace {
+
+/** The ramp: four texels, red, green, blue and white, each a quarter of the way along. */
+std::vector<std::uint8_t> rampPng() {
+  std::vector<std::uint8_t> const pixels{255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+  return support::png(4, 1, pixels);
+}
+
+gen::Generator s3Generator() {
+  auto compiled = gen::compileGenerator(gen_test::s3Document(), gen_test::palette());
+  REQUIRE_MESSAGE(compiled.has_value(), (compiled.has_value() ? std::string() : compiled.error().text()));
+  return std::move(*compiled);
+}
+
+/** The mesh of a tile of `side` x `side` samples, 4 apart, whose heights are `height(column, row)`, over the rules of spike S3 (a surface from 2 to 124). */
+template <class F> gen::TileMeshData tileMeshOf(std::uint32_t count, F const &height) {
+  gen::TileSamples samples;
+  samples.request.count = count;
+  samples.request.spacing = 4.0;
+  samples.heights.resize(static_cast<std::size_t>(count) * count);
+  for (std::uint32_t row = 0; row < count; ++row) {
+    for (std::uint32_t column = 0; column < count; ++column) {
+      samples.heights[static_cast<std::size_t>(row) * count + column] = height(column, row);
+    }
+  }
+  return gen::buildTileMesh(s3Generator(), samples);
+}
+
+/** The pool's mesh of a tile, its copies queued on the stage's uploader. */
+Mesh uploadTile(SceneStage &stage, gen::TileMeshData const &data) {
+  auto made = stage.pool->create(
+      *stage.uploader, std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const *>(data.vertices.data()), data.vertices.size() * sizeof(gen::TileVertex)),
+      static_cast<std::uint32_t>(data.vertices.size()), static_cast<std::uint32_t>(sizeof(gen::TileVertex)), std::span<std::uint32_t const>(data.indices));
+  REQUIRE(made.has_value());
+  return std::move(*made);
+}
+
+/** The same triangles wound the other way: seen from above this tile shows its back. */
+gen::TileMeshData reversed(gen::TileMeshData data) {
+  for (std::size_t i = 0; i + 2 < data.indices.size(); i += 3) {
+    std::swap(data.indices[i + 1], data.indices[i + 2]);
+  }
+  return data;
+}
+
+/** A camera over the middle of a 32 m square at the origin's plane, seeing it and a little more, looking down (or, turned about x, up). */
+Camera overTile(double z, bool lookingUp = false) {
+  Camera camera;
+  camera.frame = 0;
+  camera.position = {16.0, 16.0, z};
+  camera.verticalFov = static_cast<float>(2.0 * std::atan(17.0 / std::abs(z - 78.0)));
+  camera.nearPlane = 1.0f;
+  if (lookingUp) {
+    camera.orientation = universe::axisAngle({1.0, 0.0, 0.0}, 2.0 * halfPi);
+  }
+  return camera;
+}
+
+/** Shoots until the tile and the ramp's model have both arrived (two draws), at most 40 frames. */
+Shot shootTile(SceneStage &stage, Camera const &camera, std::vector<Item> const &items, Sun const &sun, std::uint32_t draws = 2) {
+  Shot shot = stage.settle(camera, items, sun);
+  for (int i = 0; i < 40 && shot.stats.drawn < draws; ++i) {
+    shot = stage.shoot(camera, items, sun);
+  }
+  return shot;
+}
+
+} // namespace
+
+TEST_CASE("a_tile_mesh_is_drawn_from_above_with_its_heights_in_the_ramp_the_right_way_round_and_is_culled_from_below") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  // Nine by nine samples, 32 m across: three plateaus each way, three samples wide (two cells and the slope between), at heights that put the ramp's texel 1, 2 or 3 under
+  // them, (the height - 2) / 122 being 0.375, 0.625 and 0.875, and the plateau of block (bx, by) is of the colour (bx + by) mod 3.
+  float const heights[3] = {47.75f, 78.25f, 108.75f};
+  gen::TileMeshData const data = tileMeshOf(9, [&](std::uint32_t column, std::uint32_t row) { return heights[(column / 3 + row / 3) % 3]; });
+  Mesh tile = uploadTile(stage, data);
+  Mesh backwards = uploadTile(stage, reversed(data));
+  bool useBackwards = false;
+  // The ramp's model is only borrowed for its slot and its sampler: it is placed far outside the view.
+  Item ramp{"models/ramp.gltf", {}, glm::vec4(1.0f)};
+  ramp.placement.position = {5000.0, 5000.0, 0.0};
+  stage.extraDraws = [&](SceneList &list, Camera const &camera) {
+    std::shared_ptr<GpuModel const> const model = stage.gpuModels->find("models/ramp.gltf");
+    if (!model) {
+      return;
+    }
+    GpuMaterial const &material = model->materials.at(0);
+    list.addMesh(stage.tree, stage.locals, camera, Placement{}, useBackwards ? backwards : tile, glm::vec4(1.0f), material.baseColorTexture, material.baseColorSampler);
+  };
+
+  // From above: each plateau is its colour, with +x to the right and +y up the picture (the image's row 0 is the top).
+  Shot shot = shootTile(stage, overTile(1000.0), {ramp}, straightOn());
+  REQUIRE(shot.stats.drawn == 2);
+  Pixel const colors[3] = {shownColor(0, 1, 0), shownColor(0, 0, 1), shownColor(1, 1, 1)};
+  std::uint32_t const columnsOf[3] = {4, 16, 28};
+  std::uint32_t const rowsOf[3] = {28, 16, 4}; // block row 0 is the bottom of the picture
+  for (std::uint32_t by = 0; by < 3; ++by) {
+    for (std::uint32_t bx = 0; bx < 3; ++bx) {
+      CAPTURE(bx);
+      CAPTURE(by);
+      CHECK(near(stage.pixel(shot, columnsOf[bx], rowsOf[by]), colors[(bx + by) % 3], 2));
+    }
+  }
+
+  // From below the tile is seen from behind: culled, the background shows. A mesh wound the other way is the one that shows from below, and is culled from above.
+  shot = shootTile(stage, overTile(-1000.0, true), {ramp}, straightOn());
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{0, 0, 0, 255}, 0));
+  CHECK(near(stage.pixel(shot, 4, 4), Pixel{0, 0, 0, 255}, 0));
+  useBackwards = true;
+  shot = shootTile(stage, overTile(-1000.0, true), {ramp}, straightOn());
+  CHECK(!near(stage.pixel(shot, 16, 16), Pixel{0, 0, 0, 255}, 0));
+  shot = shootTile(stage, overTile(1000.0), {ramp}, straightOn());
+  CHECK(near(stage.pixel(shot, 16, 16), Pixel{0, 0, 0, 255}, 0));
+  CHECK(near(stage.pixel(shot, 4, 4), Pixel{0, 0, 0, 255}, 0));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_tile_mesh_is_lit_by_the_slope_of_its_field_the_normal_the_mesh_carries_against_the_sun") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  // Rising 2 each column and 3 each row, 4 apart: the slope is 0.5 and 0.75 and the normal is (-0.5, -0.75, 1) over its length, the square root of 1.8125, everywhere, the border included.
+  gen::TileMeshData const data = tileMeshOf(9, [](std::uint32_t column, std::uint32_t row) { return 40.0f + 2.0f * static_cast<float>(column) + 3.0f * static_cast<float>(row); });
+  Mesh tile = uploadTile(stage, data);
+  Item ramp{"models/ramp.gltf", {}, glm::vec4(1.0f)};
+  ramp.placement.position = {5000.0, 5000.0, 0.0};
+  stage.extraDraws = [&](SceneList &list, Camera const &camera) {
+    // No texture: the colour is the draw's own, white.
+    if (stage.gpuModels->find("models/ramp.gltf")) {
+      list.addMesh(stage.tree, stage.locals, camera, Placement{}, tile, glm::vec4(1.0f));
+    }
+  };
+  double const length = std::sqrt(0.5 * 0.5 + 0.75 * 0.75 + 1.0);
+  Sun sun = straightOn();
+  Camera const camera = overTile(1000.0);
+  // The sun straight above: the cosine of the angle between the normal and +z is 1 over the length.
+  Shot shot = shootTile(stage, camera, {ramp}, sun);
+  REQUIRE(shot.stats.drawn == 2);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1.0 / length, 1.0 / length, 1.0 / length), 2));
+  CHECK(near(stage.pixel(shot, 3, 29), shownColor(1.0 / length, 1.0 / length, 1.0 / length), 2)); // near a corner of the border: the same plane
+  // The sun along the normal: the whole of it.
+  sun.direction = {static_cast<float>(-0.5 / length), static_cast<float>(-0.75 / length), static_cast<float>(1.0 / length)};
+  shot = shootTile(stage, camera, {ramp}, sun);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1.0, 1.0, 1.0), 2));
+  // The sun tilted: (0.6, 0, 0.8) against (-0.5, -0.75, 1) is (-0.3 + 0.8) over the length.
+  sun.direction = {0.6f, 0.0f, 0.8f};
+  shot = shootTile(stage, camera, {ramp}, sun);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.5 / length, 0.5 / length, 0.5 / length), 2));
+  // And tilted the other way: (-0.6, 0, 0.8) is (0.3 + 0.8) over the length.
+  sun.direction = {-0.6f, 0.0f, 0.8f};
+  shot = shootTile(stage, camera, {ramp}, sun);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1.1 / length, 1.1 / length, 1.1 / length), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_tile_that_is_not_ready_adds_no_draw_and_a_replaced_tile_retires_the_old_mesh_without_a_validation_message") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  Item ramp{"models/ramp.gltf", {}, glm::vec4(1.0f)};
+  ramp.placement.position = {5000.0, 5000.0, 0.0};
+  gen::TileMeshData const flat = tileMeshOf(9, [](std::uint32_t, std::uint32_t) { return 80.0f; });
+  std::optional<Mesh> tile = uploadTile(stage, flat);
+  CHECK_FALSE(tile->ready()); // the copies are queued, not done
+  SceneList scratch;
+  CHECK(scratch.addMesh(stage.tree, stage.locals, overTile(1000.0), Placement{}, *tile, glm::vec4(1.0f)) == 0);
+  // A scene with no tile draws none (the view of the scene lets go of its mesh when the terrain goes), so the hook asks.
+  stage.extraDraws = [&](SceneList &list, Camera const &camera) {
+    if (tile) {
+      list.addMesh(stage.tree, stage.locals, camera, Placement{}, *tile, glm::vec4(1.0f));
+    }
+  };
+  Shot shot = shootTile(stage, overTile(1000.0), {ramp}, straightOn());
+  REQUIRE(shot.stats.drawn == 2);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1.0, 1.0, 1.0), 2));
+  // The next edit's tile: a new mesh is put where the old one was drawn, and the old one is let go of (the retirer frees it after the frames that may read it).
+  gen::TileMeshData const lower = tileMeshOf(9, [](std::uint32_t, std::uint32_t) { return 50.0f; });
+  tile = uploadTile(stage, lower);
+  for (int i = 0; i < 12; ++i) {
+    shot = stage.shoot(overTile(1000.0), {ramp}, straightOn());
+  }
+  CHECK(shot.stats.drawn == 2);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(1.0, 1.0, 1.0), 2));
+  tile.reset();
+  for (int i = 0; i < 6; ++i) {
+    shot = stage.shoot(overTile(1000.0), {ramp}, straightOn());
+  }
+  CHECK(shot.stats.drawn == 1); // only the ramp's quad is left
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

@@ -100,6 +100,65 @@ inline float gradient(double x, double y, std::uint32_t seed) noexcept {
 }
 
 /**
+ * @brief What a 3D gradient takes from a position's x and y alone: the fractions, their fades and the four hashes of the corners of the cell's column, without the
+ * height. A caller that samples many heights over one (x, y) (a column of a voxel world, a batch of the generation graph) makes it once and asks `gradient3At` for each
+ * height. `gradient3At(gradient3Plane(x, y, seed), z)` is `gradient(x, y, z, seed)` to the bit: the same operations in the same order, written in two parts. It is a
+ * second spelling of the formula, so a test holds the two against each other (`Tests/Math/NoiseTests.cpp`), on ordinary and hostile positions; the one-piece `gradient`
+ * stays as it was because clang's code for a loop over many heights of it is faster than for this one (235 ms against 277 for spike S3's generator, measured), and the
+ * hand-written generators are the reference that the generation graph is measured against.
+ */
+struct Gradient3Plane {
+  /** The fraction of x and of y in their cells, and each minus one (the offset to the next corner). */
+  float fx0 = 0.0f;
+  float fx1 = 0.0f;
+  float fy0 = 0.0f;
+  float fy1 = 0.0f;
+  /** The fades of the two fractions. */
+  float u = 0.0f;
+  float v = 0.0f;
+  /** `hashPlane` at the corners (x0, y0), (x1, y0), (x0, y1) and (x1, y1) of the column. */
+  std::array<std::uint32_t, 4> corners{};
+};
+
+/** @brief The part of `gradient(x, y, z, seed)` that does not depend on z. */
+inline Gradient3Plane gradient3Plane(double x, double y, std::uint32_t seed) noexcept {
+  std::int64_t const x0 = floorToInt64(x);
+  std::int64_t const y0 = floorToInt64(y);
+  float const fx = static_cast<float>(x - static_cast<double>(x0));
+  float const fy = static_cast<float>(y - static_cast<double>(y0));
+  std::int64_t const x1 = detail::nextCell(x0);
+  std::int64_t const y1 = detail::nextCell(y0);
+  Gradient3Plane plane;
+  plane.fx0 = fx;
+  plane.fx1 = fx - 1.0f;
+  plane.fy0 = fy;
+  plane.fy1 = fy - 1.0f;
+  plane.u = smootherStep(fx);
+  plane.v = smootherStep(fy);
+  plane.corners = {math::detail::hashPlane(x0, y0, seed), math::detail::hashPlane(x1, y0, seed), math::detail::hashPlane(x0, y1, seed),
+                   math::detail::hashPlane(x1, y1, seed)};
+  return plane;
+}
+
+/** @brief The rest of `gradient(x, y, z, seed)`: the height's share, given what `gradient3Plane(x, y, seed)` made. */
+inline float gradient3At(Gradient3Plane const &plane, double z) noexcept {
+  std::int64_t const z0 = floorToInt64(z);
+  float const fz = static_cast<float>(z - static_cast<double>(z0));
+  float const w = smootherStep(fz);
+  std::int64_t const z1 = detail::nextCell(z0);
+  float const fz1 = fz - 1.0f;
+  auto const corner = [&plane](std::size_t which, std::int64_t iz, float dx, float dy, float dz) noexcept {
+    auto const &g = detail::gradients3[math::detail::hashWithHeight(plane.corners[which], iz) & 15u];
+    return g[0] * dx + g[1] * dy + g[2] * dz;
+  };
+  float const lowerBottom = mix(corner(0, z0, plane.fx0, plane.fy0, fz), corner(1, z0, plane.fx1, plane.fy0, fz), plane.u);
+  float const lowerTop = mix(corner(2, z0, plane.fx0, plane.fy1, fz), corner(3, z0, plane.fx1, plane.fy1, fz), plane.u);
+  float const upperBottom = mix(corner(0, z1, plane.fx0, plane.fy0, fz1), corner(1, z1, plane.fx1, plane.fy0, fz1), plane.u);
+  float const upperTop = mix(corner(2, z1, plane.fx0, plane.fy1, fz1), corner(3, z1, plane.fx1, plane.fy1, fz1), plane.u);
+  return mix(mix(lowerBottom, lowerTop, plane.v), mix(upperBottom, upperTop, plane.v), w);
+}
+
+/**
  * @brief Gradient (Perlin) noise in space: smooth, with features about one unit across.
  * @param seed Which noise.
  * @return A value from about -1 to 1, mostly within a third of that. Exactly 0 at every whole-number position.

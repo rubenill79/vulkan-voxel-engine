@@ -19,7 +19,8 @@
  *   cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DENGINE_BUILD_SPIKES=ON
  *   cmake --build build --target spike_s3 && build/Spikes/S3/spike_s3
  * Options: --radius N, --repeats N, --workers a,b,c, --grain N (chunks per piece of the scaling table), --seed N, --centre X,Y,
- * --sweep-workers N, --no-sweep, --no-probe, --no-graph, --expect-generation HEX, --expect-mesh HEX.
+ * --sweep-workers N, --no-sweep, --no-probe, --no-graph, --expect-generation HEX, --expect-mesh HEX, --generator FILE (generate the columns
+ * from a generator document, Docs/adr/014-generation-graph.md, instead of `s3::generateColumn`: `Spikes/S3/s3.generator.json` gives the same hashes).
  *
  * The task graph of the job system (Docs/adr/007-task-graph-and-budgets.md) is run on the same work and held to the same hashes:
  * generation of every column and meshing of every chunk as one graph, the edges coming from what each node reads and writes.
@@ -30,11 +31,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -42,9 +45,11 @@
 #include <type_traits>
 #include <vector>
 
+#include "Gen/Generator.hpp"
 #include "Jobs/JobSystem.hpp"
 #include "Jobs/TaskGraph.hpp"
 #include "Math/Hash.hpp"
+#include "Serialization/Convert.hpp"
 #include "Terrain.hpp"
 
 static_assert(std::has_unique_object_representations_v<Vertex>, "a vertex is hashed as its bytes, so it must have no padding");
@@ -82,6 +87,10 @@ struct Options {
   bool graph = true;
   /** @brief How many workers the piece-size sweep runs with. */
   unsigned sweepWorkers = 8;
+  /** @brief A generator document (Docs/adr/014-generation-graph.md) to generate the columns with instead of `s3::generateColumn`; empty for the hand-written one. */
+  std::string generatorFile;
+  /** @brief The document of `generatorFile`, compiled (made by `main`, once). */
+  std::shared_ptr<gen::Generator const> generator;
 };
 
 /** @brief What a chunk's meshes came to, for the report. */
@@ -103,6 +112,8 @@ struct World {
   std::vector<std::uint64_t> chunkHashes;
   std::vector<ChunkStats> chunkStats;
   std::vector<BlockType> blockTypes;
+  /** @brief The compiled document of `--generator`, or null for the hand-written generator. */
+  std::shared_ptr<gen::Generator const> generator;
 
   std::size_t columnCount() const { return columns.size(); }
   std::size_t chunkCount() const { return columns.size() * s3::columnLayers; }
@@ -120,6 +131,7 @@ World makeWorld(Options const &options) {
   world.chunkHashes.resize(columns * s3::columnLayers);
   world.chunkStats.resize(columns * s3::columnLayers);
   world.blockTypes = s3::makeBlockTypes();
+  world.generator = options.generator;
   return world;
 }
 
@@ -268,10 +280,31 @@ PhaseTiming timed(jobs::JobSystem &pool, Strategy strategy, std::size_t count, s
   return {milliseconds, busySeconds(pool, label) - busyBefore};
 }
 
+/** @brief The column through the generator document: the same blocks, from fields evaluated in batches and column rules (Docs/adr/014-generation-graph.md). */
+s3::ColumnInfo generateWithDocument(gen::Generator const &generator, glm::ivec2 coordinate, std::uint32_t seed, s3::Column &column) noexcept {
+  for (Chunk &chunk : column) {
+    chunk.fill(s3::Air);
+  }
+  gen::ColumnRequest request;
+  request.originX = static_cast<std::int64_t>(coordinate.x) * CHUNK_SIZE;
+  request.originY = static_cast<std::int64_t>(coordinate.y) * CHUNK_SIZE;
+  request.width = CHUNK_SIZE;
+  request.seed = seed;
+  gen::ColumnStats const stats = gen::generateColumn(generator, request, [&column](int x, int y, int z, std::uint32_t block) noexcept {
+    column[static_cast<std::size_t>(z / CHUNK_SIZE)].setBlock(x, y, z % CHUNK_SIZE, static_cast<BlockId>(block));
+  });
+  s3::ColumnInfo info;
+  info.lowest = stats.lowest;
+  info.highest = stats.highest;
+  info.caveBlocks = stats.caveBlocks;
+  return info;
+}
+
 /** @brief Generate one column and hash it. */
 void generateOne(World &world, std::size_t index) noexcept {
   s3::Column &column = world.columns[index];
-  world.infos[index] = s3::generateColumn(columnCoordinate(world, index), world.seed, column);
+  world.infos[index] = world.generator ? generateWithDocument(*world.generator, columnCoordinate(world, index), world.seed, column)
+                                       : s3::generateColumn(columnCoordinate(world, index), world.seed, column);
   math::Hasher64 hasher;
   for (Chunk const &chunk : column) {
     addBytes(hasher, chunk.getBlocks().data(), chunk.getBlocks().size());
@@ -638,7 +671,9 @@ bool parseArguments(std::span<char const *const> arguments, Options &options) {
     if (!text) {
       return fail(std::format("{} needs a value", name));
     }
-    if (name == "--radius" || name == "--repeats" || name == "--grain" || name == "--seed" || name == "--sweep-workers") {
+    if (name == "--generator") {
+      options.generatorFile = std::string(*text);
+    } else if (name == "--radius" || name == "--repeats" || name == "--grain" || name == "--seed" || name == "--sweep-workers") {
       std::optional<std::uint64_t> const number = parseNumber(*text);
       if (!number || (name != "--seed" && *number == 0 && name != "--sweep-workers")) {
         return fail(std::format("{} needs a whole number above zero", name));
@@ -693,6 +728,52 @@ bool parseArguments(std::span<char const *const> arguments, Options &options) {
   return true;
 }
 
+/** @brief S3's blocks by the names a document uses (`Spikes/S3/s3.generator.json`). */
+gen::Palette s3Palette() {
+  gen::Palette palette;
+  palette.add("air", s3::Air);
+  palette.add("stone", s3::Stone);
+  palette.add("dirt", s3::Dirt);
+  palette.add("grass", s3::Grass);
+  palette.add("sand", s3::Sand);
+  palette.add("water", s3::Water);
+  palette.add("snow", s3::Snow);
+  palette.add("tallgrass", s3::TallGrass);
+  return palette;
+}
+
+/** @brief Read, check and compile the document of `--generator`; on a problem, say what it was and return false. */
+bool loadGenerator(Options &options) {
+  std::ifstream file(options.generatorFile, std::ios::binary);
+  if (!file) {
+    say(std::format("spike_s3: cannot read the generator document {}", options.generatorFile));
+    return false;
+  }
+  std::ostringstream buffer;
+  buffer << file.rdbuf();
+  std::string const text = buffer.str();
+  gen::GraphFile document;
+  auto const read = serialization::loadJson(text, document, serialization::ParseLimits::trusted());
+  if (!read) {
+    say("spike_s3: " + serialization::format(read.error(), options.generatorFile, text));
+    return false;
+  }
+  if (!read->ok()) {
+    for (serialization::Issue const &issue : read->issues) {
+      say("spike_s3: " + serialization::format(issue, options.generatorFile, text));
+    }
+    return false;
+  }
+  auto compiled = gen::compileGenerator(document, s3Palette());
+  if (!compiled) {
+    say(std::format("spike_s3: the generator document {} is refused:\n{}", options.generatorFile, compiled.error().text()));
+    return false;
+  }
+  say(std::format("generator: {} ({} nodes, fields evaluated in batches) instead of s3::generateColumn", options.generatorFile, document.nodes.size()));
+  options.generator = std::make_shared<gen::Generator const>(std::move(*compiled));
+  return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -703,6 +784,9 @@ int main(int argc, char **argv) {
 #ifndef NDEBUG
   say("NOTE: this is not an optimized build: the timings mean nothing, only the hashes do.");
 #endif
+  if (!options.generatorFile.empty() && !loadGenerator(options)) {
+    return 2;
+  }
   World world = makeWorld(options);
   say(std::format("spike S3: {} x {} columns of {} chunks = {} chunks, seed {}, centred on column {},{}; {} hardware threads, "
                   "the pool would take {} workers",

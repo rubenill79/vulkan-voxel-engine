@@ -16,8 +16,12 @@
 #include "Assets/AssetResources.hpp"
 #include "Edit/Document.hpp"
 #include "Edit/Walk.hpp"
+#include "Gen/Graph.hpp"
+#include "Gen/TileMesh.hpp"
+#include "Gen/TilePreview.hpp"
 #include "Logging/Log.hpp"
 #include "Models/ModelBinary.hpp"
+#include "Textures/TextureBinary.hpp"
 #include "SceneData.hpp"
 #include "SceneState.hpp"
 #include "Serialization/Access.hpp"
@@ -100,6 +104,19 @@ SceneFile tinyScene() {
   return file;
 }
 
+/** A terrain entry that `buildWorld` accepts, in the tiny scene's frame "a". */
+SceneTerrain tinyTerrain() {
+  SceneTerrain terrain;
+  terrain.graph = "generators/terrain.generator.json";
+  terrain.frame = "a";
+  terrain.position = {1.0, 2.0, 3.0};
+  terrain.origin = {-100.0, 50.0};
+  terrain.spacing = 4.0;
+  terrain.samples = 64;
+  terrain.seed = 7;
+  return terrain;
+}
+
 SceneState tinyState() {
   SceneState state;
   (void)state.apply(tinyScene());
@@ -166,6 +183,60 @@ void checkWorld(Checker &check) {
             ".position or lookAt has a number that is not finite");
   }
 
+  // The terrain entry: every field it has is looked at, and what is accepted is carried into the world as the tile's request and the mesh's place.
+  auto const refusedTerrain = [&](std::string_view what, auto const &change, std::string_view part) {
+    SceneFile file = tinyScene();
+    file.terrain = tinyTerrain();
+    change(*file.terrain);
+    std::expected<World, std::string> const built = buildWorld(file);
+    bool const ok = !built.has_value() && contains(built.error(), part);
+    check(ok, std::format("a terrain with {} is refused, saying \"{}\"{}", what, part, ok || built.has_value() ? "" : ": " + built.error()));
+  };
+  refusedTerrain("no generator document", [](SceneTerrain &t) { t.graph.clear(); }, "$.terrain.graph is empty");
+  refusedTerrain("a frame that is not there", [](SceneTerrain &t) { t.frame = "nowhere"; }, "$.terrain.frame is \"nowhere\", which is not the name of a frame");
+  refusedTerrain("no frame at all", [](SceneTerrain &t) { t.frame.clear(); }, "$.terrain.frame is \"\"");
+  refusedTerrain("one sample along a side", [](SceneTerrain &t) { t.samples = 1; }, "$.terrain.samples is 1, not from 2 to 512");
+  refusedTerrain("no samples", [](SceneTerrain &t) { t.samples = 0; }, "$.terrain.samples is 0");
+  refusedTerrain("one sample too many", [](SceneTerrain &t) { t.samples = maxTerrainSamples + 1; }, "$.terrain.samples is 513, not from 2 to 512");
+  refusedTerrain("a spacing of zero", [](SceneTerrain &t) { t.spacing = 0.0; }, "$.terrain.tile is not one: a tile's spacing is 0");
+  refusedTerrain("a negative spacing", [](SceneTerrain &t) { t.spacing = -8.0; }, "a tile's spacing is -8");
+  refusedTerrain("a spacing that is not a number", [](SceneTerrain &t) { t.spacing = notANumber; }, "a tile's spacing is nan");
+  refusedTerrain("an origin that is not finite", [](SceneTerrain &t) { t.origin.y = infinity; }, "a tile's origin is not a finite place");
+  refusedTerrain("an origin that is not a number", [](SceneTerrain &t) { t.origin.x = notANumber; }, "a tile's origin is not a finite place");
+  refusedTerrain("a tile that reaches past the largest number", [](SceneTerrain &t) {
+    t.origin.x = std::numeric_limits<double>::max();
+    t.spacing = std::numeric_limits<double>::max();
+  }, "a tile reaches past the largest number the world can name");
+  for (int i = 0; i < 3; ++i) {
+    refusedTerrain(std::format("component {} of its position not a number", i), [i](SceneTerrain &t) { t.position[i] = notANumber; }, "$.terrain.position has a number that is not finite");
+    refusedTerrain(std::format("component {} of its tint not a number", i), [i](SceneTerrain &t) { t.tint[i] = std::numeric_limits<float>::quiet_NaN(); },
+                   "$.terrain.tint has a number that is not finite");
+  }
+  {
+    SceneFile file = tinyScene();
+    file.terrain = tinyTerrain();
+    std::expected<World, std::string> const built = buildWorld(file);
+    check(built.has_value() && built->terrain.has_value(), "a scene with a terrain is accepted and has it resolved");
+    if (built && built->terrain) {
+      ResolvedTerrain const &t = *built->terrain;
+      check(t.graph == "generators/terrain.generator.json" && t.ramp == "textures/height-ramp.png" && t.frame == *built->frames.find("a") && t.placement.frame == t.frame,
+            "the terrain keeps its paths, its frame is resolved by name, in the entry and in the placement");
+      check(t.placement.position == glm::dvec3(1.0, 2.0, 3.0) && t.placement.scale == 1.0 && t.placement.orientation == glm::dquat(1.0, 0.0, 0.0, 0.0),
+            "its mesh is placed at the position with no turn and a scale of 1");
+      check(t.tile.originX == -100.0 && t.tile.originY == 50.0 && t.tile.spacing == 4.0 && t.tile.count == 64 && t.tile.seed == 7,
+            "the tile's request carries the origin, the spacing, the samples and the seed");
+      check(t.tint == glm::vec4(1.0f), "the tint is white and opaque");
+    }
+    SceneFile without = tinyScene();
+    std::expected<World, std::string> const none = buildWorld(without);
+    check(none.has_value() && !none->terrain.has_value(), "a scene without a terrain entry has none (a file written before the field is the same scene)");
+    SceneFile largest = tinyScene();
+    largest.terrain = tinyTerrain();
+    largest.terrain->samples = maxTerrainSamples;
+    check(buildWorld(largest).has_value(), "the largest tile the scene allows is accepted");
+    largest.terrain->samples = 2;
+    check(buildWorld(largest).has_value(), "and the smallest");
+  }
   {
     std::expected<World, std::string> const built = buildWorld(tinyScene());
     check(built.has_value(), "the tiny scene is accepted");
@@ -660,7 +731,7 @@ void checkDocument(Checker &check, SceneFile const &file) {
                 counter.of(edit::Widget::Text), counter.of(edit::Widget::Real), counter.of(edit::Widget::Vector), counter.of(edit::Widget::Color),
                 counter.of(edit::Widget::Choice), counter.of(edit::Widget::Sequence), counter.of(edit::Widget::Struct), counter.of(edit::Widget::Optional));
   check(counter.of(edit::Widget::Sequence) >= 3 && counter.of(edit::Widget::Text) > file.objects.size() && counter.of(edit::Widget::Vector) > file.objects.size() &&
-            counter.of(edit::Widget::Color) == file.objects.size() && counter.of(edit::Widget::Choice) >= file.frames.size(),
+            counter.of(edit::Widget::Color) == file.objects.size() + (file.terrain ? 1 : 0) && counter.of(edit::Widget::Choice) >= file.frames.size(),
         "the scene's frames, objects and places are rows of the kinds a person edits (names, vectors, a colour for each object, a motion for each frame)");
 
   // A good edit: the first cube-sized object moves, through the document, and the world built from it has the new place.
@@ -717,6 +788,96 @@ void checkDocument(Checker &check, SceneFile const &file) {
   }
 }
 
+/**
+ * The scene's terrain through the real importers (Docs/adr/014-generation-graph.md, section E): the generator document is read as an asset, compiled, sampled and
+ * meshed; the ramp is a picture the texture importer takes; the tile shows every kind of ground the ramp has a colour for; and an edit of one number of the
+ * document, through the same `TilePreview` the scene uses, makes another tile, while an edit that does not compile keeps the last one.
+ */
+void checkTerrain(Checker &check, app::Application &application, World const &world) {
+  if (!world.terrain) {
+    check(false, "the scene has a terrain entry (the tile of the generator)");
+    return;
+  }
+  ResolvedTerrain const &terrain = *world.terrain;
+  logging::info(channel, "terrain: {} in frame {}, {} x {} samples {} m apart from ({}, {}), ramp {}", terrain.graph, world.frames.names[terrain.frame], terrain.tile.count,
+                terrain.tile.count, terrain.tile.spacing, terrain.tile.originX, terrain.tile.originY, terrain.ramp);
+
+  assets::AssetResources<gen::GraphFile> graphs(application.assets(), application.bus(), assets::typedJsonDecoder<gen::GraphFile>());
+  resources::Ref<gen::GraphFile> const graph = graphs.acquire(terrain.graph);
+  check(graph.isReady(), std::format("the generator {} imports{}", terrain.graph, graph.isReady() ? "" : ": " + graph.error()));
+  if (!graph.isReady()) {
+    return;
+  }
+  gen::Palette palette;
+  std::uint32_t id = 0;
+  for (char const *name : {"air", "stone", "grass", "dirt", "sand", "snow", "water", "tallgrass", "gravel"}) {
+    palette.add(name, id++);
+  }
+  std::expected<gen::Generator, gen::Diagnostics> compiled = gen::compileGenerator(*graph, palette);
+  check(compiled.has_value(), std::format("the generator compiles with the preview's palette{}", compiled ? "" : ": " + compiled.error().text()));
+  if (!compiled) {
+    return;
+  }
+  check(compiled->hasSea && compiled->seaLevel == 36 && compiled->surfaceLowest == 2 && compiled->surfaceHighest == 124,
+        "its rules say a sea at 36 and a surface from 2 to 124, the range the ramp picture is drawn over");
+
+  gen::TileSamples const samples = gen::sampleTile(*compiled, terrain.tile);
+  gen::TileMeshData const mesh = gen::buildTileMesh(*compiled, samples);
+  std::size_t const count = terrain.tile.count;
+  check(mesh.vertices.size() == count * count && mesh.indices.size() == 6 * (count - 1) * (count - 1), "the tile's mesh has a vertex for each sample and two triangles for each cell");
+  // The ramp's x is the height over the surface's range: each kind of ground the picture has a colour for is in the tile.
+  std::array<std::size_t, 5> ground{};
+  for (gen::TileVertex const &vertex : mesh.vertices) {
+    float const height = 2.0f + vertex.texcoord[0] * 122.0f;
+    ++ground[height <= 36.01f ? 0 : height < 40.0f ? 1 : height < 70.0f ? 2 : height < 92.0f ? 3 : 4];
+  }
+  logging::info(channel, "the tile's ground: sea {}, beach {}, grass {}, rock {}, snow {} of {} vertices", ground[0], ground[1], ground[2], ground[3], ground[4], mesh.vertices.size());
+  check(std::ranges::all_of(ground, [](std::size_t n) { return n > 0; }), "the tile at the scene's place shows the sea, a beach, grass, rock and snow");
+
+  assets::AssetResources<textures::TextureBinary> pictures(application.assets(), application.bus(), textures::textureDecoder());
+  resources::Ref<textures::TextureBinary> const ramp = pictures.acquire(terrain.ramp);
+  check(ramp.isReady() && ramp->width == 256 && ramp->height == 1 && ramp->layers == 1,
+        std::format("the ramp {} imports as a picture of 256 x 1{}", terrain.ramp, ramp.isReady() ? "" : ": " + ramp.error()));
+
+  // The document as the scene holds it: one number moves, and the tile that comes out is another one; a document that does not compile keeps the last tile.
+  std::unique_ptr<edit::Document> document = edit::Document::make<gen::GraphFile>("terrain.generator.json", *graph, terrain.graph, graph.version());
+  gen::TilePreview preview(application.jobs(), palette);
+  auto const settle = [&] {
+    preview.waitIdle();
+    return preview.collect();
+  };
+  check(preview.update(*document, terrain.tile) == gen::TilePreview::Outcome::Requested, "a first update of the document asks for a tile");
+  std::optional<gen::TileResult> first = settle();
+  check(first && first->samples && first->samples->heights == samples.heights, "and the tile that comes back is the one made here from the same document, sample for sample");
+  check(preview.update(*document, terrain.tile) == gen::TilePreview::Outcome::Unchanged, "the same document and tile again asks for nothing");
+
+  auto const mountains = std::ranges::find(graph->nodes, "c80", &gen::Node::name);
+  check(mountains != graph->nodes.end(), "the document has the node c80, the height of the mountains");
+  if (mountains != graph->nodes.end()) {
+    std::string const node = std::format("$.nodes[{}]", mountains - graph->nodes.begin());
+    edit::SetOutcome const lowered = document->set(pathOf(node + ".params[\"value\"]"), serialization::Value::real(40.0), "mountains");
+    check(lowered.applied && lowered.changed, std::format("an edit of the mountains height is applied{}", lowered.applied ? "" : ": " + lowered.message));
+    check(preview.update(*document, terrain.tile) == gen::TilePreview::Outcome::Requested, "the edit asks for another tile");
+    std::optional<gen::TileResult> lower = settle();
+    float highest = 0.0f;
+    if (lower && lower->samples) {
+      highest = *std::ranges::max_element(lower->samples->heights);
+    }
+    check(lower && lower->samples && lower->samples->heights != samples.heights && highest < 124.0f,
+          std::format("and the tile is different, with lower peaks (the highest field value is now {:.1f})", highest));
+    document->undo();
+    check(preview.update(*document, terrain.tile) == gen::TilePreview::Outcome::Requested, "an undo asks for the tile again");
+    std::optional<gen::TileResult> back = settle();
+    check(back && back->samples && back->samples->heights == samples.heights, "and the undone tile is the first one, bit for bit");
+
+    // A document that does not compile: a node whose operation does not exist.
+    check(document->set(pathOf(node + ".op"), serialization::Value::string("f32.nothing"), "op").applied, "an edit of a node to an operation that does not exist is applied to the copy");
+    gen::TilePreview::Outcome const outcome = preview.update(*document, terrain.tile);
+    check(outcome == gen::TilePreview::Outcome::Refused && !preview.problem().empty(), std::format("but the preview refuses it and says why: {}", preview.problem()));
+    check(!settle().has_value(), "and no tile comes of it: the last one stays on show");
+  }
+}
+
 int runSceneCheck(app::Application &application, std::string const &scenePath) {
   Checker check;
 
@@ -746,6 +907,9 @@ int runSceneCheck(app::Application &application, std::string const &scenePath) {
       check(shape, "the unit cube has 24 vertices, 36 indices and the checkerboard picture inside it");
     }
   }
+
+  // ---- The tile of the generator ----
+  checkTerrain(check, application, world);
 
   // ---- Each place: a camera somewhere, with numbers a person can use ----
   check(world.places.size() >= 5, "the scene has the five places of the plan (the star, 1 AU, the planet, the moon's beacon, the ground)");

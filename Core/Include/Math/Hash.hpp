@@ -35,6 +35,20 @@ constexpr std::uint32_t highWord(std::int64_t coordinate) noexcept {
   return static_cast<std::uint32_t>((bits - lowSignExtended) >> 32);
 }
 
+/**
+ * The 3D position hash in two parts, so that a caller that hashes many heights over one (x, y) does the part that does not depend on the height once: `hashPlane`
+ * is everything of the sum that comes from x, y and the seed, and `hashWithHeight` adds z's share and scrambles. The sum is made of `uint32_t` terms, so it is the
+ * same number whatever the order its terms are added in: `hash(x, y, z, seed)` is `hashWithHeight(hashPlane(x, y, seed), z)` to the bit.
+ */
+constexpr std::uint32_t hashPlane(std::int64_t x, std::int64_t y, std::uint32_t seed) noexcept {
+  return static_cast<std::uint32_t>(x) * 374761393u + static_cast<std::uint32_t>(y) * 668265263u + scramble(seed * 2246822519u + 0x9e3779b9u) +
+         highWord(x) * 0x27d4eb2fu + highWord(y) * 0x165667b1u;
+}
+
+constexpr std::uint32_t hashWithHeight(std::uint32_t plane, std::int64_t z) noexcept {
+  return scramble(plane + static_cast<std::uint32_t>(z) * 3266489917u + highWord(z) * 0x85ebca77u);
+}
+
 } // namespace detail
 
 /**
@@ -54,10 +68,7 @@ constexpr std::uint32_t hash(std::int64_t x, std::int64_t y, std::uint32_t seed)
  * @return A well-mixed 32-bit number, the same on every machine.
  */
 constexpr std::uint32_t hash(std::int64_t x, std::int64_t y, std::int64_t z, std::uint32_t seed) noexcept {
-  return scramble(static_cast<std::uint32_t>(x) * 374761393u + static_cast<std::uint32_t>(y) * 668265263u +
-                  static_cast<std::uint32_t>(z) * 3266489917u + scramble(seed * 2246822519u + 0x9e3779b9u) +
-                  detail::highWord(x) * 0x27d4eb2fu + detail::highWord(y) * 0x165667b1u +
-                  detail::highWord(z) * 0x85ebca77u);
+  return detail::hashWithHeight(detail::hashPlane(x, y, seed), z);
 }
 
 /**

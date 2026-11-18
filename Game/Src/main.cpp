@@ -24,6 +24,7 @@
 #include "Frame/Viewer.hpp"
 #include "Graph/Graph.hpp"
 #include "Logging/Log.hpp"
+#include "Gen/Graph.hpp"
 #include "Models/GltfImporter.hpp"
 #include "SceneCheck.hpp"
 #include "SceneData.hpp"
@@ -240,6 +241,7 @@ int main(int argc, char **argv) {
   application.assets().addImporter(std::make_unique<textures::TextureArrayImporter>());
   application.assets().addImporter(std::make_unique<models::GltfImporter>());
   application.assets().addImporter(std::make_unique<assets::TypedJsonImporter<game::SceneFile>>("json:scene", std::vector<std::string>{".scene.json"}));
+  application.assets().addImporter(std::make_unique<assets::TypedJsonImporter<gen::GraphFile>>("json:generator", std::vector<std::string>{".generator.json"}));
   application.assets().scan();
 
   if (game->sceneCheck) {

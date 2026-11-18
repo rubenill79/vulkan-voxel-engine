@@ -9,6 +9,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "Gen/Tile.hpp"
 #include "Scene/SceneTypes.hpp"
 #include "Serialization/GlmTypes.hpp"
 #include "Serialization/Type.hpp"
@@ -49,14 +50,44 @@ struct ScenePlace {
 };
 ENGINE_TYPE(ScenePlace, "game.ScenePlace", 1, ENGINE_FIELD(name), ENGINE_FIELD(frame), ENGINE_FIELD(position).unit("m"), ENGINE_FIELD(lookAt).unit("m"))
 
+/** @brief The most samples along a side of the tile the scene shows: 512 x 512 is 262,144 vertices, about 11 MiB with its indices, inside one frame's upload budget. */
+inline constexpr std::uint32_t maxTerrainSamples = 512;
+
+/**
+ * @brief A tile of a generator document drawn in the scene (Docs/adr/014-generation-graph.md, section E): the generator's own samples on a square grid, as a mesh
+ * placed in a frame like an object. The document is an asset that the editor shows in a window of its own; an edit regenerates the tile.
+ */
+struct SceneTerrain {
+  /** The virtual path of the generator document (`generators/terrain.generator.json`). */
+  std::string graph;
+  /** The frame the tile sits in, and where in it the tile's first sample is (the corner with the smallest x and y; z is where height 0 would be). */
+  std::string frame;
+  glm::dvec3 position{0.0};
+  /** Where in the generator's plane the first sample is, in blocks. */
+  glm::dvec2 origin{0.0};
+  /** The distance between two samples, in blocks (metres), and how many there are along each side: 2 to `maxTerrainSamples`. */
+  double spacing = 8.0;
+  std::uint32_t samples = 128;
+  /** The world's seed. */
+  std::uint32_t seed = 1337;
+  /** A picture whose x is the height, from the lowest surface the rules allow to the highest; empty is one flat colour. */
+  std::string ramp = "textures/height-ramp.png";
+  /** Multiplied into the ramp's colour. */
+  glm::vec3 tint{1.0f};
+};
+ENGINE_TYPE(SceneTerrain, "game.SceneTerrain", 1, ENGINE_FIELD(graph), ENGINE_FIELD(frame), ENGINE_FIELD(position).unit("m"), ENGINE_FIELD(origin).unit("m"),
+            ENGINE_FIELD(spacing).unit("m"), ENGINE_FIELD(samples), ENGINE_FIELD(seed), ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color())
+
 struct SceneFile {
   std::vector<universe::FrameEntry> frames;
   /** The frame whose origin the light comes from; empty is no sun (only the ambient light). */
   std::string sun;
   std::vector<SceneObject> objects;
   std::vector<ScenePlace> places;
+  /** The tile of a generator, if the scene has one (a file written before this field has none). */
+  std::optional<SceneTerrain> terrain;
 };
-ENGINE_TYPE(SceneFile, "game.Scene", 1, ENGINE_FIELD(frames), ENGINE_FIELD(sun), ENGINE_FIELD(objects), ENGINE_FIELD(places))
+ENGINE_TYPE(SceneFile, "game.Scene", 1, ENGINE_FIELD(frames), ENGINE_FIELD(sun), ENGINE_FIELD(objects), ENGINE_FIELD(places), ENGINE_FIELD(terrain))
 
 struct ResolvedObject {
   std::string name;
@@ -73,6 +104,17 @@ struct ResolvedPlace {
   glm::dvec3 lookAt{0.0};
 };
 
+/** @brief The terrain entry with its frame resolved and its tile checked: what the preview is asked for, and where the mesh is drawn. */
+struct ResolvedTerrain {
+  std::string graph;
+  std::string ramp;
+  universe::FrameId frame = universe::noFrame;
+  /** The tile's first sample, in `frame`, with no turn and a scale of 1. */
+  scene::Placement placement;
+  gen::TileRequest tile;
+  glm::vec4 tint{1.0f};
+};
+
 /** @brief A scene file with its names resolved to frame ids and its numbers checked. */
 struct World {
   universe::BuiltFrames frames;
@@ -80,6 +122,7 @@ struct World {
   std::optional<universe::FrameId> sun;
   std::vector<ResolvedObject> objects;
   std::vector<ResolvedPlace> places;
+  std::optional<ResolvedTerrain> terrain;
   /** The distinct model paths of the objects, in the order they first appear: what the scene has to hold. */
   std::vector<std::string> models;
 };

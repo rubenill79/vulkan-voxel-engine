@@ -151,6 +151,18 @@ public:
   std::uint32_t add(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, Placement const &placement,
                     models::GpuModel const &model, glm::vec4 const &tint = glm::vec4(1.0f));
 
+  /**
+   * @brief One draw of a single mesh that is not part of a model: a tile of terrain, a generated shape. Placed like a model with one node of no turn, scaled
+   * by `placement.scale`, with its vertices in the layout of `models::ModelVertex` (32 bytes). A mesh that is empty or not `ready()` adds nothing.
+   * @param baseColor Multiplied by the texture's colour when there is one.
+   * @param baseColorTexture A bindless slot, or `models::noTexture`.
+   * @param baseColorSampler `rhi::SamplerKind` as a number.
+   * @return The number of draws added (0 or 1).
+   */
+  std::uint32_t addMesh(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, Placement const &placement,
+                        rhi::Mesh const &mesh, glm::vec4 const &baseColor, std::uint32_t baseColorTexture = models::noTexture,
+                        std::uint32_t baseColorSampler = 0);
+
   std::span<DrawData const> data() const noexcept { return data_; }
   std::span<DrawCall const> calls() const noexcept { return calls_; }
 

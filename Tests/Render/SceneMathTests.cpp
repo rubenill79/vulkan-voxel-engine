@@ -280,3 +280,15 @@ TEST_CASE("a_model_with_no_nodes_has_no_placements") {
   std::vector<Pose> const locals = localsOf(tree);
   CHECK(placeNodes(tree, locals, Camera{}, Placement{}, {}).empty());
 }
+
+TEST_CASE("a_mesh_that_is_empty_adds_no_draw_and_leaves_the_list_as_it_was") {
+  FrameTree tree;
+  tree.add(FrameDesc{});
+  std::vector<Pose> const locals = localsOf(tree);
+  scene::SceneList list;
+  rhi::Mesh const none;
+  CHECK_FALSE(none);
+  CHECK(list.addMesh(tree, locals, Camera{}, Placement{}, none, glm::vec4(1.0f)) == 0);
+  CHECK(list.data().empty());
+  CHECK(list.calls().empty());
+}

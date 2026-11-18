@@ -97,4 +97,26 @@ std::uint32_t SceneList::add(universe::FrameTree const &tree, std::span<universe
   return added;
 }
 
+std::uint32_t SceneList::addMesh(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, Placement const &placement,
+                                 rhi::Mesh const &mesh, glm::vec4 const &baseColor, std::uint32_t baseColorTexture, std::uint32_t baseColorSampler) {
+  if (!mesh || !mesh.ready()) {
+    return 0;
+  }
+  // One node with no place of its own: the mesh is where the placement says and turned as it says.
+  models::ModelNode const node;
+  std::vector<NodePlacement> const placed = placeNodes(tree, locals, camera, placement, std::span<models::ModelNode const>(&node, 1));
+  DrawData draw{};
+  draw.axisX = glm::vec4(placed[0].axisX, 0.0f);
+  draw.axisY = glm::vec4(placed[0].axisY, 0.0f);
+  draw.axisZ = glm::vec4(placed[0].axisZ, 0.0f);
+  draw.offset = glm::vec4(placed[0].offset, 0.0f);
+  draw.baseColor = baseColor;
+  draw.vertexAddress = mesh.vertexAddress();
+  draw.baseColorTexture = baseColorTexture;
+  draw.baseColorSampler = baseColorSampler;
+  calls_.push_back({mesh.indexBuffer(), mesh.indexCount(), mesh.firstIndex(), static_cast<std::uint32_t>(data_.size())});
+  data_.push_back(draw);
+  return 1;
+}
+
 } // namespace scene

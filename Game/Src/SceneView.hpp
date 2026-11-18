@@ -19,6 +19,9 @@
 #include "Scene/ScenePass.hpp"
 #include "SceneData.hpp"
 #include "SceneState.hpp"
+#include "TerrainView.hpp"
+#include "Textures/GpuTextures.hpp"
+#include "Textures/TextureBinary.hpp"
 #include "Workspace/Workspace.hpp"
 
 /**
@@ -70,13 +73,18 @@ private:
   // Destroyed in reverse: the scene's reference before the cache it came from, the GPU models before their pool and the resources they read.
   assets::AssetResources<models::ModelBinary> modelResources_;
   assets::AssetResources<SceneFile> sceneResources_;
+  assets::AssetResources<textures::TextureBinary> textureResources_;
   rhi::MeshPool pool_;
   std::unique_ptr<models::GpuModels> gpuModels_;
+  /** The terrain tile's ramp (a picture that is not part of a model). */
+  std::unique_ptr<textures::GpuTextures> gpuTextures_;
   std::unique_ptr<scene::ScenePass> pass_;
   resources::Ref<SceneFile> sceneRef_;
   /** The working copy of the scene file and the editor that shows it (the workspace is declared after the document, so it is destroyed first). */
   std::unique_ptr<edit::Document> document_;
   std::unique_ptr<editor::Workspace> workspace_;
+  /** The scene's tile of a generator, if the scene file has one; declared after the workspace it has a document in, so that it is destroyed first. */
+  std::unique_ptr<TerrainView> terrain_;
   /** The revision of `document_` that `state_` was last built from. */
   std::uint64_t appliedRevision_ = 0;
   std::string lastError_;

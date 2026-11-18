@@ -33,6 +33,14 @@ set(ENGINE_S3_CHECK_ARGUMENTS --repeats 1 --workers 0,1,4,16 --no-sweep --no-pro
 add_test(NAME spike_s3_hashes_are_the_pinned_ones_at_every_worker_count COMMAND spike_s3 ${ENGINE_S3_CHECK_ARGUMENTS})
 set_tests_properties(spike_s3_hashes_are_the_pinned_ones_at_every_worker_count PROPERTIES TIMEOUT 900 LABELS golden)
 
+# The same two hashes from a generator document instead of the hand-written terrain (Docs/adr/014-generation-graph.md, section G): s3.generator.json
+# is S3's terrain as a graph of nodes with column rules, compiled and evaluated in batches by `gen::`, and the run must not tell the two apart, at any
+# worker count. The document is frozen: an edit to it is a stated change of these hashes, like an edit of Terrain.cpp. The task-graph run is left
+# out (`--no-graph`): the test above holds that, and the document's chunks are the same jobs.
+add_test(NAME spike_s3_generator_document_gives_the_pinned_hashes_at_every_worker_count
+    COMMAND spike_s3 ${ENGINE_S3_CHECK_ARGUMENTS} --no-graph --generator "${CMAKE_CURRENT_SOURCE_DIR}/s3.generator.json")
+set_tests_properties(spike_s3_generator_document_gives_the_pinned_hashes_at_every_worker_count PROPERTIES TIMEOUT 900 LABELS golden)
+
 # The control, so that a pass above means something (Docs/adr/002-determinism.md, rule 3; Tests/Fma/ does the same for the tests
 # of the math layer): the same program with only the generator compiled so that a*b+c may be fused. It must give another
 # generation hash, and the test passes only if the program says so (CTest then ignores the exit code, so a crash does not pass).

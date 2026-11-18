@@ -43,6 +43,7 @@ SceneView::SceneView(frame::Viewer &viewer, std::string scenePath)
     : viewer_(viewer), scenePath_(std::move(scenePath)),
       modelResources_(viewer.application().assets(), viewer.application().bus(), models::modelDecoder()),
       sceneResources_(viewer.application().assets(), viewer.application().bus(), assets::typedJsonDecoder<SceneFile>()),
+      textureResources_(viewer.application().assets(), viewer.application().bus(), textures::textureDecoder()),
       pool_(viewer.device(), rhi::MeshPoolOptions{.vertexBytesPerPage = vk::DeviceSize{16} << 20, .indexBytesPerPage = vk::DeviceSize{4} << 20}) {}
 
 SceneView::~SceneView() {
@@ -92,6 +93,7 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
     return std::unexpected(registered.error());
   }
   view->gpuModels_ = std::make_unique<models::GpuModels>(viewer.device(), viewer.bindless(), viewer.uploader(), view->pool_, view->modelResources_);
+  view->gpuTextures_ = std::make_unique<textures::GpuTextures>(viewer.device(), viewer.bindless(), viewer.uploader(), view->textureResources_);
   std::expected<std::unique_ptr<scene::ScenePass>, std::string> pass =
       scene::ScenePass::create(viewer.device(), viewer.bindless(), viewer.pipelines(), viewer.frames().framesInFlight(), scene::ScenePass::Options{});
   if (!pass) {
@@ -125,6 +127,9 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
   hooks.reload = [self](edit::Document &document) { document.resolveReload(*self->sceneRef_, self->sceneRef_.version()); };
   view->workspace_->add(*view->document_, std::move(hooks));
   view->appliedRevision_ = view->document_->revision();
+  // The tile of a generator, if the scene has one: its document is the workspace's second.
+  view->terrain_ = std::make_unique<TerrainView>(viewer.application(), view->pool_, viewer.uploader(), *view->gpuTextures_, *view->workspace_);
+  view->terrain_->configure(view->state_.world().terrain);
 
   logging::info(channel, "scene {}: {} frames, {} objects, {} places, {} models", view->scenePath_, view->state_.tree().size(),
                 view->state_.world().objects.size(), view->state_.world().places.size(), view->state_.world().models.size());
@@ -142,6 +147,9 @@ bool SceneView::rebuild(SceneFile const &file) {
     if (held_.insert(model).second) {
       gpuModels_->acquire(model);
     }
+  }
+  if (terrain_ != nullptr) {
+    terrain_->configure(state_.world().terrain);
   }
   return true;
 }
@@ -175,6 +183,8 @@ void SceneView::beforeFrame(frame::Viewer &viewer, frame::LoopState &) {
   workspace_->update();
   applyEdits();
   gpuModels_->update(std::uint64_t{4} << 20);
+  gpuTextures_->update(std::uint64_t{4} << 20);
+  terrain_->beforeFrame();
 }
 
 Controls SceneView::controlsFrom(input::InputState const &input) const {
@@ -221,6 +231,7 @@ void SceneView::draw(frame::FrameInput const &input) {
       list_.add(state_.tree(), state_.locals(), state_.camera(), object.placement, *model, object.tint);
     }
   }
+  terrain_->draw(list_, state_.tree(), state_.locals(), state_.camera());
 
   scene::Sun sun;
   sun.direction = state_.sunDirection();
@@ -273,6 +284,7 @@ void SceneView::widgets() {
       pendingGoTo_ = i;
     }
   }
+  terrain_->widgets();
   ImGui::Separator();
   ImGui::SliderFloat("exposure", &exposure_, 0.05f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
   models::GpuModelStats const models = gpuModels_->stats();

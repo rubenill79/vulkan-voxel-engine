@@ -95,6 +95,42 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     }
     world.places.push_back(ResolvedPlace{place.name, *frame, place.position, place.lookAt});
   }
+
+  if (file.terrain) {
+    SceneTerrain const &terrain = *file.terrain;
+    auto const fail = [&](std::string_view field, std::string const &what) { return std::unexpected(std::format("$.terrain.{} {}", field, what)); };
+    if (terrain.graph.empty()) {
+      return fail("graph", "is empty: a terrain needs a generator document");
+    }
+    std::optional<universe::FrameId> const frame = world.frames.find(terrain.frame);
+    if (!frame) {
+      return fail("frame", std::format("is \"{}\", which is not the name of a frame", terrain.frame));
+    }
+    if (!finite(terrain.position)) {
+      return fail("position", "has a number that is not finite");
+    }
+    if (!finite(terrain.tint)) {
+      return fail("tint", "has a number that is not finite");
+    }
+    if (terrain.samples < 2 || terrain.samples > maxTerrainSamples) {
+      return fail("samples", std::format("is {}, not from 2 to {}", terrain.samples, maxTerrainSamples));
+    }
+    ResolvedTerrain resolved;
+    resolved.graph = terrain.graph;
+    resolved.ramp = terrain.ramp;
+    resolved.frame = *frame;
+    resolved.placement = scene::Placement{*frame, terrain.position, glm::dquat{1.0, 0.0, 0.0, 0.0}, 1.0};
+    resolved.tile.originX = terrain.origin.x;
+    resolved.tile.originY = terrain.origin.y;
+    resolved.tile.spacing = terrain.spacing;
+    resolved.tile.count = terrain.samples;
+    resolved.tile.seed = terrain.seed;
+    resolved.tint = glm::vec4(terrain.tint, 1.0f);
+    if (std::optional<std::string> const problem = gen::checkTile(resolved.tile)) {
+      return fail("tile", std::format("is not one: {}", *problem));
+    }
+    world.terrain = std::move(resolved);
+  }
   return world;
 }
 

@@ -46,6 +46,22 @@
     {"name": "1 AU out", "frame": "sol", "position": [0, -1.5e11, 3.0e10], "lookAt": [0, 0, 0]},
     {"name": "The planet", "frame": "earth", "position": [0, -3.0e7, 1.4e7], "lookAt": [0, 0, 0]},
     {"name": "The moon's beacon", "frame": "moon", "position": [0, -6000, 1738300], "lookAt": [0, 0, 1737800]},
-    {"name": "The ground", "frame": "earth.surface", "position": [0, -5, 1.7], "lookAt": [0, 20, 2]}
-  ]
+    {"name": "The ground", "frame": "earth.surface", "position": [0, -5, 1.7], "lookAt": [0, 20, 2]},
+    {"name": "The terrain", "frame": "earth.surface", "position": [0, 1800, 450], "lookAt": [0, 2900, 30]}
+  ],
+
+  // A tile of the generator in generators/terrain.generator.json (Docs/adr/014-generation-graph.md): 192 x 192 of the generator's own samples, 8 m apart, a square
+  // kilometre and a half beyond the far edge of the ground, with the sea at the ground's level (the field's height 36 is the surface frame's z = 0). Open the
+  // Inspector window of the generator (F1) and change a number: the tile is made again. Its colour is the picture `ramp`, read along x by the height.
+  "terrain": {
+    "graph": "generators/terrain.generator.json",
+    "frame": "earth.surface",
+    "position": [-764, 2100, -36],
+    "origin": [0, 0],
+    "spacing": 8,
+    "samples": 192,
+    "seed": 1337,
+    "ramp": "textures/height-ramp.png",
+    "tint": [1, 1, 1]
+  }
 }

@@ -36,7 +36,9 @@ graph (ADR 011, **[P]**, coded 2026-10-27, committed as 2d54d1d: passes that dec
 operations derived, transient images pooled for each frame slot, the plan readable as data; the scene and the window's clear are drawn
 through it) and, as the first piece of phase 3, documents with undo, a reflection-driven inspector and a first editor window (ADR 013, **[P]**, coded
 2026-11-15, not committed: `Core/Include/Edit/` for the pure half and a new `Editor` library for the ImGui half; `Game --scene` has an Inspector window
-for its scene file). `Game` is a headless
+for its scene file) and, as the second piece of phase 3, **terrain as data**: a generation graph evaluated on the CPU to the same bits as S3's hand-written generator,
+a tile of its own samples drawn as a live preview (ADR 014, **[P]**, coded 2026-11-17 and 2026-11-18, committed 2026-11-19: `Core/Include/Gen/`; `Game --scene` draws the tile of a
+generator document that a second Inspector window edits). `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input; `--window` opens a window and clears it). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
 thread count; CI also runs it with the hashes pinned, which meets phase 1's exit criterion (2026-10-20). The headless half
@@ -198,7 +200,7 @@ the math tests, `RenderTests` and `RenderGpuTests`, the graphics layer's, and `E
   fuzzing of the loaders, once those exist.
 - **Image regression and budgets** for rendering, from phase 2: frozen poses compared with a tolerance, zero validation
   errors in a scripted run, performance numbers tracked.
-- **Render** (ADR 009 section G): **`RenderTests`** (`Tests/Render/`, 333 cases and about 368,300 assertions; Debug 12.5 s
+- **Render** (ADR 009 section G): **`RenderTests`** (`Tests/Render/`, 334 cases and about 368,300 assertions; Debug 12.5 s
   and Release 1.2 s) holds what needs no GPU and runs everywhere, CI
   included: the policy functions (which frame to wait for, the slot, present mode, surface format, extent, image count, what to do
   about a framebuffer), the scoring and feature check of devices on made-up candidates, the retirement list (8 threads
@@ -212,7 +214,7 @@ the math tests, `RenderTests` and `RenderGpuTests`, the graphics layer's, and `E
   chain from an edit of a picture or a model to the resource reloaded in place, and, where the SDK's `slang.dll` is found, the
   Slang compiler, the importer and a shader reloaded through the
   asset database; **those say `skipped` and return when there is no compiler** (run `RenderTests -s` and look). **`RenderGpuTests`**
-  (`Tests/RenderGpu/`, 145 cases and 101,116 assertions, Debug 35.4 s and Release 34.5 s, a `gpu::World` that makes a device for no
+  (`Tests/RenderGpu/`, 148 cases and 101,186 assertions, Release 51 s through CTest, a `gpu::World` that makes a device for no
   surface; the bindless set, uploads, textures, the mesh pool, models, pipelines, the render graph's executor and pools and the scene, with **image regression**: a frozen
   scene drawn offscreen and read back, compared with a tolerance of two levels, the same object at 1 m, 1 km, 1,000 km and 1 AU) renders offscreen and never opens a
   window; it is built only with `-DENGINE_GPU_TESTS=ON` and registered under the label `gpu` (`ctest -L gpu`, TIMEOUT 300), CI
@@ -221,7 +223,7 @@ the math tests, `RenderTests` and `RenderGpuTests`, the graphics layer's, and `E
   ADR 011: a barrier a pass lacks is a message like any other). On this machine check `nvidia-smi` first, keep
   the runs short, and do not run it while the owner is playing. A single case run with doctest's `-s` crashes in
   `UploadTests.cpp` (a dangling string in a stringified `CHECK`; older than the graph): run without `-s`.
-- **Editor** (ADR 013): **`EditorTests`** (`Tests/Editor/`, 54 cases and 613 assertions, no GPU and no window, so they need no special machine and are built with everything else, one CTest entry for each case; not run on Linux yet, only syntax-checked)
+- **Editor** (ADR 013): **`EditorTests`** (`Tests/Editor/`, 56 cases and 668 assertions (the last two, `GeneratorEditTests.cpp`, are ADR 014's), no GPU and no window, so they need no special machine and are built with everything else, one CTest entry for each case; not run on Linux yet, only syntax-checked)
   draws the inspector and the workspace on a **headless ImGui context** (`Tests/Editor/EditorHarness.hpp`: a `Screen` with `frame`, `hover`, `click`,
   `drag`, `press`, `type`, `tap` and `item(name)`, which says where an item was drawn, because the inspector's `InspectorOptions::onItem` (and
   `WorkspaceOptions::onItem`) names each item by its path and a suffix: `$.items[1]#remove`, `$.tags#key`, `$.model#unknown`, `reload`, `keep-mine`,
@@ -281,7 +283,8 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
   freed block mapped.
 
 **`FmaTests`** (`Tests/Fma/`, x86 only) is the safety net under the rule "no fused multiply-add": the tests of `Tests/Math/`
-and (since 2026-10-21) of `Tests/Universe/`, with `Core/Src/Universe/Frames.cpp` compiled in too, compiled a second time with
+and (since 2026-10-21) of `Tests/Universe/`, with `Core/Src/Universe/Frames.cpp` compiled in too, and (since 2026-11-17) the evaluator's (`Tests/Gen/Evaluate*.cpp`, with
+`Core/Src/Gen/{Ops,Program,Evaluate}.cpp`), compiled a second time with
 `-mfma -O2` (the optimization is forced in every build type, because clang does not fuse at
 `-O0` and a Debug run would prove nothing), which must give the same pinned values and golden hashes as `CoreTests`. It
 passes only because `Core` carries `-ffp-contract=off` as a PUBLIC option: take that out and three tests fail (tried).
@@ -365,7 +368,16 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   comments are never touched), that a change on disk under unsaved edits shows a banner with Reload and Keep mine, that the pure half lives in
   `Core/Include/Edit/` and the drawing in a new `Editor` library, and that undo is per document. The code differs from the record in a few places that the
   "Result" lists: a sequence is drawn a page at a time and not through a clipper, adding to or removing from a sequence is an edit of the whole sequence,
-  a save is recognized as ours by value (the last eight), and the shortcuts read the raw bindings (ImGui's capture flag is up over any clicked window).
+  a save is recognized as ours by value (the last eight), and the shortcuts read the raw bindings (ImGui's capture flag is up over any clicked window), and
+  `014-generation-graph.md`, **proposed 2026-11-17, its four questions taken as answered with the recommendations the same day ("ADR 014", then "all recommended"), coded and tested 2026-11-17 and 2026-11-18 with its "Result", committed 2026-11-19, never run in a window** (the second piece of phase 3 and its exit criterion): terrain as data, a graph of named
+  nodes (`{op, inputs by port name, params by name}`) beside a fixed column-rules structure, a described value so that documents, undo, the inspector, live
+  reload and the editor layer of ADR 013 work on it unchanged; compiled once and evaluated on the CPU over batches of sample points (a loop for each node,
+  exact operations only, no fused node), held to **S3's pinned generation hash `597a2e4fad553cd3` at 0, 1, 4 and 16 workers** through a new `--generator` option of
+  the spike (**met**, and **the speed bar of at most 1.5 times the hand-written generator is met with 1.16 to 1.18**); a preview that is a tile of the generator's own samples, meshed and drawn in `Game --scene`, regenerated on jobs and cancelled by the next edit;
+  the pure half in `Core/Include/Gen/`. The questions were the evaluation model, the CPU tile preview, no GPU evaluation in version 1, and a uniform node with an op
+  table and no `Variant` kind in serialization. The code differs from the record in a few places that the "Result" lists (the mesh is put in the pool on the owner thread,
+  the preview service and the mesher are in `Core` and not in `Game`, the carving field is gathered across columns, the evaluator works 256 points at a time).
+  It also paid a debt of ADR 002: the scan of deterministic code for banned calls, run as a test.
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan (`S3/` is the exception for now: see its last
@@ -381,7 +393,10 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   if the generation hash differs. The same work also runs as a `jobs::TaskGraph` (a node per chunk and a node per column,
   `--no-graph` leaves it out), so the pinned entry holds the hashes through the graph as well (that doubled its Debug time,
   44 s to 85 s here, and its `TIMEOUT` is 900 s; the control runs with `--no-graph`); the empty-node probe has columns for
-  it. Delete the folder when a real generator and mesher take that job (phase 5). The result is
+  it. **`--generator <file>`** (ADR 014) generates from a generation-graph document instead of `Terrain.cpp` (`Spikes/S3/s3.generator.json`), and the CTest entry
+  `spike_s3_generator_document_gives_the_pinned_hashes_at_every_worker_count` (label `golden`) holds the same two hashes with it at 0, 1, 4 and 16 workers; the document costs
+  **1.16 to 1.18 times the hand-written generator** at 0, 1 and 16 workers (Release, idle machine, twice; the 4-worker rows moved between runs by more than the ratio).
+  Delete the folder when a real generator and mesher take that job (phase 5). The result is
   in the plan, section 8.1. `S1/` is `spike_s1`, the headless half of spike S1 (ADR 008): a flight from 1 AU to 1 m
   (camera-relative offsets in pixels at 3840 x 2160, against `double` and `float` positions in the root frame), the round
   trip through the frame tree, the drift of a `double` clock against the integer one, the drift of `position += velocity *
@@ -606,7 +621,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   for a save that was asked for; the editor shares the debug windows' switch (F1); `--scene-check` has 103 more lines of checks for it. **Measured**
   (Release, a headless context with no renderer): an empty window is 1.7 to 2.8 microseconds a frame, the scene file's inspector 40 to 57, **a page of 100 rows
   126 to 187 and of 500 rows 0.90 to 0.95 ms (1.2 to 1.9 microseconds a row), whatever the length of the sequence**, an edit of a position holds 871 bytes
-  and undoes in about 1 microsecond. **Tested** by `EditorTests` (54 cases, 613 assertions; see "Testing") and **156 deliberate breakages of the drawn half,
+  and undoes in about 1 microsecond. **Tested** by `EditorTests` (54 cases and 613 assertions when it was written, 56 and 668 with ADR 014's two; see "Testing") and **156 deliberate breakages of the drawn half,
   130 caught and 26 that cannot be told apart** (5 of the workspace and 21 of the inspector, almost all of them the text that is drawn, which nothing reads;
   the ADR lists them). **Not shown:** a window (how a drag feels, the layout, the look of the banner and the menu, F1 and Ctrl+S in the real viewer: the
   owner's `Game.exe --scene`), an offscreen image of the inspector, anything on Linux beyond the syntax check of the 17 new or changed `.cpp`.
@@ -721,6 +736,49 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   tests and 2 were dead lines, removed from `Document.cpp`; the 11 are listed in the ADR). Not there yet: element-wise insert and erase of a sequence (an
   edit of the whole sequence is 1.28 MB for 10,000 floats and 427 bytes for an edit of one element), a history counted in a category by any program,
   a second kind of document, anything on Linux beyond the syntax check.
+- **Gen** (`Core/Include/Gen/`, `Core/Src/Gen/`, namespace `gen`; ADR 014, coded 2026-11-17 and 2026-11-18, **[P]**, committed 2026-11-19): terrain as data, with no graphics in it. **`Graph.hpp`**
+  is the document, a described value (`ENGINE_TYPE` "gen.Graph"): `Node{name, op, inputs by port name, params by name}` in any order (a name may point forward) and, when the generator makes
+  blocks, **`Rules.hpp`**'s `ColumnRules` (the fixed structure beside the graph: which field is the ground, profiles by the surface level with a top, a soil and a cap, a cover that
+  covers one column in `oneIn`, the caves and the sea, blocks by name), so documents, undo, the inspector, live reload and the editor layer work on it with no code of their own. **`Ops.hpp`**
+  is the op table, **28 ops** and the one place that says what each takes, gives, costs and how it runs: the sample point (`position.x/y/z`, `F64`: a coordinate is never a `float`), domain
+  arithmetic (`f64.scale/offset/add/mul/to_f32`), noise (`noise.gradient2/gradient3/fractal2/ridged2`) and field arithmetic on `F32` (`f32.const/add/sub/mul/div/min/max/abs/neg/clamp/mix/
+  smoothstep/smootherstep/pow/exp/log`); **no multiply-add op**, so the order of association is the graph's own. **`Program.hpp`**: `compile(graph, outputs, Limits)` gives a `Program`
+  (plain data: for each output the steps that make it, every input before its user) or `Diagnostics` that **report every problem** (the first 20 and a count of the rest) in a sentence that
+  names the node and the field in the path the file's reader would give (`$.nodes[3] ("rise").inputs.in: ...`); **no graph, however wrong, reaches an `ENGINE_CHECK` or runs for long**
+  (limits, proposals: 4,096 nodes, depth 64, a name of 128 bytes, a cost of 100,000 for a sample; `clip` shows a name as 48 bytes at most, never cutting a UTF-8 sequence, with a control
+  character as `?`). **`Evaluate.hpp`**: `evaluate(program, entry, Batch, out, arena)` runs a batch of points with **one tight loop for each op**, registers from a scratch arena (nothing from the
+  heap), **in tiles of 256 points** (`tilePoints`) so the registers stay in the first cache; **each lane is a pure function of its point and the seed**, so the size of the batch, the order
+  of its lanes and its neighbours change no bit. **`Generator.hpp`**: `compileGenerator(document, Palette, Limits)` checks the rules with the graph and resolves block names
+  (a name the palette lacks is a refusal that names the place), and `generateColumn(generator, ColumnRequest{originX, originY, width = 16, seed}, sink, arena)` makes columns of blocks: the surface over the
+  whole footprint at once, the carving field gathered **across columns up to 4,096 points** (`gatherPoints`) into one evaluation, the rules as plain integer code; **`Math` gained the
+  column forms of the 3D gradient** (`hashPlane`, `hashWithHeight`, `Gradient3Plane`, `gradient3At`) with the one-piece `gradient` kept, the same bits. **The document that reproduces S3
+  gives the very bytes of S3's hand-written generator** (generation hash `597a2e4fad553cd3` at 0, 1, 4 and 16 workers), through `spike_s3 --generator`. **`Tile.hpp`**: a tile
+  (`TileRequest{originX, originY, spacing = 4.0, count = 256, seed}`, at most 2,048 a side) is the surface field **at those points: the terrain itself, not an approximation**, the same function
+  `generateColumn` floors into blocks, and the far-terrain model of the plan is this function on a bigger grid; `checkTile` says in a sentence what is wrong with a request (it comes from a scene
+  file or an inspector). **`Preview.hpp`**: `TileService` (`TileServiceOptions{rowsPerPiece = 4, priority}`) regenerates tiles on the job system as the document is edited, **the next request cancels the queued
+  pieces of the one before** (ADR 007), a request's work is a group of jobs of a few rows, **only the newest result is handed out** (one that finishes after a newer request began is
+  dropped and counted, like a stale import), a request no longer wanted is kept until its jobs have finished because a job holds its buffers, and the last piece runs the request's `finish`
+  (the product, a mesh, once, from the whole tile and never for a cancelled one). **`TilePreview`** (`TilePreview.hpp`) is the glue between an `edit::Document` of a `GraphFile` and the
+  service: `update(document, TileRequest, finish)` once a frame gives `Outcome{Unchanged, Requested, Refused}`, **a document that does not compile keeps the last tile** and `problem()` says why
+  in the compiler's words. **`TileMesh.hpp`**: `buildTileMesh` makes the grid mesh of a tile in the engine's 32-byte vertex (position, normal from central differences, a texcoord whose `u` is the
+  height's place between the lowest and the highest surface the rules allow, a lookup into a ramp image that is an asset), counter-clockwise from +z, in the tile's own coordinates so the numbers
+  stay small wherever the tile is. **In `Game --scene`** (`Game/Src/TerrainView.{hpp,cpp}`): the scene file's `terrain` entry names a generator document
+  (`Game/Resources/generators/terrain.generator.json`), kept as a working copy in a second window of the workspace with its own history, compiled into a tile on the jobs on each revision;
+  **the mesh is put in the mesh pool on the owner thread** and drawn like an object by `SceneList::addMesh`, camera-relative, in the frame the entry names. **Measured** (Release, 8 cores and
+  16 threads; throwaway probes, not in the repository): the speed ratio above; **the time from a request to an installed tile of 256 x 256 samples is 6.2 ms with 0 workers, 3.2 with 1, 1.36
+  with 4 and 0.95 with 16** (94.6 ns a sample on one thread, 14.5 ns with 16; 128 x 128: 1.57, 0.82, 0.36, 0.29 ms; 512 x 512: 26, 13.3, 6.3, 3.6), **and the mesh of a 256 x 256 tile is 0.90 ms
+  on the finishing job** (65,536 vertices and 390,150 indices, 3.5 MiB). **Tested** by 140 cases in `Tests/Gen/` and 5 for the Math column functions, plus the evaluator under `FmaTests` and a
+  control, **`gen_evaluator_that_may_fuse_gives_other_hashes`** (`Tests/GenFusedControl/`: the evaluator built with `-ffp-contract=fast` changes the hash, so a pass means something);
+  `BannedCallsTests` **pays ADR 002's debt**: a scan of `Core/Src/Gen/`, `Core/Include/Gen/` and the sources of `Math/` and `Universe/` for the C library's math functions, run as a test;
+  the tile's drawing has three `RenderGpuTests` image regressions and two `EditorTests` cases (a drag through the inspector is one edit and an undo brings the first tile back bit for bit; an
+  op that does not exist is refused with the compiler's words and keeps the last tile). **Operator mutation testing of the code: 1,129 mutants in `Core/Src/Gen/` and its headers, 957 caught, 93 that
+  do not compile and 79 that survive, all judged equivalent or out of reach (defaults that are overwritten, capacities, speed-only caches, comparisons whose two sides give the same value, the
+  bounds of a mesh that cannot be otherwise), and 41 of the Math column functions, 39 caught and 1 equivalent**; it found a hollow test (a one-input op fed from the register that is also the
+  unset input), loops that run one lane too far (invisible to results: a canary arena in `Tests/Support/CanaryResource.hpp` shows them now), the off-by-one of the piece that makes the
+  product, and dead state in the compiler (removed). **Known limitation:** with newest-only results and cancel-on-edit, **a continuous drag installs nothing until it ends if one tile takes
+  longer than the time between two edits** (not so at 256 x 256, 1 to 6 ms). **Not shown:** a window (how a drag feels, the look of the ramp and the sea), the GPU cost of the tile, anything on Linux
+  beyond the syntax check of the 31 new or changed `.cpp`. Not there yet: a node canvas, sub-graphs, incremental evaluation, a second field as a texture, an op defined by a mod, a `Variant`
+  in serialization, the far-terrain tile as this function over a bigger grid, caves and block types in the preview.
 - **Resources** (`Core/Include/Resources/`, header-only, namespace `resources`): `ResourceCache<T>`, the CPU side of
   loaded assets. One cache per resource type, owned by whichever system needs it (no global manager), built from a
   loader function `AssetId -> std::expected<T, std::string>`, so it needs no files and no GPU. `acquire(id)` returns an
@@ -1405,7 +1463,7 @@ it sets the default of `log.level`); a problem is a
   `Tests/RenderGpu/` and `Tests/Editor/`, which are `Render`'s and the editor's: `RenderTests`, `RenderGpuTests` under `-DENGINE_GPU_TESTS=ON` and `EditorTests`) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
   `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
-  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/`, `Tests/Assets/`, `Tests/App/` and `Tests/Universe/`; helpers the
+  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/`, `Tests/Assets/`, `Tests/App/`, `Tests/Universe/` and `Tests/Gen/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room; `Support/Process.hpp` runs a program and says how it ended; `Support/RandomValue.hpp` makes random
@@ -1421,7 +1479,9 @@ it sets the default of `log.level`); a problem is a
   `Support/DoubleDoubleReference.hpp` (a double-double arithmetic written apart from the engine's, with `sqrt`),
   `Support/PoseReference.hpp` (poses and routes through the frame tree in that arithmetic: `toRoot`, `fromRoot`, `distance`)
   and `Support/TrigVectors.hpp` (pinned arguments and values of the `double` trig functions) are the reference of the
-  numeric model's tests and of spike S1).
+  numeric model's tests and of spike S1) and `Support/GenFixtures.hpp` (the generation graph's documents, palettes and golden hashes) and `Support/CanaryResource.hpp` (a `pmr` resource
+  that puts a byte pattern after each block it hands out, so that a write one lane past the end shows) are the generation graph's tests'. `Tests/GenFusedControl/` is a program of
+  its own, like `Tests/Fma/`: the evaluator and its sources built with `-ffp-contract=fast`, run by the CTest entry `gen_evaluator_that_may_fuse_gives_other_hashes` (x86 only; exit 77 is skipped).
   `Tests/CrashHelper/` is not part of
   `CoreTests`: it is a program of its own that crashes on purpose, in thirteen ways, and the tests of `Tests/Crash/` start
   it as a child process and read the report it leaves (a test cannot crash itself). `Tests/Dependencies/doctest` is a git submodule,
@@ -1444,13 +1504,15 @@ it sets the default of `log.level`); a problem is a
   body turning and a surface frame, the Moon, cubes of 1, 3 and 10 m and a 4 km ground, as data (`universe::FrameEntry`) that reloads live and
   keeps the last good scene when an edit is wrong; WASD and the mouse steer, the wheel scales a speed that follows the distance to the nearest
   surface, the camera is handed from frame to frame as it flies (hysteresis 1.25), `time.*` actions run and warp the clock, and an ImGui "Scene"
-  window lists the places (the star, 1 AU, the planet, the moon's beacon, the ground); the `engine` layer of the file system is `Render/Resources`
+  window lists the places (the star, 1 AU, the planet, the moon's beacon, the ground, the terrain); **a `terrain` entry in the scene file (ADR 014) names a generator document whose tile, 192 x 192 samples
+  from the demo's origin, is generated on the jobs, meshed and drawn like an object with a height ramp, and a second Inspector window edits the generator (its own history, its problems shown in the
+  compiler's words, the last tile kept)**; the `engine` layer of the file system is `Render/Resources`
   (copied to `EngineResources` in a Release build). `--debug-ui` shows the debug windows from the start. **`--scene-check`** is the same logic with
-  no window and no GPU (154 checks: the frame tree and the models through the importers, every refusal, the steering and speed law, the handover,
-  the clock, a flight from 1 AU to the Moon's beacon); it is the CTest entry `game_scene_check` (registered in the root `CMakeLists.txt`, because an
-  `add_test` made before `enable_testing()` is dropped silently). Sources: `Game/Src/Scene{Data,State,View,Check}.cpp`. The owner's run:
+  no window and no GPU (213 checks, 37 of them the terrain's: the frame tree and the models through the importers, every refusal, the steering and speed law, the handover,
+  the clock, a flight from 1 AU to the Moon's beacon, the generator document and its tile); it is the CTest entry `game_scene_check` (registered in the root `CMakeLists.txt`, because an
+  `add_test` made before `enable_testing()` is dropped silently). Sources: `Game/Src/Scene{Data,State,View,Check}.cpp` and `Game/Src/TerrainView.{hpp,cpp}`. The owner's run:
   `Game.exe --scene`. Owns
-  `Game/Resources/` (assets, shaders, `models/cube.gltf`, `models/checker.png`, `scenes/`). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
+  `Game/Resources/` (assets, shaders, `models/cube.gltf`, `models/checker.png`, `scenes/`, `generators/`, `textures/`). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
   guarded with `if(EXISTS ...)` (its input doesn't exist yet, so today it is skipped); the asset pipeline of the plan
   (A10) replaces it. There is no step for textures or models: nothing is copied yet.

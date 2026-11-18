@@ -1,0 +1,51 @@
+// Spike S3's terrain (Terrain.cpp, generateColumn) as a generator document (Docs/adr/014-generation-graph.md, section G). Frozen: the pinned generation hash
+// 597a2e4fad553cd3 is a property of exactly these numbers, so an edit here is a stated change of that hash (CTest: spike_s3_generator_document_gives_the_pinned_hashes_at_every_worker_count).
+//
+//   continent = fractal(x / 256, y / 256, 4 octaves, seed)             mountain = ridged(x / 128, y / 128, 4 octaves, seed + 17)
+//   rise      = smoothstep(-0.1, 0.25, continent)
+//   height    = (44 + 60 * continent) + ((80 * mountain) * rise)       (the association is the source's: three nodes, no multiply-add)
+//   cave      = gradient(x * 0.045, y * 0.045, z * 0.06, seed + 99)
+{
+  "$version": 1,
+  "nodes": [
+    {"name": "x", "op": "position.x"},
+    {"name": "y", "op": "position.y"},
+    {"name": "z", "op": "position.z"},
+    {"name": "cx", "op": "f64.scale", "inputs": {"in": "x"}, "params": {"by": 0.00390625}},
+    {"name": "cy", "op": "f64.scale", "inputs": {"in": "y"}, "params": {"by": 0.00390625}},
+    {"name": "continent", "op": "noise.fractal2", "inputs": {"x": "cx", "y": "cy"}, "params": {"octaves": 4, "seed": 0}},
+    {"name": "mx", "op": "f64.scale", "inputs": {"in": "x"}, "params": {"by": 0.0078125}},
+    {"name": "my", "op": "f64.scale", "inputs": {"in": "y"}, "params": {"by": 0.0078125}},
+    {"name": "mountain", "op": "noise.ridged2", "inputs": {"x": "mx", "y": "my"}, "params": {"octaves": 4, "seed": 17}},
+    {"name": "rise", "op": "f32.smoothstep", "inputs": {"in": "continent"}, "params": {"edge0": -0.1, "edge1": 0.25}},
+    {"name": "c44", "op": "f32.const", "params": {"value": 44.0}},
+    {"name": "c60", "op": "f32.const", "params": {"value": 60.0}},
+    {"name": "c80", "op": "f32.const", "params": {"value": 80.0}},
+    {"name": "lowland", "op": "f32.mul", "inputs": {"a": "c60", "b": "continent"}},
+    {"name": "base", "op": "f32.add", "inputs": {"a": "c44", "b": "lowland"}},
+    {"name": "peaks", "op": "f32.mul", "inputs": {"a": "c80", "b": "mountain"}},
+    {"name": "ridges", "op": "f32.mul", "inputs": {"a": "peaks", "b": "rise"}},
+    {"name": "height", "op": "f32.add", "inputs": {"a": "base", "b": "ridges"}},
+    {"name": "caveX", "op": "f64.scale", "inputs": {"in": "x"}, "params": {"by": 0.045}},
+    {"name": "caveY", "op": "f64.scale", "inputs": {"in": "y"}, "params": {"by": 0.045}},
+    {"name": "caveZ", "op": "f64.scale", "inputs": {"in": "z"}, "params": {"by": 0.06}},
+    {"name": "cave", "op": "noise.gradient3", "inputs": {"x": "caveX", "y": "caveY", "z": "caveZ"}, "params": {"seed": 99}}
+  ],
+  "columns": {
+    "height": 128,
+    "base": "stone",
+    "empty": "air",
+    "soilDepth": 4,
+    "surface": {"field": "height", "lowest": 2, "highest": 124},
+    "profiles": [
+      // A beach: the surface is within a block of the sea.
+      {"to": 37, "top": "sand", "soil": "sand"},
+      // Snow line: bare rock with snow on it.
+      {"from": 92, "top": "stone", "soil": "stone", "cap": "snow"},
+      // Everything else: grass over dirt, with a tuft on one column in eight.
+      {"top": "grass", "soil": "dirt", "cover": {"block": "tallgrass", "oneIn": 8, "seed": 3}}
+    ],
+    "carve": {"field": "cave", "threshold": 0.2, "lowest": 3, "margin": 4},
+    "sea": {"level": 36, "block": "water"}
+  }
+}
