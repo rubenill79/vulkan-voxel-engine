@@ -59,18 +59,20 @@ inline constexpr std::uint32_t maxTerrainSamples = 512;
  */
 struct SceneTerrain {
   /**
-   * The virtual path of the generator document. The default is the demo's own, so that ticking `terrain` in the Inspector (an optional is made from the
-   * struct's defaults) gives an entry that names a document that exists; the frame has no default, since a frame is a name in this scene.
+   * **The defaults are the demo scene's own tile** (`scenes/demo.scene.json`), because ticking `terrain` in the Inspector makes the optional from the struct's
+   * defaults: an entry that was only a default `graph` was refused for its frame, and one with no defaults at all for its graph, and the owner's first run
+   * of `--scene` met both. A check holds this to the demo's file, field by field, so the two cannot drift apart.
+   * The virtual path of the generator document.
    */
   std::string graph = "generators/terrain.generator.json";
   /** The frame the tile sits in, and where in it the tile's first sample is (the corner with the smallest x and y; z is where height 0 would be). */
-  std::string frame;
-  glm::dvec3 position{0.0};
+  std::string frame = "earth.surface";
+  glm::dvec3 position{-764.0, 2100.0, -36.0};
   /** Where in the generator's plane the first sample is, in blocks. */
   glm::dvec2 origin{0.0};
   /** The distance between two samples, in blocks (metres), and how many there are along each side: 2 to `maxTerrainSamples`. */
   double spacing = 8.0;
-  std::uint32_t samples = 128;
+  std::uint32_t samples = 192;
   /** The world's seed. */
   std::uint32_t seed = 1337;
   /** A picture whose x is the height, from the lowest surface the rules allow to the highest; empty is one flat colour. */

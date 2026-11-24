@@ -430,12 +430,15 @@ The run showed no terrain at all, and 125 seconds in the scene was refused: `$.t
 Two things together. **A scene that the editor had saved on 15 November, in `<state>/editor/scenes/demo.scene.json`, shadowed the repository's file**: a saved file wins over the original by ADR 013's
 design, so the scene that was drawn had no `terrain` entry, and the startup log only said that the editor layer had replaced "1 files". The owner then ticked `terrain` in the scene's Inspector;
 an optional is made from the struct's defaults, so `graph` was empty. **The tests of this record could not see either**: they read the repository's files and never mount a person's editor layer. Three changes:
-the editor layer's mount now says in a warning which files it replaces in the layers below (the first eight, then a count, and the folder to move a copy out of); `SceneTerrain::graph` defaults to
-the demo's document, so a ticked `terrain` is refused for its frame alone, which has no sensible default; and that refusal now says to name the frame the tile sits in. Four new `CoreTests` cases
+the editor layer's mount now says in a warning which files it replaces in the layers below (the first eight, then a count, and the folder to move a copy out of); **`SceneTerrain`'s defaults are the demo's own tile**
+(its graph, frame `earth.surface`, position, origin, spacing, 192 samples, seed, ramp and tint), so a ticked `terrain` shows the terrain at once; and a frame that is empty is refused with the advice to name one. The first version of this fix
+gave only the graph a default and left the frame empty, on the reasoning that a frame is a name in the scene; **the owner's very next run met the refusal for the frame**, because a default that does not work when the box is ticked is no default,
+and the tests had checked the refusal's words and not what a person sees. The check that matters is now `checkTickedTerrain`: it ticks `terrain` through the scene's document, as the Inspector's checkbox does, and compares the tile it gets with the demo file's, field by field. Four new `CoreTests` cases
 (the warning names the replaced file and not an added one or an untouched one, says nothing when nothing is replaced, names the first eight in path order and counts the rest, and names exactly eight with no
-count) and four new checks in `--scene-check` (217 in all: the default, the refusal for the frame in words, a wrong name said as it is, and the entry that is accepted once a frame is typed in).
-**11 deliberate breakages of the new code, in a scratch copy, all caught** (the replaced-or-added test, the limit of eight at 7, 9, `<=` and `>=`, the separator before the first name, the singular, the
-early return for nothing replaced, the advice for an empty frame turned round, and the default graph taken out or changed); the whole of `CoreTests` passes in Debug (1,515 cases).
+count) and seven new checks in `--scene-check` (220 in all: the words for a wrong frame and for an empty one, the entry accepted with the frame renamed, and the four of `checkTickedTerrain`: unticking gives no tile, ticking gives one, in the demo's frame with its document, ramp and tint, asking for the demo's origin, spacing, samples and seed).
+**20 deliberate breakages of the new code, in a scratch copy, all caught**: 8 of the warning (the replaced-or-added test, the limit of eight at 7, 9, `<=` and `>=`, the separator before the first name, the singular, the
+early return for nothing replaced) and 12 of the scene's side (the advice for an empty frame turned round, and each default taken out or changed: graph twice, frame, position twice, origin, spacing, samples, seed, ramp and tint,
+which only the check that ticks `terrain` and compares with the demo's file can see); the whole of `CoreTests` passes in Debug (1,515 cases).
 
 ### A limitation, and what is not shown
 

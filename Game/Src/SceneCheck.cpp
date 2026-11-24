@@ -237,24 +237,23 @@ void checkWorld(Checker &check) {
     largest.terrain->samples = 2;
     check(buildWorld(largest).has_value(), "and the smallest");
   }
-  // What the Inspector makes when `terrain` is ticked: the optional is the struct's defaults. It names the demo's generator document and is refused for
-  // its frame alone, in words that say what to do; once a frame is typed the entry is a scene.
+  // The words of a refusal for the frame: a name that is wrong is said as it is, an empty one also says what to do, and a frame that is there is accepted.
+  // (The entry that the struct's defaults make names the demo's frame, which this tiny scene does not have; `checkTickedTerrain` holds it to the demo's file.)
   {
-    check(SceneTerrain{}.graph == "generators/terrain.generator.json", "a terrain made from the defaults names the demo's generator document");
-    SceneFile ticked = tinyScene();
-    ticked.terrain = SceneTerrain{};
-    std::expected<World, std::string> const refusedFrame = buildWorld(ticked);
-    check(!refusedFrame.has_value() && refusedFrame.error() == "$.terrain.frame is \"\", which is not the name of a frame: name the frame the tile sits in",
-          std::format("a terrain made from the defaults is refused for its frame alone, saying what to do{}", refusedFrame ? "" : ": " + refusedFrame.error()));
-    ticked.terrain->frame = "nowhere";
-    std::expected<World, std::string> const wrongFrame = buildWorld(ticked);
-    check(!wrongFrame.has_value() && wrongFrame.error() == "$.terrain.frame is \"nowhere\", which is not the name of a frame",
+    SceneFile named = tinyScene();
+    named.terrain = SceneTerrain{};
+    std::expected<World, std::string> const absent = buildWorld(named);
+    check(!absent.has_value() && absent.error() == "$.terrain.frame is \"earth.surface\", which is not the name of a frame",
           "a frame name that is wrong is said as it is, with no advice to name one");
-    ticked.terrain->frame = "a";
-    std::expected<World, std::string> const typed = buildWorld(ticked);
-    check(typed.has_value() && typed->terrain.has_value() && typed->terrain->graph == "generators/terrain.generator.json" && typed->terrain->tile.count == 128 &&
+    named.terrain->frame.clear();
+    std::expected<World, std::string> const empty = buildWorld(named);
+    check(!empty.has_value() && empty.error() == "$.terrain.frame is \"\", which is not the name of a frame: name the frame the tile sits in",
+          std::format("an empty frame name says what to do{}", empty ? "" : ": " + empty.error()));
+    named.terrain->frame = "a";
+    std::expected<World, std::string> const typed = buildWorld(named);
+    check(typed.has_value() && typed->terrain.has_value() && typed->terrain->graph == "generators/terrain.generator.json" && typed->terrain->tile.count == 192 &&
               typed->terrain->tile.spacing == 8.0,
-          "with a frame typed in, the entry made from the defaults is a terrain: the demo's document, 128 samples 8 m apart");
+          "with the demo's frame renamed to one this scene has, the entry made from the defaults is a terrain: the demo's document, 192 samples 8 m apart");
   }
   {
     std::expected<World, std::string> const built = buildWorld(tinyScene());
@@ -808,6 +807,44 @@ void checkDocument(Checker &check, SceneFile const &file) {
 }
 
 /**
+ * Ticking `terrain` in the Inspector, as the owner's first run of `--scene` did (Docs/adr/014-generation-graph.md, "Found in the owner's first `--scene` run"):
+ * the checkbox sets the optional to the default of its element, which is made from the struct's defaults. Through a document, as the Inspector does it, the
+ * scene is built without a tile when it is off and with one when it is on, and **the tile it gets is the demo's own, field by field**, so that a ticked box shows
+ * the terrain and a change to the demo's entry that is not made to the defaults too fails here.
+ */
+void checkTickedTerrain(Checker &check, SceneFile const &file) {
+  if (!file.terrain) {
+    check(false, "the demo scene has a terrain entry to hold the defaults to");
+    return;
+  }
+  SceneState original;
+  (void)original.apply(file);
+  std::unique_ptr<edit::Document> document = edit::Document::make<SceneFile>("demo.scene.json", file, "scenes/demo.scene.json", 1);
+
+  edit::SetOutcome const off = document->set(pathOf("$.terrain"), serialization::Value(), "terrain");
+  SceneState without;
+  check(off.applied && !document->get<SceneFile>().terrain.has_value() && without.apply(document->get<SceneFile>()).has_value() && !without.world().terrain.has_value(),
+        "unticking terrain in the Inspector gives a scene with no tile");
+
+  edit::SetOutcome const on = document->set(pathOf("$.terrain"), edit::defaultValue(serialization::typeOf<SceneTerrain>()), "terrain");
+  SceneState with;
+  std::expected<void, std::string> const applied = with.apply(document->get<SceneFile>());
+  check(on.applied && applied.has_value() && with.world().terrain.has_value(),
+        std::format("and ticking it again gives a scene with a tile, not a refusal{}", applied ? "" : ": " + applied.error()));
+  if (!applied || !with.world().terrain || !original.world().terrain) {
+    return;
+  }
+  ResolvedTerrain const &ticked = *with.world().terrain;
+  ResolvedTerrain const &demo = *original.world().terrain;
+  check(ticked.graph == demo.graph && ticked.ramp == demo.ramp && ticked.frame == demo.frame && ticked.placement.frame == demo.placement.frame &&
+            ticked.placement.position == demo.placement.position && ticked.tint == demo.tint,
+        "the tile that ticking gives is in the demo's frame at the demo's place, with the demo's generator, ramp and tint");
+  check(ticked.tile.originX == demo.tile.originX && ticked.tile.originY == demo.tile.originY && ticked.tile.spacing == demo.tile.spacing && ticked.tile.count == demo.tile.count &&
+            ticked.tile.seed == demo.tile.seed,
+        "and asks for the demo's tile: its origin, spacing, samples and seed");
+}
+
+/**
  * The scene's terrain through the real importers (Docs/adr/014-generation-graph.md, section E): the generator document is read as an asset, compiled, sampled and
  * meshed; the ramp is a picture the texture importer takes; the tile shows every kind of ground the ramp has a colour for; and an edit of one number of the
  * document, through the same `TilePreview` the scene uses, makes another tile, while an edit that does not compile keeps the last one.
@@ -1042,6 +1079,7 @@ int runSceneCheck(app::Application &application, std::string const &scenePath) {
   checkDistances(check);
   checkHandover(check);
   checkDocument(check, *file);
+  checkTickedTerrain(check, *file);
 
   logging::info(channel, "{}", check.problems == 0 ? "all checks passed" : std::format("{} checks failed", check.problems));
   return check.problems == 0 ? 0 : 1;
