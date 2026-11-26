@@ -108,6 +108,8 @@ TEST_CASE("the_op_table_is_pinned_as_text") {
       "noise.gradient3 -> F32 (x: F64, y: F64, z: F64) {seed = 0 in [0, 4294967295] whole} cost 40\n"
       "noise.fractal2 -> F32 (x: F64, y: F64) {octaves = 4 in [1, 16] whole, seed = 0 in [0, 4294967295] whole} cost 2 + 22 for each octave\n"
       "noise.ridged2 -> F32 (x: F64, y: F64) {octaves = 4 in [1, 16] whole, seed = 0 in [0, 4294967295] whole} cost 2 + 24 for each octave\n"
+      "noise.fractal3 -> F32 (x: F64, y: F64, z: F64) {octaves = 4 in [1, 16] whole, seed = 0 in [0, 4294967295] whole} cost 2 + 44 for each octave\n"
+      "noise.ridged3 -> F32 (x: F64, y: F64, z: F64) {octaves = 4 in [1, 16] whole, seed = 0 in [0, 4294967295] whole} cost 2 + 48 for each octave\n"
       "f32.const -> F32 () {value required in [-1e+30, 1e+30]} cost 1\n"
       "f32.add -> F32 (a: F32, b: F32) {} cost 1\n"
       "f32.sub -> F32 (a: F32, b: F32) {} cost 1\n"
@@ -171,6 +173,9 @@ TEST_CASE("the_cost_of_an_op_counts_its_octaves") {
   CHECK(gen::costOf(fractal, {4.0, 0.0}) == 2 + 4 * 22);
   CHECK(gen::costOf(fractal, {16.0, 7.0}) == 2 + 16 * 22);
   CHECK(gen::costOf(*gen::findOp("noise.ridged2"), {3.0, 0.0}) == 2 + 3 * 24);
+  // The 3D forms cost twice a 2D octave: the table's own units give a 3D gradient 40 against 20 (ADR 015).
+  CHECK(gen::costOf(*gen::findOp("noise.fractal3"), {5.0, 0.0}) == 2 + 5 * 44);
+  CHECK(gen::costOf(*gen::findOp("noise.ridged3"), {2.0, 9.0}) == 2 + 2 * 48);
   CHECK(gen::costOf(*gen::findOp("noise.gradient3"), {0.0}) == 40);
   CHECK(gen::costOf(*gen::findOp("f32.pow"), {}) == 60);
 }

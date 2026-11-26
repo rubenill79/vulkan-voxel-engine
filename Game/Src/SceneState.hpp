@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -65,7 +66,16 @@ public:
   /** The warps the clock steps through: 0 (stopped), real time, and powers of ten. */
   static constexpr std::int64_t warps[] = {0, 1, 10, 100, 1'000, 10'000, 100'000, 1'000'000};
 
+  /**
+   * The height of the planet's ground above its reference radius in a direction (a unit vector in the planet's frame), as it is drawn (the sea held at its level): what
+   * the planet's far terrain makes of the graph. Without one the ground is the sphere of the radius. It is asked on the owner thread, once or twice a frame.
+   */
+  using HeightProbe = std::function<double(glm::dvec3 const &direction)>;
+
   SceneState() = default;
+
+  /** @brief Where the ground of the scene's planet is (a probe survives a rebuilt scene). */
+  void setHeightProbe(HeightProbe probe) { probe_ = std::move(probe); }
 
   /**
    * @brief Use `file`: build its world and, when that works, replace the current one. The camera keeps its place if the new tree has a frame of the name
@@ -99,6 +109,8 @@ public:
   /** @brief The distance to the nearest object's surface (0 inside or touching), and which it is (an index into the world's objects), after the last step. */
   double nearestDistance() const noexcept { return nearestDistance_; }
   std::optional<std::size_t> nearestObject() const noexcept { return nearestObject_; }
+  /** @brief The planet's ground is nearer than any object (the planet entry's sphere with its height, under the camera). */
+  bool nearestIsPlanet() const noexcept { return nearestIsPlanet_; }
   /** @brief A unit vector toward the light in the axes of the camera's frame; +z when there is no sun or the camera is at it. */
   glm::vec3 sunDirection() const;
   /** @} */
@@ -111,6 +123,10 @@ public:
   double distanceToObject(ResolvedObject const &object) const;
   /** @brief `scale / distance to the centre` (at most 2): how big the object looks, the measure that decides the handover. */
   double apparentSize(ResolvedObject const &object) const;
+  /** @brief The height of the camera above the planet's ground, 0 at or under it; needs a planet in the world. */
+  double distanceToPlanet() const;
+  /** @brief The planet's diameter over the distance to its centre (at most 2), as `apparentSize` is for an object. */
+  double apparentSizeOfPlanet() const;
   /** @brief Hand the camera to `frame`: the same point and the same view, in the frame's axes, with the horizon levelled. */
   void handOver(universe::FrameId frame);
   /** @} */
@@ -130,6 +146,8 @@ private:
   double speed_ = minSpeed;
   double nearestDistance_ = 0.0;
   std::optional<std::size_t> nearestObject_;
+  bool nearestIsPlanet_ = false;
+  HeightProbe probe_;
   std::uint64_t handovers_ = 0;
 };
 

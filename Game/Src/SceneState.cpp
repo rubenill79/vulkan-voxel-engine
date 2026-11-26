@@ -156,22 +156,54 @@ double SceneState::apparentSize(ResolvedObject const &object) const {
   return scale / std::max(distance, 0.5 * scale);
 }
 
+double SceneState::distanceToPlanet() const {
+  ResolvedPlanet const &planet = *world_->planet;
+  glm::dvec3 const inPlanetFrame = tree().transform(locals_, camera_.position, camera_.frame, planet.frame);
+  double const radius = lengthOf(inPlanetFrame);
+  if (!(radius > 0.0)) {
+    return 0.0;
+  }
+  double const height = probe_ ? probe_(inPlanetFrame / radius) : 0.0;
+  return std::max(radius - (planet.shape.radius + height), 0.0);
+}
+
+double SceneState::apparentSizeOfPlanet() const {
+  ResolvedPlanet const &planet = *world_->planet;
+  glm::dvec3 const inPlanetFrame = tree().transform(locals_, camera_.position, camera_.frame, planet.frame);
+  double const diameter = 2.0 * planet.shape.radius;
+  return diameter / std::max(lengthOf(inPlanetFrame), planet.shape.radius);
+}
+
 void SceneState::chooseFrame() {
   std::optional<std::size_t> best;
+  bool bestIsPlanet = false;
   double bestSize = 0.0;
   double bestInCurrent = 0.0;
+  if (world_->planet) {
+    // The planet competes like an object whose size is its diameter: it hands the camera to its own frame from afar, and the ground beneath is what slows it.
+    bestSize = apparentSizeOfPlanet();
+    bestIsPlanet = true;
+    if (world_->planet->frame == camera_.frame) {
+      bestInCurrent = bestSize;
+    }
+  }
   for (std::size_t i = 0; i < world_->objects.size(); ++i) {
     ResolvedObject const &object = world_->objects[i];
     double const size = apparentSize(object);
     if (size > bestSize) {
       bestSize = size;
       best = i;
+      bestIsPlanet = false;
     }
     if (object.frame == camera_.frame) {
       bestInCurrent = std::max(bestInCurrent, size);
     }
   }
-  if (best && world_->objects[*best].frame != camera_.frame && bestSize > handoverRatio * bestInCurrent) {
+  if (bestIsPlanet) {
+    if (world_->planet->frame != camera_.frame && bestSize > handoverRatio * bestInCurrent) {
+      handOver(world_->planet->frame);
+    }
+  } else if (best && world_->objects[*best].frame != camera_.frame && bestSize > handoverRatio * bestInCurrent) {
     handOver(world_->objects[*best].frame);
   }
 }
@@ -199,6 +231,14 @@ void SceneState::measure() {
     }
   }
   nearestDistance_ = nearestObject_ ? best : 0.0;
+  nearestIsPlanet_ = false;
+  if (world_->planet) {
+    double const ground = distanceToPlanet();
+    if (!nearestObject_ || ground < nearestDistance_) {
+      nearestDistance_ = ground;
+      nearestIsPlanet_ = true;
+    }
+  }
   speed_ = std::max(minSpeed, speedFactor_ * nearestDistance_);
 }
 

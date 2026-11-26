@@ -1,0 +1,57 @@
+// A planet from orbit to the ground (Docs/adr/015-far-terrain-on-a-sphere.md): `Game --scene --scene-file scenes/planet.scene.json`. The frames are the demo scene's (a star,
+// a planet on a Kepler orbit, its tilted and spinning body, a moon); the planet is not a cube here but tiles of the generator in generators/planet.generator.json on a sphere
+// of the Earth's radius, chosen by what the camera sees and made on the jobs, the nearest first. Keys 1 to 8 go from 1 AU out, orbit and the moon down to the ground; the wheel and shift
+// scale the speed, which follows the distance to the ground. Edit the generator (F1, the second Inspector window) and the planet is made again from the camera outwards.
+{
+  "frames": [
+    {"name": "sol"},
+    {"name": "earth", "parent": "sol", "motion": "Orbit",
+     "orbit": {"semiMajorAxis": 1.495978707e11, "eccentricity": 0.0167, "periodSeconds": 31558149.8}},
+    // Its +z, the pole, is tilted 50 degrees toward the star, so the pole's side is lit; the body turns once in 86164 s.
+    {"name": "earth.body", "parent": "earth", "motion": "Spin", "axis": [0, 1, 0], "angle": -50,
+     "spin": {"axis": [0, 0, 1], "periodSeconds": 86164.1}},
+    {"name": "moon", "parent": "earth", "motion": "Orbit",
+     "orbit": {"semiMajorAxis": 3.844e8, "eccentricity": 0.0549, "inclination": 5.145, "longitudeOfAscendingNode": 125.08,
+               "argumentOfPeriapsis": 318.15, "meanAnomalyAtEpoch": 135.27, "periodSeconds": 2360591.5}}
+  ],
+
+  "sun": "sol",
+
+  "objects": [
+    {"name": "star", "frame": "sol", "scale": 1.392e9, "tint": [14, 10, 4]},
+    {"name": "moon", "frame": "moon", "scale": 3.474e6, "tint": [0.8, 0.8, 0.78]}
+  ],
+
+  // Positions are in the planet's body frame, metres from its centre; the pole is +z. Places 2 to 6 come down on one point of this generator's land, 1,665 m above the sea
+  // with mountains of 3,400 m within 80 km, on the day side at the start (the Sun is 55 degrees up there); each is above the ground (`--scene-check` says by how much).
+  "places": [
+    {"name": "Orbit", "frame": "earth.body", "position": [-9600211, -7200158, 20784457], "lookAt": [0, 0, 0]},
+    {"name": "2,500 km up", "frame": "earth.body", "position": [-4950037, 2352293, 7004668], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "300 km up", "frame": "earth.body", "position": [-2416277, 2807589, 5582428], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "30 km up", "frame": "earth.body", "position": [-1878284, 2962636, 5356543], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "3 km up", "frame": "earth.body", "position": [-1824485, 2978141, 5333955], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "Above the ground", "frame": "earth.body", "position": [-1818649.3, 2979828.0, 5331511.8], "lookAt": [-1818174.1, 2980085.9, 5331470.0]},
+    {"name": "The moon", "frame": "moon", "position": [0, -9.0e6, 3.0e6], "lookAt": [0, 0, 0]},
+    {"name": "1 AU out", "frame": "sol", "position": [0, -1.5e11, 3.0e10], "lookAt": [0, 0, 0]}
+  ],
+
+  // The far terrain. These are the defaults of the entry (ticking `planet` in the Inspector gives this), held to them by `--scene-check`.
+  "planet": {
+    "graph": "generators/planet.generator.json",
+    "output": "height",
+    "frame": "earth.body",
+    "radius": 6371000.0,
+    "seaLevel": 0.0,
+    "hasSea": true,
+    "lowestHeight": -3000.0,
+    "highestHeight": 7500.0,
+    "steepestSlope": 0.15,
+    "seed": 1337,
+    "cells": 64,
+    "finestLevel": 18,
+    "pixelsPerCell": 4.0,
+    "tileMemoryMb": 512,
+    "ramp": "textures/height-ramp.png",
+    "tint": [1, 1, 1]
+  }
+}

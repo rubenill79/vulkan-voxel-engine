@@ -359,6 +359,29 @@ TEST_CASE("the_generation_graph_uses_none_of_the_calls_adr_002_bans") {
   }
 }
 
+TEST_CASE("the_planets_far_terrain_uses_none_of_the_calls_adr_002_bans") {
+  // ADR 015: the mapping, the sampler, the mesh and the selection are deterministic code (a sample point decides a hash and a picture), under the same scan as the graph.
+  std::filesystem::path const root(ENGINE_SOURCE_DIR);
+  std::vector<std::filesystem::path> files = sourcesUnder(root / "Core" / "Include" / "Planet");
+  std::vector<std::filesystem::path> const sources = sourcesUnder(root / "Core" / "Src" / "Planet");
+  files.insert(files.end(), sources.begin(), sources.end());
+  REQUIRE(files.size() >= 16);
+  ScanOptions strict;
+  strict.unqualified = true;
+  strict.unordered = true;
+  std::set<std::string> names;
+  for (std::filesystem::path const &file : files) {
+    names.insert(file.filename().string());
+    std::string const text = readFile(file);
+    REQUIRE(!text.empty());
+    std::vector<Finding> const findings = scan(text, strict);
+    CHECK_MESSAGE(findings.empty(), file.string() << ": " << describe(findings));
+  }
+  for (char const *expected : {"Mapping.hpp", "Mapping.cpp", "Planet.hpp", "Planet.cpp", "Sampler.hpp", "Sampler.cpp", "Bounds.hpp", "Bounds.cpp", "Mesh.hpp", "Mesh.cpp", "Select.hpp", "Select.cpp", "Residency.hpp", "Residency.cpp", "Stream.hpp", "Stream.cpp"}) {
+    CHECK_MESSAGE(names.contains(expected), expected);
+  }
+}
+
 TEST_CASE("the_math_layer_and_the_universe_use_no_standard_library_math_functions") {
   // Their own `exp`, `log` and the rest are defined and called inside `namespace math`, so only the qualified calls are looked for here: `std::`,
   // `glm::` and a leading `::`, and the random engines and distributions.

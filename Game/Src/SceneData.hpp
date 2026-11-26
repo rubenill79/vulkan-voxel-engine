@@ -10,6 +10,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include "Gen/Tile.hpp"
+#include "Planet/Planet.hpp"
 #include "Scene/SceneTypes.hpp"
 #include "Serialization/GlmTypes.hpp"
 #include "Serialization/Type.hpp"
@@ -83,6 +84,44 @@ struct SceneTerrain {
 ENGINE_TYPE(SceneTerrain, "game.SceneTerrain", 1, ENGINE_FIELD(graph), ENGINE_FIELD(frame), ENGINE_FIELD(position).unit("m"), ENGINE_FIELD(origin).unit("m"),
             ENGINE_FIELD(spacing).unit("m"), ENGINE_FIELD(samples), ENGINE_FIELD(seed), ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color())
 
+/**
+ * @brief The far terrain of a planet drawn in the scene (Docs/adr/015-far-terrain-on-a-sphere.md, section G): tiles of the generator document `graph` at the points of a
+ * sphere, chosen by the camera, from orbit to the ground. The document is an asset that the editor shows in a window of its own; an edit makes the tiles again.
+ * **The defaults are the planet scene's own entry** (`scenes/planet.scene.json`), for the reason `SceneTerrain`'s are the demo's: ticking `planet` in the Inspector makes
+ * the optional from the struct's defaults, and an entry that is only defaults has to be one that works.
+ */
+struct ScenePlanet {
+  /** The virtual path of the generator document and the name of its output that is the height (metres above `radius`). */
+  std::string graph = "generators/planet.generator.json";
+  std::string output = "height";
+  /** The frame the planet is in: its body, turning with it. */
+  std::string frame = "earth.body";
+  /** The reference radius (the sea level, when there is a sea), and the sea's height above it. */
+  double radius = 6371000.0;
+  double seaLevel = 0.0;
+  bool hasSea = true;
+  /** The range the graph's heights are held to: it colours the surface and bounds every tile before its samples are known. */
+  double lowestHeight = -3000.0;
+  double highestHeight = 7500.0;
+  /** The steepest slope the graph has (metres of height for a metre along the ground): a proposal that `--scene-check` measures the document against. */
+  double steepestSlope = 0.15;
+  std::uint32_t seed = 1337;
+  /** Cells along a tile's side (a power of two) and the deepest level of the quadtree. */
+  std::uint32_t cells = 64;
+  std::uint32_t finestLevel = 18;
+  /** A tile is split while its cells are wider than this on the screen. */
+  double pixelsPerCell = 4.0;
+  /** The memory the tiles on the GPU may hold before the least recently used go, in MiB. */
+  std::uint32_t tileMemoryMb = 512;
+  /** A picture whose x is the height, from `lowestHeight` to `highestHeight`; empty is one flat colour. */
+  std::string ramp = "textures/height-ramp.png";
+  glm::vec3 tint{1.0f};
+};
+ENGINE_TYPE(ScenePlanet, "game.ScenePlanet", 1, ENGINE_FIELD(graph), ENGINE_FIELD(output), ENGINE_FIELD(frame), ENGINE_FIELD(radius).unit("m"),
+            ENGINE_FIELD(seaLevel).unit("m"), ENGINE_FIELD(hasSea), ENGINE_FIELD(lowestHeight).unit("m"), ENGINE_FIELD(highestHeight).unit("m"),
+            ENGINE_FIELD(steepestSlope), ENGINE_FIELD(seed), ENGINE_FIELD(cells), ENGINE_FIELD(finestLevel), ENGINE_FIELD(pixelsPerCell), ENGINE_FIELD(tileMemoryMb),
+            ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color())
+
 struct SceneFile {
   std::vector<universe::FrameEntry> frames;
   /** The frame whose origin the light comes from; empty is no sun (only the ambient light). */
@@ -91,8 +130,10 @@ struct SceneFile {
   std::vector<ScenePlace> places;
   /** The tile of a generator, if the scene has one (a file written before this field has none). */
   std::optional<SceneTerrain> terrain;
+  /** The far terrain of a planet, if the scene has one (a file written before this field has none). */
+  std::optional<ScenePlanet> planet;
 };
-ENGINE_TYPE(SceneFile, "game.Scene", 1, ENGINE_FIELD(frames), ENGINE_FIELD(sun), ENGINE_FIELD(objects), ENGINE_FIELD(places), ENGINE_FIELD(terrain))
+ENGINE_TYPE(SceneFile, "game.Scene", 1, ENGINE_FIELD(frames), ENGINE_FIELD(sun), ENGINE_FIELD(objects), ENGINE_FIELD(places), ENGINE_FIELD(terrain), ENGINE_FIELD(planet))
 
 struct ResolvedObject {
   std::string name;
@@ -120,6 +161,18 @@ struct ResolvedTerrain {
   glm::vec4 tint{1.0f};
 };
 
+/** @brief The planet entry with its frame resolved and its shape checked: what the tiles are made from, and the frame the camera is taken into to choose them. */
+struct ResolvedPlanet {
+  std::string graph;
+  std::string output;
+  std::string ramp;
+  universe::FrameId frame = universe::noFrame;
+  planet::Shape shape;
+  double pixelsPerCell = 4.0;
+  std::uint64_t tileBudgetBytes = std::uint64_t{512} << 20;
+  glm::vec4 tint{1.0f};
+};
+
 /** @brief A scene file with its names resolved to frame ids and its numbers checked. */
 struct World {
   universe::BuiltFrames frames;
@@ -128,6 +181,7 @@ struct World {
   std::vector<ResolvedObject> objects;
   std::vector<ResolvedPlace> places;
   std::optional<ResolvedTerrain> terrain;
+  std::optional<ResolvedPlanet> planet;
   /** The distinct model paths of the objects, in the order they first appear: what the scene has to hold. */
   std::vector<std::string> models;
 };

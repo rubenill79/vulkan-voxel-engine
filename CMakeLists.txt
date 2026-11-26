@@ -43,7 +43,8 @@ enable_testing()
 add_subdirectory(Tests)
 
 # The first scene's checks (`Game --scene-check`, ADR 012 section H): the committed scene file, the cube and its picture through the importers, the
-# camera's law and handovers and a scripted flight from 1 AU to the moon; no window, no GPU. It is registered here and not in Game/, because a test
+# camera's law and handovers and a scripted flight from 1 AU to the moon, and the planet scene's (ADR 015: the entry's defaults, the generator held to its declared
+# range and slope, a descent from orbit to 2 m with the tiles made on the jobs, an edit, a flight to the ground); no window, no GPU. It is registered here and not in Game/, because a test
 # added before enable_testing() is never seen by ctest. The state folder is the build's own, so a run touches nothing of the user's.
 add_test(NAME game_scene_check COMMAND Game --scene-check --state "${CMAKE_CURRENT_BINARY_DIR}/Game/scene-check-state"
          WORKING_DIRECTORY "$<TARGET_FILE_DIR:Game>")

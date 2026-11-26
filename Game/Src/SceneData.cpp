@@ -132,6 +132,51 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     }
     world.terrain = std::move(resolved);
   }
+
+  if (file.planet) {
+    ScenePlanet const &planet = *file.planet;
+    auto const fail = [&](std::string_view field, std::string const &what) { return std::unexpected(std::format("$.planet.{} {}", field, what)); };
+    if (planet.graph.empty()) {
+      return fail("graph", "is empty: a planet needs a generator document");
+    }
+    if (planet.output.empty()) {
+      return fail("output", "is empty: name the output of the document that is the height");
+    }
+    std::optional<universe::FrameId> const frame = world.frames.find(planet.frame);
+    if (!frame) {
+      return fail("frame", std::format("is \"{}\", which is not the name of a frame{}", planet.frame, planet.frame.empty() ? ": name the frame the planet turns with" : ""));
+    }
+    if (!finite(planet.tint)) {
+      return fail("tint", "has a number that is not finite");
+    }
+    if (!std::isfinite(planet.pixelsPerCell) || planet.pixelsPerCell < 1.0 || planet.pixelsPerCell > 64.0) {
+      return fail("pixelsPerCell", std::format("is {}, not from 1 to 64", planet.pixelsPerCell));
+    }
+    if (planet.tileMemoryMb < 16 || planet.tileMemoryMb > 16384) {
+      return fail("tileMemoryMb", std::format("is {}, not from 16 to 16384", planet.tileMemoryMb));
+    }
+    ResolvedPlanet resolved;
+    resolved.graph = planet.graph;
+    resolved.output = planet.output;
+    resolved.ramp = planet.ramp;
+    resolved.frame = *frame;
+    resolved.shape.radius = planet.radius;
+    resolved.shape.seaLevel = planet.seaLevel;
+    resolved.shape.hasSea = planet.hasSea;
+    resolved.shape.lowestHeight = planet.lowestHeight;
+    resolved.shape.highestHeight = planet.highestHeight;
+    resolved.shape.steepestSlope = planet.steepestSlope;
+    resolved.shape.seed = planet.seed;
+    resolved.shape.cells = planet.cells;
+    resolved.shape.finestLevel = planet.finestLevel;
+    resolved.pixelsPerCell = planet.pixelsPerCell;
+    resolved.tileBudgetBytes = std::uint64_t{planet.tileMemoryMb} << 20;
+    resolved.tint = glm::vec4(planet.tint, 1.0f);
+    if (std::optional<std::string> const problem = planet::checkShape(resolved.shape)) {
+      return fail("radius", std::format("and the numbers beside it are not a planet: {}", *problem));
+    }
+    world.planet = std::move(resolved);
+  }
   return world;
 }
 

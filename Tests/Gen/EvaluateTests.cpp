@@ -312,7 +312,8 @@ OpCase domainCase(char const *op, std::map<std::string, double> params, bool two
 OpCase noiseCase(char const *op, std::map<std::string, double> params, std::function<float(double, double, double, std::uint32_t)> function) {
   OpCase result;
   addFields(result.graph);
-  bool const threeD = std::string(op) == "noise.gradient3";
+  std::string const name = op;
+  bool const threeD = name == "noise.gradient3" || name == "noise.fractal3" || name == "noise.ridged3";
   std::map<std::string, std::string> inputs = {{"x", "px"}, {"y", "py"}};
   if (threeD) {
     inputs["z"] = "pz";
@@ -359,6 +360,8 @@ std::map<std::string, OpCase> opCases() {
   cases["noise.gradient3"] = noiseCase("noise.gradient3", {{"seed", 6}}, [](double x, double y, double z, std::uint32_t seed) { return math::noise::gradient(x, y, z, seed + 6u); });
   cases["noise.fractal2"] = noiseCase("noise.fractal2", {{"octaves", 3}, {"seed", 7}}, [](double x, double y, double, std::uint32_t seed) { return math::noise::fractal(x, y, 3, seed + 7u); });
   cases["noise.ridged2"] = noiseCase("noise.ridged2", {{"octaves", 5}, {"seed", 8}}, [](double x, double y, double, std::uint32_t seed) { return math::noise::ridged(x, y, 5, seed + 8u); });
+  cases["noise.fractal3"] = noiseCase("noise.fractal3", {{"octaves", 3}, {"seed", 9}}, [](double x, double y, double z, std::uint32_t seed) { return math::noise::fractal(x, y, z, 3, seed + 9u); });
+  cases["noise.ridged3"] = noiseCase("noise.ridged3", {{"octaves", 5}, {"seed", 10}}, [](double x, double y, double z, std::uint32_t seed) { return math::noise::ridged(x, y, z, 5, seed + 10u); });
   {
     OpCase constant;
     addFields(constant.graph);

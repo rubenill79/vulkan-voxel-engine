@@ -230,4 +230,50 @@ inline float ridged(double x, double y, int octaves, std::uint32_t seed) noexcep
   return sum / total;
 }
 
+/**
+ * @brief Layers of noise in space, each twice as fine and half as strong as the one before: `fractal(x, y, octaves, seed)` with a third coordinate. The octaves are
+ * added in the order of the 2D code (the same frequency, amplitude and seed steps), so with one octave this is exactly `gradient(x, y, z, seed)`.
+ *
+ * It exists for a planet (Docs/adr/015-far-terrain-on-a-sphere.md): the surface of a sphere sampled at its 3D point has no seam at the edges of a cube and no
+ * pinch at the poles, where noise of two coordinates has both. Written for this engine: no `vibe-coded` code to match.
+ * @param octaves How many layers.
+ * @param seed Which noise.
+ * @return A value from about -1 to 1 (the 3D gradient itself reaches a hair over 1).
+ */
+inline float fractal(double x, double y, double z, int octaves, std::uint32_t seed) noexcept {
+  float sum = 0.0f;
+  float amplitude = 1.0f;
+  float total = 0.0f;
+  double frequency = 1.0;
+  for (int i = 0; i < octaves; ++i) {
+    sum += amplitude * gradient(x * frequency, y * frequency, z * frequency, seed + static_cast<std::uint32_t>(i) * 101u);
+    total += amplitude;
+    amplitude *= 0.5f;
+    frequency *= 2.0;
+  }
+  return sum / total;
+}
+
+/**
+ * @brief Like the 3D fractal() but folded into sharp ridges: `ridged(x, y, octaves, seed)` with a third coordinate, in the order of the 2D code.
+ * @param octaves How many layers.
+ * @param seed Which noise.
+ * @return A value from 0 (valleys) to 1 (crests).
+ */
+inline float ridged(double x, double y, double z, int octaves, std::uint32_t seed) noexcept {
+  float sum = 0.0f;
+  float amplitude = 1.0f;
+  float total = 0.0f;
+  double frequency = 1.0;
+  for (int i = 0; i < octaves; ++i) {
+    float const ridge =
+        1.0f - std::fabs(gradient(x * frequency, y * frequency, z * frequency, seed + static_cast<std::uint32_t>(i) * 131u));
+    sum += amplitude * ridge * ridge;
+    total += amplitude;
+    amplitude *= 0.5f;
+    frequency *= 2.0;
+  }
+  return sum / total;
+}
+
 } // namespace math::noise

@@ -1,0 +1,554 @@
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "Assert/Assert.hpp"
+#include "Assets/AssetResources.hpp"
+#include "Edit/Document.hpp"
+#include "Edit/Walk.hpp"
+#include "Gen/Evaluate.hpp"
+#include "Gen/Graph.hpp"
+#include "Gen/Program.hpp"
+#include "Jobs/Budget.hpp"
+#include "Logging/Log.hpp"
+#include "Math/Random.hpp"
+#include "Memory/Arena.hpp"
+#include "Planet/Mapping.hpp"
+#include "Planet/Planet.hpp"
+#include "Planet/Sampler.hpp"
+#include "Planet/Select.hpp"
+#include "Planet/Stream.hpp"
+#include "Profiler/Profiler.hpp"
+#include "SceneCheck.hpp"
+#include "SceneData.hpp"
+#include "SceneState.hpp"
+#include "Serialization/Access.hpp"
+#include "Serialization/Value.hpp"
+#include "Textures/TextureBinary.hpp"
+
+/**
+ * @file
+ * `Game --scene-check`, the planet's half (Docs/adr/015-far-terrain-on-a-sphere.md, section G). Nothing here opens a window or touches a GPU: the scene and the generator
+ * document go through the importers, the document is held to the numbers the scene entry declares for it, and the camera is taken down from orbit while the selection, the
+ * streamer on the job system and the cover do what `PlanetView` makes them do each frame (the GPU is the one part that is left out, and it is `RenderGpuTests`'s).
+ */
+namespace game {
+
+namespace {
+
+logging::Channel const channel{"scene.check"};
+
+/** Counts the checks that failed and says each one on the log (a tiny helper that `SceneCheck.cpp` has too: two call sites). */
+struct Checker {
+  int problems = 0;
+  void operator()(bool ok, std::string const &what) {
+    if (ok) {
+      logging::info(channel, "ok: {}", what);
+    } else {
+      ++problems;
+      logging::error(channel, "FAILED: {}", what);
+    }
+  }
+};
+
+bool contains(std::string const &text, std::string_view part) { return text.find(part) != std::string::npos; }
+
+serialization::Path pathOf(std::string_view text) {
+  auto parsed = serialization::parsePath(text);
+  ENGINE_CHECK(parsed.has_value(), "a path of the check does not parse");
+  return std::move(*parsed);
+}
+
+double seconds(std::chrono::steady_clock::time_point since) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count(); }
+
+bool samePlanetEntry(ScenePlanet const &a, ScenePlanet const &b) {
+  return a.graph == b.graph && a.output == b.output && a.frame == b.frame && a.radius == b.radius && a.seaLevel == b.seaLevel && a.hasSea == b.hasSea &&
+         a.lowestHeight == b.lowestHeight && a.highestHeight == b.highestHeight && a.steepestSlope == b.steepestSlope && a.seed == b.seed && a.cells == b.cells &&
+         a.finestLevel == b.finestLevel && a.pixelsPerCell == b.pixelsPerCell && a.tileMemoryMb == b.tileMemoryMb && a.ramp == b.ramp && a.tint == b.tint;
+}
+
+/** The generator's height at points of the sphere, evaluated the way `PlanetView::groundHeight` does and the tiles do. */
+struct Ground {
+  std::shared_ptr<gen::Program const> program;
+  std::size_t entry = 0;
+  planet::Shape shape;
+
+  /** The graph's output at the point `direction * radius` (the raw field, before it is held to the range and the sea). */
+  float field(glm::dvec3 const &point) const {
+    double const x = point.x;
+    double const y = point.y;
+    double const z = point.z;
+    gen::Batch batch;
+    batch.count = 1;
+    batch.x = &x;
+    batch.y = &y;
+    batch.z = &z;
+    batch.seed = shape.seed;
+    float out = 0.0f;
+    memory::ScratchScope scratch;
+    gen::evaluate(*program, entry, batch, std::span<float>(&out, 1), memory::threadScratch());
+    return out;
+  }
+  float fieldAt(glm::dvec3 const &direction) const { return field(direction * shape.radius); }
+  /** The height as it is drawn (the sea held at its level). */
+  double shownAt(glm::dvec3 const &direction) const { return static_cast<double>(planet::shownHeight(shape, fieldAt(direction))); }
+};
+
+glm::dvec3 randomDirection(math::Stream &stream) {
+  for (;;) {
+    glm::dvec3 const v(stream.nextDouble() * 2.0 - 1.0, stream.nextDouble() * 2.0 - 1.0, stream.nextDouble() * 2.0 - 1.0);
+    double const length = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    if (length > 0.1 && length <= 1.0) {
+      return v / length;
+    }
+  }
+}
+
+/** A camera at `radius` along `direction` from the centre, looking along `forward`, with an up at right angles to it. */
+planet::SelectionCamera cameraAt(glm::dvec3 const &direction, double radius, glm::dvec3 forward, double fov, double aspect, double viewportHeight) {
+  planet::SelectionCamera camera;
+  camera.position = direction * radius;
+  camera.forward = forward / glm::length(forward);
+  glm::dvec3 const helper = std::abs(camera.forward.z) < 0.9 ? glm::dvec3(0.0, 0.0, 1.0) : glm::dvec3(1.0, 0.0, 0.0);
+  glm::dvec3 const up = glm::cross(glm::cross(camera.forward, helper), camera.forward);
+  camera.up = up / glm::length(up);
+  camera.verticalFov = fov;
+  camera.aspect = aspect;
+  camera.viewportHeight = viewportHeight;
+  return camera;
+}
+
+/** What the scene file's reader says about an entry that is wrong in one field: the sentence must name the field. */
+void checkRefusals(Checker &check, SceneFile const &file) {
+  auto const refuses = [&](std::string_view field, auto const &change) {
+    SceneFile copy = file;
+    change(*copy.planet);
+    SceneState state;
+    std::expected<void, std::string> const applied = state.apply(copy);
+    std::string const needle = std::format("$.planet.{}", field);
+    check(!applied && contains(applied.error(), needle), std::format("an entry with a wrong {} is refused and the sentence names {}{}", field, needle, applied ? "" : ": " + applied.error()));
+  };
+  refuses("graph", [](ScenePlanet &p) { p.graph.clear(); });
+  refuses("output", [](ScenePlanet &p) { p.output.clear(); });
+  refuses("frame", [](ScenePlanet &p) { p.frame = "mars.body"; });
+  refuses("frame", [](ScenePlanet &p) { p.frame.clear(); });
+  refuses("tint", [](ScenePlanet &p) { p.tint.x = std::numeric_limits<float>::quiet_NaN(); });
+  refuses("pixelsPerCell", [](ScenePlanet &p) { p.pixelsPerCell = 0.5; });
+  refuses("pixelsPerCell", [](ScenePlanet &p) { p.pixelsPerCell = 65.0; });
+  refuses("pixelsPerCell", [](ScenePlanet &p) { p.pixelsPerCell = std::numeric_limits<double>::quiet_NaN(); });
+  refuses("tileMemoryMb", [](ScenePlanet &p) { p.tileMemoryMb = 1; });
+  refuses("tileMemoryMb", [](ScenePlanet &p) { p.tileMemoryMb = 100000; });
+  refuses("radius", [](ScenePlanet &p) { p.radius = -1.0; });
+  refuses("radius", [](ScenePlanet &p) { p.cells = 48; });
+  refuses("radius", [](ScenePlanet &p) { p.lowestHeight = 9000.0; });
+  refuses("radius", [](ScenePlanet &p) { p.steepestSlope = 0.0; });
+  refuses("radius", [](ScenePlanet &p) { p.finestLevel = 40; });
+}
+
+/** Ticking `planet` in the Inspector gives the scene's own planet (the same reason as the terrain's: an entry that is only defaults has to work). */
+void checkTicked(Checker &check, SceneFile const &file) {
+  SceneState original;
+  (void)original.apply(file);
+  std::unique_ptr<edit::Document> document = edit::Document::make<SceneFile>("planet.scene.json", file, "scenes/planet.scene.json", 1);
+  edit::SetOutcome const off = document->set(pathOf("$.planet"), serialization::Value(), "planet");
+  SceneState without;
+  check(off.applied && !document->get<SceneFile>().planet.has_value() && without.apply(document->get<SceneFile>()).has_value() && !without.world().planet.has_value(),
+        "unticking planet in the Inspector gives a scene with no planet");
+  edit::SetOutcome const on = document->set(pathOf("$.planet"), edit::defaultValue(serialization::typeOf<ScenePlanet>()), "planet");
+  SceneState with;
+  std::expected<void, std::string> const applied = with.apply(document->get<SceneFile>());
+  check(on.applied && applied.has_value() && with.world().planet.has_value(), std::format("and ticking it again gives a planet, not a refusal{}", applied ? "" : ": " + applied.error()));
+  if (applied && with.world().planet && original.world().planet) {
+    ResolvedPlanet const &ticked = *with.world().planet;
+    ResolvedPlanet const &scene = *original.world().planet;
+    check(ticked.graph == scene.graph && ticked.output == scene.output && ticked.ramp == scene.ramp && ticked.frame == scene.frame && ticked.tint == scene.tint &&
+              ticked.pixelsPerCell == scene.pixelsPerCell && ticked.tileBudgetBytes == scene.tileBudgetBytes,
+          "the planet that ticking gives has the scene's own generator, frame, ramp, tint, pixel threshold and memory");
+    planet::Shape const &a = ticked.shape;
+    planet::Shape const &b = scene.shape;
+    check(a.radius == b.radius && a.seaLevel == b.seaLevel && a.hasSea == b.hasSea && a.lowestHeight == b.lowestHeight && a.highestHeight == b.highestHeight &&
+              a.steepestSlope == b.steepestSlope && a.seed == b.seed && a.cells == b.cells && a.finestLevel == b.finestLevel,
+          "and the scene's own shape: radius, sea, range, slope, seed, cells and finest level");
+  }
+}
+
+/** The numbers the entry declares for the document, held against samples of the graph: the range of the heights and the steepest slope. */
+void checkDeclared(Checker &check, Ground const &ground) {
+  planet::Shape const &shape = ground.shape;
+  math::Stream stream(0x504c414e45ull);
+  constexpr int samples = 40000;
+  float lowest = 1.0e30f;
+  float highest = -1.0e30f;
+  int underSea = 0;
+  for (int n = 0; n < samples; ++n) {
+    float const field = ground.fieldAt(randomDirection(stream));
+    lowest = std::min(lowest, field);
+    highest = std::max(highest, field);
+    underSea += static_cast<double>(field) < shape.seaLevel ? 1 : 0;
+  }
+  double const seaShare = static_cast<double>(underSea) / samples;
+  logging::info(channel, "the graph over {} points of the sphere: from {:.1f} to {:.1f} m, {:.1f}% under the sea (declared {:.0f} to {:.0f})", samples, lowest, highest,
+                100.0 * seaShare, shape.lowestHeight, shape.highestHeight);
+  check(static_cast<double>(lowest) >= shape.lowestHeight && static_cast<double>(highest) <= shape.highestHeight,
+        std::format("the heights stay inside the declared range ({:.1f} to {:.1f} of {:.0f} to {:.0f})", lowest, highest, shape.lowestHeight, shape.highestHeight));
+  check(seaShare > 0.1 && seaShare < 0.9, std::format("the planet has a sea and land: {:.1f}% of it is under the sea level", 100.0 * seaShare));
+  check(static_cast<double>(highest) > 0.5 * shape.highestHeight && static_cast<double>(lowest) < 0.25 * shape.lowestHeight,
+        "and uses a good part of the range it declares (the ramp's colours and the first bound of every tile are drawn over it)");
+
+  // The slope, over the spacings from the finest cell to a tile's width and beyond: no pair of points is steeper than the entry says.
+  double steepest = 0.0;
+  for (double const spacing : {0.5, 2.0, 10.0, 100.0, 1.0e3, 1.0e4, 1.0e5}) {
+    double worst = 0.0;
+    for (int n = 0; n < 4000; ++n) {
+      glm::dvec3 const direction = randomDirection(stream);
+      glm::dvec3 const along = randomDirection(stream);
+      glm::dvec3 tangent = along - direction * glm::dot(along, direction);
+      tangent /= glm::length(tangent);
+      glm::dvec3 const here = direction * shape.radius;
+      glm::dvec3 const there = here + tangent * spacing;
+      double const rise = std::abs(static_cast<double>(ground.field(there)) - static_cast<double>(ground.field(here)));
+      worst = std::max(worst, rise / spacing);
+    }
+    logging::info(channel, "steepest slope over {} m: {:.4f}", spacing, worst);
+    steepest = std::max(steepest, worst);
+  }
+  check(steepest <= shape.steepestSlope, std::format("the steepest slope found, {:.4f}, is within the declared {:.4f} (it widens every tile's relief bound and drops the skirts)", steepest,
+                                                    shape.steepestSlope));
+  check(steepest > 0.25 * shape.steepestSlope, std::format("and the declaration is not wildly loose (a bound that is {:.1f} times what is found makes tiles wider than they need to be)",
+                                                          shape.steepestSlope / std::max(steepest, 1e-9)));
+}
+
+/** What one camera position cost to settle: the frames it took, the biggest selection on the way, the slowest one and the tiles made. */
+struct Settled {
+  planet::Selection selection;
+  std::size_t rounds = 0;
+  std::size_t made = 0;
+  std::size_t peakLeaves = 0;
+  double worstSelect = 0.0;
+  bool capped = false;
+};
+
+/**
+ * What `PlanetView::update` does in each frame, with no GPU, until the frames have nothing left to make: select, list what is wanted, ask for it (the streamer takes the first
+ * 32, the coarsest and nearest), wait for those and take them, and go round again with their relief. **Each round is one frame**, so the biggest selection on the way and the
+ * slowest are what a frame of the real loop would see while the tiles of a new view are made.
+ */
+Settled settle(planet::TileStreamer &streamer, planet::Shape const &shape, planet::SelectionCamera const &camera, planet::SelectionOptions const &options,
+               std::set<planet::TileKey> &built, std::vector<planet::TileKey> &previous) {
+  Settled result;
+  for (; result.rounds < 600; ++result.rounds) {
+    auto const begin = std::chrono::steady_clock::now();
+    result.selection = planet::selectTiles(shape, camera, options, [&streamer](planet::TileKey key) { return streamer.relief(key); }, previous);
+    result.worstSelect = std::max(result.worstSelect, seconds(begin) * 1000.0);
+    result.peakLeaves = std::max(result.peakLeaves, result.selection.leaves.size());
+    result.capped = result.capped || result.selection.stats.capped;
+    previous = result.selection.leaves;
+    std::vector<planet::TileKey> missing;
+    for (planet::TileKey const key : planet::wantedTiles(shape, result.selection.leaves, 4, 1, camera.position)) {
+      if (!built.contains(key)) {
+        missing.push_back(key);
+      }
+    }
+    if (missing.empty()) {
+      break;
+    }
+    streamer.want(missing);
+    streamer.waitIdle();
+    std::vector<planet::TileBuilt> done;
+    streamer.collect(done);
+    for (planet::TileBuilt const &tile : done) {
+      built.insert(tile.key);
+      ++result.made;
+    }
+    if (done.empty()) {
+      break; // nothing came back: do not loop for ever
+    }
+  }
+  return result;
+}
+
+void checkDescent(Checker &check, app::Application &application, Ground const &ground, ResolvedPlanet const &config, glm::dvec3 const &direction) {
+  planet::Shape const &shape = ground.shape;
+  planet::StreamOptions streamOptions;
+  planet::TileStreamer streamer(application.jobs(), ground.program, ground.entry, shape, streamOptions);
+  planet::SelectionOptions options;
+  options.pixelsPerCell = config.pixelsPerCell;
+  double const fov = 1.0471976;
+  double const aspect = 16.0 / 9.0;
+  double const viewport = 1440.0;
+  double const groundHeight = ground.shownAt(direction);
+  glm::dvec3 const east = glm::normalize(glm::cross(direction, glm::dvec3(0.0, 0.0, 1.0)));
+
+  std::set<planet::TileKey> built;
+  std::vector<planet::TileKey> previous;
+  struct Row {
+    double clearance;
+    Settled settled;
+  };
+  std::vector<Row> rows;
+  auto const begin = std::chrono::steady_clock::now();
+  std::size_t mostLeaves = 0;
+  std::size_t peakLeaves = 0;
+  double worstSelect = 0.0;
+  bool anyCapped = false;
+  bool allCovered = true;
+  bool allSettled = true;
+  // From orbit to two metres, the altitude halving each step. The camera looks at the planet while all of it is in view and, lower, down a little below the horizon (the most
+  // that can be in view, and the worst case for the count).
+  for (double clearance = 2.0e7; clearance >= 2.0; clearance *= 0.5) {
+    double const radius = shape.radius + groundHeight + clearance;
+    double const dip = std::acos(shape.radius / radius);
+    double const pitch = std::min(1.5707963, dip + 0.35);
+    glm::dvec3 const forward = east * std::cos(pitch) - direction * std::sin(pitch);
+    planet::SelectionCamera const camera = cameraAt(direction, radius, forward, fov, aspect, viewport);
+    Settled settled = settle(streamer, shape, camera, options, built, previous);
+    planet::Cover const cover = planet::coverWithReady(settled.selection.leaves, [&built](planet::TileKey key) { return built.contains(key); });
+    mostLeaves = std::max(mostLeaves, settled.selection.leaves.size());
+    peakLeaves = std::max(peakLeaves, settled.peakLeaves);
+    worstSelect = std::max(worstSelect, settled.worstSelect);
+    anyCapped = anyCapped || settled.capped;
+    allCovered = allCovered && cover.holes == 0 && cover.standIns == 0 && cover.draw.size() == settled.selection.leaves.size();
+    // The selection at the fixed point is the one the tiles were made for: asking again changes nothing.
+    std::vector<planet::TileKey> const again =
+        planet::selectTiles(shape, camera, options, [&streamer](planet::TileKey key) { return streamer.relief(key); }, settled.selection.leaves).leaves;
+    allSettled = allSettled && again == settled.selection.leaves;
+    rows.push_back({clearance, std::move(settled)});
+  }
+  double const total = seconds(begin);
+  std::size_t madeInAll = 0;
+  for (Row const &row : rows) {
+    logging::info(channel, "descent: {:>12.1f} m up: {:>5} leaves, {:>5} tiles made in {:>3} frames, the biggest selection on the way {:>5} leaves, the slowest {:>6.2f} ms", row.clearance,
+                  row.settled.selection.leaves.size(), row.settled.made, row.settled.rounds, row.settled.peakLeaves, row.settled.worstSelect);
+    madeInAll += row.settled.made;
+  }
+  planet::StreamStats const stats = streamer.stats();
+  logging::info(channel,
+                "descent: {} steps, {} tiles made in {:.2f} s (the longest tile {:.2f} ms, {:.2f} ms on average), the slowest selection {:.2f} ms, at most {} leaves at rest and {} on the way",
+                rows.size(), madeInAll, total, stats.longestBuildMicroseconds / 1000.0,
+                stats.built > 0 ? stats.buildMicroseconds / 1000.0 / static_cast<double>(stats.built) : 0.0, worstSelect, mostLeaves, peakLeaves);
+  check(!anyCapped, "no step of the descent reached the selection's cap, on the way or at rest");
+  check(mostLeaves <= 3000, std::format("the selection at rest holds at most {} leaves (the ADR estimated about 1,342; the budget is 3,000)", mostLeaves));
+  check(peakLeaves <= 6000, std::format("and while the tiles of a new view are made, at most {} (the bound of a tile without samples is its ancestor's, and looser; the budget is 6,000)", peakLeaves));
+  check(rows.size() >= 20 && rows.back().settled.selection.leaves.size() >= 100, "the descent went from orbit to 2 m above the ground and had tiles to draw at the end");
+  check(allCovered, "with every wanted tile made, each step draws exactly its leaves: no hole and no stand-in");
+  check(allSettled, "and a selection made again from the tiles' own relief is the one the tiles were made for");
+  // The time is a measurement, which the line above logs (2 to 3 ms on an idle machine), and not a test: twelve copies of this check at once on a 16-thread machine saw 26 to 39 ms, so
+  // a bound near the measurement fails when the machine is busy. What is checked is a selection that does not run away: its leaves are bounded above, and so is its time, by a number
+  // that a busy machine does not reach.
+  check(worstSelect < 500.0, std::format("the slowest selection took {:.2f} ms (under 500 ms, on the way down as well as at rest)", worstSelect));
+  check(streamer.stats().inFlight == 0, "no job is left out when the descent is over");
+
+  // A first frame: the base set alone is ready, and the leaves are stood in for by it, with no hole.
+  {
+    planet::SelectionCamera const camera = cameraAt(direction, shape.radius + groundHeight + 1000.0, east - direction * 0.05, fov, aspect, viewport);
+    planet::Selection const selection = planet::selectTiles(shape, camera, options, {}, {});
+    std::set<planet::TileKey> baseOnly;
+    for (planet::TileKey const key : planet::wantedTiles(shape, {}, 0, 1, camera.position)) {
+      baseOnly.insert(key);
+    }
+    planet::Cover const cover = planet::coverWithReady(selection.leaves, [&baseOnly](planet::TileKey key) { return baseOnly.contains(key); });
+    check(cover.holes == 0 && cover.standIns > 0 && cover.draw.size() <= 30, std::format("before any tile is made the base set stands in for the whole view: {} tiles drawn, no hole", cover.draw.size()));
+  }
+}
+
+/** An edit of the document through the same compile `PlanetView` does: another planet, an undo that brings the first back, and a document that does not compile. */
+void checkEdit(Checker &check, assets::AssetResources<gen::GraphFile> &graphs, ResolvedPlanet const &config, Ground const &ground, glm::dvec3 const &direction) {
+  resources::Ref<gen::GraphFile> const graph = graphs.acquire(config.graph);
+  std::unique_ptr<edit::Document> document = edit::Document::make<gen::GraphFile>("planet.generator.json", *graph, config.graph, graph.version());
+  std::vector<std::string> const outputs = {config.output};
+  planet::TileKey const key = planet::keyAt(direction, 8);
+  auto const tileOf = [&](gen::Program const &program) {
+    return planet::sampleTile(program, program.find(config.output), ground.shape, key);
+  };
+  planet::TileSamples const first = tileOf(*ground.program);
+  auto const node = std::ranges::find(document->get<gen::GraphFile>().nodes, "c2500", &gen::Node::name);
+  check(node != document->get<gen::GraphFile>().nodes.end(), "the document has the node c2500, the height of the continents");
+  if (node == document->get<gen::GraphFile>().nodes.end()) {
+    return;
+  }
+  std::string const path = std::format("$.nodes[{}]", node - document->get<gen::GraphFile>().nodes.begin());
+  edit::SetOutcome const lowered = document->set(pathOf(path + ".params[\"value\"]"), serialization::Value::real(500.0), "continents");
+  check(lowered.applied && lowered.changed, std::format("an edit of the continents' height is applied{}", lowered.applied ? "" : ": " + lowered.message));
+  std::expected<gen::Program, gen::Diagnostics> edited = gen::compile(document->get<gen::GraphFile>(), outputs);
+  check(edited.has_value(), "and the edited document compiles");
+  if (edited) {
+    planet::TileSamples const second = tileOf(*edited);
+    check(second.heights != first.heights, "and the tile at the ground point is another one");
+  }
+  document->undo();
+  std::expected<gen::Program, gen::Diagnostics> undone = gen::compile(document->get<gen::GraphFile>(), outputs);
+  check(undone.has_value() && tileOf(*undone).heights == first.heights, "an undo brings the first tile back, bit for bit");
+
+  check(document->set(pathOf(path + ".op"), serialization::Value::string("f32.nothing"), "op").applied, "an edit of a node to an operation that does not exist is applied to the copy");
+  std::expected<gen::Program, gen::Diagnostics> broken = gen::compile(document->get<gen::GraphFile>(), outputs);
+  check(!broken.has_value() && contains(broken.error().text(), "c2500"), std::format("but it does not compile, and the compiler's words name the node: {}", broken ? "" : broken.error().text()));
+  std::vector<std::string> const missingOutput = {"nothing"};
+  check(!gen::compile(*graph, missingOutput).has_value(), "and an output that the document does not have does not compile either");
+}
+
+
+/** The camera's speed follows the distance to the ground, and a flight from 1 AU out to the ground gets there, through the frames, slowing by itself. */
+void checkFlight(Checker &check, SceneFile const &file, Ground const &ground, glm::dvec3 const &direction) {
+  SceneState state;
+  state.setHeightProbe([&ground](glm::dvec3 const &d) { return ground.shownAt(d); });
+  if (std::expected<void, std::string> const applied = state.apply(file); !applied) {
+    check(false, "the scene applies with a probe: " + applied.error());
+    return;
+  }
+  World const &world = state.world();
+  auto const place = std::ranges::find(world.places, "1 AU out", &ResolvedPlace::name);
+  check(place != world.places.end(), "the planet scene has a place \"1 AU out\" to fly from");
+  if (place == world.places.end() || !world.planet) {
+    return;
+  }
+
+  // At every place: above the ground, with a speed that is the law's.
+  for (std::size_t i = 0; i < world.places.size(); ++i) {
+    state.goTo(i);
+    double const clearance = state.distanceToPlanet();
+    logging::info(channel, "place {} \"{}\": frame {}, {:.6g} m above the ground, speed {:.6g} m/s, {}", i + 1, world.places[i].name, state.frameName(), clearance, state.speed(),
+                  state.nearestIsPlanet() ? "the ground is nearest" : "an object is nearest");
+    check(std::isfinite(state.speed()) && state.speed() >= SceneState::minSpeed, std::format("place {} has a finite speed", i + 1));
+    if (world.places[i].frame == world.planet->frame) {
+      check(clearance >= 20.0, std::format("place {} (\"{}\") is above the ground: {:.1f} m", i + 1, world.places[i].name, clearance));
+      check(state.nearestIsPlanet() || i == 0, std::format("and the ground is what its speed follows{}", state.nearestIsPlanet() ? "" : " (not so)"));
+      if (state.nearestIsPlanet()) {
+        check(std::abs(state.nearestDistance() - clearance) < 1e-6, "with the distance to it");
+      }
+    }
+  }
+  auto const named = [&](std::string_view name) { return std::ranges::find(world.places, name, &ResolvedPlace::name); };
+  if (auto const ground3 = named("3 km up"); ground3 != world.places.end()) {
+    state.goTo(static_cast<std::size_t>(ground3 - world.places.begin()));
+    double const clearance = state.distanceToPlanet();
+    check(clearance > 1000.0 && clearance < 6000.0, std::format("\"3 km up\" is {:.0f} m above the ground", clearance));
+  }
+  if (auto const low = named("Above the ground"); low != world.places.end()) {
+    state.goTo(static_cast<std::size_t>(low - world.places.begin()));
+    double const clearance = state.distanceToPlanet();
+    check(clearance >= 20.0 && clearance <= 300.0, std::format("\"Above the ground\" is {:.0f} m above it (20 to 300)", clearance));
+    check(state.speed() < 400.0, std::format("and the camera there moves at {:.1f} m/s, not at the pace of orbit", state.speed()));
+  }
+
+  // The flight: from 1 AU, always toward the ground point, forward at the law's speed.
+  state.goTo(static_cast<std::size_t>(place - world.places.begin()));
+  glm::dvec3 const target = direction * (ground.shape.radius + ground.shownAt(direction));
+  std::vector<std::string> frames{state.frameName()};
+  double fastest = 0.0;
+  bool arrived = false;
+  std::size_t steps = 0;
+  constexpr std::size_t limit = 60'000;
+  constexpr double dt = 1.0 / 60.0;
+  for (; steps < limit; ++steps) {
+    state.lookAt(state.tree().transform(state.locals(), target, world.planet->frame, state.camera().frame));
+    Controls controls;
+    controls.move.z = 1.0;
+    state.step(controls, dt);
+    fastest = std::max(fastest, state.speed());
+    if (frames.back() != state.frameName()) {
+      frames.push_back(state.frameName());
+    }
+    if (state.distanceToPlanet() < 30.0) {
+      arrived = true;
+      break;
+    }
+  }
+  std::string path;
+  for (std::string const &name : frames) {
+    path += (path.empty() ? "" : " -> ") + name;
+  }
+  logging::info(channel, "the flight: {} in {} steps ({:.1f} s), fastest {:.4g} m/s, {} handovers, through {}, {:.1f} m above the ground at the end, speed {:.3f} m/s",
+                arrived ? "arrived" : "did not arrive", steps, static_cast<double>(steps) * dt, fastest, state.handovers(), path, state.distanceToPlanet(), state.speed());
+  check(arrived, std::format("a flight from 1 AU out gets within 30 m of the ground in under {} s", static_cast<int>(limit * dt)));
+  check(frames.front() == "sol" && frames.back() == "earth.body" && state.handovers() <= 4,
+        "it is handed from the star to the planet (and, if the moon is near its line, past the moon and back), ending in the planet's frame");
+  check(fastest > 1.0e8, "it was fast far out");
+  check(state.speed() < 100.0 && state.nearestIsPlanet(), "and slow near the ground, which is what its speed followed");
+}
+
+} // namespace
+
+int runPlanetCheck(app::Application &application, std::string const &scenePath) {
+  Checker check;
+  logging::info(channel, "---- the planet scene {} ----", scenePath);
+
+  assets::AssetResources<SceneFile> sceneResources(application.assets(), application.bus(), assets::typedJsonDecoder<SceneFile>());
+  resources::Ref<SceneFile> const file = sceneResources.acquire(scenePath);
+  if (!file.isReady()) {
+    logging::error(channel, "FAILED: cannot read the scene {}: {}", scenePath, file.error());
+    return 1;
+  }
+  SceneState state;
+  if (std::expected<void, std::string> const applied = state.apply(*file); !applied) {
+    logging::error(channel, "FAILED: the scene {} is not usable: {}", scenePath, applied.error());
+    return 1;
+  }
+  World const &world = state.world();
+  if (!world.planet || !file->planet) {
+    logging::error(channel, "FAILED: the scene {} has no planet entry", scenePath);
+    return 1;
+  }
+  ResolvedPlanet const &config = *world.planet;
+  logging::info(channel, "{}: {} frames, {} objects, {} places; planet {} ({}) in frame {}, radius {} m, {} cells, level {}, {} px a cell", scenePath, state.tree().size(),
+                world.objects.size(), world.places.size(), config.graph, config.output, world.frames.names[config.frame], config.shape.radius, config.shape.cells,
+                config.shape.finestLevel, config.pixelsPerCell);
+  check(world.frames.names[config.frame] == "earth.body", "the planet is in the body frame that turns with it");
+  check(std::ranges::none_of(world.objects, [](ResolvedObject const &object) { return object.name == "planet"; }), "the scene has no cube for the planet: the far terrain is the planet");
+
+  // The entry's defaults are the file's, so that ticking the box in the Inspector gives a planet that works.
+  check(samePlanetEntry(*file->planet, ScenePlanet{}), "the scene's planet entry is the entry's defaults, field by field");
+  checkTicked(check, *file);
+  checkRefusals(check, *file);
+
+  // The generator document and the picture of the colours go through the importers.
+  assets::AssetResources<gen::GraphFile> graphs(application.assets(), application.bus(), assets::typedJsonDecoder<gen::GraphFile>());
+  resources::Ref<gen::GraphFile> const graph = graphs.acquire(config.graph);
+  check(graph.isReady(), std::format("the generator {} imports{}", config.graph, graph.isReady() ? "" : ": " + graph.error()));
+  assets::AssetResources<textures::TextureBinary> pictures(application.assets(), application.bus(), textures::textureDecoder());
+  resources::Ref<textures::TextureBinary> const ramp = pictures.acquire(config.ramp);
+  check(ramp.isReady() && ramp->width == 256 && ramp->height == 1, std::format("the ramp {} imports as a picture of 256 x 1{}", config.ramp, ramp.isReady() ? "" : ": " + ramp.error()));
+  if (!graph.isReady()) {
+    return 1;
+  }
+  std::vector<std::string> const outputs = {config.output};
+  std::expected<gen::Program, gen::Diagnostics> compiled = gen::compile(*graph, outputs);
+  check(compiled.has_value(), std::format("the generator compiles for the output {}{}", config.output, compiled ? "" : ": " + compiled.error().text()));
+  if (!compiled) {
+    return 1;
+  }
+  Ground ground;
+  ground.program = std::make_shared<gen::Program const>(std::move(*compiled));
+  ground.entry = ground.program->find(config.output);
+  ground.shape = config.shape;
+  check(ground.entry < ground.program->entries.size(), "and the output is one of the program's entries");
+
+  checkDeclared(check, ground);
+
+  // The point the camera comes down on: the "Above the ground" place's.
+  glm::dvec3 direction{0.0, 0.0, 1.0};
+  if (auto const low = std::ranges::find(world.places, "Above the ground", &ResolvedPlace::name); low != world.places.end()) {
+    direction = low->position / glm::length(low->position);
+  }
+  logging::info(channel, "the point of the descent: ({:.4f}, {:.4f}, {:.4f}), ground {:.1f} m above the radius", direction.x, direction.y, direction.z, ground.shownAt(direction));
+
+  checkDescent(check, application, ground, config, direction);
+  checkEdit(check, graphs, config, ground, direction);
+  checkFlight(check, *file, ground, direction);
+
+  logging::info(channel, "{}", check.problems == 0 ? "all planet checks passed" : std::format("{} planet checks failed", check.problems));
+  return check.problems == 0 ? 0 : 1;
+}
+
+} // namespace game

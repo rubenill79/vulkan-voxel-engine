@@ -17,6 +17,7 @@
 #include "RHI/MeshPool.hpp"
 #include "Resources/ResourceCache.hpp"
 #include "Scene/ScenePass.hpp"
+#include "PlanetView.hpp"
 #include "SceneData.hpp"
 #include "SceneState.hpp"
 #include "TerrainView.hpp"
@@ -85,6 +86,8 @@ private:
   std::unique_ptr<editor::Workspace> workspace_;
   /** The scene's tile of a generator, if the scene file has one; declared after the workspace it has a document in, so that it is destroyed first. */
   std::unique_ptr<TerrainView> terrain_;
+  /** The scene's planet (far terrain on a sphere), if the scene file has one; declared after the workspace for the same reason. */
+  std::unique_ptr<PlanetView> planet_;
   /** The revision of `document_` that `state_` was last built from. */
   std::uint64_t appliedRevision_ = 0;
   std::string lastError_;

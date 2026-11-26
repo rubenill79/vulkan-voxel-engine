@@ -143,6 +143,30 @@ void f64ToF32(EvalContext const &c, Step const &s, std::uint32_t r) noexcept {
     out[i] = math::noise::ridged(x[i], y[i], octaves, seed);
   }
 }
+// The 3D forms (ADR 015: a planet is sampled at the 3D point of its surface, which has no seam and no pole). One loop of whole octave sums, since the octaves of a
+// point share nothing with the next lane's.
+[[gnu::flatten]] void noiseFractal3(EvalContext const &c, Step const &s, std::uint32_t r) noexcept {
+  double const *const x = c.f64(s.inputs[0]);
+  double const *const y = c.f64(s.inputs[1]);
+  double const *const z = c.f64(s.inputs[2]);
+  float *const out = c.f32(r);
+  int const octaves = static_cast<int>(s.params[0]);
+  std::uint32_t const seed = seedOf(c, s.params[1]);
+  for (std::size_t i = 0; i < c.count(); ++i) {
+    out[i] = math::noise::fractal(x[i], y[i], z[i], octaves, seed);
+  }
+}
+[[gnu::flatten]] void noiseRidged3(EvalContext const &c, Step const &s, std::uint32_t r) noexcept {
+  double const *const x = c.f64(s.inputs[0]);
+  double const *const y = c.f64(s.inputs[1]);
+  double const *const z = c.f64(s.inputs[2]);
+  float *const out = c.f32(r);
+  int const octaves = static_cast<int>(s.params[0]);
+  std::uint32_t const seed = seedOf(c, s.params[1]);
+  for (std::size_t i = 0; i < c.count(); ++i) {
+    out[i] = math::noise::ridged(x[i], y[i], z[i], octaves, seed);
+  }
+}
 
 // --- arithmetic on fields ---
 
@@ -240,6 +264,8 @@ constexpr OpInfo table[] = {
     {"noise.gradient3", ValueType::F32, xyzF64, seedParam, 40, 0, &noiseGradient3},
     {"noise.fractal2", ValueType::F32, xyF64, octavesSeedParams, 2, 22, &noiseFractal2},
     {"noise.ridged2", ValueType::F32, xyF64, octavesSeedParams, 2, 24, &noiseRidged2},
+    {"noise.fractal3", ValueType::F32, xyzF64, octavesSeedParams, 2, 44, &noiseFractal3},
+    {"noise.ridged3", ValueType::F32, xyzF64, octavesSeedParams, 2, 48, &noiseRidged3},
     {"f32.const", ValueType::F32, none(), valueParam, 1, 0, &f32Const},
     {"f32.add", ValueType::F32, abF32, noParams(), 1, 0, &f32Add},
     {"f32.sub", ValueType::F32, abF32, noParams(), 1, 0, &f32Sub},

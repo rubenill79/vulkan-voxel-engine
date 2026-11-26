@@ -89,6 +89,9 @@ std::expected<void, std::string> SceneView::registerActions() {
 
 std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::Viewer &viewer, std::string scenePath) {
   std::unique_ptr<SceneView> view(new SceneView(viewer, std::move(scenePath)));
+  // The speed law asks the planet where its ground is; the probe says 0 until the planet has a program.
+  SceneView *const probed = view.get();
+  view->state_.setHeightProbe([probed](glm::dvec3 const &direction) { return probed->planet_ != nullptr ? probed->planet_->groundHeight(direction) : 0.0; });
   if (std::expected<void, std::string> const registered = view->registerActions(); !registered) {
     return std::unexpected(registered.error());
   }
@@ -130,6 +133,9 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
   // The tile of a generator, if the scene has one: its document is the workspace's second.
   view->terrain_ = std::make_unique<TerrainView>(viewer.application(), view->pool_, viewer.uploader(), *view->gpuTextures_, *view->workspace_);
   view->terrain_->configure(view->state_.world().terrain);
+  // The planet's generator is the workspace's next document.
+  view->planet_ = std::make_unique<PlanetView>(viewer.application(), viewer.device(), viewer.uploader(), *view->gpuTextures_, *view->workspace_);
+  view->planet_->configure(view->state_.world().planet);
 
   logging::info(channel, "scene {}: {} frames, {} objects, {} places, {} models", view->scenePath_, view->state_.tree().size(),
                 view->state_.world().objects.size(), view->state_.world().places.size(), view->state_.world().models.size());
@@ -150,6 +156,9 @@ bool SceneView::rebuild(SceneFile const &file) {
   }
   if (terrain_ != nullptr) {
     terrain_->configure(state_.world().terrain);
+  }
+  if (planet_ != nullptr) {
+    planet_->configure(state_.world().planet);
   }
   return true;
 }
@@ -185,6 +194,7 @@ void SceneView::beforeFrame(frame::Viewer &viewer, frame::LoopState &) {
   gpuModels_->update(std::uint64_t{4} << 20);
   gpuTextures_->update(std::uint64_t{4} << 20);
   terrain_->beforeFrame();
+  planet_->beforeFrame();
 }
 
 Controls SceneView::controlsFrom(input::InputState const &input) const {
@@ -224,6 +234,9 @@ void SceneView::draw(frame::FrameInput const &input) {
     pendingWarp_ = 0;
   }
   state_.step(controls, std::min(input.deltaSeconds, longestStep));
+  float const aspect = static_cast<float>(input.extent.width) / static_cast<float>(std::max(input.extent.height, 1u));
+  // The planet chooses its tiles for the camera where it now is, and puts the finished ones on the GPU before the frame's uploads are recorded.
+  planet_->update(state_.tree(), state_.locals(), state_.camera(), aspect, input.extent.height);
 
   list_.clear();
   for (ResolvedObject const &object : state_.world().objects) {
@@ -232,12 +245,12 @@ void SceneView::draw(frame::FrameInput const &input) {
     }
   }
   terrain_->draw(list_, state_.tree(), state_.locals(), state_.camera());
+  planet_->draw(list_, state_.tree(), state_.locals(), state_.camera());
 
   scene::Sun sun;
   sun.direction = state_.sunDirection();
   sun.color = glm::vec3(3.0f, 2.85f, 2.6f);
   sun.ambient = glm::vec3(0.04f, 0.045f, 0.06f);
-  float const aspect = static_cast<float>(input.extent.width) / static_cast<float>(std::max(input.extent.height, 1u));
   constants_ = scene::makeFrameConstants(state_.camera(), aspect, sun);
 
   rhi::graph::ImageId const hdr = pass_->addScene(input.graph, input.uploads, input.extent, constants_, list_, &stats_);
@@ -265,7 +278,7 @@ void SceneView::widgets() {
   scene::Camera const &camera = state_.camera();
   ImGui::Text("Camera in frame \"%s\"", state_.frameName().c_str());
   ImGui::Text("  at %.6g, %.6g, %.6g m", camera.position.x, camera.position.y, camera.position.z);
-  std::string const nearest = state_.nearestObject() ? world.objects[*state_.nearestObject()].name : std::string("nothing");
+  std::string const nearest = state_.nearestIsPlanet() ? std::string("the planet's ground") : state_.nearestObject() ? world.objects[*state_.nearestObject()].name : std::string("nothing");
   ImGui::Text("Nearest: %s at %s", nearest.c_str(), formatLength(state_.nearestDistance()).c_str());
   ImGui::Text("Speed: %.4g m/s (x%.3g of the distance a second; wheel, shift x%.0f)", state_.speed(), state_.speedFactor(), SceneState::boostFactor);
   double const days = universe::toSeconds(state_.clock()) / 86400.0;
@@ -285,6 +298,7 @@ void SceneView::widgets() {
     }
   }
   terrain_->widgets();
+  planet_->widgets();
   ImGui::Separator();
   ImGui::SliderFloat("exposure", &exposure_, 0.05f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
   models::GpuModelStats const models = gpuModels_->stats();

@@ -15,4 +15,14 @@ namespace game {
  */
 int runSceneCheck(app::Application &application, std::string const &scenePath);
 
+/**
+ * @brief `Game --scene-check`, the planet's half (Docs/adr/015-far-terrain-on-a-sphere.md, section G): `scenes/planet.scene.json` with no window and no GPU. The scene
+ * and the generator document go through the importers; the entry's defaults are held to the file's; every place is above the ground of this generator; the declared
+ * steepest slope and height range are held against samples of the graph; the camera, taken down from orbit to 2 m above the ground through the frames, is given a
+ * selection at each step whose count of tiles stays inside a budget; the tiles of the final view are made on the job system and drawn from the nearest ancestor that is
+ * ready; an edit of the document makes other tiles and one that does not compile keeps the last; and the speed law follows the ground.
+ * @return 0 when every check passed, 1 otherwise.
+ */
+int runPlanetCheck(app::Application &application, std::string const &scenePath);
+
 } // namespace game

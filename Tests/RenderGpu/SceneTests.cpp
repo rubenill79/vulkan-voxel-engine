@@ -13,10 +13,12 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <glm/gtc/quaternion.hpp>
 
 #include "Assert/Assert.hpp"
 #include "Assets/AssetDatabase.hpp"
@@ -30,6 +32,12 @@
 #include "Logging/Log.hpp"
 #include "Models/GltfImporter.hpp"
 #include "Models/GpuModels.hpp"
+#include "Planet/Bounds.hpp"
+#include "Planet/Mapping.hpp"
+#include "Planet/Mesh.hpp"
+#include "Planet/Planet.hpp"
+#include "Planet/Sampler.hpp"
+#include "Planet/Select.hpp"
 #include "RHI/MeshPool.hpp"
 #include "RHI/Pipelines.hpp"
 #include "RHI/Upload.hpp"
@@ -38,6 +46,7 @@
 #include "Support/GltfBuilders.hpp"
 #include "Support/GenFixtures.hpp"
 #include "Support/ImageBuilders.hpp"
+#include "Support/PlanetFixtures.hpp"
 #include "Textures/TextureImporter.hpp"
 #include "Universe/Frames.hpp"
 
@@ -1383,5 +1392,423 @@ TEST_CASE("a_tile_that_is_not_ready_adds_no_draw_and_a_replaced_tile_retires_the
     shot = stage.shoot(overTile(1000.0), {ramp}, straightOn());
   }
   CHECK(shot.stats.drawn == 1); // only the ramp's quad is left
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+// --- The far terrain of a planet (Docs/adr/015-far-terrain-on-a-sphere.md, item 5 of the tests): the tiles of a sphere drawn camera-relative through the same scene pass ---
+
+namespace {
+
+/** The picture's side: big enough for a disc of 38 pixels and for a seam a few pixels wide, small enough that a frame is quick. */
+constexpr std::uint32_t planetPicture = 96;
+
+planet::TileKey keyOf(unsigned face, unsigned level, std::uint32_t i, std::uint32_t j) {
+  planet::TileKey key;
+  key.face = static_cast<std::uint8_t>(face);
+  key.level = static_cast<std::uint8_t>(level);
+  key.i = i;
+  key.j = j;
+  return key;
+}
+
+/** Every tile of one level of the six faces: the sphere once over. */
+std::vector<planet::TileKey> tilesOfLevel(unsigned level) {
+  std::vector<planet::TileKey> keys;
+  std::uint32_t const across = std::uint32_t{1} << level;
+  for (unsigned face = 0; face < 6; ++face) {
+    for (std::uint32_t j = 0; j < across; ++j) {
+      for (std::uint32_t i = 0; i < across; ++i) {
+        keys.push_back(keyOf(face, level, i, j));
+      }
+    }
+  }
+  return keys;
+}
+
+/** The sphere in tiles of level 1 with each of `split` replaced by its four children: T-junctions where a finer tile meets a coarser one. */
+std::vector<planet::TileKey> splitTiles(std::vector<planet::TileKey> const &split) {
+  std::vector<planet::TileKey> keys;
+  for (planet::TileKey const key : tilesOfLevel(1)) {
+    if (std::ranges::find(split, key) == split.end()) {
+      keys.push_back(key);
+      continue;
+    }
+    for (unsigned quadrant = 0; quadrant < 4; ++quadrant) {
+      keys.push_back(planet::childOf(key, quadrant));
+    }
+  }
+  return keys;
+}
+
+/** The meshes of the tiles, made as the streamer makes them: the samples of the planet's graph, then `buildTileMesh`. */
+std::vector<planet::TileMeshData> meshesOf(planet_test::TestPlanet const &world, std::vector<planet::TileKey> const &keys) {
+  std::vector<planet::TileMeshData> meshes;
+  meshes.reserve(keys.size());
+  for (planet::TileKey const key : keys) {
+    meshes.push_back(planet::buildTileMesh(world.shape, planet::sampleTile(world.program, world.height, world.shape, key)));
+  }
+  return meshes;
+}
+
+/** One tile of the planet in the pool, and the point of the body frame it is placed at. */
+struct PlanetTile {
+  Mesh mesh;
+  glm::dvec3 centre{0.0};
+};
+
+/**
+ * The meshes in the stage's pool. The staging ring is 8 MiB, so after about 3 MiB of copies `flush` is called (a frame that records them and waits); `skirts` false keeps only the
+ * grid's indices, the control of the seams' test.
+ */
+std::vector<PlanetTile> uploadPlanet(SceneStage &stage, std::vector<planet::TileMeshData> const &meshes, bool skirts, std::function<void()> const &flush) {
+  std::vector<PlanetTile> tiles;
+  tiles.reserve(meshes.size());
+  std::size_t queued = 0;
+  for (planet::TileMeshData const &data : meshes) {
+    std::span<std::uint32_t const> indices(data.indices);
+    if (!skirts) {
+      indices = indices.first(data.gridIndexCount);
+    }
+    std::size_t const bytes = data.vertices.size() * sizeof(gen::TileVertex) + indices.size() * sizeof(std::uint32_t);
+    if (queued + bytes > (std::size_t{3} << 20)) {
+      flush();
+      queued = 0;
+    }
+    auto made = stage.pool->create(
+        *stage.uploader, std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const *>(data.vertices.data()), data.vertices.size() * sizeof(gen::TileVertex)),
+        static_cast<std::uint32_t>(data.vertices.size()), static_cast<std::uint32_t>(sizeof(gen::TileVertex)), indices);
+    REQUIRE(made.has_value());
+    tiles.push_back(PlanetTile{std::move(*made), data.centre});
+    queued += bytes;
+  }
+  flush();
+  return tiles;
+}
+
+/** Which tiles the frame draws, and in which frame they are placed. */
+struct PlanetDraw {
+  std::vector<PlanetTile> const *tiles = nullptr;
+  universe::FrameId frame = 0;
+};
+
+/** The hook that adds each tile to the frame's list, with the ramp model's texture and sampler (the model itself is placed behind the camera, where nothing shows it). */
+void installPlanet(SceneStage &stage, PlanetDraw const &what) {
+  stage.extraDraws = [&stage, &what](SceneList &list, Camera const &camera) {
+    std::shared_ptr<GpuModel const> const model = stage.gpuModels->find("models/ramp.gltf");
+    if (!model || what.tiles == nullptr) {
+      return;
+    }
+    GpuMaterial const &material = model->materials.at(0);
+    for (PlanetTile const &tile : *what.tiles) {
+      Placement placement;
+      placement.frame = what.frame;
+      placement.position = tile.centre;
+      list.addMesh(stage.tree, stage.locals, camera, placement, tile.mesh, glm::vec4(1.0f), material.baseColorTexture, material.baseColorSampler);
+    }
+  };
+}
+
+/** A camera at `position` looking at `target`, with `up` above it, in `frame`. */
+Camera lookingAt(universe::FrameId frame, glm::dvec3 const &position, glm::dvec3 const &target, glm::dvec3 const &up, float fov, float nearPlane) {
+  Camera camera;
+  camera.frame = frame;
+  camera.position = position;
+  glm::dvec3 const forward = glm::normalize(target - position);
+  glm::dvec3 const right = glm::normalize(glm::cross(forward, up));
+  glm::dvec3 const above = glm::cross(right, forward);
+  camera.orientation = glm::quat_cast(glm::dmat3(right, above, -forward));
+  camera.verticalFov = fov;
+  camera.nearPlane = nearPlane;
+  return camera;
+}
+
+/** The ramp's model, 500 m behind the camera: the stage loads it for its texture, and the near plane clips it. */
+Item rampBehind(Camera const &camera) {
+  Item ramp{"models/ramp.gltf", {}, glm::vec4(1.0f)};
+  ramp.placement.frame = camera.frame;
+  ramp.placement.position = camera.position + camera.orientation * glm::dvec3(0.0, 0.0, 500.0);
+  return ramp;
+}
+
+/** A frame where `tiles` meshes and the ramp's quad were all drawn (at most 60 frames for the copies and the pipeline). */
+Shot shootPlanet(SceneStage &stage, Camera const &camera, Sun const &sun, std::size_t tiles) {
+  std::vector<Item> const items{rampBehind(camera)};
+  Shot shot = stage.settle(camera, items, sun);
+  for (int i = 0; i < 60 && shot.stats.drawn < tiles + 1; ++i) {
+    shot = stage.shoot(camera, items, sun);
+  }
+  return shot;
+}
+
+/** Light that leaves no lit pixel black: a quarter of it is ambient, so a ramp colour (never black) shows in every pixel a tile covers. */
+Sun planetSun(glm::dvec3 const &towards) {
+  Sun sun;
+  sun.direction = glm::vec3(glm::normalize(towards));
+  sun.color = glm::vec3(0.8f);
+  sun.ambient = glm::vec3(0.2f);
+  return sun;
+}
+
+bool isBackground(Pixel pixel) { return near(pixel, Pixel{0, 0, 0, 255}, 0); }
+
+std::uint32_t backgroundPixels(SceneStage const &stage, Shot const &shot) {
+  std::uint32_t count = 0;
+  for (std::uint32_t y = 0; y < planetPicture; ++y) {
+    for (std::uint32_t x = 0; x < planetPicture; ++x) {
+      count += isBackground(stage.pixel(shot, x, y)) ? 1u : 0u;
+    }
+  }
+  return count;
+}
+
+glm::dvec3 upHintFor(glm::dvec3 const &direction) { return std::abs(direction.z) < 0.9 ? glm::dvec3(0.0, 0.0, 1.0) : glm::dvec3(1.0, 0.0, 0.0); }
+
+} // namespace
+
+TEST_CASE("a_planet_from_orbit_is_a_disc_of_the_size_the_camera_gives_it_with_no_hole_and_the_ramp_colour_where_the_camera_looks") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  StageOptions options;
+  options.width = planetPicture;
+  options.height = planetPicture;
+  SceneStage stage(world, assets, options);
+  planet_test::TestPlanet const planetWorld = planet_test::makeTestPlanet(16);
+  planet::Shape const &shape = planetWorld.shape;
+  std::vector<planet::TileKey> const keys = tilesOfLevel(1);
+  std::vector<planet::TileMeshData> const meshes = meshesOf(planetWorld, keys);
+
+  // The tile to look at: one whose middle vertex has a ramp texel that its four neighbours share and that is not at the edge of the texel, so that the colour of the centre pixel
+  // does not depend on the half pixel of where its ray falls. A texel other than the sea's is preferred (the sea is one flat colour), and any will do if there is none.
+  std::uint32_t const gridSide = shape.cells + 1;
+  std::uint32_t const middle = (shape.cells / 2) * gridSide + shape.cells / 2;
+  std::size_t chosen = meshes.size();
+  int texel = -1;
+  for (int pass = 0; pass < 2 && chosen == meshes.size(); ++pass) {
+    for (std::size_t n = 0; n < meshes.size() && chosen == meshes.size(); ++n) {
+      auto const place = [&](std::uint32_t index) { return meshes[n].vertices[index].texcoord[0] * 4.0f; };
+      auto const texelOf = [&](std::uint32_t index) { return std::min(3, static_cast<int>(std::floor(place(index)))); };
+      float const fraction = place(middle) - std::floor(place(middle));
+      bool agrees = fraction > 0.15f && fraction < 0.85f;
+      for (std::uint32_t const neighbour : {middle - 1, middle + 1, middle - gridSide, middle + gridSide}) {
+        agrees = agrees && texelOf(neighbour) == texelOf(middle);
+      }
+      if (agrees && (pass == 1 || texelOf(middle) != 1)) {
+        chosen = n;
+        texel = texelOf(middle);
+      }
+    }
+  }
+  REQUIRE_MESSAGE(chosen < meshes.size(), "no tile of the sphere has a uniform ramp texel under its middle vertex");
+  INFO("looking at ", planet::describe(keys[chosen]), ", ramp texel ", texel);
+
+  // The camera is three radii out on the line through that tile's middle, looking at the centre; its field makes the disc 0.8 of the picture's half height: a sphere of radius R seen
+  // from D has the angular radius asin(R / D), and a pinhole puts its limb at tan(that) / tan(fov / 2) of the half height.
+  glm::dvec3 const toward = planet::tileCentreDirection(keys[chosen], shape.cells);
+  double const distance = 3.0 * shape.radius;
+  double const limb = std::tan(std::asin(shape.radius / distance));
+  float const fov = static_cast<float>(2.0 * std::atan(limb / 0.8));
+  Camera const camera = lookingAt(0, toward * distance, glm::dvec3(0.0), upHintFor(toward), fov, 1000.0f);
+  double const half = planetPicture / 2.0;
+  double const discRadius = 0.8 * half;
+
+  std::vector<PlanetTile> tiles;
+  PlanetDraw what;
+  installPlanet(stage, what);
+  Sun const sun = planetSun(toward);
+  tiles = uploadPlanet(stage, meshes, true, [&] { stage.shoot(camera, {rampBehind(camera)}, sun); });
+  what.tiles = &tiles;
+  Shot const shot = shootPlanet(stage, camera, sun, tiles.size());
+  REQUIRE(shot.stats.drawn == tiles.size() + 1);
+
+  // Every pixel well inside the disc is a tile and every one well outside it is the background: the sphere is closed (no seam, no face edge, no corner shows a hole) and the
+  // tangent mapping's tiles make a sphere of the right size. The two pixels of margin are the limb's chords (a cell of 300 km sags 1.8 km) and the pixel's own size.
+  std::uint32_t holes = 0;
+  std::uint32_t strays = 0;
+  std::uint32_t covered = 0;
+  for (std::uint32_t y = 0; y < planetPicture; ++y) {
+    for (std::uint32_t x = 0; x < planetPicture; ++x) {
+      double const distanceFromMiddle = std::hypot(x + 0.5 - half, y + 0.5 - half);
+      bool const isCovered = !isBackground(stage.pixel(shot, x, y));
+      covered += isCovered ? 1u : 0u;
+      holes += (distanceFromMiddle < discRadius - 2.0 && !isCovered) ? 1u : 0u;
+      strays += (distanceFromMiddle > discRadius + 2.0 && isCovered) ? 1u : 0u;
+    }
+  }
+  CHECK(holes == 0);
+  CHECK(strays == 0);
+  double const area = 3.141592653589793 * discRadius * discRadius;
+  CHECK_MESSAGE(std::abs(static_cast<double>(covered) - area) < 0.04 * area, "covered ", covered, " pixels, a disc of ", discRadius, " pixels is ", area);
+
+  // Where the camera looks, the surface faces it: its colour is the ramp's texel (red, green, blue, white) under the full light of the sun and the ambient.
+  Pixel const colors[4] = {shownColor(1, 0, 0), shownColor(0, 1, 0), shownColor(0, 0, 1), shownColor(1, 1, 1)};
+  CHECK(near(stage.pixel(shot, planetPicture / 2, planetPicture / 2), colors[texel], 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("tiles_of_two_levels_and_the_edges_of_the_cube_show_no_background_through_a_seam_and_without_skirts_they_do") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  StageOptions options;
+  options.width = planetPicture;
+  options.height = planetPicture;
+  SceneStage stage(world, assets, options);
+  planet_test::TestPlanet const planetWorld = planet_test::makeTestPlanet(16);
+  planet::Shape const &shape = planetWorld.shape;
+  // Two tiles of the first level are drawn as their four children: one in the middle of a face (all four borders meet coarser tiles of the same face) and one in the corner of a
+  // face (two borders are the cube's edges, where the neighbour is on another face, and two meet tiles of the same face).
+  planet::TileKey const middleOfAFace = keyOf(0, 1, 1, 1);
+  planet::TileKey const cornerOfAFace = keyOf(0, 1, 0, 0);
+  std::vector<planet::TileKey> const keys = splitTiles({middleOfAFace, cornerOfAFace});
+  REQUIRE(keys.size() == 24 - 2 + 8);
+  std::vector<planet::TileMeshData> const meshes = meshesOf(planetWorld, keys);
+
+  PlanetDraw what;
+  installPlanet(stage, what);
+  Camera const first = lookingAt(0, {0.0, 0.0, 2.0 * shape.radius}, {0.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, 0.5f, 1000.0f);
+  Sun const lit = planetSun({0.3, 0.5, 0.8});
+  auto const flush = [&] { stage.shoot(first, {rampBehind(first)}, lit); };
+  std::vector<PlanetTile> const withSkirts = uploadPlanet(stage, meshes, true, flush);
+  std::vector<PlanetTile> const withoutSkirts = uploadPlanet(stage, meshes, false, flush);
+
+  // A camera 30 km above the sea and 60 km out from the middle of one border of one of those tiles, on the coarser side, looking at the border: the depression is 27 degrees and the
+  // field 30, so the picture is all ground, from 12 to 42 degrees below the horizontal (the horizon is 5.5 below), and a crack in the border shows as the background behind it.
+  struct Pose {
+    planet::TileKey tile;
+    std::int32_t a;
+    std::int32_t b;
+  };
+  std::int32_t const cells = static_cast<std::int32_t>(shape.cells);
+  std::vector<Pose> poses;
+  for (planet::TileKey const tile : {middleOfAFace, cornerOfAFace}) {
+    poses.push_back({tile, 0, cells / 2});
+    poses.push_back({tile, cells, cells / 2});
+    poses.push_back({tile, cells / 2, 0});
+    poses.push_back({tile, cells / 2, cells});
+  }
+  double const altitude = 30000.0;
+  std::uint32_t totalWith = 0;
+  std::uint32_t totalWithout = 0;
+  for (Pose const &pose : poses) {
+    glm::dvec3 const border = planet::sampleDirection(pose.tile, pose.a, pose.b, shape.cells);
+    glm::dvec3 const centre = planet::tileCentreDirection(pose.tile, shape.cells);
+    glm::dvec3 outward = border - centre;
+    outward = glm::normalize(outward - border * glm::dot(outward, border));
+    glm::dvec3 const above = glm::normalize(border * shape.radius + outward * (2.0 * altitude));
+    Camera const camera = lookingAt(0, above * (shape.radius + altitude), border * (shape.radius + 1000.0), border, 0.5236f, 100.0f);
+    INFO("border of ", planet::describe(pose.tile), " at sample (", pose.a, ", ", pose.b, ")");
+    what.tiles = &withSkirts;
+    Shot shot = shootPlanet(stage, camera, lit, withSkirts.size());
+    REQUIRE(shot.stats.drawn == withSkirts.size() + 1);
+    std::uint32_t const holes = backgroundPixels(stage, shot);
+    CHECK(holes == 0);
+    totalWith += holes;
+    what.tiles = &withoutSkirts;
+    shot = shootPlanet(stage, camera, lit, withoutSkirts.size());
+    REQUIRE(shot.stats.drawn == withoutSkirts.size() + 1);
+    totalWithout += backgroundPixels(stage, shot);
+  }
+  // The control: the same tiles with the grid alone have cracks that these poses see, so a pass above means the skirts closed them.
+  CHECK_MESSAGE(totalWith == 0, "background pixels with the skirts: ", totalWith);
+  CHECK_MESSAGE(totalWithout > 0, "background pixels without the skirts: ", totalWithout, " (the control found no crack, so the poses prove nothing)");
+  MESSAGE("seams: ", totalWith, " background pixels with the skirts, ", totalWithout, " without, over ", poses.size(), " poses");
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_planet_seen_from_one_hundred_meters_is_ground_below_and_background_above_the_horizon_and_the_same_picture_far_from_the_origin") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  StageOptions options;
+  options.width = planetPicture;
+  options.height = planetPicture;
+  SceneStage stage(world, assets, options);
+  planet_test::TestPlanet const planetWorld = planet_test::makeTestPlanet(16);
+  planet::Shape const &shape = planetWorld.shape;
+
+  // A point on the ground: the middle sample of a tile of level 12 is a vertex of every finer tile too (the lattices nest), so the surface is exactly there, at its shown height.
+  planet::TileKey const under = planet::keyAt(glm::normalize(glm::dvec3(0.3, -0.5, 0.8)), 12);
+  planet::TileSamples const underSamples = planet::sampleTile(planetWorld.program, planetWorld.height, shape, under);
+  glm::dvec3 const down = planet::tileCentreDirection(under, shape.cells);
+  double const ground = planet::shownHeight(shape, underSamples.at(static_cast<std::int32_t>(shape.cells / 2), static_cast<std::int32_t>(shape.cells / 2)));
+  glm::dvec3 const position = down * (shape.radius + ground + 100.0);
+  glm::dvec3 const east = glm::normalize(glm::cross(upHintFor(down), down));
+  double const pitch = 0.35; // 20 degrees below the horizontal, with a field of 60: from 10 above the horizon's line to 50 below it
+  glm::dvec3 const forward = east * std::cos(pitch) - down * std::sin(pitch);
+  float const fov = 1.0471976f;
+
+  // The tiles the selection asks for from here, each with the range of its own samples (so that the bounds are tight, as the streamer's are once its tiles are made).
+  planet::SelectionCamera selectionCamera;
+  selectionCamera.position = position;
+  selectionCamera.forward = forward;
+  selectionCamera.up = down;
+  selectionCamera.verticalFov = fov;
+  selectionCamera.aspect = 1.0;
+  selectionCamera.viewportHeight = planetPicture;
+  planet::SelectionOptions selectionOptions;
+  selectionOptions.pixelsPerCell = 8.0;
+  planet::Selection const selection = planet::selectTiles(
+      shape, selectionCamera, selectionOptions, [&](planet::TileKey key) -> std::optional<planet::Relief> {
+        planet::TileSamples const samples = planet::sampleTile(planetWorld.program, planetWorld.height, shape, key);
+        return planet::Relief{samples.lowest, samples.highest};
+      });
+  MESSAGE("selection: ", selection.leaves.size(), " leaves");
+  REQUIRE(selection.leaves.size() >= 8);
+  REQUIRE(selection.leaves.size() <= 600);
+  REQUIRE_FALSE(selection.stats.capped);
+  std::vector<planet::TileMeshData> const meshes = meshesOf(planetWorld, selection.leaves);
+
+  Camera const camera = lookingAt(0, position, position + forward * 1000.0, down, fov, 0.1f);
+  Sun const sun = planetSun(down + east);
+  PlanetDraw what;
+  installPlanet(stage, what);
+  std::vector<PlanetTile> const tiles = uploadPlanet(stage, meshes, true, [&] { stage.shoot(camera, {rampBehind(camera)}, sun); });
+  what.tiles = &tiles;
+  what.frame = 0;
+  Shot const here = shootPlanet(stage, camera, sun, tiles.size());
+  REQUIRE(here.stats.drawn == tiles.size() + 1);
+
+  // Above the horizon (the top rows are 10 degrees above it, and the terrain is nowhere that steep) there is the background, and well below it (from row 30: 11 degrees below the
+  // horizon, 0.5 km ahead on the ground) every pixel is a tile.
+  std::uint32_t skyHoles = 0;
+  std::uint32_t groundHoles = 0;
+  for (std::uint32_t x = 0; x < planetPicture; ++x) {
+    for (std::uint32_t y = 0; y < 8; ++y) {
+      skyHoles += isBackground(stage.pixel(here, x, y)) ? 0u : 1u;
+    }
+    for (std::uint32_t y = 30; y < planetPicture; ++y) {
+      groundHoles += isBackground(stage.pixel(here, x, y)) ? 1u : 0u;
+    }
+  }
+  CHECK_MESSAGE(skyHoles == 0, skyHoles, " pixels of the top rows are not the background");
+  CHECK_MESSAGE(groundHoles == 0, groundHoles, " pixels below the horizon are the background");
+
+  // The same planet and the same pose with the planet in a frame 3.9e11 m from the origin and the camera at the same place relative to it: the same picture, pixel for pixel
+  // (camera-relative: the offsets are made in `double`, whatever the numbers of the frames).
+  what.frame = stage.bodyFrame;
+  Camera distant = camera;
+  distant.position = camera.position + stage.bodyPosition;
+  Shot const farAway = shootPlanet(stage, distant, sun, tiles.size());
+  REQUIRE(farAway.stats.drawn == tiles.size() + 1);
+  std::uint32_t differing = 0;
+  for (std::uint32_t y = 0; y < planetPicture; ++y) {
+    for (std::uint32_t x = 0; x < planetPicture; ++x) {
+      differing += near(stage.pixel(here, x, y), stage.pixel(farAway, x, y), 2) ? 0u : 1u;
+    }
+  }
+  CHECK_MESSAGE(differing == 0, differing, " pixels differ between the planet at the origin and the planet 3.9e11 m away");
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

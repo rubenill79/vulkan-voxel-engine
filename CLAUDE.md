@@ -38,7 +38,9 @@ through it) and, as the first piece of phase 3, documents with undo, a reflectio
 2026-11-15, not committed: `Core/Include/Edit/` for the pure half and a new `Editor` library for the ImGui half; `Game --scene` has an Inspector window
 for its scene file) and, as the second piece of phase 3, **terrain as data**: a generation graph evaluated on the CPU to the same bits as S3's hand-written generator,
 a tile of its own samples drawn as a live preview (ADR 014, **[P]**, coded 2026-11-17 and 2026-11-18, committed 2026-11-19: `Core/Include/Gen/`; `Game --scene` draws the tile of a
-generator document that a second Inspector window edits). `Game` is a headless
+generator document that a second Inspector window edits) and, as the opening of phase 4 and the first piece of spike S2, **the far terrain of a planet** (ADR 015, **[P]**,
+coded 2026-11-24 and 2026-11-25, not committed: `Core/Include/Planet/`; six quadtrees on a cube's faces, a sample that is the generator's graph at the 3D point of the sphere, a pure
+selection of tiles by pixels a cell, tiles made on jobs with skirts for the seams; `Game --scene --scene-file scenes/planet.scene.json` flies from orbit to the ground). `Game` is a headless
 `main` that makes that application (`--console` reads commands from standard input; `--window` opens a window and clears it). A first spike, S3 (`Spikes/S3/`,
 off by default), measured how the job system scales and whether generation and meshing give the same hashes at any
 thread count; CI also runs it with the hashes pinned, which meets phase 1's exit criterion (2026-10-20). The headless half
@@ -214,9 +216,9 @@ the math tests, `RenderTests` and `RenderGpuTests`, the graphics layer's, and `E
   chain from an edit of a picture or a model to the resource reloaded in place, and, where the SDK's `slang.dll` is found, the
   Slang compiler, the importer and a shader reloaded through the
   asset database; **those say `skipped` and return when there is no compiler** (run `RenderTests -s` and look). **`RenderGpuTests`**
-  (`Tests/RenderGpu/`, 148 cases and 101,186 assertions, Release 51 s through CTest, a `gpu::World` that makes a device for no
+  (`Tests/RenderGpu/`, 151 cases and 101,429 assertions, Release 41 s, a `gpu::World` that makes a device for no
   surface; the bindless set, uploads, textures, the mesh pool, models, pipelines, the render graph's executor and pools and the scene, with **image regression**: a frozen
-  scene drawn offscreen and read back, compared with a tolerance of two levels, the same object at 1 m, 1 km, 1,000 km and 1 AU) renders offscreen and never opens a
+  scene drawn offscreen and read back, compared with a tolerance of two levels, the same object at 1 m, 1 km, 1,000 km and 1 AU, and a planet's tiles from orbit, across their seams and from 100 m: ADR 015) renders offscreen and never opens a
   window; it is built only with `-DENGINE_GPU_TESTS=ON` and registered under the label `gpu` (`ctest -L gpu`, TIMEOUT 300), CI
   does not set it (no GPU there, no software Vulkan: ADR 009 question 3), a test says `skipped` when no GPU can run the engine,
   and **every test checks that the validation layer said nothing, with its synchronization checks on** (`render.sync_validation`,
@@ -284,7 +286,7 @@ CMake re-run) with a 120 s timeout, so a test that hangs or crashes fails alone,
 
 **`FmaTests`** (`Tests/Fma/`, x86 only) is the safety net under the rule "no fused multiply-add": the tests of `Tests/Math/`
 and (since 2026-10-21) of `Tests/Universe/`, with `Core/Src/Universe/Frames.cpp` compiled in too, and (since 2026-11-17) the evaluator's (`Tests/Gen/Evaluate*.cpp`, with
-`Core/Src/Gen/{Ops,Program,Evaluate}.cpp`), compiled a second time with
+`Core/Src/Gen/{Ops,Program,Evaluate}.cpp`) and (since 2026-11-25) the planet's (`Tests/Planet/`, with `Core/Src/Planet/`), compiled a second time with
 `-mfma -O2` (the optimization is forced in every build type, because clang does not fuse at
 `-O0` and a Debug run would prove nothing), which must give the same pinned values and golden hashes as `CoreTests`. It
 passes only because `Core` carries `-ffp-contract=off` as a PUBLIC option: take that out and three tests fail (tried).
@@ -377,7 +379,13 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   the pure half in `Core/Include/Gen/`. The questions were the evaluation model, the CPU tile preview, no GPU evaluation in version 1, and a uniform node with an op
   table and no `Variant` kind in serialization. The code differs from the record in a few places that the "Result" lists (the mesh is put in the pool on the owner thread,
   the preview service and the mesher are in `Core` and not in `Game`, the carving field is gathered across columns, the evaluator works 256 points at a time).
-  It also paid a debt of ADR 002: the scan of deterministic code for banned calls, run as a test.
+  It also paid a debt of ADR 002: the scan of deterministic code for banned calls, run as a test, and
+  `015-far-terrain-on-a-sphere.md`, **proposed 2026-11-24, its four questions taken as answered with the recommendations the same day ("all recommended"), coded and tested 2026-11-24 and 2026-11-25 with its "Result", not committed, never run in a window** (the first piece of spike S2 and the opening of phase 4): a quadtree on each face of a cube with the
+  tangent mapping, a sample that is the generator's graph at the 3D point on the sphere (two new ops, `noise.fractal3` and `noise.ridged3`), skirts for the seams, and a pure selection of tiles by pixels a cell,
+  with estimates from throwaway scripts (at most about 1,300 tiles from orbit to 2 m at 64 cells and 4 pixels a cell) and the finding that the tile count near the ground is decided by how tight a tile's
+  relief bound is. **Result:** a descent from 20,000 km to 2.4 m above the ground selects at most 1,046 leaves (the estimate was 1,342) and a tile costs about 2 ms on one thread; **0 background pixels
+  through the seams with skirts and 158 without** (offscreen image tests); the code differs from the record in a few places that the "Result" lists (the relief bound comes from the nearest ancestor that has samples,
+  hysteresis in the selection, a tile is one job, tiles have a mesh pool of their own, and the fused control has no case of its own for the new ops).
 - **`.github/workflows/ci.yml`**: the CI workflow (see "Testing"). It runs only on a push to `master`.
 - **`Spikes/`**: throwaway programs, one folder each, that answer one question of the plan (section 8.1); built only with
   `-DENGINE_BUILD_SPIKES=ON`, and deleted once the answer is in the plan (`S3/` is the exception for now: see its last
@@ -742,8 +750,8 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   is the document, a described value (`ENGINE_TYPE` "gen.Graph"): `Node{name, op, inputs by port name, params by name}` in any order (a name may point forward) and, when the generator makes
   blocks, **`Rules.hpp`**'s `ColumnRules` (the fixed structure beside the graph: which field is the ground, profiles by the surface level with a top, a soil and a cap, a cover that
   covers one column in `oneIn`, the caves and the sea, blocks by name), so documents, undo, the inspector, live reload and the editor layer work on it with no code of their own. **`Ops.hpp`**
-  is the op table, **28 ops** and the one place that says what each takes, gives, costs and how it runs: the sample point (`position.x/y/z`, `F64`: a coordinate is never a `float`), domain
-  arithmetic (`f64.scale/offset/add/mul/to_f32`), noise (`noise.gradient2/gradient3/fractal2/ridged2`) and field arithmetic on `F32` (`f32.const/add/sub/mul/div/min/max/abs/neg/clamp/mix/
+  is the op table, **30 ops** (28 until ADR 015's two 3D noises) and the one place that says what each takes, gives, costs and how it runs: the sample point (`position.x/y/z`, `F64`: a coordinate is never a `float`), domain
+  arithmetic (`f64.scale/offset/add/mul/to_f32`), noise (`noise.gradient2/gradient3/fractal2/ridged2`, and `fractal3/ridged3` since ADR 015) and field arithmetic on `F32` (`f32.const/add/sub/mul/div/min/max/abs/neg/clamp/mix/
   smoothstep/smootherstep/pow/exp/log`); **no multiply-add op**, so the order of association is the graph's own. **`Program.hpp`**: `compile(graph, outputs, Limits)` gives a `Program`
   (plain data: for each output the steps that make it, every input before its user) or `Diagnostics` that **report every problem** (the first 20 and a count of the rest) in a sentence that
   names the node and the field in the path the file's reader would give (`$.nodes[3] ("rise").inputs.in: ...`); **no graph, however wrong, reaches an `ENGINE_CHECK` or runs for long**
@@ -780,7 +788,31 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   product, and dead state in the compiler (removed). **Known limitation:** with newest-only results and cancel-on-edit, **a continuous drag installs nothing until it ends if one tile takes
   longer than the time between two edits** (not so at 256 x 256, 1 to 6 ms). **Not shown:** a window (how a drag feels, the look of the ramp and the sea), the GPU cost of the tile, anything on Linux
   beyond the syntax check of the 31 new or changed `.cpp`. Not there yet: a node canvas, sub-graphs, incremental evaluation, a second field as a texture, an op defined by a mod, a `Variant`
-  in serialization, the far-terrain tile as this function over a bigger grid, caves and block types in the preview.
+  in serialization, the far-terrain tile as this function over a bigger grid (on a sphere: `Planet`, below), caves and block types in the preview.
+- **Planet** (`Core/Include/Planet/`, `Core/Src/Planet/`, namespace `planet`; ADR 015, coded 2026-11-24 and 2026-11-25, **[P]**, not committed): the far terrain of a sphere, with no graphics in it.
+  **`Mapping.hpp`**: `TileKey{face, level, i, j}`, the six faces as quadtrees of a cube with the **tangent mapping** (the largest cell 1.414 times the smallest, the plain cube 5.196), a sample's face
+  coordinate **an exact ratio of integers** (so tiles that share a sample compute one number), the cube's point made by selecting components and its length summed in one fixed order, so **an edge or
+  corner sample is the same bits from every face that holds it**; every face's axes make triangles counter-clockwise from outside; the inverse (`facePointOf`, `keyAt`) is a lookup. **`Planet.hpp`**:
+  `Shape` (radius, sea, height range, steepest slope, seed, cells = 64, finest level = 18), `checkShape`, `shownHeight`, `rampPosition`. **`Sampler.hpp`**: a tile's samples, `cells + 3` a side (an apron
+  of one), of the graph at `radius * direction` in metres (a height above the reference radius), the same bits at any worker count and in any order of tiles. **`Bounds.hpp`**: the cell size, a tile's
+  bounding sphere from its corners and edge middles and a relief range, `widenedRelief` (the samples' range widened by slope times cell) and `skirtDrop` (twice the slope times the cell). **`Mesh.hpp`**:
+  `buildTileMesh` makes the engine's 32-byte vertices relative to the tile's centre, normals from the sphere's own geometry through the apron (**a vertex that two tiles share has the same normal in both
+  to the bit**), the sea as the tile at the sea level and **a skirt on every tile** (4,485 vertices and 26,112 indices at 64 cells, 260 and 1,536 of them the skirt). **`Select.hpp`**: `selectTiles`, **pure**:
+  a tile splits while its cells, seen from the nearest point of its bounding sphere, are wider than the pixel threshold (4), with hysteresis, horizon and frustum culling and a relief bound from the
+  tile's own samples, else the nearest ancestor's widened, else the planet's range; **the leaves partition the sphere**; `coverWithReady` draws a ready ancestor where a leaf is missing, so never a hole;
+  `wantedTiles` lists what to make (the leaves, four levels of ancestors and the base set of levels 0 and 1), coarsest first and nearest first. **`Stream.hpp`**: `TileStreamer`, a job for each tile (about
+  2 ms), at most 32 out, skipped when no longer wanted, the owner thread taking the finished ones; **`Residency.hpp`**: least-recently-used eviction under a budget that never drops a tile used this frame.
+  **In `Game --scene`** (`Game/Src/PlanetView.{hpp,cpp}`, `PlanetCheck.cpp`): the scene file's `planet` entry (the generator document and its output, the frame, radius, sea, range, slope, seed, cells,
+  finest level, pixels a cell, the memory of the cache, a ramp and a tint; 15 refusals that each name their field) names a generator document (`generators/planet.generator.json`: 25 nodes and 19 octaves
+  of the new **`noise.fractal3` and `noise.ridged3`**) that a second Inspector window edits; its tiles are made on the jobs, put in a mesh pool of their own on the owner thread within the upload budget,
+  kept in the category `render.tiles` (soft budget, 512 MiB) and drawn camera-relative; `scenes/planet.scene.json` has the places from "Orbit" to "Above the ground". **Measured** (Release; the
+  planet scene check, and a throwaway test for the tile): a descent from 20,000 km to 2.4 m above the ground selects **56 to 1,046 leaves** (the estimate was 1,342) and makes 2,587 tiles in 1.13 s;
+  **a tile is 2.0 ms on one thread** (1.7 to 1.8 of samples, 380 ns each, and 0.27 of mesh); the slowest selection took 2.16 ms. **Tested** by 90 cases in `Tests/Planet/` (the mapping, the sampler, the mesh,
+  the selection and its bounds, the streamer, the residency, the shape), 8 for the 3D noise (`Tests/Math/Noise3Tests.cpp`), three `RenderGpuTests` image regressions (a planet from orbit with no hole,
+  **0 background pixels through the seams with the skirts and 158 without**, and the same picture 3.9e11 m from the origin; three deliberate breakages of the mesh, each caught), `--scene-check` (82
+  checks) and `BannedCallsTests`' scan of `Core/Src/Planet/`; `FmaTests` runs them with `-mfma -O2`. **Operator mutation testing of the code, finished 2026-11-26: 882 mutants of `Core/Src/Planet/` and its headers, each run once, 676 caught by the tests as they stood, 74 that do not compile and 132 that survived; the 132 gave the gaps listed in the ADR (the nearest ancestor's relief in `reliefBound`, the horizon's core, the cap's multiple of three, the first-level stand-in, the frustum's plane normals, `checkShape`'s edges, the streamer's room and jobs out) and a rerun of exactly those survivors against the tests written for them killed 62; 70 stay, judged equivalent or out of reach (overwritten initial values, capacities, comparisons whose two sides give the same value, defences nothing reaches, a loop that writes scratch memory only, a race window in the streamer), listed by kind in the ADR: 738 caught, 74 not compiling, 70 judged**. **Verified 2026-11-26:** Release `CoreTests` 1,613 cases and `FmaTests` 314 (with the planet's tests built with `-mfma -O2`), the whole suite 2,010 entries in Release and 2,011 in Debug, `-Werror`, the changed `.cpp` syntax-checked for x86_64 Linux; `RenderGpuTests` 151 cases and 101,429 assertions in Release, validation silent (Debug not rerun). **Not shown:** a window (how the descent looks and
+  feels, the seams at the owner's resolution), the GPU cost of the tiles, the churn per second of a fast flight, anything on Linux beyond the syntax check of the new and changed `.cpp`. Not there yet:
+  the voxel grid on the sphere and the dissolve, the edits' summary, the atmosphere, geomorphing, a GPU-driven cull of tiles, the body database.
 - **Resources** (`Core/Include/Resources/`, header-only, namespace `resources`): `ResourceCache<T>`, the CPU side of
   loaded assets. One cache per resource type, owned by whichever system needs it (no global manager), built from a
   loader function `AssetId -> std::expected<T, std::string>`, so it needs no files and no GPU. `acquire(id)` returns an
@@ -901,7 +933,7 @@ once for a reason outside the code (the MSYS2 package mirror answered HTTP 429) 
   18 to 19 above it (the C library's: 8.5), `atan2` 14 to 15, `log` 10, a normal number 23 ns. **Tested** by 27 tests
   (`Tests/Math/TrigTests.cpp` and additions to `ExactTests.cpp` and `RandomTests.cpp`; the golden hash includes
   `double` results, because float results hide a fused multiply-add) and 121 deliberate breakages, 115 caught and 6
-  equivalent, each shown (ADR 002, verification 8). `Noise.hpp`: `gradient` (2D and 3D), `fractal` and `ridged`,
+  equivalent, each shown (ADR 002, verification 8). `Noise.hpp`: `gradient` (2D and 3D), `fractal` and `ridged` (and, since ADR 015, their 3D forms),
   ported from `vibe-coded` with a `double` position, an `int64_t` lattice cell and a `float` fraction, the very bits of the
   old code wherever a `float` could hold the position. `Core` carries `-ffp-contract=off` as a PUBLIC compile option,
   because these headers are compiled by whoever includes them. **`double` functions (ADR 008, 2026-10-21):** `DoubleDouble.hpp`
@@ -1465,7 +1497,7 @@ it sets the default of `log.level`); a problem is a
   `Tests/RenderGpu/` and `Tests/Editor/`, which are `Render`'s and the editor's: `RenderTests`, `RenderGpuTests` under `-DENGINE_GPU_TESTS=ON` and `EditorTests`) and registered with CTest as one entry per `TEST_CASE` (doctest). It
   mirrors the layers (`Tests/<Layer>/`, so far `Tests/ECS/`, `Tests/Events/`, `Tests/Resources/`, `Tests/Jobs/`,
   `Tests/VFS/`, `Tests/Platform/`, `Tests/Math/`, `Tests/Assert/`, `Tests/Logging/`, `Tests/Crash/`,
-  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/`, `Tests/Assets/`, `Tests/App/`, `Tests/Universe/` and `Tests/Gen/`; helpers the
+  `Tests/Serialization/`, `Tests/Cvar/`, `Tests/Profiler/`, `Tests/Memory/`, `Tests/Assets/`, `Tests/App/`, `Tests/Universe/`, `Tests/Gen/` and `Tests/Planet/`; helpers the
   tests share, like a temporary folder that removes links before it removes itself, are in `Tests/Support/`, included
   as `"Support/TempDir.hpp"`, with `TempDir.cpp` for the Windows calls; it can also make a sparse file of 5 GiB, which
   takes no room; `Support/Process.hpp` runs a program and says how it ended; `Support/RandomValue.hpp` makes random
@@ -1510,10 +1542,10 @@ it sets the default of `log.level`); a problem is a
   from the demo's origin, is generated on the jobs, meshed and drawn like an object with a height ramp, and a second Inspector window edits the generator (its own history, its problems shown in the
   compiler's words, the last tile kept)**; the `engine` layer of the file system is `Render/Resources`
   (copied to `EngineResources` in a Release build). `--debug-ui` shows the debug windows from the start. **`--scene-check`** is the same logic with
-  no window and no GPU (220 checks, 43 of them the terrain's: the frame tree and the models through the importers, every refusal, the steering and speed law, the handover,
+  no window and no GPU (220 checks, 43 of them the terrain's, and 82 more for the planet scene: the frame tree and the models through the importers, every refusal, the steering and speed law, the handover,
   the clock, a flight from 1 AU to the Moon's beacon, the generator document and its tile); it is the CTest entry `game_scene_check` (registered in the root `CMakeLists.txt`, because an
-  `add_test` made before `enable_testing()` is dropped silently). Sources: `Game/Src/Scene{Data,State,View,Check}.cpp` and `Game/Src/TerrainView.{hpp,cpp}`. The owner's run:
-  `Game.exe --scene`. Owns
+  `add_test` made before `enable_testing()` is dropped silently). Sources: `Game/Src/Scene{Data,State,View,Check}.cpp`, `Game/Src/TerrainView.{hpp,cpp}`, `Game/Src/PlanetView.{hpp,cpp}` and `Game/Src/PlanetCheck.cpp`. The owner's run:
+  `Game.exe --scene`; the planet's (ADR 015) is `Game.exe --scene --scene-file scenes/planet.scene.json`. Owns
   `Game/Resources/` (assets, shaders, `models/cube.gltf`, `models/checker.png`, `scenes/`, `generators/`, `textures/`). The Slang shader (`Game/Resources/Shaders/shader.slang`) gets compiled to SPIR-V at
   build time via `slangc` (found via `VULKAN_SDK`), output to `<build-dir>/Game/Shaders/slang.spv`. That step is
   guarded with `if(EXISTS ...)` (its input doesn't exist yet, so today it is skipped); the asset pipeline of the plan

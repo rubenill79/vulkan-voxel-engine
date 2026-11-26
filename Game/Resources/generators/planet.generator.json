@@ -1,0 +1,36 @@
+// The planet of `Game --scene --scene-file scenes/planet.scene.json` (Docs/adr/015-far-terrain-on-a-sphere.md, section B): a height in metres at a point of the sphere,
+// from noise of the point's three coordinates in metres (so there is no seam where the cube's faces meet and no pinch at the poles). The output `height` is above the
+// reference radius, which is the sea level; the scene entry says the radius, the range this must stay in and the steepest slope it has.
+// Edit a number while the program runs (the Inspector window of this file) and the planet is made again, tile by tile, from the ones nearest the camera.
+//   `continent` is the shape of the land (about 3,000 km across), `mountain` the ridges on the high land (about 300 km), `detail` the hills (about 20 km down to 80 m).
+//   2500 m of continent, 4500 m of mountains where the land is high and 300 m of hills: heights from about -2,800 to 7,300 m.
+{
+  "$version": 1,
+  "nodes": [
+    {"name": "x", "op": "position.x"},
+    {"name": "y", "op": "position.y"},
+    {"name": "z", "op": "position.z"},
+    {"name": "cx", "op": "f64.scale", "inputs": {"in": "x"}, "params": {"by": 3.3e-7}},
+    {"name": "cy", "op": "f64.scale", "inputs": {"in": "y"}, "params": {"by": 3.3e-7}},
+    {"name": "cz", "op": "f64.scale", "inputs": {"in": "z"}, "params": {"by": 3.3e-7}},
+    {"name": "continent", "op": "noise.fractal3", "inputs": {"x": "cx", "y": "cy", "z": "cz"}, "params": {"octaves": 5, "seed": 3}},
+    {"name": "mx", "op": "f64.scale", "inputs": {"in": "x"}, "params": {"by": 3.3e-6}},
+    {"name": "my", "op": "f64.scale", "inputs": {"in": "y"}, "params": {"by": 3.3e-6}},
+    {"name": "mz", "op": "f64.scale", "inputs": {"in": "z"}, "params": {"by": 3.3e-6}},
+    {"name": "mountain", "op": "noise.ridged3", "inputs": {"x": "mx", "y": "my", "z": "mz"}, "params": {"octaves": 6, "seed": 5}},
+    {"name": "dx", "op": "f64.scale", "inputs": {"in": "x"}, "params": {"by": 5.0e-5}},
+    {"name": "dy", "op": "f64.scale", "inputs": {"in": "y"}, "params": {"by": 5.0e-5}},
+    {"name": "dz", "op": "f64.scale", "inputs": {"in": "z"}, "params": {"by": 5.0e-5}},
+    {"name": "detail", "op": "noise.fractal3", "inputs": {"x": "dx", "y": "dy", "z": "dz"}, "params": {"octaves": 8, "seed": 11}},
+    {"name": "rise", "op": "f32.smoothstep", "inputs": {"in": "continent"}, "params": {"edge0": 0.0, "edge1": 0.5}},
+    {"name": "c2500", "op": "f32.const", "params": {"value": 2500.0}},
+    {"name": "c4500", "op": "f32.const", "params": {"value": 4500.0}},
+    {"name": "c300", "op": "f32.const", "params": {"value": 300.0}},
+    {"name": "land", "op": "f32.mul", "inputs": {"a": "c2500", "b": "continent"}},
+    {"name": "peaks", "op": "f32.mul", "inputs": {"a": "c4500", "b": "mountain"}},
+    {"name": "ridges", "op": "f32.mul", "inputs": {"a": "peaks", "b": "rise"}},
+    {"name": "hills", "op": "f32.mul", "inputs": {"a": "c300", "b": "detail"}},
+    {"name": "shape", "op": "f32.add", "inputs": {"a": "land", "b": "ridges"}},
+    {"name": "height", "op": "f32.add", "inputs": {"a": "shape", "b": "hills"}}
+  ]
+}

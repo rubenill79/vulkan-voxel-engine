@@ -49,12 +49,15 @@ struct GameArguments {
   bool debugUi = false;
   /** `--scene`: the first scene in the window (implies `--window`). */
   bool scene = false;
-  /** `--scene-check`: the first scene's checks, headless. */
+  /** `--scene-check`: the first scene's checks, headless (the planet scene's too). */
   bool sceneCheck = false;
+  /** `--scene-file <path>`: the scene of `--scene`, a virtual path in the base game's folder. */
+  std::string sceneFile = "scenes/demo.scene.json";
 };
 
-/** The first scene's file, in the base game's folder. */
+/** The first scene's file, in the base game's folder, and the planet's (ADR 015), which `--scene-check` also runs. */
 constexpr char const *defaultScene = "scenes/demo.scene.json";
+constexpr char const *planetScene = "scenes/planet.scene.json";
 
 /** Take this program's options out of the arguments and leave the others; the error is a sentence for the user. */
 std::expected<GameArguments, std::string> takeGameArguments(std::vector<std::string> &arguments) {
@@ -73,6 +76,18 @@ std::expected<GameArguments, std::string> takeGameArguments(std::vector<std::str
       result.window = true;
     } else if (argument == "--scene-check") {
       result.sceneCheck = true;
+    } else if (argument == "--scene-file" || argument.starts_with("--scene-file=")) {
+      if (argument == "--scene-file") {
+        if (i + 1 >= arguments.size()) {
+          return std::unexpected("--scene-file needs a path");
+        }
+        result.sceneFile = arguments[++i];
+      } else {
+        result.sceneFile = argument.substr(13);
+      }
+      if (result.sceneFile.empty()) {
+        return std::unexpected("--scene-file needs a path");
+      }
     } else if (argument == "--frames" || argument.starts_with("--frames=")) {
       std::string value;
       if (argument == "--frames") {
@@ -163,7 +178,7 @@ int runWindowed(app::Application &application, rhi::RenderCvars const &render, G
  * The first scene (ADR 012, section H): a `frame::Viewer` runs the loop, a `SceneView` gives it the scene's passes, the camera's controls and the scene's
  * own window. Returns the exit code: 0, or 1 if the graphics or the scene could not start or the validation layer said something.
  */
-int runScene(app::Application &application, rhi::RenderCvars const &render) {
+int runScene(app::Application &application, rhi::RenderCvars const &render, std::string const &sceneFile) {
   frame::ViewerOptions viewerOptions;
   viewerOptions.showDebugWindows = true; // the Frame, Render graph and Console windows, and the scene's own (F1 hides them all)
   auto viewer = frame::Viewer::create(application, render, viewerOptions);
@@ -171,7 +186,7 @@ int runScene(app::Application &application, rhi::RenderCvars const &render) {
     return 1; // the viewer said why on the log
   }
   // Declared after the viewer, so destroyed before it: the scene holds the viewer's device and services.
-  auto view = game::SceneView::create(**viewer, defaultScene);
+  auto view = game::SceneView::create(**viewer, sceneFile);
   if (!view) {
     logging::error(channel, "{}", view.error());
     return 1;
@@ -208,7 +223,8 @@ int main(int argc, char **argv) {
                  "  --stress              with --window: resize, minimize and change the present mode on a schedule\n"
                  "  --debug-ui            with --window: open the Frame, Render graph and Console windows (F1 shows and hides them)\n"
                  "  --scene               the first scene in a window: a star, a planet, a moon and cubes, with a fly camera (implies --window)\n"
-                 "  --scene-check         the first scene's checks with no window or GPU (exit 1 if one fails)\n";
+                 "  --scene-file PATH     with --scene: the scene file, a path in the base game's folder (default scenes/demo.scene.json; scenes/planet.scene.json is a planet)\n"
+                 "  --scene-check         the scenes' checks (the first scene's and the planet's) with no window or GPU (exit 1 if one fails)\n";
     return 0;
   }
 
@@ -245,7 +261,9 @@ int main(int argc, char **argv) {
   application.assets().scan();
 
   if (game->sceneCheck) {
-    return game::runSceneCheck(application, defaultScene);
+    int const demo = game::runSceneCheck(application, defaultScene);
+    int const planet = game::runPlanetCheck(application, planetScene);
+    return demo == 0 && planet == 0 ? 0 : 1;
   }
   if (game->scene && game->stress) {
     logging::error(channel, "--stress drives the window of the clear colour; it cannot be combined with --scene");
@@ -257,7 +275,7 @@ int main(int argc, char **argv) {
       logging::error(channel, "cannot mount the editor layer: {}", mounted.error().message);
       return 1;
     }
-    return runScene(application, *render);
+    return runScene(application, *render, game->sceneFile);
   }
   if (game->window) {
     return runWindowed(application, *render, *game);
