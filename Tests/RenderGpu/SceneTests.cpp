@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <functional>
 #include <format>
 #include <memory>
@@ -33,11 +34,13 @@
 #include "Models/GltfImporter.hpp"
 #include "Models/GpuModels.hpp"
 #include "Planet/Bounds.hpp"
+#include "Planet/ChunkMesh.hpp"
 #include "Planet/Mapping.hpp"
 #include "Planet/Mesh.hpp"
 #include "Planet/Planet.hpp"
 #include "Planet/Sampler.hpp"
 #include "Planet/Select.hpp"
+#include "Planet/Voxels.hpp"
 #include "RHI/MeshPool.hpp"
 #include "RHI/Pipelines.hpp"
 #include "RHI/Upload.hpp"
@@ -1810,5 +1813,209 @@ TEST_CASE("a_planet_seen_from_one_hundred_meters_is_ground_below_and_background_
     }
   }
   CHECK_MESSAGE(differing == 0, differing, " pixels differ between the planet at the origin and the planet 3.9e11 m away");
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+// --- The voxel chunks of a planet (Docs/adr/016-voxels-on-a-sphere.md, item 7 of "What the coding has to show"): the culled meshes of the chunks around a camera, drawn through the scene pass ---
+
+namespace {
+
+/** A chunk's mesh in the tile's struct, which is what `uploadPlanet` takes: the origin is where the object is placed, and a chunk has no skirt, so every index is the grid's. */
+planet::TileMeshData asTileMesh(planet::ChunkMeshData const &chunk) {
+  planet::TileMeshData data;
+  data.vertices = chunk.vertices;
+  data.indices = chunk.indices;
+  data.centre = chunk.origin;
+  data.boundsMin = chunk.boundsMin;
+  data.boundsMax = chunk.boundsMax;
+  data.gridIndexCount = static_cast<std::uint32_t>(chunk.indices.size());
+  return data;
+}
+
+struct ChunkMesh {
+  planet::ChunkKey key;
+  planet::TileMeshData data;
+};
+
+/** The chunks within `radius` of `position` that have a face to draw, generated and meshed as the streamer will. */
+std::vector<ChunkMesh> chunkMeshesAround(planet_test::TestPlanet const &testPlanet, planet::VoxelWorld const &world, glm::dvec3 const &position, double radius) {
+  std::vector<ChunkMesh> meshes;
+  for (planet::ChunkKey const key : planet::chunksAround(world.lattice, position, radius)) {
+    planet::ChunkBlocks const blocks = planet::generateChunk(testPlanet.program, testPlanet.height, world, key);
+    planet::ChunkMeshData const mesh = planet::buildChunkMesh(world, blocks);
+    if (mesh.faces > 0) {
+      meshes.push_back(ChunkMesh{key, asTileMesh(mesh)});
+    }
+  }
+  return meshes;
+}
+
+/** The tiles of `level` under a disc of `radius` metres around a point of the body, for the picture to compare with. */
+std::vector<planet::TileKey> tilesAround(glm::dvec3 const &direction, double radius, unsigned level, double planetRadius) {
+  glm::dvec3 const helper = upHintFor(direction);
+  glm::dvec3 const e1 = glm::normalize(glm::cross(helper, direction));
+  glm::dvec3 const e2 = glm::cross(direction, e1);
+  std::set<std::uint64_t> seen;
+  std::vector<planet::TileKey> keys;
+  for (int b = -4; b <= 4; ++b) {
+    for (int a = -4; a <= 4; ++a) {
+      glm::dvec3 const point = direction * planetRadius + (e1 * static_cast<double>(a) + e2 * static_cast<double>(b)) * (radius / 4.0);
+      planet::TileKey const key = planet::keyAt(glm::normalize(point), level);
+      if (seen.insert(planet::pack(key)).second) {
+        keys.push_back(key);
+      }
+    }
+  }
+  return keys;
+}
+
+/** The quaternion that turns the unit vector `from` to the unit vector `to` (neither opposite). */
+glm::dquat turnBetween(glm::dvec3 const &from, glm::dvec3 const &to) {
+  glm::dvec3 const axis = glm::cross(from, to);
+  return glm::normalize(glm::dquat(1.0 + glm::dot(from, to), axis.x, axis.y, axis.z));
+}
+
+} // namespace
+
+TEST_CASE("voxel_chunks_cover_the_ground_inside_a_face_and_across_a_cubes_edge_with_no_hole_and_look_like_the_far_tile_there") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  StageOptions options;
+  options.width = planetPicture;
+  options.height = planetPicture;
+  SceneStage stage(world, assets, options);
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet(64);
+  planet::Shape const &shape = testPlanet.shape;
+  constexpr unsigned tileLevel = 17; // 64 cells of 1.19 m
+
+  // A point on the ground: the middle sample of a tile of level 17, at its shown height.
+  planet::TileKey const under = planet::keyAt(glm::normalize(glm::dvec3(0.3, -0.5, 0.8)), tileLevel);
+  planet::TileSamples const underSamples = planet::sampleTile(testPlanet.program, testPlanet.height, shape, under);
+  glm::dvec3 const down = planet::tileCentreDirection(under, shape.cells);
+  double const ground = planet::shownHeight(shape, underSamples.at(static_cast<std::int32_t>(shape.cells / 2), static_cast<std::int32_t>(shape.cells / 2)));
+  REQUIRE(ground > 20.0); // dry land, so that no water is in the picture
+  double const height = 12.0;
+  double const pitch = 0.8; // 46 degrees below the horizontal, with a field of 50: the rays meet the ground from 4 to 31 m ahead
+  float const fov = 0.8727f;
+  Sun const sun = planetSun(down * 2.0 + glm::dvec3(0.3, 0.2, 0.1));
+  Camera const sunCamera = lookingAt(0, down * (shape.radius + ground + height), down * (shape.radius + ground), upHintFor(down), fov, 0.1f);
+
+  // A picture of the tiles of the same place, for the comparison: the lattice does not enter into it.
+  std::vector<planet::TileMeshData> const tileData = meshesOf(testPlanet, tilesAround(down, 60.0, tileLevel, shape.radius));
+  auto const flush = [&] { stage.shoot(sunCamera, {rampBehind(sunCamera)}, sun); };
+  std::vector<PlanetTile> const tiles = uploadPlanet(stage, tileData, true, flush);
+
+  struct Case {
+    char const *name;
+    glm::dvec3 where;  // in the cube's own frame: where the ground lands on the unturned cube
+    glm::dvec3 across; // in the cube's own frame: the way across the cell columns that the camera looks
+  };
+  Case const cases[] = {
+      {"a face's middle", glm::dvec3(1.0, 0.0, 0.0), glm::dvec3(0.0, 1.0, 0.0)},
+      {"a face's edge", glm::normalize(glm::dvec3(1.0, 1.0, 0.0)), glm::normalize(glm::dvec3(1.0, -1.0, 0.0))},
+  };
+  std::vector<PlanetTile> const *drawn = nullptr;
+  std::size_t skipped = std::numeric_limits<std::size_t>::max();
+  stage.extraDraws = [&](SceneList &list, Camera const &camera) {
+    std::shared_ptr<GpuModel const> const model = stage.gpuModels->find("models/ramp.gltf");
+    if (!model || drawn == nullptr) {
+      return;
+    }
+    GpuMaterial const &material = model->materials.at(0);
+    for (std::size_t n = 0; n < drawn->size(); ++n) {
+      if (n == skipped) {
+        continue;
+      }
+      Placement placement;
+      placement.frame = 0;
+      placement.position = (*drawn)[n].centre;
+      list.addMesh(stage.tree, stage.locals, camera, placement, (*drawn)[n].mesh, glm::vec4(1.0f), material.baseColorTexture, material.baseColorSampler);
+    }
+  };
+
+  for (Case const &place : cases) {
+    INFO(place.name);
+    planet::VoxelWorld voxelWorld;
+    voxelWorld.shape = shape;
+    glm::dquat const turn = turnBetween(place.where, down);
+    voxelWorld.lattice = planet::makeLattice(shape.radius, turn);
+    REQUIRE(!planet::checkVoxelWorld(voxelWorld).has_value());
+    // The camera stands 15 m back from `down` along the way it looks, so that where the cube's edge is (the case that has one) it lies 15 m ahead, across the picture.
+    glm::dvec3 const forwardOnGround = turn * place.across;
+    REQUIRE(std::abs(glm::dot(forwardOnGround, down)) < 1e-9);
+    glm::dvec3 const foot = glm::normalize(down * shape.radius - forwardOnGround * 15.0);
+    glm::dvec3 const position = foot * (shape.radius + ground + height);
+    glm::dvec3 const forward = forwardOnGround * std::cos(pitch) - foot * std::sin(pitch);
+    Camera const camera = lookingAt(0, position, position + forward * 100.0, foot, fov, 0.1f);
+
+    std::vector<ChunkMesh> const chunks = chunkMeshesAround(testPlanet, voxelWorld, position, 40.0);
+    REQUIRE(chunks.size() >= 4);
+    std::set<std::uint8_t> faces;
+    for (ChunkMesh const &chunk : chunks) {
+      faces.insert(chunk.key.face);
+    }
+    if (place.across.y < 0.0) {
+      CHECK(faces.size() >= 2); // the edge case's chunks are on two faces of the cube
+    } else {
+      CHECK(faces.size() == 1);
+    }
+    std::vector<planet::TileMeshData> chunkData;
+    for (ChunkMesh const &chunk : chunks) {
+      chunkData.push_back(chunk.data);
+    }
+    std::vector<PlanetTile> const voxels = uploadPlanet(stage, chunkData, true, flush);
+
+    // The tiles' picture.
+    drawn = &tiles;
+    skipped = std::numeric_limits<std::size_t>::max();
+    Shot const tileShot = shootPlanet(stage, camera, sun, 1);
+    REQUIRE(tileShot.stats.drawn >= 2);
+    CHECK(backgroundPixels(stage, tileShot) == 0);
+
+    // The chunks' picture: no pixel is the background.
+    drawn = &voxels;
+    Shot const voxelShot = shootPlanet(stage, camera, sun, 1);
+    REQUIRE(voxelShot.stats.drawn >= 2);
+    std::uint32_t const holes = backgroundPixels(stage, voxelShot);
+    CHECK_MESSAGE(holes == 0, holes, " background pixels between the chunks");
+
+    // The control: the chunk that holds the middle of the picture left out shows the background there.
+    glm::dvec3 const aimed = position + forward * (height / std::sin(pitch));
+    planet::ChunkKey const middle = planet::chunkOf(planet::cellAt(voxelWorld.lattice, aimed));
+    std::size_t at = voxels.size();
+    for (std::size_t n = 0; n < chunks.size(); ++n) {
+      if (chunks[n].key.face == middle.face && chunks[n].key.ci == middle.ci && chunks[n].key.cj == middle.cj) {
+        at = n; // a chunk of the middle's column: the ground's layer has the faces, so the first one found is the one
+        break;
+      }
+    }
+    REQUIRE(at < voxels.size());
+    skipped = at;
+    Shot const withoutOne = shootPlanet(stage, camera, sun, 1);
+    std::uint32_t const missing = backgroundPixels(stage, withoutOne);
+    CHECK_MESSAGE(missing > 0, "the control: a chunk left out shows no background, so the picture proves nothing");
+    skipped = std::numeric_limits<std::size_t>::max();
+
+    // The chunks against the tiles: the same colours where both have the ground (the voxel's top is within half a metre of the tile's surface; its side faces are a few pixels).
+    std::uint32_t differing = 0;
+    int largest = 0;
+    for (std::uint32_t y = 0; y < planetPicture; ++y) {
+      for (std::uint32_t x = 0; x < planetPicture; ++x) {
+        Pixel const a = stage.pixel(voxelShot, x, y);
+        Pixel const b = stage.pixel(tileShot, x, y);
+        largest = std::max({largest, std::abs(int(a.r) - int(b.r)), std::abs(int(a.g) - int(b.g)), std::abs(int(a.b) - int(b.b))});
+        differing += near(a, b, 3) ? 0u : 1u;
+      }
+    }
+    MESSAGE(std::string(place.name), ": ", chunks.size(), " chunks on ", faces.size(), " face(s), ", holes, " holes, ", missing, " background pixels with one chunk left out, ", differing, " of ",
+            planetPicture * planetPicture, " pixels differ from the tile's picture by more than 3 levels (the largest difference is ", largest, ")");
+    CHECK_MESSAGE(differing < planetPicture * planetPicture / 50, differing, " pixels differ from the tile's picture");
+  }
+  stage.extraDraws = nullptr;
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

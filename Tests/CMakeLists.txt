@@ -56,6 +56,8 @@ if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
                    "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Ops.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Program.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Evaluate.cpp")
     target_link_libraries(FmaTests PRIVATE Core EngineWarnings doctest::doctest)
     target_include_directories(FmaTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    # The planet's agreement test (Tests/Planet/VoxelAgreementTests.cpp) reads the scene's generator document from the repository.
+    target_compile_definitions(FmaTests PRIVATE "ENGINE_SOURCE_DIR=\"${PROJECT_SOURCE_DIR}\"")
     # -O2 in every build type: the compiler fuses only when it optimizes, so at -O0 (Debug) this program would pass
     # whatever Core's options say.
     target_compile_options(FmaTests PRIVATE -mfma -O2)
