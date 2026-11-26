@@ -16,6 +16,7 @@
 #include "Jobs/Budget.hpp"
 #include "Jobs/JobSystem.hpp"
 #include "Planet/ChunkMesh.hpp"
+#include "Planet/Edits.hpp"
 #include "Planet/Voxels.hpp"
 
 /**
@@ -36,23 +37,14 @@
  */
 namespace planet {
 
-/** @brief A column of chunks: one 32 x 32 patch of a face and every layer over it. */
-struct ColumnKey {
-  std::uint8_t face = 0;
-  std::int32_t ci = 0;
-  std::int32_t cj = 0;
-
-  friend constexpr auto operator<=>(ColumnKey const &, ColumnKey const &) = default;
-};
-
-constexpr ColumnKey columnOf(ChunkKey const &key) noexcept { return ColumnKey{key.face, key.ci, key.cj}; }
-
 /** @brief A finished chunk: what it is, its surface's range and its mesh (null when it has no faces: an `Empty` or a `Solid` chunk, or a `Mixed` one with nothing to draw). */
 struct ChunkBuilt {
   ChunkKey key;
   ChunkKind kind = ChunkKind::Empty;
   std::int32_t lowestSurface = 0;
   std::int32_t highestSurface = 0;
+  /** The revision of the edits it was made with (`EditSnapshot::revision`, 0 for none): a field that has been told of a newer edit to this chunk does not take it (ADR 018, section C). */
+  std::uint64_t editRevision = 0;
   std::shared_ptr<ChunkMeshData const> mesh;
 };
 
@@ -97,6 +89,13 @@ public:
   std::pair<std::size_t, std::size_t> want(std::span<ChunkKey const> keys);
 
   /**
+   * @brief The edits that the columns submitted from now on are made with (ADR 018): a job holds the snapshot it was submitted with, and what it makes carries that snapshot's revision. A column
+   * already out keeps the snapshot it has. Null is no edits.
+   */
+  void setEdits(std::shared_ptr<EditSnapshot const> edits) { edits_ = std::move(edits); }
+  std::shared_ptr<EditSnapshot const> const &edits() const noexcept { return edits_; }
+
+  /**
    * @brief Move the chunks of the columns that have finished into `out`, in the order the columns finished, within the budget: the first column is always taken, so a spent budget still
    * makes progress. @return How many chunks were taken.
    */
@@ -139,6 +138,7 @@ private:
   jobs::JobGroup group_;
   /** The columns that are out; the owner's only. */
   std::map<ColumnKey, std::shared_ptr<Flag>> pending_;
+  std::shared_ptr<EditSnapshot const> edits_;
   ChunkStreamStats stats_;
 };
 

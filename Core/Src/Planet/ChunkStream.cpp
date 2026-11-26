@@ -62,7 +62,7 @@ std::pair<std::size_t, std::size_t> ChunkStreamer::want(std::span<ChunkKey const
     ++stats_.submittedColumns;
     jobs_.submit(
         group_,
-        [shared = shared_, flag, program = program_, entry = entry_, world = world_, column, wanted = std::move(layers[column])]() noexcept {
+        [shared = shared_, flag, program = program_, entry = entry_, world = world_, edits = edits_, column, wanted = std::move(layers[column])]() noexcept {
           Done done;
           done.key = column;
           if (!flag->cancelled.load(std::memory_order_relaxed)) {
@@ -74,9 +74,10 @@ std::pair<std::size_t, std::size_t> ChunkStreamer::want(std::span<ChunkKey const
               if (flag->cancelled.load(std::memory_order_relaxed)) {
                 break; // the layers made so far are good; the rest is the owner's to ask for again
               }
-              ChunkBlocks const blocks = fillChunk(world, key, heights);
+              ChunkBlocks const blocks = fillChunk(world, key, heights, edits.get());
               ChunkBuilt built;
               built.key = key;
+              built.editRevision = edits ? edits->revision() : 0;
               built.kind = blocks.kind;
               built.lowestSurface = blocks.lowestSurface;
               built.highestSurface = blocks.highestSurface;

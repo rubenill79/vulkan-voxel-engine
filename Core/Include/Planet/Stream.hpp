@@ -15,6 +15,7 @@
 #include "Jobs/Budget.hpp"
 #include "Jobs/JobSystem.hpp"
 #include "Planet/Bounds.hpp"
+#include "Planet/EditSummary.hpp"
 #include "Planet/Mapping.hpp"
 #include "Planet/Mesh.hpp"
 #include "Planet/Planet.hpp"
@@ -35,11 +36,16 @@
  */
 namespace planet {
 
-/** @brief A finished tile: its range as the graph gave it (before any widening) and its mesh, in a block that outlives the streamer. */
+/**
+ * @brief A finished tile: its range (the graph's, **with the edits' change of height when a summary reaches it**, before any widening) and its mesh, in a block that outlives the streamer.
+ * `editRevision` is the revision of the summary the job was given and `sink` what the tile must sink by beyond the hand-over's drop (0 with no edit in reach: `TileEdits::sink`).
+ */
 struct TileBuilt {
   TileKey key;
   Relief relief;
   std::shared_ptr<TileMeshData const> mesh;
+  std::uint64_t editRevision = 0;
+  float sink = 0.0f;
 };
 
 struct StreamOptions {
@@ -62,6 +68,8 @@ struct StreamStats {
   std::size_t cancelledInFlight = 0;
   /** Tiles whose range is known. */
   std::size_t knownRelief = 0;
+  /** Jobs whose answer was dropped because an edit that reaches the tile came after they were submitted (the tile is made again by being wanted again). */
+  std::uint64_t staleDiscarded = 0;
   /** The time the jobs took to make tiles that were handed out, in total and the longest one, in microseconds. */
   double buildMicroseconds = 0.0;
   double longestBuildMicroseconds = 0.0;
@@ -91,6 +99,16 @@ public:
   /** @brief The range of a tile's own samples, if it was built and collected (not widened: `widenedRelief` and `reliefBound` do that). */
   std::optional<Relief> relief(TileKey key) const;
 
+  /**
+   * @brief The summary of the voxels' edits that jobs submitted from now on use (null or empty for none: the tiles are the generator's alone, bit for bit). `changed` are the columns whose edits
+   * differ from the summary before: a job already out whose tile one of them can reach (`summaryTouchesTile`) is cancelled if it has not begun and, either way, **its answer is dropped** at `collect`
+   * (`StreamStats::staleDiscarded`), and the tile is made again by being wanted again. A job the change cannot reach is handed out as it is.
+   */
+  void setSummary(std::shared_ptr<EditSummary const> summary, std::span<ColumnKey const> changed);
+
+  /** @brief The summary new jobs use (null when none was set). */
+  std::shared_ptr<EditSummary const> const &summary() const noexcept { return summary_; }
+
   /** @brief Whether a job for this tile is out (queued, running, or finished and not collected). */
   bool inFlight(TileKey key) const { return pending_.contains(key); }
 
@@ -106,6 +124,8 @@ public:
 private:
   struct Flag {
     std::atomic<bool> cancelled{false};
+    /** An edit came after the job was submitted that can reach its tile: the owner's only, read at `collect`. */
+    bool stale = false;
   };
   struct Done {
     TileKey key;
@@ -129,6 +149,7 @@ private:
   /** The jobs that are out, by tile; the owner's only. */
   std::map<TileKey, std::shared_ptr<Flag>> pending_;
   std::map<TileKey, Relief> relief_;
+  std::shared_ptr<EditSummary const> summary_;
   StreamStats stats_;
 };
 

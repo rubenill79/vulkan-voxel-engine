@@ -2,18 +2,27 @@
 
 #include <algorithm>
 #include <cmath>
+#include <charconv>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <set>
+#include <sstream>
+#include <string_view>
 
 #include <imgui.h>
 
 #include "Assert/Assert.hpp"
+#include "Cvar/Console.hpp"
 #include "Gen/Evaluate.hpp"
 #include "Jobs/Budget.hpp"
 #include "Logging/Log.hpp"
 #include "Memory/Arena.hpp"
 #include "Memory/Tracker.hpp"
+#include "Planet/EditTools.hpp"
+#include "Planet/EditsFile.hpp"
+#include "Planet/Lattice.hpp"
 #include "Planet/Mapping.hpp"
 #include "Planet/Sampler.hpp"
 #include "Planet/Voxels.hpp"
@@ -63,6 +72,23 @@ bool samePlanetTiles(ResolvedPlanet const &a, ResolvedPlanet const &b) {
 
 bool samePlanet(ResolvedPlanet const &a, ResolvedPlanet const &b) { return samePlanetTiles(a, b) && sameVoxels(a.voxels, b.voxels); }
 
+bool sameLattice(planet::Lattice const &a, planet::Lattice const &b) { return a.baseRadius == b.baseRadius && a.cells == b.cells && a.orientation == b.orientation; }
+
+/** A whole number from a console word, or none. */
+std::optional<std::int32_t> parseWhole(std::string_view word) {
+  std::int32_t value = 0;
+  auto const [end, error] = std::from_chars(word.data(), word.data() + word.size(), value);
+  if (error != std::errc{} || end != word.data() + word.size()) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+constexpr char const *planetUsage = "planet crater [radius] | tower [half-width [height]] | edits [status | save [file] | load [file] | clear]";
+constexpr char const *defaultEditsFile = "planet.edits.json";
+
+bool endsWith(std::string const &text, std::string_view suffix) { return text.size() >= suffix.size() && std::string_view(text).substr(text.size() - suffix.size()) == suffix; }
+
 std::string describeChunk(planet::ChunkKey key) { return std::format("{{face {}, column {}, {}, layer {}}}", static_cast<unsigned>(key.face), key.ci, key.cj, key.ck); }
 
 rhi::MeshPoolOptions chunkPages() {
@@ -79,9 +105,22 @@ rhi::MeshPoolOptions tilePages() {
 
 PlanetView::PlanetView(app::Application &application, rhi::Device &device, rhi::Uploader &uploader, textures::GpuTextures &textures, editor::Workspace &workspace)
     : application_(application), uploader_(uploader), textures_(textures), workspace_(workspace), pool_(device, tilePages()), chunkPool_(device, chunkPages()),
-      graphResources_(application.assets(), application.bus(), assets::typedJsonDecoder<gen::GraphFile>()) {}
+      graphResources_(application.assets(), application.bus(), assets::typedJsonDecoder<gen::GraphFile>()) {
+  // The console outlives this view, so its command finds the view through a pointer that the destructor takes away.
+  self_ = std::make_shared<PlanetView *>(this);
+  application_.console().addCommand("planet", planetUsage, "Edit the planet's voxels under the camera, and save or load the edits (ADR 018); the far terrain follows.",
+                                    [shown = self_](std::span<std::string const> arguments) {
+                                      PlanetView *const view = *shown;
+                                      if (view == nullptr || !view->hasPlanet()) {
+                                        return cvar::CommandResult{false, "there is no planet in the scene"};
+                                      }
+                                      std::expected<std::string, std::string> const done = view->editCommand(arguments);
+                                      return done ? cvar::CommandResult{true, *done} : cvar::CommandResult{false, done.error()};
+                                    });
+}
 
 PlanetView::~PlanetView() {
+  *self_ = nullptr;
   field_.reset();
   streamer_.reset();
   chunks_.clear();
@@ -155,6 +194,9 @@ void PlanetView::configure(std::optional<ResolvedPlanet> const &planet) {
   if (!planet) {
     field_.reset();
     streamer_.reset();
+    summaryTable_.reset();
+    summary_.reset();
+    overlay_.reset();
     program_.reset();
     config_.reset();
     clearChunks();
@@ -171,6 +213,7 @@ void PlanetView::configure(std::optional<ResolvedPlanet> const &planet) {
   if (revoxeled) {
     clearChunks();
   }
+  makeOverlay();
   if (category_ == nullptr) {
     category_ = application_.memory().find(tilesCategory);
     if (category_ == nullptr) {
@@ -211,6 +254,8 @@ void PlanetView::compile() {
   streamer_.reset();
   streamer_ = std::make_unique<planet::TileStreamer>(application_.jobs(), program_, entry_, config_->shape);
   pending_.clear();
+  // The far summary depends on the program (it is made from the ground's heights): made again from the whole overlay, and the tiles that stand in are replaced by tiles that have it.
+  makeSummary();
   // The chunks are made again by a field of the new program; the ones that are held stay on show until each has its replacement (`updateChunks`).
   field_.reset();
   chunkPending_.clear();
@@ -301,6 +346,9 @@ void PlanetView::clearChunks() {
 void PlanetView::makeField() {
   ResolvedVoxels const &voxels = *config_->voxels;
   field_ = std::make_unique<planet::ChunkField>(application_.jobs(), program_, entry_, voxels.world, voxels.field);
+  if (overlay_ != nullptr && overlay_->revision() != 0) {
+    field_->edited(overlay_->snapshot(), {}); // a field made after edits makes every chunk with them
+  }
   logging::info(channel, "voxels: the camera is within reach of the ground ({:.1f} m up), loading chunks to {} m", heightAboveGround_, voxels.field.loadRadius);
 }
 
@@ -342,7 +390,7 @@ void PlanetView::uploadChunks() {
       continue;
     }
     chunkFramesWaiting_ = 0;
-    Held held{std::move(*result), data.origin, static_cast<std::uint32_t>(data.vertices.size()), planet::meshBytes(data), generation_};
+    Held held{std::move(*result), data.origin, static_cast<std::uint32_t>(data.vertices.size()), planet::meshBytes(data), generation_, 0, 0.0f};
     if (chunkCategory_ != nullptr) {
       chunkCategory_->note(held.bytes);
     }
@@ -481,7 +529,7 @@ void PlanetView::upload() {
       continue;
     }
     framesWaiting_ = 0;
-    Held held{std::move(*result), data.centre, static_cast<std::uint32_t>(data.vertices.size()), meshBytes(data), generation_};
+    Held held{std::move(*result), data.centre, static_cast<std::uint32_t>(data.vertices.size()), meshBytes(data), generation_, built.editRevision, built.sink};
     if (category_ != nullptr) {
       category_->note(held.bytes);
     }
@@ -538,7 +586,11 @@ void PlanetView::update(universe::FrameTree const &tree, std::span<universe::Pos
   std::vector<planet::TileKey> list;
   for (planet::TileKey const key : wanted) {
     auto const at = tiles_.find(key);
-    bool const fresh = at != tiles_.end() && at->second.current && (at->second.current->generation == generation_ || at->second.next);
+    // Fresh: made from this program and from a summary at least as new as the last edit that can reach it, or on its way to replace the one on show (a replacement made from an older summary
+     // than the latest edit is not fresh: it is asked for again).
+    bool const fresh = at != tiles_.end() && at->second.current &&
+                       ((at->second.current->generation == generation_ && at->second.current->editRevision >= at->second.needRevision) ||
+                        (at->second.next && at->second.next->editRevision >= at->second.needRevision));
     if (!fresh) {
       list.push_back(key);
     }
@@ -582,6 +634,7 @@ void PlanetView::update(universe::FrameTree const &tree, std::span<universe::Pos
     ++tilesDropped_;
   }
   cameraPosition_ = position;
+  cameraForward_ = view.forward;
   updateMicroseconds_ = static_cast<double>(profiler::now() - begin) / 1000.0;
   // The voxels come after the tiles: the whole update's time is the tiles', and the chunks' own is `chunkUpdateMicroseconds`.
   updateChunks(position);
@@ -606,7 +659,7 @@ void PlanetView::draw(scene::SceneList &list, universe::FrameTree const &tree, s
       handOver.mode = scene::HandOverMode::Tile;
       handOver.inner = static_cast<float>(ring.inner);
       handOver.outer = static_cast<float>(ring.outer);
-      handOver.drop = static_cast<float>(ring.drop);
+      handOver.drop = static_cast<float>(ring.drop) + held.sink; // a tile that the edits reach sinks further, so that a crater's floor is not hidden by the smoothed tile
       handOver.down = scene::directionInCameraFrame(tree, locals, camera, config_->frame, -glm::normalize(held.centre));
     }
     list.addMesh(tree, locals, camera, placement, held.mesh, config_->tint, rampSlot_, static_cast<std::uint32_t>(rhi::SamplerKind::LinearClamp), handOver);
@@ -632,6 +685,282 @@ void PlanetView::draw(scene::SceneList &list, universe::FrameTree const &tree, s
     handOver.drop = static_cast<float>(ring.drop);
     chunksDrawn_ += list.addMesh(tree, locals, camera, placement, held.mesh, config_->tint, rampSlot_, static_cast<std::uint32_t>(rhi::SamplerKind::LinearClamp), handOver);
   }
+}
+
+void PlanetView::makeOverlay() {
+  if (!config_ || !config_->voxels) {
+    overlay_.reset();
+    summaryTable_.reset();
+    summary_.reset();
+    return;
+  }
+  planet::Lattice const &lattice = config_->voxels->world.lattice;
+  if (overlay_ != nullptr && sameLattice(overlay_->lattice(), lattice)) {
+    return;
+  }
+  if (overlay_ != nullptr && overlay_->editCount() > 0) {
+    logging::warning(channel, "edits: the planet's lattice changed, so the {} edits made in this run do not fit it and are dropped (save them first)", overlay_->editCount());
+  }
+  overlay_ = std::make_unique<planet::EditOverlay>(lattice);
+  makeSummary();
+}
+
+void PlanetView::makeSummary() {
+  summaryTable_.reset();
+  summary_.reset();
+  if (overlay_ == nullptr || program_ == nullptr || !config_ || !config_->voxels) {
+    return;
+  }
+  ENGINE_ZONE("planet.summary");
+  summaryTable_ = std::make_unique<planet::EditSummaryTable>(program_, entry_, config_->voxels->world);
+  std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay_->snapshot();
+  std::vector<planet::ColumnKey> columns;
+  for (auto const &[key, edits] : snapshot->chunks()) {
+    planet::ColumnKey const column = planet::columnOf(key);
+    if (columns.empty() || !(columns.back() == column)) {
+      columns.push_back(column);
+    }
+  }
+  summary_ = summaryTable_->update(application_.jobs(), *snapshot, columns);
+  if (streamer_ != nullptr) {
+    streamer_->setSummary(summary_, {});
+  }
+}
+
+void PlanetView::markTilesStale(std::span<planet::ColumnKey const> columns) {
+  planet::Lattice const &lattice = config_->voxels->world.lattice;
+  std::uint64_t const revision = summary_->revision();
+  for (auto &[key, tile] : tiles_) {
+    if (planet::summaryTouchesTile(config_->shape, lattice, key, columns)) {
+      tile.needRevision = revision;
+    }
+  }
+  // A finished tile that waits for room was made from the summary before this one: if the edit reaches it, it is dropped and asked for again.
+  std::erase_if(pending_, [&](planet::TileBuilt const &built) {
+    return built.editRevision < revision && planet::summaryTouchesTile(config_->shape, lattice, built.key, columns);
+  });
+}
+
+void PlanetView::editsChanged(planet::EditChange const &change) {
+  if (change.empty()) {
+    return;
+  }
+  ENGINE_ZONE("planet.edits");
+  std::uint64_t const begin = profiler::now();
+  std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay_->snapshot();
+  if (field_ != nullptr) {
+    field_->edited(snapshot, change.chunks);
+  } else if (!chunks_.empty()) {
+    clearChunks(); // chunks held with no field are stand-ins of an older program: with edits they are wrong
+  }
+  if (summaryTable_ != nullptr && streamer_ != nullptr) {
+    summary_ = summaryTable_->update(application_.jobs(), *snapshot, change.columns);
+    streamer_->setSummary(summary_, change.columns);
+    markTilesStale(change.columns);
+  }
+  editMicroseconds_ = static_cast<double>(profiler::now() - begin) / 1000.0;
+  longestEditMicroseconds_ = std::max(longestEditMicroseconds_, editMicroseconds_);
+  logging::info(channel, "edits: {} cells changed in {} chunks and {} columns (revision {}, {} edits held), applied in {:.2f} ms", change.cells, change.chunks.size(), change.columns.size(),
+                snapshot->revision(), snapshot->editCount(), editMicroseconds_ / 1000.0);
+}
+
+std::expected<planet::EditChange, std::string> PlanetView::applyEdits(std::span<planet::CellEdit const> edits) {
+  if (overlay_ == nullptr) {
+    return std::unexpected("the planet has no voxels to edit");
+  }
+  if (program_ == nullptr) {
+    return std::unexpected("the generator is not compiled yet");
+  }
+  std::expected<planet::EditChange, std::string> change = overlay_->setMany(edits);
+  if (change) {
+    editsChanged(*change);
+  }
+  return change;
+}
+
+std::expected<planet::EditChange, std::string> PlanetView::replaceEdits(std::span<planet::CellEdit const> edits) {
+  if (overlay_ == nullptr) {
+    return std::unexpected("the planet has no voxels to edit");
+  }
+  if (program_ == nullptr) {
+    return std::unexpected("the generator is not compiled yet");
+  }
+  std::expected<planet::EditChange, std::string> change = overlay_->replace(edits);
+  if (change) {
+    editsChanged(*change);
+  }
+  return change;
+}
+
+planet::EditChange PlanetView::clearEdits() {
+  if (overlay_ == nullptr || program_ == nullptr) {
+    return {};
+  }
+  planet::EditChange change = overlay_->clear();
+  editsChanged(change);
+  return change;
+}
+
+planet::Cell PlanetView::cellAhead(double metres) const {
+  glm::dvec3 const up = glm::normalize(cameraPosition_);
+  glm::dvec3 along = cameraForward_ - up * glm::dot(cameraForward_, up);
+  if (glm::length(along) < 1.0e-6) {
+    // Looking straight along the vertical: any direction on the ground will do.
+    along = glm::cross(up, std::abs(up.x) < 0.9 ? glm::dvec3(1.0, 0.0, 0.0) : glm::dvec3(0.0, 1.0, 0.0));
+  }
+  return planet::cellAt(config_->voxels->world.lattice, cameraPosition_ + glm::normalize(along) * metres);
+}
+
+std::size_t PlanetView::tilesAwaitingEdits() const {
+  std::size_t waiting = 0;
+  for (auto const &[key, tile] : tiles_) {
+    bool const current = tile.current && tile.current->editRevision >= tile.needRevision;
+    bool const next = tile.next && tile.next->editRevision >= tile.needRevision;
+    waiting += (current || next) ? 0 : 1;
+  }
+  return waiting;
+}
+
+std::string PlanetView::editsStatus() const {
+  if (overlay_ == nullptr) {
+    return "the planet has no voxels";
+  }
+  std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay_->snapshot();
+  std::string text = std::format("{} cells in {} chunks (revision {}, {} KiB)", snapshot->editCount(), snapshot->chunks().size(), snapshot->revision(), snapshot->bytes() / 1024);
+  if (summary_ != nullptr) {
+    text += std::format("; far summary: {} blocks of 8 x 8 cells, {} tiles waiting for it", summary_->size(), tilesAwaitingEdits());
+  }
+  text += std::format("; last change {:.2f} ms (longest {:.2f})", editMicroseconds_ / 1000.0, longestEditMicroseconds_ / 1000.0);
+  return text;
+}
+
+std::filesystem::path PlanetView::editsPath(std::string_view argument) const {
+  // Only a file name is taken from the word: the edits live in the state folder, so a word cannot reach anywhere else.
+  std::string const name = argument.empty() ? std::string(defaultEditsFile) : std::filesystem::path(std::string(argument)).filename().string();
+  return application_.stateDirectory() / "edits" / name;
+}
+
+std::expected<std::string, std::string> PlanetView::editCommand(std::span<std::string const> arguments) {
+  if (overlay_ == nullptr) {
+    return std::unexpected("the planet has no voxels to edit (the scene's planet entry has `voxels: null`)");
+  }
+  if (program_ == nullptr) {
+    return std::unexpected("the generator is not compiled yet" + (problem().empty() ? std::string() : ": " + problem()));
+  }
+  planet::VoxelWorld const &world = config_->voxels->world;
+  std::string const verb = arguments.empty() ? "edits" : arguments[0];
+  auto const number = [&](std::size_t at, std::int32_t fallback) -> std::expected<std::int32_t, std::string> {
+    if (arguments.size() <= at) {
+      return fallback;
+    }
+    std::optional<std::int32_t> const value = parseWhole(arguments[at]);
+    if (!value) {
+      return std::unexpected(std::format("`{}` is not a whole number; usage: {}", arguments[at], planetUsage));
+    }
+    return *value;
+  };
+  auto const summarize = [&](std::string const &what, planet::EditChange const &change, planet::Cell where) {
+    return std::format("{} at face {} ({}, {}): {} cells changed in {} chunks and {} columns; {}", what, static_cast<unsigned>(where.face), where.i, where.j, change.cells, change.chunks.size(),
+                       change.columns.size(), editsStatus());
+  };
+  if (verb == "crater") {
+    std::expected<std::int32_t, std::string> const radius = number(1, 5);
+    if (!radius) {
+      return std::unexpected(radius.error());
+    }
+    planet::Cell const where = cellAhead(static_cast<double>(*radius) + 6.0);
+    std::expected<std::vector<planet::CellEdit>, std::string> const edits = planet::craterEdits(*program_, entry_, world, where, *radius);
+    if (!edits) {
+      return std::unexpected(edits.error());
+    }
+    std::expected<planet::EditChange, std::string> const change = applyEdits(*edits);
+    if (!change) {
+      return std::unexpected(change.error());
+    }
+    return summarize(std::format("crater of radius {}", *radius), *change, where);
+  }
+  if (verb == "tower") {
+    std::expected<std::int32_t, std::string> const halfWidth = number(1, 1);
+    std::expected<std::int32_t, std::string> const height = number(2, 8);
+    if (!halfWidth) {
+      return std::unexpected(halfWidth.error());
+    }
+    if (!height) {
+      return std::unexpected(height.error());
+    }
+    planet::Cell const where = cellAhead(static_cast<double>(*halfWidth) + 8.0);
+    std::expected<std::vector<planet::CellEdit>, std::string> const edits = planet::towerEdits(*program_, entry_, world, where, *halfWidth, *height);
+    if (!edits) {
+      return std::unexpected(edits.error());
+    }
+    std::expected<planet::EditChange, std::string> const change = applyEdits(*edits);
+    if (!change) {
+      return std::unexpected(change.error());
+    }
+    return summarize(std::format("tower {} wide and {} high", 2 * *halfWidth + 1, *height), *change, where);
+  }
+  if (verb != "edits") {
+    return std::unexpected(std::format("unknown planet command `{}`; usage: {}", verb, planetUsage));
+  }
+  std::string const action = arguments.size() > 1 ? arguments[1] : "status";
+  if (action == "status") {
+    return "edits: " + editsStatus();
+  }
+  if (action == "clear") {
+    planet::EditChange const change = clearEdits();
+    return summarize("cleared", change, planet::Cell{});
+  }
+  if (action == "save" || action == "load") {
+    std::filesystem::path const path = editsPath(arguments.size() > 2 ? std::string_view(arguments[2]) : std::string_view());
+    bool const json = !endsWith(path.string(), ".ebin");
+    if (action == "save") {
+      std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay_->snapshot();
+      std::error_code failure;
+      std::filesystem::create_directories(path.parent_path(), failure);
+      std::filesystem::path const temporary = path.string() + ".tmp";
+      {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (json) {
+          std::expected<std::string, std::string> const text = planet::saveEditsJson(*snapshot);
+          if (!text) {
+            return std::unexpected(text.error());
+          }
+          out.write(text->data(), static_cast<std::streamsize>(text->size()));
+        } else {
+          std::expected<std::vector<std::uint8_t>, std::string> const bytes = planet::saveEditsBinary(*snapshot);
+          if (!bytes) {
+            return std::unexpected(bytes.error());
+          }
+          out.write(reinterpret_cast<char const *>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+        }
+        if (!out) {
+          return std::unexpected(std::format("cannot write {}", temporary.string()));
+        }
+      }
+      std::filesystem::rename(temporary, path, failure);
+      if (failure) {
+        return std::unexpected(std::format("cannot move {} to {}: {}", temporary.string(), path.string(), failure.message()));
+      }
+      return std::format("saved {} cells in {} chunks ({} bytes) to {}", snapshot->editCount(), snapshot->chunks().size(), std::filesystem::file_size(path), path.string());
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+      return std::unexpected(std::format("cannot read {}", path.string()));
+    }
+    std::vector<char> const bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::expected<std::vector<planet::CellEdit>, std::string> edits =
+        json ? planet::loadEditsJson(world.lattice, std::string_view(bytes.data(), bytes.size()), path.string())
+             : planet::loadEditsBinary(world.lattice, std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const *>(bytes.data()), bytes.size()), path.string());
+    if (!edits) {
+      return std::unexpected(edits.error());
+    }
+    std::expected<planet::EditChange, std::string> const change = replaceEdits(*edits);
+    if (!change) {
+      return std::unexpected(change.error());
+    }
+    return summarize(std::format("loaded {}", path.string()), *change, planet::Cell{});
+  }
+  return std::unexpected(std::format("unknown edits action `{}`; usage: {}", action, planetUsage));
 }
 
 std::string PlanetView::problem() const {
@@ -670,6 +999,11 @@ void PlanetView::widgets() const {
                   static_cast<unsigned long long>(field.evictedByDistance), static_cast<unsigned long long>(field.evictedByBudget));
       planet::HandOver const &ring = config_->voxels->handOver;
       ImGui::Text("  hand-over: whole to %.1f m, gone from %.1f m, tiles %.1f m lower inside", ring.inner, ring.outer, ring.drop);
+    }
+    if (overlay_ != nullptr) {
+      std::string const status = editsStatus();
+      ImGui::Text("  edits: %s", status.c_str());
+      ImGui::TextDisabled("  console: %s", planetUsage);
     }
   }
   std::string const why = problem();

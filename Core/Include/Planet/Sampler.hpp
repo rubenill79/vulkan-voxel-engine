@@ -38,6 +38,17 @@ struct TileSamples {
   float at(std::int32_t a, std::int32_t b) const { return heights[static_cast<std::size_t>(b + 1) * side + static_cast<std::size_t>(a + 1)]; }
 };
 
+/**
+ * @brief What the edits of the voxels do to a tile (Docs/adr/018-edits-overlay-and-far-summary.md, section E): for every sample of the tile **with its apron** (the same grid as `TileSamples::heights`) a
+ * change of height in metres and a mark, the built-up fraction less the dug-out one, from -1 to 1. `sink` is how much further than the hand-over's `drop` the tile must sink under the chunks so
+ * that it never shows through a crater: the largest rise of its own samples (at least 0) plus the deepest dig of any column that can reach it (the tile is a smoothed surface, the voxels are not).
+ */
+struct TileEdits {
+  std::vector<float> delta;
+  std::vector<float> mark;
+  float sink = 0.0f;
+};
+
 /** @brief What is wrong with asking for this tile of this planet, or nothing: a shape `checkShape` refuses, a key that is not valid, a level beyond the planet's finest. */
 std::optional<std::string> checkTileRequest(Shape const &shape, TileKey key);
 
@@ -53,6 +64,9 @@ void sampleRows(gen::Program const &program, std::size_t entry, Shape const &sha
 
 /** @brief Set `lowest` and `highest` from the tile's own samples once all the rows are in. A NaN sample is left out; a tile of NaNs has 0 and 0. */
 void finishRange(TileSamples &samples) noexcept;
+
+/** @brief Add the edits' change of height to every sample (the apron too) and set the range again: the tile's relief is the edited terrain's. `edits` must be a tile's (`ENGINE_ASSERT` on the size). */
+void applyTileEdits(TileSamples &samples, TileEdits const &edits) noexcept;
 
 /** @brief The whole tile, on the calling thread: the rows, then the range. */
 TileSamples sampleTile(gen::Program const &program, std::size_t entry, Shape const &shape, TileKey key, memory::Arena &arena = memory::threadScratch());

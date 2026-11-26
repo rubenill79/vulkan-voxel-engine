@@ -1654,6 +1654,111 @@ TEST_CASE("a_planet_from_orbit_is_a_disc_of_the_size_the_camera_gives_it_with_no
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
+// --- The marks of edits in the height ramp (Docs/adr/018-edits-overlay-and-far-summary.md, section E): the ramp's picture has three rows and a tile's `v` picks one ---
+
+namespace {
+
+/**
+ * The marked ramp in miniature: four columns and three rows. The top row is the dug-out colour (magenta), the middle one the old ramp (red, green, blue, white) and the bottom one the built-up
+ * colour (cyan); the two outer rows are one colour across, so that the height's place on the ramp cannot change what they show.
+ */
+std::vector<std::uint8_t> markedRampPng() {
+  std::vector<std::uint8_t> pixels;
+  for (int column = 0; column < 4; ++column) {
+    pixels.insert(pixels.end(), {255, 0, 255, 255});
+  }
+  pixels.insert(pixels.end(), {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255});
+  for (int column = 0; column < 4; ++column) {
+    pixels.insert(pixels.end(), {0, 255, 255, 255});
+  }
+  return support::png(4, 3, pixels);
+}
+
+} // namespace
+
+TEST_CASE("a_tile_whose_samples_carry_marks_shows_the_dug_row_for_a_dug_mark_the_built_row_for_a_built_one_and_the_old_ramp_between_and_with_no_edits") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", markedRampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  StageOptions options;
+  options.width = planetPicture;
+  options.height = planetPicture;
+  SceneStage stage(world, assets, options);
+  planet_test::TestPlanet const planetWorld = planet_test::makeTestPlanet(16);
+  planet::Shape const &shape = planetWorld.shape;
+  std::vector<planet::TileKey> const keys = tilesOfLevel(1);
+  std::vector<planet::TileMeshData> const unmarked = meshesOf(planetWorld, keys);
+
+  // The tile to look at: the same choice as the planet-from-orbit test makes, a tile whose middle vertex has a texel of the old ramp that its four neighbours share and that is not at
+  // the texel's edge, so that the colour of the old ramp under the centre pixel is certain.
+  std::uint32_t const gridSide = shape.cells + 1;
+  std::uint32_t const middle = (shape.cells / 2) * gridSide + shape.cells / 2;
+  std::size_t chosen = unmarked.size();
+  int texel = -1;
+  for (std::size_t n = 0; n < unmarked.size() && chosen == unmarked.size(); ++n) {
+    auto const place = [&](std::uint32_t index) { return unmarked[n].vertices[index].texcoord[0] * 4.0f; };
+    auto const texelOf = [&](std::uint32_t index) { return std::min(3, static_cast<int>(std::floor(place(index)))); };
+    float const fraction = place(middle) - std::floor(place(middle));
+    bool agrees = fraction > 0.15f && fraction < 0.85f;
+    for (std::uint32_t const neighbour : {middle - 1, middle + 1, middle - gridSide, middle + gridSide}) {
+      agrees = agrees && texelOf(neighbour) == texelOf(middle);
+    }
+    if (agrees) {
+      chosen = n;
+      texel = texelOf(middle);
+    }
+  }
+  REQUIRE_MESSAGE(chosen < unmarked.size(), "no tile of the sphere has a uniform ramp texel under its middle vertex");
+  INFO("looking at ", planet::describe(keys[chosen]), ", ramp texel ", texel);
+
+  // That tile alone, made once for each mark: every sample of it (the apron too) carries the same mark and no change of height.
+  planet::TileSamples const samples = planet::sampleTile(planetWorld.program, planetWorld.height, shape, keys[chosen]);
+  struct Case {
+    float mark;
+    char const *name;
+    Pixel expected;
+  };
+  Pixel const dug = shownColor(1, 0, 1);
+  Pixel const built = shownColor(0, 1, 1);
+  Pixel const old = std::array<Pixel, 4>{shownColor(1, 0, 0), shownColor(0, 1, 0), shownColor(0, 0, 1), shownColor(1, 1, 1)}[static_cast<std::size_t>(texel)];
+  // `v` is 0.5 + mark / 3 and the sampler takes the nearest texel of three rows, so the rows change at a third and two thirds: at marks of -0.5 and 0.5.
+  std::vector<Case> const cases = {
+      {0.0f, "no mark", old},     {1.0f, "built", built}, {-1.0f, "dug", dug},        {0.4f, "built a little: still the old ramp", old},
+      {-0.4f, "dug a little: still the old ramp", old}, {0.6f, "built enough", built}, {-0.6f, "dug enough", dug},
+  };
+  std::vector<PlanetTile> tiles;
+  PlanetDraw what;
+  installPlanet(stage, what);
+  glm::dvec3 const toward = planet::tileCentreDirection(keys[chosen], shape.cells);
+  double const distance = 3.0 * shape.radius;
+  double const limb = std::tan(std::asin(shape.radius / distance));
+  float const fov = static_cast<float>(2.0 * std::atan(limb / 0.8));
+  Camera const camera = lookingAt(0, toward * distance, glm::dvec3(0.0), upHintFor(toward), fov, 1000.0f);
+  Sun const sun = planetSun(toward);
+  for (Case const &c : cases) {
+    CAPTURE(c.name);
+    planet::TileEdits edits;
+    edits.delta.assign(samples.heights.size(), 0.0f);
+    edits.mark.assign(samples.heights.size(), c.mark);
+    // A mark of exactly 0 is the tile with no edit at all, as the streamer makes it.
+    std::vector<planet::TileMeshData> const meshes = {c.mark == 0.0f ? unmarked[chosen] : planet::buildTileMesh(shape, samples, &edits)};
+    tiles = uploadPlanet(stage, meshes, true, [&] { stage.shoot(camera, {rampBehind(camera)}, sun); });
+    what.tiles = &tiles;
+    Shot const shot = shootPlanet(stage, camera, sun, tiles.size());
+    REQUIRE(shot.stats.drawn == tiles.size() + 1);
+    CHECK(near(stage.pixel(shot, planetPicture / 2, planetPicture / 2), c.expected, 2));
+    if (std::abs(c.mark) > 0.5f) {
+      // The dug and built rows are one colour across: a pixel off the middle shows it too (the old ramp changes along the tile).
+      CHECK(near(stage.pixel(shot, planetPicture / 2 + 6, planetPicture / 2 - 6), c.expected, 2));
+    }
+  }
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
 TEST_CASE("tiles_of_two_levels_and_the_edges_of_the_cube_show_no_background_through_a_seam_and_without_skirts_they_do") {
   GPU_WORLD(world);
   SceneWorld assets;

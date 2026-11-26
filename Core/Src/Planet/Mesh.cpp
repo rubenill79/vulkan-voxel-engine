@@ -14,7 +14,7 @@ glm::dvec3 cross(glm::dvec3 const &a, glm::dvec3 const &b) { return glm::dvec3(a
 
 } // namespace
 
-TileMeshData buildTileMesh(Shape const &shape, TileSamples const &samples) {
+TileMeshData buildTileMesh(Shape const &shape, TileSamples const &samples, TileEdits const *edits) {
   std::uint32_t const cells = shape.cells;
   std::uint32_t const side = cells + 3;
   ENGINE_ASSERT(samples.cells == cells && samples.side == side && samples.heights.size() == static_cast<std::size_t>(side) * side, "the samples are a whole tile of this shape");
@@ -23,6 +23,8 @@ TileMeshData buildTileMesh(Shape const &shape, TileSamples const &samples) {
     return mesh;
   }
   TileKey const key = samples.key;
+  bool const marked = edits != nullptr && edits->mark.size() == samples.heights.size();
+  ENGINE_ASSERT(edits == nullptr || marked, "the edits are for the tile's grid");
 
   // The position of every sample, apron included, in double: `(radius + shown height) * direction`. The directions are the sampler's own (a tangent for each column and
   // each row, then the cube's point, normalised in the fixed order), so a sample's position is the same wherever it is made.
@@ -68,7 +70,7 @@ TileMeshData buildTileMesh(Shape const &shape, TileSamples const &samples) {
       mesh.boundsMax = glm::max(mesh.boundsMax, p);
     }
   };
-  auto const fill = [&](gen::TileVertex &vertex, glm::dvec3 const &relative, glm::dvec3 const &normal, float ramp) {
+  auto const fill = [&](gen::TileVertex &vertex, glm::dvec3 const &relative, glm::dvec3 const &normal, float ramp, float mark) {
     vertex.position[0] = static_cast<float>(relative.x);
     vertex.position[1] = static_cast<float>(relative.y);
     vertex.position[2] = static_cast<float>(relative.z);
@@ -76,8 +78,9 @@ TileMeshData buildTileMesh(Shape const &shape, TileSamples const &samples) {
     vertex.normal[1] = static_cast<float>(normal.y);
     vertex.normal[2] = static_cast<float>(normal.z);
     vertex.texcoord[0] = ramp;
-    vertex.texcoord[1] = 0.5f;
+    vertex.texcoord[1] = mark == 0.0f ? 0.5f : 0.5f + mark / 3.0f;
   };
+  auto const markAt = [&](std::uint32_t a, std::uint32_t b) { return marked ? edits->mark[static_cast<std::size_t>(b + 1) * side + (a + 1)] : 0.0f; };
 
   // The normal of every grid vertex, once: the skirt vertices hanging from the border borrow it.
   std::vector<glm::dvec3> normals(gridCount);
@@ -90,7 +93,7 @@ TileMeshData buildTileMesh(Shape const &shape, TileSamples const &samples) {
       double const length = std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z);
       normals[at] = glm::dvec3(c.x / length, c.y / length, c.z / length);
       glm::dvec3 const relative = positions[index(a, b)] - mesh.centre;
-      fill(mesh.vertices[at], relative, normals[at], rampPosition(shape, shown[index(a, b)]));
+      fill(mesh.vertices[at], relative, normals[at], rampPosition(shape, shown[index(a, b)]), markAt(a, b));
       include(mesh.vertices[at]);
     }
   }
@@ -101,7 +104,7 @@ TileMeshData buildTileMesh(Shape const &shape, TileSamples const &samples) {
     glm::dvec3 const &direction = directions[index(a, b)];
     glm::dvec3 const relative = positions[index(a, b)] - mesh.centre;
     glm::dvec3 const lowered(relative.x - drop * direction.x, relative.y - drop * direction.y, relative.z - drop * direction.z);
-    fill(mesh.vertices[slot], lowered, normals[at], rampPosition(shape, shown[index(a, b)]));
+    fill(mesh.vertices[slot], lowered, normals[at], rampPosition(shape, shown[index(a, b)]), markAt(a, b));
     include(mesh.vertices[slot]);
   };
   for (std::uint32_t k = 0; k < gridSide; ++k) {

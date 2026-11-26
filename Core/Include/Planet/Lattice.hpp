@@ -104,6 +104,19 @@ glm::dvec3 cellCentre(Lattice const &lattice, Cell const &cell) noexcept;
  */
 Cell cellAt(Lattice const &lattice, glm::dvec3 const &position) noexcept;
 
+/** @brief A point of the lattice in continuous coordinates: the face, and `x` and `y` in the lattice's vertex units, so that vertex `i` is at `x = i`, cell `i` spans `[i, i + 1)` and a column of `chunkCells` cells `[chunkCells ci, chunkCells (ci + 1))`. */
+struct LatticePoint {
+  unsigned face = 0;
+  double x = 0.0;
+  double y = 0.0;
+};
+
+/**
+ * @brief Where a direction (in the body's frame, of any length) is on the lattice: the body's turn undone and `facePointOf`'s coordinates (`math::atan2`, the same bits on every machine) scaled to the lattice's
+ * `cells` a side, `(s + 1) cells / 2`. The continuous form of `cellAt`'s lookup, which the far field's summary of the edits (ADR 018) is spread with.
+ */
+LatticePoint latticePointOf(Lattice const &lattice, glm::dvec3 const &direction) noexcept;
+
 /**
  * @brief The cell beside this one on a side, **across the cube's edge when the side leaves the face**: in the doubled integer coordinates of the cube a cell's centre is `(c_a, c_b, +-N)` with
  * `c = 2 i + 1 - N`, and a step off the face (to `N + 1`) folds the cell around the edge, an exact integer exchange of the step's coordinate and the old normal's. A cell at the face's corner has a

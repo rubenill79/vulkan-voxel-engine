@@ -132,6 +132,12 @@ Cell cellAt(Lattice const &lattice, glm::dvec3 const &position) noexcept {
   return cell;
 }
 
+LatticePoint latticePointOf(Lattice const &lattice, glm::dvec3 const &direction) noexcept {
+  FacePoint const point = facePointOf(unturned(lattice, direction));
+  auto const cells = static_cast<double>(lattice.cells);
+  return LatticePoint{point.face, (point.s + 1.0) * 0.5 * cells, (point.t + 1.0) * 0.5 * cells};
+}
+
 Cell neighbour(std::uint32_t cells, Cell const &cell, Side side) noexcept {
   std::int64_t const n = cells;
   ENGINE_ASSERT(cell.face < faceCount && cell.i >= 0 && cell.j >= 0 && cell.i < n && cell.j < n, "a cell of the lattice");

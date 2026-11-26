@@ -10,7 +10,11 @@
 
 #include "Gen/Graph.hpp"
 #include "Gen/Program.hpp"
+#include "Math/Integer.hpp"
+#include "Planet/Edits.hpp"
+#include "Planet/Lattice.hpp"
 #include "Planet/Planet.hpp"
+#include "Planet/Voxels.hpp"
 #include "Support/GenFixtures.hpp"
 
 /**
@@ -79,6 +83,49 @@ inline TestPlanet makeTestPlanet(std::uint32_t cells = 16) {
   result.shape.cells = cells;
   result.shape.finestLevel = 18;
   return result;
+}
+
+/** @brief The voxels' world of the fixture's planet: its shape and the unturned lattice of its radius. */
+inline planet::VoxelWorld voxelWorldOf(TestPlanet const &testPlanet) {
+  planet::VoxelWorld world;
+  world.shape = testPlanet.shape;
+  world.lattice = planet::makeLattice(world.shape.radius);
+  return world;
+}
+
+/** @brief The ground's level at cell `(i, j)` of a face: `surfaceLevel` of the graph's height at the column's middle, as the voxels' own blocks have it. */
+inline std::int32_t groundLevelAt(TestPlanet const &testPlanet, planet::VoxelWorld const &world, unsigned face, std::int32_t i, std::int32_t j) {
+  planet::ChunkKey const column{static_cast<std::uint8_t>(face), math::floorDiv<std::int32_t>(i, 32), math::floorDiv<std::int32_t>(j, 32), 0};
+  std::vector<float> heights(planet::surfaceCount);
+  planet::sampleSurface(testPlanet.program, testPlanet.height, world, column, heights);
+  auto const pi = static_cast<std::size_t>(math::floorMod<std::int32_t>(i, 32) + 1);
+  auto const pj = static_cast<std::size_t>(math::floorMod<std::int32_t>(j, 32) + 1);
+  return planet::surfaceLevel(world, heights[pj * planet::paddedCells + pi]);
+}
+
+/**
+ * @brief A pit of 10 x 10 x 5 and a tower of 3 x 3 x 9 beside it, around cell `(i, j)` of a face (the tower six columns to the low side of `i`): across a chunk border and across blocks of the
+ * far summary in each direction when `i` and `j` are placed for it.
+ */
+inline std::vector<planet::CellEdit> colonyEdits(TestPlanet const &testPlanet, planet::VoxelWorld const &world, unsigned face, std::int32_t i, std::int32_t j) {
+  std::vector<planet::CellEdit> edits;
+  for (std::int32_t di = 0; di < 10; ++di) {
+    for (std::int32_t dj = 0; dj < 10; ++dj) {
+      std::int32_t const level = groundLevelAt(testPlanet, world, face, i + di, j + dj);
+      for (std::int32_t d = 0; d < 5; ++d) {
+        edits.push_back({planet::Cell{static_cast<std::uint8_t>(face), i + di, j + dj, level - d}, planet::blocks::air});
+      }
+    }
+  }
+  for (std::int32_t di = 0; di < 3; ++di) {
+    for (std::int32_t dj = 0; dj < 3; ++dj) {
+      std::int32_t const level = groundLevelAt(testPlanet, world, face, i - 6 + di, j + dj);
+      for (std::int32_t h = 1; h <= 9; ++h) {
+        edits.push_back({planet::Cell{static_cast<std::uint8_t>(face), i - 6 + di, j + dj, level + h}, planet::blocks::stone});
+      }
+    }
+  }
+  return edits;
 }
 
 } // namespace planet_test

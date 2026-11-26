@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <deque>
+#include <expected>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -18,6 +20,8 @@
 #include "Gen/Program.hpp"
 #include "Memory/Category.hpp"
 #include "Planet/ChunkField.hpp"
+#include "Planet/EditSummary.hpp"
+#include "Planet/Edits.hpp"
 #include "Planet/HandOver.hpp"
 #include "Planet/Residency.hpp"
 #include "Planet/Select.hpp"
@@ -53,6 +57,13 @@
  * tiles are drawn with the hand-over** (`scene::HandOverDraw`: a tile `drop` metres lower inside the ring, rising to its own height as the chunks fade out), and the chunks with their own
  * half of it, so that a chunk that is not there yet is a patch of tile and not a hole.
  *
+ * **Edits** (Docs/adr/018-edits-overlay-and-far-summary.md, section G), when the planet has voxels: a `planet::EditOverlay` that the console's `planet` command changes (`crater`, `tower`, `edits save |
+ * load | clear | status`). A change goes three ways at once, on the owner thread and between two `update`s: to the chunk field (`edited`: the chunks that may now differ are made again and the old
+ * mesh stays on show until the new one's copy has completed), to the far summary (`planet::EditSummaryTable::update`, 0.4 to 0.5 ms for each column it touches, on the jobs, waited for) and so to the
+ * streamer (`setSummary`: a tile job that an edit overtakes is dropped), and to the tiles that are resident (those the summary can reach are asked for again, each keeping its old mesh until the new one
+ * has copied). A tile made with a summary has its heights moved, its `v` marked (the ramp's three rows: dug, as made, built) and **a `sink`**, the metres more it goes under the chunks inside the ring,
+ * so that a crater's floor is never hidden by the smoothed tile. A new program (an edit of the generator) makes the summary again from the whole overlay.
+ *
  * It also answers `groundHeight`, which the scene's speed law asks (the height of the ground under the camera, one sample of the graph). Owner thread only.
  */
 namespace game {
@@ -87,6 +98,31 @@ public:
   std::string problem() const;
   /** @brief The generator's document, if the scene has a planet and the file read. */
   edit::Document *document() const noexcept { return document_.get(); }
+
+  /** @name Edits (ADR 018). @{ */
+  /** @brief The overlay of the planet's voxels, or null for a planet of tiles only. */
+  planet::EditOverlay *overlay() noexcept { return overlay_.get(); }
+  /**
+   * @brief Make these edits and tell the chunks, the far summary and the tiles: the one entry that every command goes through. All or nothing (the overlay's refusals are the error).
+   * Owner thread, between two `update`s.
+   */
+  std::expected<planet::EditChange, std::string> applyEdits(std::span<planet::CellEdit const> edits);
+  /** @brief Replace every edit (a load) and tell the same. */
+  std::expected<planet::EditChange, std::string> replaceEdits(std::span<planet::CellEdit const> edits);
+  /** @brief Remove every edit and tell the same. */
+  planet::EditChange clearEdits();
+  /** @brief The cell `metres` ahead of the camera along the ground (its face, `i` and `j`; `k` is the camera's own layer), as of the last `update`: where the console puts what it makes. */
+  planet::Cell cellAhead(double metres) const;
+  /** @brief The console's `planet` command: `crater [radius]`, `tower [half-width [height]]` and `edits [status | save [file] | load [file] | clear]`. The text on success, the reason on a refusal. */
+  std::expected<std::string, std::string> editCommand(std::span<std::string const> arguments);
+  /** @brief The far summary as of the last edit (never null once the planet has a program; empty with no edits). */
+  std::shared_ptr<planet::EditSummary const> summary() const noexcept { return summary_; }
+  /** @brief Resident tiles that are waiting for a copy made with the latest summary (those an edit reached and the streamer has not yet replaced). */
+  std::size_t tilesAwaitingEdits() const;
+  /** @brief How long the last change took on the owner thread (the field's mark, the summary's update, the tiles' marks), and the longest. */
+  double editMicroseconds() const noexcept { return editMicroseconds_; }
+  double longestEditMicroseconds() const noexcept { return longestEditMicroseconds_; }
+  /** @} */
 
   /** @name What the last `update` did, for the Scene window and `--scene-check`. @{ */
   planet::Selection const &selection() const noexcept { return selection_; }
@@ -125,11 +161,16 @@ private:
     std::uint32_t vertices = 0;
     std::uint64_t bytes = 0;
     std::uint64_t generation = 0;
+    /** The overlay's revision the far summary this mesh was made from had (tiles only), and the metres it sinks more under the chunks. */
+    std::uint64_t editRevision = 0;
+    float sink = 0.0f;
   };
   /** A tile: the mesh that is drawn, and the one that is replacing it (made again after an edit) until its copy has completed. */
   struct Resident {
     std::optional<Held> current;
     std::optional<Held> next;
+    /** The summary revision an edit that can reach this tile asked for: a mesh made from an older one is out of date (tiles only). */
+    std::uint64_t needRevision = 0;
   };
 
   void adoptGraph(std::string const &path);
@@ -142,6 +183,14 @@ private:
   void release(Held const &held);
   void releaseChunk(Held const &held);
   void updateChunks(glm::dvec3 const &position);
+  /** Tells the field, the summary and the tiles that the overlay changed (`change` is what it said). */
+  void editsChanged(planet::EditChange const &change);
+  /** Makes the overlay for the planet's lattice (the edits of another lattice are dropped, with a warning) and the summary table for the program. */
+  void makeOverlay();
+  void makeSummary();
+  void markTilesStale(std::span<planet::ColumnKey const> columns);
+  std::string editsStatus() const;
+  std::filesystem::path editsPath(std::string_view argument) const;
   /** The camera's height above the ground under it, in metres: its distance from the centre, less the radius and the graph's height in that direction. */
   double groundHeightUnder(glm::dvec3 const &position) const;
   double shapeSlope() const noexcept { return config_ ? config_->shape.steepestSlope : 0.0; }
@@ -190,6 +239,8 @@ private:
   /** The generation whose chunks were last swept out of the table (older ones that the new field never replaced). */
   std::uint64_t sweptGeneration_ = 0;
   glm::dvec3 cameraPosition_{0.0};
+  /** Where the camera looks, in the planet's frame (a unit vector). */
+  glm::dvec3 cameraForward_{0.0, 0.0, -1.0};
   double heightAboveGround_ = 0.0;
   double chunkUpdateMicroseconds_ = 0.0;
   double longestChunkUpdateMicroseconds_ = 0.0;
@@ -207,6 +258,16 @@ private:
   double updateMicroseconds_ = 0.0;
   std::uint64_t tilesMade_ = 0;
   std::uint64_t tilesDropped_ = 0;
+
+  /** The edits, for the planet's lattice; null when the planet has no voxels. */
+  std::unique_ptr<planet::EditOverlay> overlay_;
+  /** The far summary of the overlay for the program: made again whole when the program changes, by column when the overlay does. */
+  std::unique_ptr<planet::EditSummaryTable> summaryTable_;
+  std::shared_ptr<planet::EditSummary const> summary_;
+  double editMicroseconds_ = 0.0;
+  double longestEditMicroseconds_ = 0.0;
+  /** Where the console command was registered finds the view through this (the console outlives the view). */
+  std::shared_ptr<PlanetView *> self_;
 
   std::unique_ptr<planet::TileStreamer> streamer_;
   /** The chunks' field, with its own jobs: after the streamer, so that both are let go with the pools and the tables still there. */

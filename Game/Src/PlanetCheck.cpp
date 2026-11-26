@@ -24,9 +24,13 @@
 #include "Gen/Program.hpp"
 #include "Jobs/Budget.hpp"
 #include "Logging/Log.hpp"
+#include "Math/Integer.hpp"
 #include "Math/Random.hpp"
 #include "Memory/Arena.hpp"
 #include "Planet/ChunkField.hpp"
+#include "Planet/EditSummary.hpp"
+#include "Planet/EditTools.hpp"
+#include "Planet/Edits.hpp"
 #include "Planet/HandOver.hpp"
 #include "Planet/Lattice.hpp"
 #include "Planet/Mapping.hpp"
@@ -602,6 +606,223 @@ void checkVoxels(Checker &check, app::Application &application, Ground const &gr
   }
 }
 
+
+/**
+ * The voxels' level of a column under the edits: the highest solid layer, scanned down from above the highest an edit could have built (the base's rule for a cell no edit holds, the edit's block
+ * for one that has it). A voxel's top is half a metre above that layer's middle.
+ */
+std::int32_t voxelLevel(planet::VoxelWorld const &world, planet::EditSnapshot const &snapshot, std::int32_t surface, std::uint8_t face, std::int32_t i, std::int32_t j) {
+  auto const solid = [](planet::Block block) { return block != planet::blocks::air && block != planet::blocks::water; };
+  for (std::int32_t k = surface + planet::maxTowerHeight; k >= surface - 2 * planet::maxToolRadius; --k) {
+    std::optional<planet::Block> const edited = snapshot.at(planet::Cell{face, i, j, k});
+    planet::Block const block = edited ? *edited : planet::blockAt(world, surface, k);
+    if (solid(block)) {
+      return k;
+    }
+  }
+  return surface - 2 * planet::maxToolRadius;
+}
+
+/**
+ * Edits (Docs/adr/018-edits-overlay-and-far-summary.md), at the place that stands on the ground, as `PlanetView::editsChanged` does them without the GPU: a crater and a tower are made by the console's
+ * tools and put in the overlay; **a field that was told about them settles on exactly the chunks (kinds, faces, bytes) that a field made after them has**, with more faces than before; the far summary has
+ * what the tools dug and built (the crater's columns, the tower's nine); tiles made with it carry the revision and a sink that is at least the deepest dig, and a tile no block reaches is the tile of
+ * before; and **the hand-over's rest still holds with the edits: inside the ring the tile lowered by the drop and its sink lies under every voxel top of the edited ground**, which fails without the sink
+ * (the control).
+ */
+void checkEdits(Checker &check, app::Application &application, Ground const &ground, ResolvedPlanet const &config, World const &world) {
+  if (!config.voxels) {
+    check(false, "the planet scene has voxels, so it can be edited");
+    return;
+  }
+  ResolvedVoxels const &voxels = *config.voxels;
+  planet::VoxelWorld const &voxelWorld = voxels.world;
+  planet::Lattice const &lattice = voxelWorld.lattice;
+  auto const place = std::ranges::find(world.places, "On the ground", &ResolvedPlace::name);
+  if (place == world.places.end()) {
+    check(false, "the scene has a place \"On the ground\"");
+    return;
+  }
+  glm::dvec3 const position = place->position;
+  planet::Cell const here = planet::cellAt(lattice, position);
+  planet::HandOver const ring = voxels.handOver;
+  constexpr std::int32_t craterRadius = 8;
+  constexpr std::int32_t towerHalf = 1;
+  constexpr std::int32_t towerHeight = 9;
+  planet::Cell const craterAt{here.face, here.i + 18, here.j + 4, 0};
+  planet::Cell const towerAt{here.face, here.i - 14, here.j - 6, 0};
+
+  std::expected<std::vector<planet::CellEdit>, std::string> const crater = planet::craterEdits(*ground.program, ground.entry, voxelWorld, craterAt, craterRadius);
+  std::expected<std::vector<planet::CellEdit>, std::string> const tower = planet::towerEdits(*ground.program, ground.entry, voxelWorld, towerAt, towerHalf, towerHeight);
+  check(crater.has_value() && tower.has_value(),
+        std::format("the console's tools make a crater of radius {} and a tower {} high at the home colony{}{}", craterRadius, towerHeight, crater ? "" : ": " + crater.error(), tower ? "" : ": " + tower.error()));
+  if (!crater || !tower) {
+    return;
+  }
+  planet::EditOverlay overlay(lattice);
+  std::expected<planet::EditChange, std::string> const first = overlay.setMany(*crater);
+  std::expected<planet::EditChange, std::string> const second = overlay.setMany(*tower);
+  check(first.has_value() && second.has_value() && first->cells == crater->size() && second->cells == tower->size() && overlay.revision() == 2,
+        std::format("the overlay takes both in two revisions: {} cells dug and {} built", crater->size(), tower->size()));
+  if (!first || !second) {
+    return;
+  }
+  std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay.snapshot();
+  std::vector<planet::ChunkKey> changedChunks = first->chunks;
+  changedChunks.insert(changedChunks.end(), second->chunks.begin(), second->chunks.end());
+  std::vector<planet::ColumnKey> changedColumns = first->columns;
+  changedColumns.insert(changedColumns.end(), second->columns.begin(), second->columns.end());
+
+  // The field: settled before, told, settled after; against a field made after the edits.
+  planet::ChunkField field(application.jobs(), ground.program, ground.entry, voxelWorld, voxels.field);
+  std::uint64_t frame = 1;
+  Resting const before = settleField(field, position, frame);
+  std::uint64_t facesBefore = 0;
+  for (planet::ChunkKey const key : field.resident()) {
+    facesBefore += field.info(key)->faces;
+  }
+  auto const told = std::chrono::steady_clock::now();
+  field.edited(snapshot, changedChunks);
+  Resting const after = settleField(field, position, frame);
+  double const resettleMs = seconds(told) * 1000.0;
+  std::uint64_t facesAfter = 0;
+  std::size_t staleLeft = 0;
+  for (planet::ChunkKey const key : field.resident()) {
+    std::optional<planet::ChunkInfo> const info = field.info(key);
+    facesAfter += info->faces;
+    staleLeft += info->stale ? 1 : 0;
+  }
+  planet::ChunkField fresh(application.jobs(), ground.program, ground.entry, voxelWorld, voxels.field);
+  fresh.edited(snapshot, {});
+  Resting const made = settleField(fresh, position, frame);
+  bool same = field.resident() == fresh.resident();
+  std::size_t differing = 0;
+  for (planet::ChunkKey const key : field.resident()) {
+    std::optional<planet::ChunkInfo> const a = field.info(key);
+    std::optional<planet::ChunkInfo> const b = fresh.info(key);
+    if (!b || a->kind != b->kind || a->faces != b->faces || a->bytes != b->bytes) {
+      ++differing;
+      same = false;
+    }
+  }
+  logging::info(channel, "edits: the field settled before in {:.0f} ms ({} chunks, {} faces), told of {} chunks it settled again in {:.0f} ms ({} faces), one made after the edits in {:.0f} ms; {} differ",
+                before.milliseconds, before.resident, facesBefore, changedChunks.size(), resettleMs, facesAfter, made.milliseconds, differing);
+  check(before.settled && after.settled && made.settled, "a field settles before the edits, after being told of them, and when made after them");
+  check(same && differing == 0, "the field that was told of the edits has exactly the chunks (kinds, faces and bytes) of the one made after them");
+  check(staleLeft == 0 && field.stats().stale == 0, "and no chunk is still marked stale once it has settled");
+  check(facesAfter > facesBefore, std::format("the crater and the tower add faces to draw ({} to {})", facesBefore, facesAfter));
+
+  // The far summary: what the tools dug and built.
+  jobs::JobSystem &jobs = application.jobs();
+  planet::EditSummaryTable table(ground.program, ground.entry, voxelWorld);
+  auto const summaryBegin = std::chrono::steady_clock::now();
+  std::shared_ptr<planet::EditSummary const> const summary = table.update(jobs, *snapshot, changedColumns);
+  double const summaryMs = seconds(summaryBegin) * 1000.0;
+  double dug = 0.0;
+  double built = 0.0;
+  float deepest = 0.0f;
+  for (planet::EditSummary::Entry const &entry : summary->entries()) {
+    dug += static_cast<double>(entry.summary.dug) * 64.0;
+    built += static_cast<double>(entry.summary.built) * 64.0;
+    deepest = std::max(deepest, entry.summary.deepest);
+  }
+  std::size_t discColumns = 0;
+  for (std::int32_t dj = -craterRadius; dj <= craterRadius; ++dj) {
+    for (std::int32_t di = -craterRadius; di <= craterRadius; ++di) {
+      discColumns += (di * di + dj * dj <= craterRadius * craterRadius) ? 1 : 0;
+    }
+  }
+  logging::info(channel, "edits: the far summary has {} blocks ({} columns changed, made in {:.2f} ms): {:.0f} columns dug (the disc has {}), {:.0f} built, deepest dig {} m", summary->size(),
+                changedColumns.size(), summaryMs, dug, discColumns, built, deepest);
+  check(summary->revision() == snapshot->revision() && !summary->empty(), "the far summary is of the overlay's revision and is not empty");
+  check(std::abs(dug - static_cast<double>(discColumns)) < 1.0e-3 && std::abs(built - 9.0) < 1.0e-3 && deepest == static_cast<float>(craterRadius + 1),
+        std::format("it holds the {} columns the crater dug, the tower's 9 and the deepest dig ({} m)", discColumns, craterRadius + 1));
+
+  // The tiles of the crater at every level the scene draws, made with the summary on the jobs.
+  planet::TileStreamer streamer(jobs, ground.program, ground.entry, config.shape);
+  streamer.setSummary(summary, {});
+  glm::dvec3 const craterDirection = glm::normalize(planet::cellCentre(lattice, planet::Cell{craterAt.face, craterAt.i, craterAt.j, 0}));
+  std::vector<planet::TileKey> keys;
+  for (unsigned level = 12; level <= config.shape.finestLevel; level += 2) {
+    keys.push_back(planet::keyAt(craterDirection, level));
+  }
+  planet::TileKey const farKey = planet::keyAt(glm::normalize(glm::dvec3(0.3, -0.8, 0.5)), config.shape.finestLevel);
+  keys.push_back(farKey);
+  streamer.want(keys);
+  std::vector<planet::TileBuilt> tiles;
+  auto const tilesBegin = std::chrono::steady_clock::now();
+  while (tiles.size() < keys.size() && seconds(tilesBegin) < 60.0) {
+    streamer.collect(tiles);
+    std::this_thread::yield();
+  }
+  check(tiles.size() == keys.size(), std::format("the streamer makes the {} tiles of the crater at every second level and a far one with the summary", keys.size()));
+  float leastSink = 1.0e30f;
+  for (planet::TileBuilt const &tile : tiles) {
+    check(tile.editRevision == summary->revision(), std::format("tile {} was made with the summary of revision {}", planet::describe(tile.key), tile.editRevision));
+    if (tile.key == farKey) {
+      check(tile.sink == 0.0f, "the far tile that no block reaches sinks nothing");
+    } else {
+      leastSink = std::min(leastSink, tile.sink);
+    }
+  }
+  check(leastSink >= static_cast<float>(craterRadius + 1) - 1.0e-4f, std::format("every tile over the crater sinks at least the deepest dig, {} m (the least is {:.3f} m)", craterRadius + 1, leastSink));
+
+  // The hand-over's rest with the edits: the finest tile, lowered by the drop and its sink, is under every voxel top of the edited ground within the ring.
+  planet::TileKey const finest = planet::keyAt(craterDirection, config.shape.finestLevel);
+  memory::Arena arena;
+  planet::TileSamples samples = planet::sampleTile(*ground.program, ground.entry, config.shape, finest, arena);
+  std::optional<planet::TileEdits> const edits = planet::splatSummary(config.shape, finest, *summary);
+  check(edits.has_value(), "the summary reaches the finest tile over the crater");
+  if (!edits) {
+    return;
+  }
+  planet::applyTileEdits(samples, *edits);
+  std::map<planet::ColumnKey, std::vector<float>> surfaces;
+  auto const surfaceOf = [&](std::uint8_t face, std::int32_t i, std::int32_t j) {
+    planet::ColumnKey const column{face, math::floorDiv<std::int32_t>(i, 32), math::floorDiv<std::int32_t>(j, 32)};
+    auto at = surfaces.find(column);
+    if (at == surfaces.end()) {
+      std::vector<float> heights(planet::surfaceCount);
+      planet::sampleSurface(*ground.program, ground.entry, voxelWorld, planet::ChunkKey{column.face, column.ci, column.cj, 0}, heights);
+      at = surfaces.emplace(column, std::move(heights)).first;
+    }
+    auto const pi = static_cast<std::size_t>(math::floorMod<std::int32_t>(i, 32) + 1);
+    auto const pj = static_cast<std::size_t>(math::floorMod<std::int32_t>(j, 32) + 1);
+    return planet::surfaceLevel(voxelWorld, at->second[pj * planet::paddedCells + pi]);
+  };
+  // The place is over the ground, not on the reference sphere: distances inside the ring are taken between the directions' points on the reference sphere.
+  glm::dvec3 const placeOnSphere = glm::normalize(position) * config.shape.radius;
+  std::size_t looked = 0;
+  std::size_t withSinkOver = 0;
+  std::size_t withoutSinkOver = 0;
+  double worstWithSink = -1.0e30;
+  for (std::int32_t b = 0; b <= static_cast<std::int32_t>(config.shape.cells); ++b) {
+    for (std::int32_t a = 0; a <= static_cast<std::int32_t>(config.shape.cells); ++a) {
+      glm::dvec3 const d = planet::sampleDirection(finest, a, b, config.shape.cells);
+      if (glm::length(d * config.shape.radius - placeOnSphere) > ring.inner) {
+        continue;
+      }
+      planet::Cell const cell = planet::cellAt(lattice, d * config.shape.radius);
+      if (cell.face != here.face) {
+        continue;
+      }
+      std::int32_t const level = voxelLevel(voxelWorld, *snapshot, surfaceOf(cell.face, cell.i, cell.j), cell.face, cell.i, cell.j);
+      double const top = static_cast<double>(level) + 0.5;
+      double const shown = static_cast<double>(planet::shownHeight(config.shape, samples.at(a, b)));
+      ++looked;
+      double const lowered = shown - ring.drop - static_cast<double>(edits->sink);
+      worstWithSink = std::max(worstWithSink, lowered - top);
+      withSinkOver += lowered > top + 0.25 ? 1 : 0;
+      withoutSinkOver += (shown - ring.drop) > top + 0.25 ? 1 : 0;
+    }
+  }
+  logging::info(channel, "edits: hand-over over the edited ground: {} samples of the finest tile inside the ring, the tile lowered by {} m and its sink {:.2f} m is over a voxel top at {} (worst {:+.3f} m); without the sink at {}",
+                looked, ring.drop, edits->sink, withSinkOver, worstWithSink, withoutSinkOver);
+  check(looked >= 100, std::format("{} samples of the finest tile are inside the ring and on the face", looked));
+  check(withSinkOver == 0, std::format("inside the ring the tile, lowered by the drop and its sink, is under every voxel top of the edited ground ({} samples over, worst {:+.3f} m)", withSinkOver, worstWithSink));
+  check(withoutSinkOver > 0, std::format("and without the sink it would not be ({} samples over): the check can fail", withoutSinkOver));
+}
+
 /** The camera's speed follows the distance to the ground, and a flight from 1 AU out to the ground gets there, through the frames, slowing by itself. */
 void checkFlight(Checker &check, SceneFile const &file, Ground const &ground, glm::dvec3 const &direction) {
   SceneState state;
@@ -722,7 +943,8 @@ int runPlanetCheck(app::Application &application, std::string const &scenePath) 
   check(graph.isReady(), std::format("the generator {} imports{}", config.graph, graph.isReady() ? "" : ": " + graph.error()));
   assets::AssetResources<textures::TextureBinary> pictures(application.assets(), application.bus(), textures::textureDecoder());
   resources::Ref<textures::TextureBinary> const ramp = pictures.acquire(config.ramp);
-  check(ramp.isReady() && ramp->width == 256 && ramp->height == 1, std::format("the ramp {} imports as a picture of 256 x 1{}", config.ramp, ramp.isReady() ? "" : ": " + ramp.error()));
+  check(ramp.isReady() && ramp->width == 256 && ramp->height == 3 && ramp->mips == 1,
+        std::format("the ramp {} imports as a picture of 256 x 3 with no mips (the rows are the colours as made, dug and built: a mip would blend them){}", config.ramp, ramp.isReady() ? "" : ": " + ramp.error()));
   if (!graph.isReady()) {
     return 1;
   }
@@ -751,6 +973,7 @@ int runPlanetCheck(app::Application &application, std::string const &scenePath) 
   checkEdit(check, graphs, config, ground, direction);
   checkFlight(check, *file, ground, direction);
   checkVoxels(check, application, ground, config, world);
+  checkEdits(check, application, ground, config, world);
 
   logging::info(channel, "{}", check.problems == 0 ? "all planet checks passed" : std::format("{} planet checks failed", check.problems));
   return check.problems == 0 ? 0 : 1;

@@ -56,7 +56,7 @@
     "finestLevel": 18,
     "pixelsPerCell": 4.0,
     "tileMemoryMb": 512,
-    "ramp": "textures/height-ramp.png",
+    "ramp": "textures/height-ramp-marked.png",
     "tint": [1, 1, 1],
 
     // The voxels near the camera (ADR 017). `home` is a direction (any length) that the lattice puts at the centre of a face, where the cells are cubes: the ground the places above stand on.

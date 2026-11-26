@@ -8,6 +8,7 @@
 #include "Assert/Assert.hpp"
 #include "Gen/Evaluate.hpp"
 #include "Math/Integer.hpp"
+#include "Planet/Edits.hpp"
 
 namespace planet {
 
@@ -20,6 +21,68 @@ T *take(memory::Arena &arena, std::size_t count) noexcept {
 
 /** The sea's layer: the highest layer that is water, `floor(seaLevel)`. */
 std::int32_t seaLayer(VoxelWorld const &world) noexcept { return static_cast<std::int32_t>(std::floor(world.shape.seaLevel)); }
+
+/** An edit that falls inside a chunk's padded block: where, and what. */
+struct Application {
+  std::size_t at;
+  Block block;
+};
+
+/**
+ * The edits that fall inside the padded block of a chunk (ADR 018, section B). The padded cells of the chunk's own face are the cells of the chunks around it on that face (the 27 of them, their
+ * lists walked once), and the padded columns past a face's edge are another face's cells, found one cell at a time (`paddedColumn`'s fold): only a chunk at a face's border has any.
+ */
+void collectEdits(VoxelWorld const &world, ChunkKey key, EditSnapshot const &edits, std::vector<Application> &out) {
+  constexpr auto size = static_cast<std::int32_t>(chunkCells);
+  auto const chunks = static_cast<std::int32_t>(world.lattice.cells / chunkCells);
+  std::int64_t const firstI = static_cast<std::int64_t>(key.ci) * size - 1;
+  std::int64_t const firstJ = static_cast<std::int64_t>(key.cj) * size - 1;
+  std::int64_t const k0 = static_cast<std::int64_t>(key.ck) * size - 1;
+  for (std::int32_t dk = -1; dk <= 1; ++dk) {
+    for (std::int32_t dj = -1; dj <= 1; ++dj) {
+      for (std::int32_t di = -1; di <= 1; ++di) {
+        ChunkKey const other{key.face, key.ci + di, key.cj + dj, key.ck + dk};
+        if (other.ci < 0 || other.cj < 0 || other.ci >= chunks || other.cj >= chunks) {
+          continue;
+        }
+        ChunkEdits const *const list = edits.find(other);
+        if (list == nullptr) {
+          continue;
+        }
+        for (std::size_t n = 0; n < list->size(); ++n) {
+          Cell const cell = cellOfLocal(other, list->cells[n]);
+          std::int64_t const pi = cell.i - firstI;
+          std::int64_t const pj = cell.j - firstJ;
+          std::int64_t const pk = cell.k - k0;
+          if (pi < 0 || pj < 0 || pk < 0 || pi >= paddedCells || pj >= paddedCells || pk >= paddedCells) {
+            continue;
+          }
+          out.push_back({(static_cast<std::size_t>(pk) * paddedCells + static_cast<std::size_t>(pj)) * paddedCells + static_cast<std::size_t>(pi), list->blocks[n]});
+        }
+      }
+    }
+  }
+  auto const n = static_cast<std::int64_t>(world.lattice.cells);
+  if (key.ci != 0 && key.cj != 0 && key.ci != chunks - 1 && key.cj != chunks - 1) {
+    return;
+  }
+  for (std::uint32_t pj = 0; pj < paddedCells; ++pj) {
+    for (std::uint32_t pi = 0; pi < paddedCells; ++pi) {
+      std::int64_t const i = firstI + pi;
+      std::int64_t const j = firstJ + pj;
+      if (i >= 0 && i < n && j >= 0 && j < n) {
+        continue; // the same face's own cell: the walk above had it
+      }
+      Cell cell = paddedColumn(world.lattice, key.face, i, j);
+      for (std::uint32_t pk = 0; pk < paddedCells; ++pk) {
+        cell.k = static_cast<std::int32_t>(k0 + pk);
+        if (std::optional<Block> const block = edits.at(cell)) {
+          out.push_back({(static_cast<std::size_t>(pk) * paddedCells + pj) * paddedCells + pi, *block});
+        }
+      }
+    }
+  }
+}
 
 } // namespace
 
@@ -206,7 +269,7 @@ void sampleSurface(gen::Program const &program, std::size_t entry, VoxelWorld co
   gen::evaluate(program, entry, batch, heights, arena);
 }
 
-ChunkBlocks fillChunk(VoxelWorld const &world, ChunkKey key, std::span<float const> heights) {
+ChunkBlocks fillChunk(VoxelWorld const &world, ChunkKey key, std::span<float const> heights, EditSnapshot const *edits) {
   ENGINE_ASSERT(heights.size() == surfaceCount, "one height for each padded column");
   ChunkBlocks chunk;
   chunk.key = key;
@@ -224,10 +287,17 @@ ChunkBlocks fillChunk(VoxelWorld const &world, ChunkKey key, std::span<float con
   chunk.lowestSurface = lowest;
   chunk.highestSurface = highest;
 
+  // The edits that fall in the padded block: with none the chunk is the base's, bit for bit.
+  std::vector<Application> applications;
+  if (edits != nullptr && !edits->empty()) {
+    collectEdits(world, key, *edits, applications);
+  }
+  bool const edited = !applications.empty();
+
   // The padded layers are `k0` to `k0 + 33`. A cell is solid up to its column's surface level, and stone below the soil.
   std::int64_t const k0 = static_cast<std::int64_t>(key.ck) * chunkCells - 1;
   std::int64_t const k1 = k0 + paddedCells - 1;
-  if (k0 > highest) {
+  if (!edited && k0 > highest) {
     // No cell of the padded block is solid: all of it is air, or all of it is water (no face either way), or the sea's surface runs through it.
     bool const wet = world.shape.hasSea && k0 <= seaLayer(world);
     if (!wet || k1 <= seaLayer(world)) {
@@ -235,7 +305,7 @@ ChunkBlocks fillChunk(VoxelWorld const &world, ChunkKey key, std::span<float con
       return chunk;
     }
   }
-  if (k1 <= static_cast<std::int64_t>(lowest) - world.rules.soilDepth) {
+  if (!edited && k1 <= static_cast<std::int64_t>(lowest) - world.rules.soilDepth) {
     chunk.kind = ChunkKind::Solid; // every cell is stone
     return chunk;
   }
@@ -249,10 +319,25 @@ ChunkBlocks fillChunk(VoxelWorld const &world, ChunkKey key, std::span<float con
       }
     }
   }
+  if (edited) {
+    for (Application const &application : applications) {
+      chunk.blocks[application.at] = application.block;
+    }
+    // The kind again, from the blocks: a chunk dug out of solid rock is mixed, one filled in is solid again.
+    Block const first = chunk.blocks.front();
+    bool const uniform = std::all_of(chunk.blocks.begin(), chunk.blocks.end(), [first](Block block) { return block == first; });
+    if (uniform && (first == blocks::air || first == blocks::water)) {
+      chunk.kind = ChunkKind::Empty;
+      chunk.blocks.clear();
+    } else if (uniform && first == blocks::stone) {
+      chunk.kind = ChunkKind::Solid;
+      chunk.blocks.clear();
+    }
+  }
   return chunk;
 }
 
-ChunkBlocks generateChunk(gen::Program const &program, std::size_t entry, VoxelWorld const &world, ChunkKey key, memory::Arena &arena) {
+ChunkBlocks generateChunk(gen::Program const &program, std::size_t entry, VoxelWorld const &world, ChunkKey key, memory::Arena &arena, EditSnapshot const *edits) {
   if (std::optional<std::string> const problem = checkChunkRequest(world, key)) {
     ENGINE_CHECK(false, *problem); // a key from a file or a caller's arithmetic: stop here, or (with a handler that returns) give nothing back and read no cell of a face that is not there
     ChunkBlocks refused;
@@ -263,7 +348,7 @@ ChunkBlocks generateChunk(gen::Program const &program, std::size_t entry, VoxelW
   float *const heights = take<float>(arena, surfaceCount);
   std::span<float> const surface(heights, surfaceCount);
   sampleSurface(program, entry, world, key, surface, arena);
-  return fillChunk(world, key, surface);
+  return fillChunk(world, key, surface, edits);
 }
 
 } // namespace planet

@@ -97,6 +97,17 @@ void finishRange(TileSamples &samples) noexcept {
   samples.highest = highest;
 }
 
+void applyTileEdits(TileSamples &samples, TileEdits const &edits) noexcept {
+  ENGINE_ASSERT(edits.delta.size() == samples.heights.size(), "the edits are for the tile's grid");
+  if (edits.delta.size() != samples.heights.size()) {
+    return;
+  }
+  for (std::size_t n = 0; n < samples.heights.size(); ++n) {
+    samples.heights[n] += edits.delta[n];
+  }
+  finishRange(samples);
+}
+
 TileSamples sampleTile(gen::Program const &program, std::size_t entry, Shape const &shape, TileKey key, memory::Arena &arena) {
   ENGINE_CHECK(!checkTileRequest(shape, key), "the request passes checkTileRequest");
   TileSamples samples;

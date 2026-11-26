@@ -128,8 +128,11 @@ struct ScenePlanet {
   double pixelsPerCell = 4.0;
   /** The memory the tiles on the GPU may hold before the least recently used go, in MiB. */
   std::uint32_t tileMemoryMb = 512;
-  /** A picture whose x is the height, from `lowestHeight` to `highestHeight`; empty is one flat colour. */
-  std::string ramp = "textures/height-ramp.png";
+  /**
+   * A picture whose x is the height, from `lowestHeight` to `highestHeight`; empty is one flat colour. Three rows tall (ADR 018): the middle row is the colours of the ground as it was made, the
+   * first the same ground where edits have dug it and the last where they have built on it, and a tile's `v` goes between them by how much the far summary says was dug or built there.
+   */
+  std::string ramp = "textures/height-ramp-marked.png";
   glm::vec3 tint{1.0f};
   /**
    * The voxels near the camera (ADR 017), drawn over the tiles when the camera is near the ground; `null`, the planet is tiles only. **Present by default**, like the rest of this struct's

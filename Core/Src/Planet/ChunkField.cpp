@@ -104,15 +104,16 @@ void ChunkField::select(glm::dvec3 const &position, std::uint64_t frame) {
   needScan_ = true;
 }
 
-void ChunkField::drop(ChunkKey key, bool byBudget) {
+void ChunkField::drop(ChunkKey key, Reason reason) {
   auto const at = resident_.find(key);
   if (at == resident_.end()) {
     return;
   }
   residentBytes_ -= at->second.info.bytes;
   resident_.erase(at);
-  evicted_.push_back(key);
-  ++(byBudget ? stats_.evictedByBudget : stats_.evictedByDistance);
+  needed_.erase(key); // asked for again, it is made with the overlay as it is then
+  (reason == Reason::Stale ? deferredEvicted_ : evicted_).push_back(key);
+  ++(reason == Reason::Budget ? stats_.evictedByBudget : reason == Reason::Stale ? stats_.evictedStale : stats_.evictedByDistance);
 }
 
 void ChunkField::evictByDistance(glm::dvec3 const &position) {
@@ -123,7 +124,7 @@ void ChunkField::evictByDistance(glm::dvec3 const &position) {
     }
   }
   for (ChunkKey const key : far) {
-    drop(key, false);
+    drop(key, Reason::Distance);
   }
 }
 
@@ -136,7 +137,16 @@ void ChunkField::takeFinished(std::uint64_t frame, jobs::Budget budget) {
   for (ChunkBuilt &chunk : finished) {
     if (!kept(chunk.key, camera_)) {
       ++stats_.discarded; // it was wanted when its column was asked for, and the camera has gone since
+      needed_.erase(chunk.key);
       continue;
+    }
+    if (auto const need = needed_.find(chunk.key); need != needed_.end()) {
+      if (chunk.editRevision < need->second) {
+        ++stats_.staleDiscarded; // its job began before an edit that changes it: asked for again
+        needScan_ = true;
+        continue;
+      }
+      needed_.erase(need);
     }
     Entry entry;
     entry.info.kind = chunk.kind;
@@ -175,7 +185,7 @@ void ChunkField::evictByBudget(std::uint64_t frame) {
     if (residentBytes_ <= options_.budgetBytes) {
       break;
     }
-    drop(candidate.key, true);
+    drop(candidate.key, Reason::Budget);
   }
   stats_.overBudget = residentBytes_ > options_.budgetBytes;
 }
@@ -185,7 +195,7 @@ void ChunkField::request() {
   std::vector<ChunkKey> missing;
   std::size_t first = wanted_.size();
   for (std::size_t at = firstMissing_; at < wanted_.size() && missing.size() < options_.maxRequest; ++at) {
-    if (resident_.contains(wanted_[at])) {
+    if (auto const have = resident_.find(wanted_[at]); have != resident_.end() && !have->second.info.stale) {
       continue;
     }
     if (missing.empty()) {
@@ -203,7 +213,8 @@ void ChunkField::update(glm::dvec3 const &position, std::uint64_t frame, jobs::B
   ENGINE_ASSERT(frame >= 1 && frame >= lastFrame_, "frames start at 1 and never go back");
   lastFrame_ = std::max(frame, lastFrame_);
   built_.clear();
-  evicted_.clear();
+  evicted_ = std::move(deferredEvicted_);
+  deferredEvicted_.clear();
   camera_ = position;
   if (!selected_ || glm::length(position - selectedAt_) >= options_.reselectDistance) {
     select(position, frame);
@@ -214,6 +225,30 @@ void ChunkField::update(glm::dvec3 const &position, std::uint64_t frame, jobs::B
   if (needScan_) {
     request();
   }
+}
+
+void ChunkField::edited(std::shared_ptr<EditSnapshot const> snapshot, std::span<ChunkKey const> changed) {
+  ENGINE_ASSERT(owner_ == std::this_thread::get_id(), "the field belongs to the thread that made it");
+  std::uint64_t const revision = snapshot ? snapshot->revision() : 0;
+  streamer_.setEdits(std::move(snapshot));
+  for (ChunkKey const key : changed) {
+    auto const at = resident_.find(key);
+    if (at == resident_.end() && !streamer_.inFlight(columnOf(key))) {
+      continue; // nothing of it is held or on its way: it is made with the overlay as it is, when it is asked for
+    }
+    std::uint64_t &need = needed_[key];
+    need = std::max(need, revision);
+    if (at == resident_.end()) {
+      continue;
+    }
+    if (!isWanted(key)) {
+      drop(key, Reason::Stale); // kept only by the margin: a stale mesh there is wrong, and cheap to make again
+      continue;
+    }
+    at->second.info.stale = true;
+  }
+  needScan_ = true;
+  firstMissing_ = 0;
 }
 
 void ChunkField::waitIdle() { streamer_.waitIdle(); }
@@ -241,6 +276,7 @@ FieldStats ChunkField::stats() const {
   FieldStats result = stats_;
   result.wanted = wanted_.size();
   result.resident = resident_.size();
+  result.stale = static_cast<std::size_t>(std::count_if(resident_.begin(), resident_.end(), [](auto const &item) { return item.second.info.stale; }));
   result.residentBytes = residentBytes_;
   result.missing = static_cast<std::size_t>(std::count_if(wanted_.begin(), wanted_.end(), [this](ChunkKey key) { return !resident_.contains(key); }));
   result.columnsInFlight = streamer_.stats().inFlight;

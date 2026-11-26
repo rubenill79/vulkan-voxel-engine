@@ -18,6 +18,9 @@
  * holds the mesh is placed by translation alone (`TileMeshData::centre`, in `double`, the point of the tile's middle sample). **Normals** come from the sphere's own geometry:
  * the cross product of the central differences of the 3D positions of the four neighbours, made in `double`, which is why the samples carry an apron; two tiles that share a vertex
  * give it the same normal to the bit. **Colour**: no vertex colour exists; the texcoord's `u` is the shown height's place in the planet's range and `v` is 0.5, a lookup into a ramp image.
+ * **With edits** (ADR 018, section E) `v` is `0.5 + mark / 3`, where the mark is the built-up fraction less the dug-out one of the voxels under the sample, from -1 to 1: on a picture of three rows
+ * (the dug ground's colours, the ordinary ones and the built ground's: the texel centres of a 3-row picture are at 1/6, 1/2 and 5/6) it blends from one to the other, and with no edit it is
+ * 0.5 exactly, the same bits as before.
  * **Winding**: counter-clockwise seen from outside on every face of the cube.
  *
  * **Skirts**: a strip hangs from every border vertex of every tile towards the planet's centre by `skirtDrop` (`Bounds.hpp`), with the normal of the border vertex it hangs
@@ -41,7 +44,10 @@ struct TileMeshData {
   std::uint32_t gridIndexCount = 0;
 };
 
-/** @brief The mesh of `samples` (a whole tile of `shape`: `ENGINE_ASSERT`). */
-TileMeshData buildTileMesh(Shape const &shape, TileSamples const &samples);
+/**
+ * @brief The mesh of `samples` (a whole tile of `shape`: `ENGINE_ASSERT`). `edits`, when given, is the tile's (`splatSummary`) and only its marks are read here: the samples already hold the
+ * change of height (`applyTileEdits`).
+ */
+TileMeshData buildTileMesh(Shape const &shape, TileSamples const &samples, TileEdits const *edits = nullptr);
 
 } // namespace planet

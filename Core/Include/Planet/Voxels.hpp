@@ -29,6 +29,8 @@
  */
 namespace planet {
 
+class EditSnapshot;
+
 /** @brief A block's id in this piece's placeholder set. */
 using Block = std::uint8_t;
 
@@ -55,6 +57,17 @@ struct ChunkKey {
   /** Orders by face, then `ci`, `cj` and `ck` (and so declares `==`, which a defaulted `<=>` brings with it). */
   friend constexpr auto operator<=>(ChunkKey const &, ChunkKey const &) = default;
 };
+
+/** @brief A column of chunks: one 32 x 32 patch of a face and every layer over it. */
+struct ColumnKey {
+  std::uint8_t face = 0;
+  std::int32_t ci = 0;
+  std::int32_t cj = 0;
+
+  friend constexpr auto operator<=>(ColumnKey const &, ColumnKey const &) = default;
+};
+
+constexpr ColumnKey columnOf(ChunkKey const &key) noexcept { return ColumnKey{key.face, key.ci, key.cj}; }
 
 /** @brief The chunk that holds a cell (`floor` division, so the layers below the base radius belong to the chunks below). */
 ChunkKey chunkOf(Cell const &cell) noexcept;
@@ -153,10 +166,15 @@ inline constexpr std::size_t surfaceCount = static_cast<std::size_t>(paddedCells
  */
 void sampleSurface(gen::Program const &program, std::size_t entry, VoxelWorld const &world, ChunkKey key, std::span<float> heights, memory::Arena &arena = memory::threadScratch()) noexcept;
 
-/** @brief The chunk's blocks from its surface heights (`sampleSurface`'s output). A function of the heights and the rules alone. */
-ChunkBlocks fillChunk(VoxelWorld const &world, ChunkKey key, std::span<float const> heights);
+/**
+ * @brief The chunk's blocks from its surface heights (`sampleSurface`'s output). A function of the heights and the rules alone, **and of the edits** if a snapshot is given
+ * (`Edits.hpp`, ADR 018): a padded cell whose canonical cell has an edit holds the edit's block, a chunk the base made `Empty` or `Solid` with an edit in its padded region is made `Mixed`
+ * and its kind is decided again from the blocks. With no snapshot, an empty one or one with nothing in the padded region, the result is bit for bit the base's.
+ */
+ChunkBlocks fillChunk(VoxelWorld const &world, ChunkKey key, std::span<float const> heights, EditSnapshot const *edits = nullptr);
 
 /** @brief `sampleSurface` and `fillChunk`: a whole chunk, on the calling thread. The request must pass `checkChunkRequest` (`ENGINE_CHECK`). */
-ChunkBlocks generateChunk(gen::Program const &program, std::size_t entry, VoxelWorld const &world, ChunkKey key, memory::Arena &arena = memory::threadScratch());
+ChunkBlocks generateChunk(gen::Program const &program, std::size_t entry, VoxelWorld const &world, ChunkKey key, memory::Arena &arena = memory::threadScratch(),
+                          EditSnapshot const *edits = nullptr);
 
 } // namespace planet

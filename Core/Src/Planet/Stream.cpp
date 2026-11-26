@@ -46,7 +46,7 @@ std::pair<std::size_t, std::size_t> TileStreamer::want(std::span<TileKey const> 
     ++stats_.submitted;
     jobs_.submit(
         group_,
-        [shared = shared_, flag, program = program_, entry = entry_, shape = shape_, key]() noexcept {
+        [shared = shared_, flag, program = program_, entry = entry_, shape = shape_, key, summary = summary_]() noexcept {
           Done done;
           done.key = key;
           if (flag->cancelled.load(std::memory_order_relaxed)) {
@@ -54,14 +54,24 @@ std::pair<std::size_t, std::size_t> TileStreamer::want(std::span<TileKey const> 
           } else {
             double const begin = static_cast<double>(profiler::now());
             memory::ScratchScope scratch;
-            TileSamples const samples = sampleTile(*program, entry, shape, key);
+            TileSamples samples = sampleTile(*program, entry, shape, key);
+            // What the voxels' edits do to this tile, if a summary reaches it: a change of height at every sample and a mark for the colour. A tile that none reaches is the sampler's own, untouched.
+            std::optional<TileEdits> edits;
+            if (summary && !summary->empty()) {
+              edits = splatSummary(shape, key, *summary);
+              if (edits) {
+                applyTileEdits(samples, *edits);
+              }
+            }
             if (flag->cancelled.load(std::memory_order_relaxed)) {
               // The samples are made; the mesh is the dearer half, so a tile that was dropped meanwhile does not pay for it.
               done.skipped = true;
             } else {
               done.built.key = key;
               done.built.relief = Relief{samples.lowest, samples.highest};
-              done.built.mesh = std::make_shared<TileMeshData const>(buildTileMesh(shape, samples));
+              done.built.mesh = std::make_shared<TileMeshData const>(buildTileMesh(shape, samples, edits ? &*edits : nullptr));
+              done.built.editRevision = summary ? summary->revision() : 0;
+              done.built.sink = edits ? edits->sink : 0.0f;
               done.microseconds = (static_cast<double>(profiler::now()) - begin) / 1000.0;
             }
           }
@@ -90,11 +100,16 @@ std::size_t TileStreamer::collect(std::vector<TileBuilt> &out, jobs::Budget budg
     }
     auto const at = pending_.find(item.key);
     bool const wasCancelled = at != pending_.end() && at->second->cancelled.load(std::memory_order_relaxed);
+    bool const wasStale = at != pending_.end() && at->second->stale;
     if (at != pending_.end()) {
       pending_.erase(at);
     }
     if (item.skipped) {
       ++stats_.skipped;
+      continue;
+    }
+    if (wasStale) {
+      ++stats_.staleDiscarded;
       continue;
     }
     ++stats_.built;
@@ -114,6 +129,20 @@ std::size_t TileStreamer::collect(std::vector<TileBuilt> &out, jobs::Budget budg
     shared_->finished.insert(shared_->finished.begin(), std::make_move_iterator(done.begin() + static_cast<std::ptrdiff_t>(handled)), std::make_move_iterator(done.end()));
   }
   return taken;
+}
+
+void TileStreamer::setSummary(std::shared_ptr<EditSummary const> summary, std::span<ColumnKey const> changed) {
+  ENGINE_ASSERT(owner_ == std::this_thread::get_id(), "the streamer belongs to the thread that made it");
+  summary_ = std::move(summary);
+  if (!summary_ || changed.empty()) {
+    return;
+  }
+  for (auto const &[key, flag] : pending_) {
+    if (!flag->stale && summaryTouchesTile(shape_, summary_->lattice(), key, changed)) {
+      flag->stale = true;
+      flag->cancelled.store(true, std::memory_order_relaxed); // a queued job is skipped when its turn comes; one that runs finishes and is dropped at `collect`
+    }
+  }
 }
 
 std::optional<Relief> TileStreamer::relief(TileKey key) const {
