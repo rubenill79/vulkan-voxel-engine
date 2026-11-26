@@ -77,7 +77,7 @@ std::expected<void, std::string> SceneView::registerActions() {
   boost_ = make("camera.boost", {keyBinding(Key::LeftShift)});
   warpFaster_ = make("time.faster", {keyBinding(Key::Period)});
   warpSlower_ = make("time.slower", {keyBinding(Key::Comma)});
-  static constexpr Key digits[] = {Key::Digit1, Key::Digit2, Key::Digit3, Key::Digit4, Key::Digit5, Key::Digit6, Key::Digit7, Key::Digit8, Key::Digit9};
+  static constexpr Key digits[] = {Key::Digit1, Key::Digit2, Key::Digit3, Key::Digit4, Key::Digit5, Key::Digit6, Key::Digit7, Key::Digit8, Key::Digit9, Key::Digit0};
   for (std::size_t i = 0; i < std::size(digits); ++i) {
     places_.push_back(make(std::format("camera.place_{}", i + 1), {keyBinding(digits[i])}));
   }

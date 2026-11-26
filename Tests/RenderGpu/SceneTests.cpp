@@ -34,6 +34,7 @@
 #include "Models/GltfImporter.hpp"
 #include "Models/GpuModels.hpp"
 #include "Planet/Bounds.hpp"
+#include "Planet/HandOver.hpp"
 #include "Planet/ChunkMesh.hpp"
 #include "Planet/Mapping.hpp"
 #include "Planet/Mesh.hpp"
@@ -2018,4 +2019,397 @@ TEST_CASE("voxel_chunks_cover_the_ground_inside_a_face_and_across_a_cubes_edge_w
   }
   stage.extraDraws = nullptr;
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+// ---- The hand-over between voxel chunks and the far tiles (Docs/adr/017-streaming-chunks-and-the-hand-over.md, section D) ----
+
+namespace {
+
+/** A planet whose graph is a plane, `base` metres above the sea everywhere or, with a slope, rising along the body's x axis: the ground that the pictures below are made of. */
+planet_test::TestPlanet planeWorld(double base, double slope, double steepest) {
+  using gen_test::node;
+  gen::GraphFile graph;
+  graph.nodes = {
+      node("x", "position.x"),
+      node("run", "f64.scale", {{"in", "x"}}, {{"by", slope}}),
+      node("rise", "f64.to_f32", {{"in", "run"}}),
+      node("base", "f32.const", {}, {{"value", base}}),
+      node("height", "f32.add", {{"a", "base"}, {"b", "rise"}}),
+  };
+  auto compiled = gen::compile(graph, std::vector<std::string>{"height"});
+  REQUIRE_MESSAGE(compiled.has_value(), compiled.error().text());
+  planet_test::TestPlanet result;
+  result.program = std::move(*compiled);
+  result.height = result.program.find("height");
+  result.shape.radius = 6371000.0;
+  result.shape.seaLevel = 0.0;
+  result.shape.hasSea = true;
+  result.shape.lowestHeight = -3000.0;
+  result.shape.highestHeight = 4000.0;
+  result.shape.steepestSlope = steepest;
+  result.shape.seed = 12345;
+  result.shape.cells = 64;
+  result.shape.finestLevel = 18;
+  return result;
+}
+
+enum class Paint { Chunk, Tile, Neither };
+
+/** The chunks are drawn green and the tiles red, flat, lit by a sun and an ambient term that leave neither at 0: a pixel is one, the other or the background. */
+Paint paintOf(Pixel pixel) {
+  if (pixel.g > pixel.r + 16 && pixel.g > pixel.b + 16) {
+    return Paint::Chunk;
+  }
+  if (pixel.r > pixel.g + 16 && pixel.r > pixel.b + 16) {
+    return Paint::Tile;
+  }
+  return Paint::Neither;
+}
+
+struct PaintCounts {
+  std::uint32_t chunk = 0;
+  std::uint32_t tile = 0;
+  std::uint32_t neither = 0;
+};
+
+PaintCounts countPaint(SceneStage const &stage, Shot const &shot) {
+  PaintCounts counts;
+  for (std::uint32_t y = 0; y < planetPicture; ++y) {
+    for (std::uint32_t x = 0; x < planetPicture; ++x) {
+      switch (paintOf(stage.pixel(shot, x, y))) {
+      case Paint::Chunk:
+        ++counts.chunk;
+        break;
+      case Paint::Tile:
+        ++counts.tile;
+        break;
+      case Paint::Neither:
+        ++counts.neither;
+        break;
+      }
+    }
+  }
+  return counts;
+}
+
+/** Tiles and voxel chunks of one place of a plane planet, in the stage's pool, drawn in two flat colours under a hand-over: the pictures of ADR 017's section D. */
+struct HandOverScene {
+  HandOverScene(SceneStage &stage, planet_test::TestPlanet world, glm::dvec3 const &downward, universe::FrameId frameOfBody, double loadRadius) : stage(stage), testPlanet(std::move(world)), frame(frameOfBody) {
+    planet::Shape const &shape = testPlanet.shape;
+    constexpr unsigned tileLevel = 17;
+    planet::TileKey const under = planet::keyAt(glm::normalize(downward), tileLevel);
+    planet::TileSamples const underSamples = planet::sampleTile(testPlanet.program, testPlanet.height, shape, under);
+    down = planet::tileCentreDirection(under, shape.cells);
+    ground = planet::shownHeight(shape, underSamples.at(static_cast<std::int32_t>(shape.cells / 2), static_cast<std::int32_t>(shape.cells / 2)));
+    REQUIRE(ground > 5.0);
+    voxelWorld.shape = shape;
+    voxelWorld.lattice = planet::makeLattice(shape.radius, turnBetween(glm::dvec3(1.0, 0.0, 0.0), down));
+    REQUIRE(!planet::checkVoxelWorld(voxelWorld).has_value());
+    // The camera stands 15 m back from the point and 12 m over the ground, looking forward and 46 degrees down with a field of 50: the rays meet the ground 13 to 34 m away.
+    glm::dvec3 const e1 = glm::normalize(glm::cross(upHintFor(down), down));
+    glm::dvec3 const foot = glm::normalize(down * shape.radius - e1 * 15.0);
+    position = foot * (shape.radius + ground + height);
+    glm::dvec3 const forward = e1 * std::cos(pitch) - foot * std::sin(pitch);
+    camera = lookingAt(frame, position, position + forward * 100.0, foot, fov, 0.1f);
+    sun = planetSun(down * 2.0 + glm::dvec3(0.3, 0.2, 0.1));
+    flatUp = foot;
+    forwardDirection = forward;
+
+    auto const flush = [&] { stage.shoot(camera, {rampBehind(camera)}, sun); };
+    std::vector<planet::TileMeshData> const tileData = meshesOf(testPlanet, tilesAround(down, 60.0, tileLevel, shape.radius));
+    tiles = uploadPlanet(stage, tileData, true, flush);
+    std::vector<ChunkMesh> const chunkData = chunkMeshesAround(testPlanet, voxelWorld, position, loadRadius);
+    REQUIRE(chunkData.size() >= 4);
+    std::vector<planet::TileMeshData> meshes;
+    for (ChunkMesh const &chunk : chunkData) {
+      keys.push_back(chunk.key);
+      meshes.push_back(chunk.data);
+    }
+    chunks = uploadPlanet(stage, meshes, true, flush);
+    ring = planet::HandOver{16.0, 28.0, 2.0};
+    stage.extraDraws = [this](SceneList &list, Camera const &seen) { addDraws(list, seen); };
+  }
+
+  ~HandOverScene() { stage.extraDraws = nullptr; }
+
+  void addDraws(SceneList &list, Camera const &seen) {
+    for (PlanetTile const &tile : tiles) {
+      Placement placement;
+      placement.frame = frame;
+      placement.position = tile.centre;
+      HandOverDraw draw;
+      if (tilesHandOver) {
+        draw.mode = HandOverMode::Tile;
+        draw.inner = static_cast<float>(ring.inner);
+        draw.outer = static_cast<float>(ring.outer);
+        draw.drop = static_cast<float>(ring.drop);
+        draw.down = directionInCameraFrame(stage.tree, stage.locals, seen, frame, -glm::normalize(tile.centre));
+      }
+      list.addMesh(stage.tree, stage.locals, seen, placement, tile.mesh, glm::vec4(1.0f, 0.0f, 0.0f, 1.0f), models::noTexture, 0, draw);
+    }
+    for (std::size_t n = 0; n < chunks.size(); ++n) {
+      if (n == skipped) {
+        continue;
+      }
+      Placement placement;
+      placement.frame = frame;
+      placement.position = chunks[n].centre;
+      HandOverDraw draw;
+      if (chunksHandOver) {
+        draw.mode = HandOverMode::Chunk;
+        draw.inner = static_cast<float>(ring.inner);
+        draw.outer = static_cast<float>(ring.outer);
+        draw.drop = static_cast<float>(ring.drop);
+        // A chunk is never moved: its `down` is set all the same, as a caller that fills every field would, and the picture must not depend on it.
+        draw.down = directionInCameraFrame(stage.tree, stage.locals, seen, frame, -glm::normalize(chunks[n].centre));
+      }
+      list.addMesh(stage.tree, stage.locals, seen, placement, chunks[n].mesh, glm::vec4(0.0f, 1.0f, 0.0f, 1.0f), models::noTexture, 0, draw);
+    }
+  }
+
+  Shot shoot() {
+    std::size_t const draws = tiles.size() + chunks.size() - (skipped < chunks.size() ? 1 : 0);
+    return shootPlanet(stage, camera, sun, draws);
+  }
+
+  /** How far from the camera the ray of pixel `(x, y)` meets the plane that is `heightAbovePlane` metres under the camera and level with the ground. */
+  double distanceOfPixel(std::uint32_t x, std::uint32_t y, double heightAbovePlane) const {
+    double const halfTan = std::tan(static_cast<double>(fov) * 0.5);
+    double const u = ((x + 0.5) / planetPicture * 2.0 - 1.0) * halfTan;
+    double const v = (1.0 - (y + 0.5) / planetPicture * 2.0) * halfTan;
+    glm::dvec3 const right = glm::normalize(glm::cross(forwardDirection, flatUp));
+    glm::dvec3 const above = glm::cross(right, forwardDirection);
+    glm::dvec3 const ray = glm::normalize(right * u + above * v + forwardDirection);
+    return heightAbovePlane / -glm::dot(ray, flatUp);
+  }
+
+  /** The height of the camera over the top faces of the voxels of a flat ground: the surface's level, and the face half a cell above its centre. */
+  double heightOverVoxelTops() const {
+    float const field = static_cast<float>(ground);
+    return ground + height - (static_cast<double>(planet::surfaceLevel(voxelWorld, field)) + 0.5);
+  }
+
+  SceneStage &stage;
+  planet_test::TestPlanet testPlanet;
+  universe::FrameId frame;
+  planet::VoxelWorld voxelWorld;
+  glm::dvec3 down{0.0};
+  glm::dvec3 position{0.0};
+  glm::dvec3 flatUp{0.0};
+  glm::dvec3 forwardDirection{0.0};
+  double ground = 0.0;
+  double const height = 12.0;
+  double const pitch = 0.8;
+  float const fov = 0.8727f;
+  Camera camera;
+  Sun sun;
+  std::vector<planet::ChunkKey> keys;
+  std::vector<PlanetTile> tiles;
+  std::vector<PlanetTile> chunks;
+  planet::HandOver ring;
+  bool tilesHandOver = true;
+  bool chunksHandOver = true;
+  std::size_t skipped = std::numeric_limits<std::size_t>::max();
+};
+
+} // namespace
+
+TEST_CASE("the_hand_over_puts_the_chunks_whole_inside_the_ring_the_tile_alone_beyond_it_and_a_mixture_between") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  StageOptions options;
+  options.width = planetPicture;
+  options.height = planetPicture;
+  SceneStage stage(world, assets, options);
+  HandOverScene scene(stage, planeWorld(20.7, 0.0, 0.05), glm::dvec3(0.3, -0.5, 0.8), 0, 40.0);
+  double const overTops = scene.heightOverVoxelTops();
+  REQUIRE(overTops > 11.0);
+  REQUIRE(overTops < 13.0);
+
+  // The ring everywhere: chunks and tiles both there, the tile `drop` below, so no pixel is the tile and none is the background.
+  scene.ring = planet::HandOver{1.0e6, 2.0e6, 2.0};
+  Shot const whole = scene.shoot();
+  PaintCounts const insideAll = countPaint(stage, whole);
+  CHECK_MESSAGE(insideAll.tile == 0, insideAll.tile, " pixels of the tile inside the ring, where the chunks are");
+  CHECK(insideAll.neither == 0);
+  CHECK(insideAll.chunk == planetPicture * planetPicture);
+
+  // The ring nowhere: no chunk pixel, the tile at its own height (no drop) over the whole picture.
+  scene.ring = planet::HandOver{0.5, 1.0, 2.0};
+  Shot const away = scene.shoot();
+  PaintCounts const outsideAll = countPaint(stage, away);
+  CHECK(outsideAll.chunk == 0);
+  CHECK(outsideAll.neither == 0);
+  CHECK(outsideAll.tile == planetPicture * planetPicture);
+
+  // The ring from 16 to 28 m: a pixel's distance is known (the ground is a plane), and the share of the chunks' pixels at that distance is what the functions say, from 1 to 0.
+  scene.ring = planet::HandOver{16.0, 28.0, 2.0};
+  Shot const ringShot = scene.shoot();
+  PaintCounts const inRing = countPaint(stage, ringShot);
+  CHECK(inRing.neither == 0); // no background through the ring
+  CHECK(inRing.chunk > 0);
+  CHECK(inRing.tile > 0);
+  struct Bin {
+    std::uint32_t pixels = 0;
+    std::uint32_t chunk = 0;
+    std::uint32_t tile = 0;
+    double expected = 0.0;
+  };
+  constexpr int binCount = 12;
+  Bin bins[binCount];
+  for (std::uint32_t y = 0; y < planetPicture; ++y) {
+    for (std::uint32_t x = 0; x < planetPicture; ++x) {
+      double const d = scene.distanceOfPixel(x, y, overTops);
+      int const b = static_cast<int>((d - 12.0) / 2.0);
+      if (b < 0 || b >= binCount) {
+        continue;
+      }
+      Paint const paint = paintOf(stage.pixel(ringShot, x, y));
+      ++bins[b].pixels;
+      bins[b].chunk += paint == Paint::Chunk ? 1 : 0;
+      bins[b].tile += paint == Paint::Tile ? 1 : 0;
+      bins[b].expected += planet::chunkKeep(scene.ring, d);
+    }
+  }
+  int checkedBins = 0;
+  for (int b = 0; b < binCount; ++b) {
+    if (bins[b].pixels < 100) {
+      continue;
+    }
+    ++checkedBins;
+    double const share = static_cast<double>(bins[b].chunk) / bins[b].pixels;
+    double const expected = bins[b].expected / bins[b].pixels;
+    INFO("the distances from ", 12 + 2 * b, " to ", 14 + 2 * b, " m: ", bins[b].pixels, " pixels, ", share, " chunk against ", expected, " expected");
+    CHECK(std::abs(share - expected) < 0.06);
+    CHECK(bins[b].chunk + bins[b].tile == bins[b].pixels);
+    if (14 + 2 * b <= 16) {
+      CHECK(bins[b].tile == 0); // inside the ring: no tile pixel
+    }
+    if (12 + 2 * b >= 28) {
+      CHECK(bins[b].chunk == 0); // beyond it: the tile alone
+    }
+  }
+  CHECK(checkedBins >= 8);
+
+  // The control: the tile with no drop, on ground where the voxels' tops are 0.2 m under it, shows through the chunks inside the ring.
+  scene.ring = planet::HandOver{1.0e6, 2.0e6, 0.0};
+  Shot const noDrop = scene.shoot();
+  PaintCounts const control = countPaint(stage, noDrop);
+  CHECK_MESSAGE(control.tile > 100, "the control: with no drop the tile shows through the chunks (", control.tile, " pixels), so the picture without the control proves nothing");
+
+  // The tile alone, its height: the chunks are drawn whole (no hand-over of their own) and the tile is the one under the ring. Beyond the ring the tile is at its own height, 0.2 m over
+  // the voxels' tops, so it hides every chunk; inside the ring it is 2 m under them, so every chunk shows. A drop that did not fade, or a distance taken from the wrong place, would show here
+  // and in no picture where the chunks are discarded, because a plane lowered by 2 m looks like the plane.
+  scene.chunksHandOver = false;
+  scene.ring = planet::HandOver{0.5, 1.0, 2.0};
+  PaintCounts const tileHides = countPaint(stage, scene.shoot());
+  CHECK_MESSAGE(tileHides.tile == planetPicture * planetPicture, "beyond the ring the tile is at its own height and hides the chunks: ", tileHides.chunk, " chunk pixels show");
+  CHECK(tileHides.neither == 0);
+  scene.ring = planet::HandOver{1.0e6, 2.0e6, 2.0};
+  PaintCounts const chunksShow = countPaint(stage, scene.shoot());
+  CHECK_MESSAGE(chunksShow.chunk == planetPicture * planetPicture, "inside the ring the tile is 2 m down and the chunks show: ", chunksShow.tile, " tile pixels show");
+  CHECK(chunksShow.neither == 0);
+  scene.chunksHandOver = true;
+}
+
+TEST_CASE("a_chunk_that_is_missing_shows_the_tile_lowered_and_never_the_background_and_the_ground_has_no_hole_over_a_steep_slope_either") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  StageOptions options;
+  options.width = planetPicture;
+  options.height = planetPicture;
+  SceneStage stage(world, assets, options);
+  // Flat ground first: the chunk that holds the middle of the picture is left out.
+  {
+    HandOverScene scene(stage, planeWorld(20.7, 0.0, 0.05), glm::dvec3(0.3, -0.5, 0.8), 0, 40.0);
+    scene.ring = planet::HandOver{1.0e6, 2.0e6, 2.0};
+    glm::dvec3 const aimed = scene.position + scene.forwardDirection * (scene.height / std::sin(scene.pitch));
+    planet::ChunkKey const middle = planet::chunkOf(planet::cellAt(scene.voxelWorld.lattice, aimed));
+    std::size_t at = scene.chunks.size();
+    for (std::size_t n = 0; n < scene.keys.size(); ++n) {
+      if (scene.keys[n].face == middle.face && scene.keys[n].ci == middle.ci && scene.keys[n].cj == middle.cj) {
+        at = n;
+        break;
+      }
+    }
+    REQUIRE(at < scene.chunks.size());
+    PaintCounts const complete = countPaint(stage, scene.shoot());
+    CHECK(complete.tile == 0);
+    scene.skipped = at;
+    PaintCounts const missing = countPaint(stage, scene.shoot());
+    CHECK_MESSAGE(missing.tile > 0, "a missing chunk shows the tile, lowered");
+    CHECK(missing.neither == 0); // never the background: the tile is there under the hole
+    CHECK(missing.chunk > 0);
+    CHECK(missing.chunk + missing.tile == planetPicture * planetPicture);
+  }
+  // A steep ground, rising 0.15 m in each metre along the body's x axis, with the shape's slope to match: the voxels' tops are within the drop of the tile's surface here as well.
+  {
+    HandOverScene scene(stage, planeWorld(20.7, 0.15, 0.15), glm::dvec3(0.0, -0.6, 0.8), 0, 40.0);
+    scene.ring = planet::HandOver{1.0e6, 2.0e6, 2.0};
+    PaintCounts const inside = countPaint(stage, scene.shoot());
+    CHECK_MESSAGE(inside.tile == 0, inside.tile, " pixels of the tile inside the ring over a slope of 0.15");
+    CHECK(inside.neither == 0);
+    scene.ring = planet::HandOver{1.0e6, 2.0e6, 0.0};
+    PaintCounts const noDrop = countPaint(stage, scene.shoot());
+    CHECK_MESSAGE(noDrop.tile > 50, "the control: with no drop the tile crosses the voxel tops on the slope (", noDrop.tile, " pixels)");
+    scene.ring = planet::HandOver{16.0, 28.0, 2.0};
+    PaintCounts const ringed = countPaint(stage, scene.shoot());
+    CHECK(ringed.neither == 0);
+    CHECK(ringed.chunk > 0);
+    CHECK(ringed.tile > 0);
+  }
+}
+
+TEST_CASE("the_hand_over_gives_the_same_picture_far_from_the_origin_and_a_draw_with_no_mode_is_drawn_as_it_is") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", rampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  StageOptions options;
+  options.width = planetPicture;
+  options.height = planetPicture;
+  SceneStage stage(world, assets, options);
+  Shot nearOrigin;
+  Shot farAway;
+  Shot untouched;
+  {
+    HandOverScene scene(stage, planeWorld(20.7, 0.0, 0.05), glm::dvec3(0.3, -0.5, 0.8), 0, 40.0);
+    nearOrigin = scene.shoot();
+    // Neither has a hand-over: the draws are drawn as they are, so the tile (0.2 m over the voxels' tops here) hides the chunks entirely, with no drop and no noise.
+    scene.tilesHandOver = false;
+    scene.chunksHandOver = false;
+    untouched = scene.shoot();
+  }
+  {
+    // The same place in a frame 3.9e11 m from the root.
+    HandOverScene scene(stage, planeWorld(20.7, 0.0, 0.05), glm::dvec3(0.3, -0.5, 0.8), stage.bodyFrame, 40.0);
+    farAway = scene.shoot();
+  }
+  std::uint32_t differing = 0;
+  for (std::uint32_t y = 0; y < planetPicture; ++y) {
+    for (std::uint32_t x = 0; x < planetPicture; ++x) {
+      differing += near(stage.pixel(nearOrigin, x, y), stage.pixel(farAway, x, y), 2) ? 0u : 1u;
+    }
+  }
+  CHECK_MESSAGE(differing == 0, differing, " pixels differ between the picture at the origin and the one 3.9e11 m away");
+  // A draw with mode None is what the scene drew before this change: nothing dropped and nothing discarded.
+  PaintCounts const plain = countPaint(stage, untouched);
+  CHECK(plain.neither == 0);
+  CHECK(plain.chunk == 0);
+  CHECK(plain.tile == planetPicture * planetPicture);
+  PaintCounts const handedOver = countPaint(stage, nearOrigin);
+  CHECK(handedOver.neither == 0);
 }

@@ -288,3 +288,8 @@ restored after each). **The first pass: 538 caught, 46 that do not compile and 8
 A window; **the GPU cost of the chunks** (the picture is drawn offscreen at 96 x 96); the streaming of chunks around a moving camera (a budget, a priority, a cancel; the column cache above); the dissolve and the
 choice of which tiles are not drawn under the chunks; the colours (the picture's ramp is one colour); the real mesher (merging; a block table with data; ambient occlusion would need the diagonal cells of the padding,
 which at a cube's corner are undefined); anything on Linux beyond the syntax check of the 7 new or changed `.cpp`.
+
+### Amendment (2026-11-26, found while writing ADR 017)
+
+`checkChunkRequest` accepted any `int32` layer index, but a chunk at layer 2^26 starts at cell 32 x 2^26 = 2^31, which does not fit the cell's `int32` `k`: the key's layer is refused outside -2^25 to 2^25 chunks
+now (`Voxels.cpp`; the limit case of `VoxelTests.cpp` says so). The streamer of ADR 017 asks for keys from `chunksAround` only, so nothing there reached it; a key from a file or a mod could have.

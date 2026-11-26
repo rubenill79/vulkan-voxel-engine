@@ -53,7 +53,7 @@ struct PresentOptions {
 class ScenePass {
 public:
   struct Options {
-    /** The most draws a frame can hold (a buffer of `maxDraws * 96` bytes for each frame in flight). */
+    /** The most draws a frame can hold (a buffer of `maxDraws * 128` bytes for each frame in flight). */
     std::uint32_t maxDraws = 16384;
     /** The virtual path of `scene.slang`. */
     std::string shader = "shaders/scene.slang";

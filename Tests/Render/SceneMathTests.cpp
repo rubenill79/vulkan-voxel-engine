@@ -292,3 +292,31 @@ TEST_CASE("a_mesh_that_is_empty_adds_no_draw_and_leaves_the_list_as_it_was") {
   CHECK(list.data().empty());
   CHECK(list.calls().empty());
 }
+
+TEST_CASE("a_direction_is_turned_by_the_turn_between_its_frame_and_the_cameras_and_by_nothing_else") {
+  FrameTree tree;
+  FrameId const root = tree.add(FrameDesc{});
+  FrameDesc turned;
+  turned.parent = root;
+  turned.fixed.position = {1.0e11, -3.0e10, 7.0e9}; // far from the root: a position must not touch a direction
+  turned.fixed.orientation = universe::axisAngle({0.0, 0.0, 1.0}, halfPi);
+  FrameId const side = tree.add(turned);
+  std::vector<Pose> const locals = localsOf(tree);
+
+  Camera inRoot;
+  inRoot.frame = root;
+  // The turned frame's +x runs along the root's +y, and its +y along the root's -x.
+  CHECK(close(directionInCameraFrame(tree, locals, inRoot, side, {1.0, 0.0, 0.0}), {0.0f, 1.0f, 0.0f}));
+  CHECK(close(directionInCameraFrame(tree, locals, inRoot, side, {0.0, 1.0, 0.0}), {-1.0f, 0.0f, 0.0f}));
+  CHECK(close(directionInCameraFrame(tree, locals, inRoot, side, {0.0, 0.0, -1.0}), {0.0f, 0.0f, -1.0f}));
+  // A direction in the camera's own frame stays as it is.
+  CHECK(close(directionInCameraFrame(tree, locals, inRoot, root, {0.6, 0.0, -0.8}), {0.6f, 0.0f, -0.8f}));
+
+  // From the turned frame, the root's +x is the turned frame's -y.
+  Camera inSide;
+  inSide.frame = side;
+  CHECK(close(directionInCameraFrame(tree, locals, inSide, root, {1.0, 0.0, 0.0}), {0.0f, -1.0f, 0.0f}));
+  // A unit vector stays a unit vector.
+  glm::vec3 const slanted = directionInCameraFrame(tree, locals, inRoot, side, glm::normalize(glm::dvec3(0.3, -0.5, 0.8)));
+  CHECK(glm::length(slanted) == doctest::Approx(1.0f).epsilon(1e-6));
+}

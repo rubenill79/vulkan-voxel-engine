@@ -175,6 +175,36 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     if (std::optional<std::string> const problem = planet::checkShape(resolved.shape)) {
       return fail("radius", std::format("and the numbers beside it are not a planet: {}", *problem));
     }
+    if (planet.voxels) {
+      SceneVoxels const &voxels = *planet.voxels;
+      auto const failVoxels = [&](std::string_view field, std::string const &what) { return std::unexpected(std::format("$.planet.voxels.{} {}", field, what)); };
+      if (!finite(voxels.home) || glm::dot(voxels.home, voxels.home) == 0.0 || !std::isfinite(glm::dot(voxels.home, voxels.home))) {
+        return failVoxels("home", "is not a direction: it needs three finite numbers that are not all zero (a position on the planet will do)");
+      }
+      if (!std::isfinite(voxels.loadRadius) || voxels.loadRadius < planet::chunkDiagonal || voxels.loadRadius > 1024.0) {
+        return failVoxels("loadRadius", std::format("is {}, not from {} to 1024 m", voxels.loadRadius, planet::chunkDiagonal));
+      }
+      if (voxels.memoryMb < 16 || voxels.memoryMb > 16384) {
+        return failVoxels("memoryMb", std::format("is {}, not from 16 to 16384", voxels.memoryMb));
+      }
+      ResolvedVoxels chunks;
+      chunks.home = voxels.home;
+      chunks.world.shape = resolved.shape;
+      chunks.world.lattice = planet::makeLattice(resolved.shape.radius, planet::turnHomeToFaceCentre(voxels.home));
+      chunks.field.loadRadius = voxels.loadRadius;
+      chunks.field.budgetBytes = std::uint64_t{voxels.memoryMb} << 20;
+      chunks.handOver = planet::handOverForLoadRadius(voxels.loadRadius, voxels.handOverDrop);
+      if (std::optional<std::string> const problem = planet::checkHandOver(chunks.handOver)) {
+        return failVoxels("handOverDrop", std::format("is {}: {}", voxels.handOverDrop, *problem));
+      }
+      if (std::optional<std::string> const problem = planet::checkFieldOptions(chunks.field)) {
+        return failVoxels("loadRadius", std::format("and the options beside it are refused: {}", *problem));
+      }
+      if (std::optional<std::string> const problem = planet::checkVoxelWorld(chunks.world)) {
+        return failVoxels("home", std::format("and the planet make no lattice of voxels: {}", *problem));
+      }
+      resolved.voxels = std::move(chunks);
+    }
     world.planet = std::move(resolved);
   }
   return world;

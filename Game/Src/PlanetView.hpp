@@ -17,6 +17,8 @@
 #include "Gen/Graph.hpp"
 #include "Gen/Program.hpp"
 #include "Memory/Category.hpp"
+#include "Planet/ChunkField.hpp"
+#include "Planet/HandOver.hpp"
 #include "Planet/Residency.hpp"
 #include "Planet/Select.hpp"
 #include "Planet/Stream.hpp"
@@ -43,6 +45,13 @@
  * 4. **the cover** (`planet::coverWithReady`) says what is drawn: a leaf that is ready, or its finest ready ancestor, so that a descent shows a coarser picture for a few frames
  *    and never a hole; a tile made again after an edit replaces the old one only when its copy has completed, so the picture never blinks;
  * 5. **the residency** (`planet::Residency`) keeps what the frame used and drops the least recently used past the budget, in a `memory::Category` named `render.tiles`.
+ *
+ * **The voxels near the camera** (Docs/adr/017-streaming-chunks-and-the-hand-over.md, section F), when the planet entry has a `voxels` entry and the camera is within reach of the ground
+ * (its height above the ground under it less than the load radius with the steepest slope added): a `planet::ChunkField` loads the chunks around the camera on the jobs, their meshes are
+ * put in a pool of this class's own (category `render.chunks`) as the staging ring has room, a chunk made again after an edit of the generator replaces the old one when its copy has
+ * completed, and the field is let go, with its chunks, when the camera has left (a margin of the keep distance and 128 m, so that it does not come and go). **While there are chunks the
+ * tiles are drawn with the hand-over** (`scene::HandOverDraw`: a tile `drop` metres lower inside the ring, rising to its own height as the chunks fade out), and the chunks with their own
+ * half of it, so that a chunk that is not there yet is a patch of tile and not a hole.
  *
  * It also answers `groundHeight`, which the scene's speed law asks (the height of the ground under the camera, one sample of the graph). Owner thread only.
  */
@@ -90,6 +99,24 @@ public:
   double updateMicroseconds() const noexcept { return updateMicroseconds_; }
   /** @} */
 
+  /** @name The voxels, as of the last `update`. @{ */
+  /** @brief Whether the chunk field exists: the planet has voxels and the camera is within reach of the ground. */
+  bool voxelsActive() const noexcept { return field_ != nullptr; }
+  /** @brief Chunks with faces that are held (drawn or on their way), and the bytes of their meshes. */
+  std::size_t residentChunks() const noexcept { return chunks_.size(); }
+  std::uint64_t chunkBytes() const noexcept { return chunkBytes_; }
+  std::size_t chunksWaitingForRoom() const noexcept { return chunkPending_.size(); }
+  planet::FieldStats fieldStats() const { return field_ ? field_->stats() : planet::FieldStats{}; }
+  /** @brief The whole chunk part of the last `update` (the field's update, the copies to the GPU and the housekeeping), and the longest of each since the field was made. */
+  double chunkUpdateMicroseconds() const noexcept { return chunkUpdateMicroseconds_; }
+  double longestChunkUpdateMicroseconds() const noexcept { return longestChunkUpdateMicroseconds_; }
+  double longestChunkUploadMicroseconds() const noexcept { return longestChunkUploadMicroseconds_; }
+  /** @brief How many chunks are drawn this frame (`draw` counts them) and how many tiles carry the hand-over. */
+  std::size_t chunksDrawn() const noexcept { return chunksDrawn_; }
+  /** @brief The camera's height above the ground under it (metres) as of the last `update`, 0 with no program. */
+  double heightAboveGround() const noexcept { return heightAboveGround_; }
+  /** @} */
+
 private:
   /** One mesh on the GPU: where its middle is in the planet's frame, how many vertices, how many bytes, and which compile of the document made it. */
   struct Held {
@@ -113,6 +140,15 @@ private:
   void upload();
   void settle(Resident &tile);
   void release(Held const &held);
+  void releaseChunk(Held const &held);
+  void updateChunks(glm::dvec3 const &position);
+  /** The camera's height above the ground under it, in metres: its distance from the centre, less the radius and the graph's height in that direction. */
+  double groundHeightUnder(glm::dvec3 const &position) const;
+  double shapeSlope() const noexcept { return config_ ? config_->shape.steepestSlope : 0.0; }
+  void makeField();
+  void clearChunks();
+  void uploadChunks();
+  std::uint64_t chunkBytesOf(Resident const &chunk) const;
   bool ready(planet::TileKey key) const;
   std::uint64_t bytesOf(Resident const &tile) const;
 
@@ -122,7 +158,10 @@ private:
   editor::Workspace &workspace_;
   /** Tiles have their own pool, with pages that fit a tile (143 KB of vertices and 104 KB of indices at 64 cells), so that a page is not half empty. */
   rhi::MeshPool pool_;
+  /** Chunks have a pool of their own too: a surface chunk is about 1,000 faces, 128 KB of vertices and 24 KB of indices. */
+  rhi::MeshPool chunkPool_;
   memory::Category *category_ = nullptr;
+  memory::Category *chunkCategory_ = nullptr;
 
   // The reference before the cache it came from; the streamer last among those that hold jobs, so that it waits for them while everything else is still there.
   assets::AssetResources<gen::GraphFile> graphResources_;
@@ -142,6 +181,20 @@ private:
   std::uint64_t generation_ = 0;
 
   std::map<planet::TileKey, Resident> tiles_;
+  /** The chunks that have faces, by key (the field knows the empty ones and keeps no mesh: this is where the GPU copies are). */
+  std::map<planet::ChunkKey, Resident> chunks_;
+  /** Finished chunks waiting for room in the staging ring, in the order the field handed them out. */
+  std::deque<planet::ChunkBuilt> chunkPending_;
+  std::uint32_t chunkFramesWaiting_ = 0;
+  std::uint64_t chunkBytes_ = 0;
+  /** The generation whose chunks were last swept out of the table (older ones that the new field never replaced). */
+  std::uint64_t sweptGeneration_ = 0;
+  glm::dvec3 cameraPosition_{0.0};
+  double heightAboveGround_ = 0.0;
+  double chunkUpdateMicroseconds_ = 0.0;
+  double longestChunkUpdateMicroseconds_ = 0.0;
+  double longestChunkUploadMicroseconds_ = 0.0;
+  mutable std::size_t chunksDrawn_ = 0;
   planet::Residency residency_;
   /** Finished tiles waiting for room in the staging ring. */
   std::deque<planet::TileBuilt> pending_;
@@ -156,6 +209,8 @@ private:
   std::uint64_t tilesDropped_ = 0;
 
   std::unique_ptr<planet::TileStreamer> streamer_;
+  /** The chunks' field, with its own jobs: after the streamer, so that both are let go with the pools and the tables still there. */
+  std::unique_ptr<planet::ChunkField> field_;
 };
 
 } // namespace game

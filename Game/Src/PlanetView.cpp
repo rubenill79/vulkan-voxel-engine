@@ -16,6 +16,7 @@
 #include "Memory/Tracker.hpp"
 #include "Planet/Mapping.hpp"
 #include "Planet/Sampler.hpp"
+#include "Planet/Voxels.hpp"
 #include "Profiler/Profiler.hpp"
 #include "RHI/Bindless.hpp"
 
@@ -34,6 +35,11 @@ constexpr std::uint32_t mostFramesWaiting = 300;
 /** Tiles a frame may hand to the GPU, whatever the ring has room for: a bound on the work of one frame. */
 constexpr std::size_t mostUploadsPerFrame = 64;
 constexpr char const *tilesCategory = "render.tiles";
+constexpr char const *chunksCategory = "render.chunks";
+/** Chunks a frame may hand to the GPU, whatever the ring has room for: about 150 KB each, so this is under the upload budget's 16 MiB. */
+constexpr std::size_t mostChunkUploadsPerFrame = 96;
+/** The camera is let go of the voxels when it is this far beyond the reach that loads them, on top of the field's keep margin: so a camera at the edge does not make and unmake the field. */
+constexpr double reachHysteresis = 128.0;
 
 std::uint64_t meshBytes(planet::TileMeshData const &data) { return data.vertices.size() * sizeof(gen::TileVertex) + data.indices.size() * sizeof(std::uint32_t); }
 
@@ -42,9 +48,26 @@ bool sameShape(planet::Shape const &a, planet::Shape const &b) {
          a.steepestSlope == b.steepestSlope && a.seed == b.seed && a.cells == b.cells && a.finestLevel == b.finestLevel;
 }
 
-bool samePlanet(ResolvedPlanet const &a, ResolvedPlanet const &b) {
+bool sameVoxels(std::optional<ResolvedVoxels> const &a, std::optional<ResolvedVoxels> const &b) {
+  if (a.has_value() != b.has_value()) {
+    return false;
+  }
+  return !a || (a->home == b->home && a->field.loadRadius == b->field.loadRadius && a->field.budgetBytes == b->field.budgetBytes && a->handOver.drop == b->handOver.drop &&
+                a->handOver.inner == b->handOver.inner && a->handOver.outer == b->handOver.outer && sameShape(a->world.shape, b->world.shape));
+}
+
+bool samePlanetTiles(ResolvedPlanet const &a, ResolvedPlanet const &b) {
   return a.graph == b.graph && a.output == b.output && a.ramp == b.ramp && a.frame == b.frame && sameShape(a.shape, b.shape) && a.pixelsPerCell == b.pixelsPerCell &&
          a.tileBudgetBytes == b.tileBudgetBytes && a.tint == b.tint;
+}
+
+bool samePlanet(ResolvedPlanet const &a, ResolvedPlanet const &b) { return samePlanetTiles(a, b) && sameVoxels(a.voxels, b.voxels); }
+
+std::string describeChunk(planet::ChunkKey key) { return std::format("{{face {}, column {}, {}, layer {}}}", static_cast<unsigned>(key.face), key.ci, key.cj, key.ck); }
+
+rhi::MeshPoolOptions chunkPages() {
+  // About 190 chunks of 1,000 faces a page: 24 MiB of vertices (128 KB each) and 5 MiB of indices (24 KB each).
+  return rhi::MeshPoolOptions{.vertexBytesPerPage = vk::DeviceSize{24} << 20, .indexBytesPerPage = vk::DeviceSize{5} << 20};
 }
 
 rhi::MeshPoolOptions tilePages() {
@@ -55,11 +78,13 @@ rhi::MeshPoolOptions tilePages() {
 } // namespace
 
 PlanetView::PlanetView(app::Application &application, rhi::Device &device, rhi::Uploader &uploader, textures::GpuTextures &textures, editor::Workspace &workspace)
-    : application_(application), uploader_(uploader), textures_(textures), workspace_(workspace), pool_(device, tilePages()),
+    : application_(application), uploader_(uploader), textures_(textures), workspace_(workspace), pool_(device, tilePages()), chunkPool_(device, chunkPages()),
       graphResources_(application.assets(), application.bus(), assets::typedJsonDecoder<gen::GraphFile>()) {}
 
 PlanetView::~PlanetView() {
+  field_.reset();
   streamer_.reset();
+  chunks_.clear();
   tiles_.clear();
   dropGraph();
   holdRamp({});
@@ -128,9 +153,11 @@ void PlanetView::configure(std::optional<ResolvedPlanet> const &planet) {
     return;
   }
   if (!planet) {
+    field_.reset();
     streamer_.reset();
     program_.reset();
     config_.reset();
+    clearChunks();
     clearTiles();
     dropGraph();
     holdRamp({});
@@ -138,11 +165,22 @@ void PlanetView::configure(std::optional<ResolvedPlanet> const &planet) {
   }
   std::string const before = config_ ? config_->graph : std::string();
   bool const reshaped = !config_ || !sameShape(config_->shape, planet->shape) || config_->output != planet->output;
+  // Chunks belong to a lattice, a shape and a load radius: a scene that changed any of them has no use for the ones that are held.
+  bool const revoxeled = !config_ || !sameVoxels(config_->voxels, planet->voxels);
   config_ = *planet;
+  if (revoxeled) {
+    clearChunks();
+  }
   if (category_ == nullptr) {
     category_ = application_.memory().find(tilesCategory);
     if (category_ == nullptr) {
       category_ = &application_.memory().category(tilesCategory, memory::CategoryOptions{.budget = config_->tileBudgetBytes});
+    }
+  }
+  if (chunkCategory_ == nullptr && config_->voxels) {
+    chunkCategory_ = application_.memory().find(chunksCategory);
+    if (chunkCategory_ == nullptr) {
+      chunkCategory_ = &application_.memory().category(chunksCategory, memory::CategoryOptions{.budget = config_->voxels->field.budgetBytes});
     }
   }
   if (document_ == nullptr || before != config_->graph) {
@@ -173,6 +211,9 @@ void PlanetView::compile() {
   streamer_.reset();
   streamer_ = std::make_unique<planet::TileStreamer>(application_.jobs(), program_, entry_, config_->shape);
   pending_.clear();
+  // The chunks are made again by a field of the new program; the ones that are held stay on show until each has its replacement (`updateChunks`).
+  field_.reset();
+  chunkPending_.clear();
   logging::info(channel, "planet {} compiled (generation {}): {} steps for {}", config_->graph, generation_, program_->entries[entry_].steps.size(), config_->output);
 }
 
@@ -226,6 +267,186 @@ void PlanetView::release(Held const &held) {
 bool PlanetView::ready(planet::TileKey key) const {
   auto const at = tiles_.find(key);
   return at != tiles_.end() && at->second.current && at->second.current->mesh.ready();
+}
+
+void PlanetView::releaseChunk(Held const &held) {
+  chunkBytes_ -= std::min(chunkBytes_, held.bytes);
+  if (chunkCategory_ != nullptr) {
+    chunkCategory_->unnote(held.bytes);
+  }
+}
+
+std::uint64_t PlanetView::chunkBytesOf(Resident const &chunk) const { return (chunk.current ? chunk.current->bytes : 0) + (chunk.next ? chunk.next->bytes : 0); }
+
+/** Lets go of the field and of every chunk it made (the tiles are drawn as they are again). */
+void PlanetView::clearChunks() {
+  field_.reset(); // waits for the columns that are running
+  for (auto &[key, chunk] : chunks_) {
+    if (chunk.current) {
+      releaseChunk(*chunk.current);
+    }
+    if (chunk.next) {
+      releaseChunk(*chunk.next);
+    }
+  }
+  chunks_.clear();
+  chunkPending_.clear();
+  chunkFramesWaiting_ = 0;
+  sweptGeneration_ = generation_;
+  longestChunkUpdateMicroseconds_ = 0.0;
+  longestChunkUploadMicroseconds_ = 0.0;
+  chunkUpdateMicroseconds_ = 0.0;
+}
+
+void PlanetView::makeField() {
+  ResolvedVoxels const &voxels = *config_->voxels;
+  field_ = std::make_unique<planet::ChunkField>(application_.jobs(), program_, entry_, voxels.world, voxels.field);
+  logging::info(channel, "voxels: the camera is within reach of the ground ({:.1f} m up), loading chunks to {} m", heightAboveGround_, voxels.field.loadRadius);
+}
+
+/** The finished chunks go to the GPU as the staging ring has room, in the order the field handed them out. */
+void PlanetView::uploadChunks() {
+  std::size_t made = 0;
+  while (!chunkPending_.empty() && made < mostChunkUploadsPerFrame) {
+    planet::ChunkBuilt &built = chunkPending_.front();
+    if (field_ == nullptr || !field_->contains(built.key)) {
+      chunkPending_.pop_front(); // dropped by the field while it waited
+      continue;
+    }
+    if (built.mesh == nullptr || built.mesh->faces == 0) {
+      // Nothing to draw (all air, all stone, or water with nothing exposed): a mesh held for this place from before is no longer true.
+      if (auto const at = chunks_.find(built.key); at != chunks_.end()) {
+        if (at->second.current) {
+          releaseChunk(*at->second.current);
+        }
+        if (at->second.next) {
+          releaseChunk(*at->second.next);
+        }
+        chunks_.erase(at);
+      }
+      chunkPending_.pop_front();
+      continue;
+    }
+    planet::ChunkMeshData const &data = *built.mesh;
+    auto const vertices = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const *>(data.vertices.data()), data.vertices.size() * sizeof(gen::TileVertex));
+    std::expected<rhi::Mesh, rhi::MeshError> result = chunkPool_.create(uploader_, vertices, static_cast<std::uint32_t>(data.vertices.size()),
+                                                                        static_cast<std::uint32_t>(sizeof(gen::TileVertex)), std::span<std::uint32_t const>(data.indices));
+    if (!result) {
+      if (result.error() == rhi::MeshError::StagingFull && ++chunkFramesWaiting_ < mostFramesWaiting) {
+        return; // the ring has room again after a frame or two; what waits keeps its place
+      }
+      logging::error(channel, "the chunk {} of {} vertices could not be put on the GPU ({}); it is dropped", describeChunk(built.key), data.vertices.size(),
+                     result.error() == rhi::MeshError::StagingFull ? "the staging ring never had room: raise render.staging_mb" : "the device refused it");
+      chunkFramesWaiting_ = 0;
+      chunkPending_.pop_front();
+      continue;
+    }
+    chunkFramesWaiting_ = 0;
+    Held held{std::move(*result), data.origin, static_cast<std::uint32_t>(data.vertices.size()), planet::meshBytes(data), generation_};
+    if (chunkCategory_ != nullptr) {
+      chunkCategory_->note(held.bytes);
+    }
+    chunkBytes_ += held.bytes;
+    Resident &chunk = chunks_[built.key];
+    if (chunk.next) {
+      releaseChunk(*chunk.next);
+      chunk.next.reset();
+    }
+    if (chunk.current && chunk.current->mesh.ready()) {
+      chunk.next = std::move(held); // the old one stays on show until this one's copy has completed
+    } else {
+      if (chunk.current) {
+        releaseChunk(*chunk.current);
+      }
+      chunk.current = std::move(held);
+    }
+    ++made;
+    chunkPending_.pop_front();
+  }
+}
+
+double PlanetView::groundHeightUnder(glm::dvec3 const &position) const {
+  double const distance = glm::length(position);
+  if (!(distance > 0.0)) {
+    return 0.0;
+  }
+  return distance - config_->shape.radius - groundHeight(position / distance);
+}
+
+/**
+ * The chunk half of a frame. The field exists only while the camera is within reach of the ground (the height above the ground under it less than the load radius with the steepest
+ * slope added, and a little over): a camera in orbit or over the sea at 3 km would otherwise make columns for a ball of empty air at each step. Once a frame: move the field, drop
+ * what it drops, queue what it finished, copy to the GPU, and swap the replacements that have completed.
+ */
+void PlanetView::updateChunks(glm::dvec3 const &position) {
+  if (!config_->voxels || program_ == nullptr) {
+    if (field_ != nullptr || !chunks_.empty()) {
+      clearChunks();
+    }
+    return;
+  }
+  ENGINE_ZONE("planet.chunks");
+  ResolvedVoxels const &voxels = *config_->voxels;
+  heightAboveGround_ = groundHeightUnder(position);
+  double const reach = voxels.field.loadRadius * (1.0 + config_->shape.steepestSlope) + 8.0;
+  if (field_ == nullptr) {
+    if (heightAboveGround_ > reach) {
+      if (!chunks_.empty() && heightAboveGround_ > reach + voxels.field.keepMargin + reachHysteresis) {
+        clearChunks(); // the old program's chunks, with the camera gone far from them
+      }
+      return;
+    }
+    makeField();
+  } else if (heightAboveGround_ > reach + voxels.field.keepMargin + reachHysteresis) {
+    logging::info(channel, "voxels: the camera left the ground ({:.1f} m up), the {} chunks are let go", heightAboveGround_, chunks_.size());
+    clearChunks();
+    return;
+  }
+  std::uint64_t const begin = profiler::now();
+  field_->update(position, frame_, jobs::Budget::microseconds(500));
+  for (planet::ChunkKey const key : field_->evicted()) {
+    auto const at = chunks_.find(key);
+    if (at == chunks_.end()) {
+      continue;
+    }
+    if (at->second.current) {
+      releaseChunk(*at->second.current);
+    }
+    if (at->second.next) {
+      releaseChunk(*at->second.next);
+    }
+    chunks_.erase(at);
+  }
+  for (planet::ChunkBuilt const &built : field_->built()) {
+    chunkPending_.push_back(built);
+  }
+  std::uint64_t const uploadBegin = profiler::now();
+  uploadChunks();
+  longestChunkUploadMicroseconds_ = std::max(longestChunkUploadMicroseconds_, static_cast<double>(profiler::now() - uploadBegin) / 1000.0);
+  for (auto &[key, chunk] : chunks_) {
+    if (chunk.next && chunk.next->mesh.ready()) {
+      if (chunk.current) {
+        releaseChunk(*chunk.current);
+      }
+      chunk.current = std::move(chunk.next);
+      chunk.next.reset();
+    }
+  }
+  // After an edit of the generator, once the new field has every chunk it wants, the chunks of the old program that it did not replace (outside its load radius, kept only as stand-ins) go.
+  if (sweptGeneration_ != generation_ && field_->settled()) {
+    for (auto at = chunks_.begin(); at != chunks_.end();) {
+      Resident &chunk = at->second;
+      if (chunk.current && chunk.current->generation != generation_ && !chunk.next) {
+        releaseChunk(*chunk.current);
+        at = chunks_.erase(at);
+      } else {
+        ++at;
+      }
+    }
+    sweptGeneration_ = generation_;
+  }
+  chunkUpdateMicroseconds_ = static_cast<double>(profiler::now() - begin) / 1000.0;
+  longestChunkUpdateMicroseconds_ = std::max(longestChunkUpdateMicroseconds_, chunkUpdateMicroseconds_);
 }
 
 std::uint64_t PlanetView::bytesOf(Resident const &tile) const { return (tile.current ? tile.current->bytes : 0) + (tile.next ? tile.next->bytes : 0); }
@@ -360,13 +581,19 @@ void PlanetView::update(universe::FrameTree const &tree, std::span<universe::Pos
     tiles_.erase(at);
     ++tilesDropped_;
   }
+  cameraPosition_ = position;
   updateMicroseconds_ = static_cast<double>(profiler::now() - begin) / 1000.0;
+  // The voxels come after the tiles: the whole update's time is the tiles', and the chunks' own is `chunkUpdateMicroseconds`.
+  updateChunks(position);
 }
 
 void PlanetView::draw(scene::SceneList &list, universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera) const {
   if (!config_) {
     return;
   }
+  // While there are chunks the tiles carry the hand-over: `drop` metres lower inside the ring, at their own height beyond it.
+  bool const withChunks = config_->voxels.has_value() && !chunks_.empty();
+  planet::HandOver const ring = withChunks ? config_->voxels->handOver : planet::HandOver{};
   for (planet::TileKey const key : cover_.draw) {
     auto const at = tiles_.find(key);
     if (at == tiles_.end() || !at->second.current || !at->second.current->mesh.ready()) {
@@ -374,7 +601,36 @@ void PlanetView::draw(scene::SceneList &list, universe::FrameTree const &tree, s
     }
     Held const &held = *at->second.current;
     scene::Placement const placement{config_->frame, held.centre, glm::dquat{1.0, 0.0, 0.0, 0.0}, 1.0};
-    list.addMesh(tree, locals, camera, placement, held.mesh, config_->tint, rampSlot_, static_cast<std::uint32_t>(rhi::SamplerKind::LinearClamp));
+    scene::HandOverDraw handOver;
+    if (withChunks) {
+      handOver.mode = scene::HandOverMode::Tile;
+      handOver.inner = static_cast<float>(ring.inner);
+      handOver.outer = static_cast<float>(ring.outer);
+      handOver.drop = static_cast<float>(ring.drop);
+      handOver.down = scene::directionInCameraFrame(tree, locals, camera, config_->frame, -glm::normalize(held.centre));
+    }
+    list.addMesh(tree, locals, camera, placement, held.mesh, config_->tint, rampSlot_, static_cast<std::uint32_t>(rhi::SamplerKind::LinearClamp), handOver);
+  }
+  chunksDrawn_ = 0;
+  if (!withChunks) {
+    return;
+  }
+  for (auto const &[key, chunk] : chunks_) {
+    if (!chunk.current || !chunk.current->mesh.ready()) {
+      continue;
+    }
+    Held const &held = *chunk.current;
+    // Past the ring's outer edge every fragment is discarded: the draw is not made. A chunk's mesh lies within its diagonal of its origin.
+    if (glm::length(held.centre - cameraPosition_) - planet::chunkDiagonal > ring.outer) {
+      continue;
+    }
+    scene::Placement const placement{config_->frame, held.centre, glm::dquat{1.0, 0.0, 0.0, 0.0}, 1.0};
+    scene::HandOverDraw handOver;
+    handOver.mode = scene::HandOverMode::Chunk;
+    handOver.inner = static_cast<float>(ring.inner);
+    handOver.outer = static_cast<float>(ring.outer);
+    handOver.drop = static_cast<float>(ring.drop);
+    chunksDrawn_ += list.addMesh(tree, locals, camera, placement, held.mesh, config_->tint, rampSlot_, static_cast<std::uint32_t>(rhi::SamplerKind::LinearClamp), handOver);
   }
 }
 
@@ -402,6 +658,20 @@ void PlanetView::widgets() const {
               static_cast<unsigned long long>(streaming.skipped), pending_.size(), streaming.longestBuildMicroseconds / 1000.0);
   ImGui::Text("  resident: %zu tiles, %.1f MiB of %.0f; %llu dropped", tiles_.size(), static_cast<double>(residency_.bytes()) / (1024.0 * 1024.0),
               static_cast<double>(config_->tileBudgetBytes) / (1024.0 * 1024.0), static_cast<unsigned long long>(tilesDropped_));
+  if (config_->voxels) {
+    planet::FieldStats const field = fieldStats();
+    if (field_ == nullptr) {
+      ImGui::Text("  voxels: off (%.0f m above the ground, they load within %.0f m)", heightAboveGround_, config_->voxels->field.loadRadius * (1.0 + shapeSlope()) + 8.0);
+    } else {
+      ImGui::Text("  voxels: %zu of %zu chunks resident (%zu missing, %zu columns out), %zu with faces, %.1f MiB of %.0f", field.resident, field.wanted, field.missing,
+                  field.columnsInFlight, chunks_.size(), static_cast<double>(chunkBytes_) / (1024.0 * 1024.0), static_cast<double>(config_->voxels->field.budgetBytes) / (1024.0 * 1024.0));
+      ImGui::Text("  voxels: %zu drawn, %zu wait for room; update %.2f ms (longest %.2f, a copy %.2f); evicted %llu by distance, %llu by budget", chunksDrawn_, chunkPending_.size(),
+                  chunkUpdateMicroseconds_ / 1000.0, longestChunkUpdateMicroseconds_ / 1000.0, longestChunkUploadMicroseconds_ / 1000.0,
+                  static_cast<unsigned long long>(field.evictedByDistance), static_cast<unsigned long long>(field.evictedByBudget));
+      planet::HandOver const &ring = config_->voxels->handOver;
+      ImGui::Text("  hand-over: whole to %.1f m, gone from %.1f m, tiles %.1f m lower inside", ring.inner, ring.outer, ring.drop);
+    }
+  }
   std::string const why = problem();
   if (!why.empty()) {
     ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "Generator: %s", why.c_str());

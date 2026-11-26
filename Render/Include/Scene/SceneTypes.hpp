@@ -39,7 +39,7 @@ static_assert(offsetof(FrameConstants, sunDirection) == 64 && offsetof(FrameCons
 
 /**
  * @brief One draw's data: indexed by the draw's first instance, which the shader reads as `SV_VulkanInstanceID` (Vulkan's `InstanceIndex`; plain
- * `SV_InstanceID` leaves the first instance out and gave every draw the first draw's data). 96 bytes, the layout of the shader's `DrawData`.
+ * `SV_InstanceID` leaves the first instance out and gave every draw the first draw's data). 128 bytes, the layout of the shader's `DrawData`.
  */
 struct DrawData {
   /** The columns of the 3 x 3 that takes the model's coordinates to the axes of the camera's frame (rotation and scale). `w` unused. */
@@ -49,15 +49,38 @@ struct DrawData {
   /** `xyz`: where the model's origin is from the camera, in the axes of the camera's frame, made in `double` and cast last. `w` unused. */
   glm::vec4 offset;
   glm::vec4 baseColor;
+  /**
+   * The hand-over between voxel chunks and far tiles (ADR 017, section D): `x` the mode as a number (`HandOverMode`: 0 none, 1 a tile, 2 a chunk), `y` the distance from the camera up to which the
+   * chunks are whole, `z` the distance from which they are gone, `w` how far under the terrain a tile goes inside `y`, in metres. All zero for a draw that is neither.
+   */
+  glm::vec4 handOver;
+  /** `xyz`: the unit vector from a tile toward the planet's centre in the axes of the camera's frame, made in `double` and cast last like the offset. Zero unless the mode is 1. `w` unused. */
+  glm::vec4 down;
   /** The address of the vertex of the mesh that the indices start from. */
   std::uint64_t vertexAddress;
   /** A bindless slot, or `models::noTexture`. */
   std::uint32_t baseColorTexture;
   std::uint32_t baseColorSampler;
 };
-static_assert(sizeof(DrawData) == 96);
-static_assert(offsetof(DrawData, offset) == 48 && offsetof(DrawData, baseColor) == 64 && offsetof(DrawData, vertexAddress) == 80 &&
-              offsetof(DrawData, baseColorTexture) == 88 && offsetof(DrawData, baseColorSampler) == 92);
+static_assert(sizeof(DrawData) == 128);
+static_assert(offsetof(DrawData, offset) == 48 && offsetof(DrawData, baseColor) == 64 && offsetof(DrawData, handOver) == 80 && offsetof(DrawData, down) == 96 &&
+              offsetof(DrawData, vertexAddress) == 112 && offsetof(DrawData, baseColorTexture) == 120 && offsetof(DrawData, baseColorSampler) == 124);
+
+/** @brief What a draw is for the hand-over between voxel chunks and the far tiles under them: the value of `DrawData::handOver.x`. */
+enum class HandOverMode : std::uint32_t { None = 0, Tile = 1, Chunk = 2 };
+
+/**
+ * @brief The hand-over's numbers for one draw (`planet::HandOver` and, for a tile, the direction down): the scene shader moves a **tile's** vertices `drop * (1 - t)` metres along `down`
+ * and drops a **chunk's** fragments with the probability `t`, `t = smoothstep(inner, outer, distance from the camera)`. A draw with mode `None` is drawn as it is.
+ */
+struct HandOverDraw {
+  HandOverMode mode = HandOverMode::None;
+  float inner = 0.0f;
+  float outer = 0.0f;
+  float drop = 0.0f;
+  /** Used by a tile: the unit vector toward the planet's centre in the axes of the camera's frame (see `directionInCameraFrame`). */
+  glm::vec3 down{0.0f};
+};
 
 /** @brief The push constants of both passes (32 bytes of the 128 every pipeline layout has); a pass leaves what it does not use at zero. */
 struct ScenePush {
@@ -127,6 +150,10 @@ struct NodePlacement {
 std::vector<NodePlacement> placeNodes(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera,
                                       Placement const &placement, std::span<models::ModelNode const> nodes);
 
+/** @brief A direction given in the axes of `frame`, in the axes of the camera's frame: the turn between the two frames applied in `double` and cast last. `direction` should be a unit vector. */
+glm::vec3 directionInCameraFrame(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, universe::FrameId frame,
+                                 glm::dvec3 const &direction);
+
 /** @brief One indexed draw: its data is `SceneList::data()[drawIndex]`. */
 struct DrawCall {
   vk::Buffer indexBuffer;
@@ -157,11 +184,12 @@ public:
    * @param baseColor Multiplied by the texture's colour when there is one.
    * @param baseColorTexture A bindless slot, or `models::noTexture`.
    * @param baseColorSampler `rhi::SamplerKind` as a number.
+   * @param handOver What the draw is for the hand-over between chunks and tiles (ADR 017): nothing unless the caller says.
    * @return The number of draws added (0 or 1).
    */
   std::uint32_t addMesh(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, Placement const &placement,
                         rhi::Mesh const &mesh, glm::vec4 const &baseColor, std::uint32_t baseColorTexture = models::noTexture,
-                        std::uint32_t baseColorSampler = 0);
+                        std::uint32_t baseColorSampler = 0, HandOverDraw const &handOver = {});
 
   std::span<DrawData const> data() const noexcept { return data_; }
   std::span<DrawCall const> calls() const noexcept { return calls_; }

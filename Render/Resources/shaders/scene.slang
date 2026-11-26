@@ -25,6 +25,10 @@ struct DrawData {
   float4 axisZ;
   float4 offset;
   float4 baseColor;
+  // The hand-over between voxel chunks and far tiles (ADR 017 section D): x the mode (0 none, 1 a tile, 2 a chunk), y the distance up to which
+  // chunks are whole, z the distance from which they are gone, w the drop of a tile inside y; `down` is the unit vector toward the planet's centre.
+  float4 handOver;
+  float4 down;
   uint64_t vertexAddress;
   uint baseColorTexture;
   uint baseColorSampler;
@@ -48,8 +52,21 @@ struct SceneVertexOutput {
   float4 position : SV_Position;
   float3 normal : NORMAL;
   float2 uv : TEXCOORD0;
+  // Where the point is from the camera, before a tile's drop: the distance the hand-over is a function of.
+  float3 fromCamera : TEXCOORD1;
   nointerpolation uint draw : DRAW;
 };
+
+// The weight of the hand-over: 0 up to `inner`, 1 from `outer`, the smooth cubic between (the same as `planet::handOverWeight`).
+float handOverWeight(float inner, float outer, float distance) {
+  float t = saturate((distance - inner) / (outer - inner));
+  return t * t * (3.0 - 2.0 * t);
+}
+
+// Interleaved gradient noise (Jimenez 2014): a value in [0, 1) for a pixel, not correlated with its neighbours' in a way the eye picks out.
+float interleavedGradientNoise(float2 pixel) {
+  return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+}
 
 // SV_VulkanInstanceID is Vulkan's InstanceIndex, which includes the draw's firstInstance (the draw's index in `draws`); Slang's SV_InstanceID
 // leaves it out, and every draw would read the first one's data. SV_VertexID leaves out the base vertex in the same way: harmless here, since
@@ -65,11 +82,18 @@ SceneVertexOutput sceneVertex(uint vertexId : SV_VertexID, uint drawId : SV_Vulk
   float3 normal = float3(vertex[3], vertex[4], vertex[5]);
   float2 uv = float2(vertex[6], vertex[7]);
   float3 fromCamera = draw.axisX.xyz * position.x + draw.axisY.xyz * position.y + draw.axisZ.xyz * position.z + draw.offset.xyz;
+  float3 placed = fromCamera;
+  if (draw.handOver.x > 0.5 && draw.handOver.x < 1.5) {
+    // A tile: down toward the planet's centre by `drop`, less as the distance from the camera passes `inner` and none from `outer` on.
+    float t = handOverWeight(draw.handOver.y, draw.handOver.z, length(fromCamera));
+    placed = fromCamera + draw.down.xyz * (draw.handOver.w * (1.0 - t));
+  }
   SceneVertexOutput output;
-  output.position = frame->viewProjection0 * fromCamera.x + frame->viewProjection1 * fromCamera.y + frame->viewProjection2 * fromCamera.z +
+  output.position = frame->viewProjection0 * placed.x + frame->viewProjection1 * placed.y + frame->viewProjection2 * placed.z +
                     frame->viewProjection3;
   output.normal = draw.axisX.xyz * normal.x + draw.axisY.xyz * normal.y + draw.axisZ.xyz * normal.z;
   output.uv = uv;
+  output.fromCamera = fromCamera;
   output.draw = drawId;
   return output;
 }
@@ -79,6 +103,13 @@ float4 sceneFragment(SceneVertexOutput input) : SV_Target {
   FrameConstants *frame = (FrameConstants *)push.frame;
   DrawData *draws = (DrawData *)push.draws;
   DrawData draw = draws[input.draw];
+  if (draw.handOver.x > 1.5) {
+    // A chunk: kept with the probability 1 - t, by a noise of the pixel, so that it dissolves into the tile that rises to meet it, with no blending.
+    float t = handOverWeight(draw.handOver.y, draw.handOver.z, length(input.fromCamera));
+    if (interleavedGradientNoise(input.position.xy) >= 1.0 - t) {
+      discard;
+    }
+  }
   float4 color = draw.baseColor;
   if (draw.baseColorTexture != noTexture) {
     color *= textures[NonUniformResourceIndex(draw.baseColorTexture)].Sample(samplers[NonUniformResourceIndex(draw.baseColorSampler)], input.uv);

@@ -317,7 +317,9 @@ TEST_CASE("planet_voxels_a_world_is_refused_in_a_sentence_at_each_edge_of_each_n
   CHECK(planet::checkChunkRequest(good, ChunkKey{6, 0, 0, 0}).value_or("").find("not a chunk") != std::string::npos);
   CHECK(planet::checkChunkRequest(good, ChunkKey{0, 312736, 0, 0}).value_or("").find("(faces 0 to 5, 312736 chunks a side)") != std::string::npos); // the Earth's 10,007,552 cells over 32
   CHECK(!planet::checkChunkRequest(good, ChunkKey{0, 312735, 312735, 0}).has_value());
-  CHECK(!planet::checkChunkRequest(good, ChunkKey{0, 0, 0, 1 << 26}).has_value());
+  // The last chunk is the one whose cells end at the int32's largest: the next one would start at 32 * 2^26 = 2^31 (found 2026-11-26: the limit was 2^26 itself).
+  CHECK(!planet::checkChunkRequest(good, ChunkKey{0, 0, 0, (1 << 26) - 1}).has_value());
+  CHECK(planet::checkChunkRequest(good, ChunkKey{0, 0, 0, 1 << 26}).value_or("").find("layer") != std::string::npos);
   CHECK(planet::checkChunkRequest(good, ChunkKey{0, 0, 0, (1 << 26) + 1}).value_or("").find("layer") != std::string::npos);
   CHECK(!planet::checkChunkRequest(good, ChunkKey{0, 0, 0, -(1 << 26)}).has_value());
   CHECK(planet::checkChunkRequest(good, ChunkKey{0, 0, 0, -(1 << 26) - 1}).has_value());

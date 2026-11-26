@@ -62,6 +62,12 @@ std::vector<NodePlacement> placeNodes(universe::FrameTree const &tree, std::span
   return placed;
 }
 
+glm::vec3 directionInCameraFrame(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, universe::FrameId frame,
+                                 glm::dvec3 const &direction) {
+  universe::Pose const link = tree.relativePose(locals, frame, camera.frame);
+  return glm::vec3(universe::rotate(link.orientation, direction));
+}
+
 std::uint32_t SceneList::add(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera,
                              Placement const &placement, models::GpuModel const &model, glm::vec4 const &tint) {
   if (!model.ready()) {
@@ -98,7 +104,8 @@ std::uint32_t SceneList::add(universe::FrameTree const &tree, std::span<universe
 }
 
 std::uint32_t SceneList::addMesh(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, Placement const &placement,
-                                 rhi::Mesh const &mesh, glm::vec4 const &baseColor, std::uint32_t baseColorTexture, std::uint32_t baseColorSampler) {
+                                 rhi::Mesh const &mesh, glm::vec4 const &baseColor, std::uint32_t baseColorTexture, std::uint32_t baseColorSampler,
+                                 HandOverDraw const &handOver) {
   if (!mesh || !mesh.ready()) {
     return 0;
   }
@@ -111,6 +118,8 @@ std::uint32_t SceneList::addMesh(universe::FrameTree const &tree, std::span<univ
   draw.axisZ = glm::vec4(placed[0].axisZ, 0.0f);
   draw.offset = glm::vec4(placed[0].offset, 0.0f);
   draw.baseColor = baseColor;
+  draw.handOver = glm::vec4(static_cast<float>(static_cast<std::uint32_t>(handOver.mode)), handOver.inner, handOver.outer, handOver.drop);
+  draw.down = glm::vec4(handOver.down, 0.0f);
   draw.vertexAddress = mesh.vertexAddress();
   draw.baseColorTexture = baseColorTexture;
   draw.baseColorSampler = baseColorSampler;

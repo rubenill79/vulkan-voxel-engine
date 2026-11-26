@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "Assert/Assert.hpp"
+#include "Planet/Mapping.hpp"
 #include "Universe/Pose.hpp"
 
 namespace planet {
@@ -46,6 +47,35 @@ Lattice makeLattice(double radius, glm::dquat const &orientation) noexcept {
     lattice.orientation = glm::dquat(orientation.w / length, orientation.x / length, orientation.y / length, orientation.z / length);
   }
   return lattice;
+}
+
+glm::dquat turnHomeToFaceCentre(glm::dvec3 const &home) noexcept {
+  glm::dquat const identity(1.0, 0.0, 0.0, 0.0);
+  if (!std::isfinite(home.x) || !std::isfinite(home.y) || !std::isfinite(home.z)) {
+    return identity;
+  }
+  double const length = std::sqrt(home.x * home.x + home.y * home.y + home.z * home.z);
+  if (!std::isfinite(length) || !(length > 0.0)) {
+    return identity; // a direction of length 0, or one whose square overflows
+  }
+  glm::dvec3 const to(home.x / length, home.y / length, home.z / length);
+  FaceAxes const axes = faceAxes(0);
+  double from[3] = {0.0, 0.0, 0.0};
+  from[axes.normalAxis] = axes.normalSign > 0 ? 1.0 : -1.0;
+  double const cosine = from[0] * to.x + from[1] * to.y + from[2] * to.z;
+  if (1.0 + cosine < 1e-12) {
+    // The opposite direction: the cross product has no direction, so turn half a revolution about an axis that is perpendicular to the face's.
+    double axis[3] = {0.0, 0.0, 0.0};
+    axis[(axes.normalAxis + 1) % 3] = 1.0;
+    return glm::dquat(0.0, axis[0], axis[1], axis[2]);
+  }
+  // The quaternion of the shortest turn is (1 + cos, from x to), up to its length.
+  double const cx = from[1] * to.z - from[2] * to.y;
+  double const cy = from[2] * to.x - from[0] * to.z;
+  double const cz = from[0] * to.y - from[1] * to.x;
+  double const w = 1.0 + cosine;
+  double const size = std::sqrt(w * w + cx * cx + cy * cy + cz * cz);
+  return glm::dquat(w / size, cx / size, cy / size, cz / size);
 }
 
 std::optional<std::string> checkLattice(Lattice const &lattice) {

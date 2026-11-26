@@ -1,7 +1,8 @@
 // A planet from orbit to the ground (Docs/adr/015-far-terrain-on-a-sphere.md): `Game --scene --scene-file scenes/planet.scene.json`. The frames are the demo scene's (a star,
 // a planet on a Kepler orbit, its tilted and spinning body, a moon); the planet is not a cube here but tiles of the generator in generators/planet.generator.json on a sphere
-// of the Earth's radius, chosen by what the camera sees and made on the jobs, the nearest first. Keys 1 to 8 go from 1 AU out, orbit and the moon down to the ground; the wheel and shift
-// scale the speed, which follows the distance to the ground. Edit the generator (F1, the second Inspector window) and the planet is made again from the camera outwards.
+// of the Earth's radius, chosen by what the camera sees and made on the jobs, the nearest first. Keys 1 to 9 and 0 go to the places, from orbit down to the ground, then the moon and 1 AU out; the wheel and shift
+// scale the speed, which follows the distance to the ground. From "Above the ground" (78 m up) down to the ground the voxels load around the camera and
+// the tiles hand over to them (ADR 017). Edit the generator (F1, the second Inspector window) and the planet, the chunks included, is made again from the camera outwards.
 {
   "frames": [
     {"name": "sol"},
@@ -31,6 +32,10 @@
     {"name": "30 km up", "frame": "earth.body", "position": [-1878284, 2962636, 5356543], "lookAt": [-1818507, 2979864, 5331445]},
     {"name": "3 km up", "frame": "earth.body", "position": [-1824485, 2978141, 5333955], "lookAt": [-1818507, 2979864, 5331445]},
     {"name": "Above the ground", "frame": "earth.body", "position": [-1818649.3, 2979828.0, 5331511.8], "lookAt": [-1818174.1, 2980085.9, 5331470.0]},
+    // 2.5 m over the ground at the home colony (the centre of a face of the voxels' lattice), looking along the ground. Over the coast to the cube's edge: 25 m before the edge between
+    // two faces, on a plateau 1,093 m above the sea (slope 0.004), looking 40 m across it: the lattice's seam, 5,000 km from home.
+    {"name": "On the ground", "frame": "earth.body", "position": [-1818507.7, 2979865.2, 5331447.1], "lookAt": [-1818473.0, 2979885.1, 5331445.4]},
+    {"name": "Across the edge", "frame": "earth.body", "position": [-5117041.9, 3582200.8, 1259892.8], "lookAt": [-5117034.8, 3582227.6, 1259833.9]},
     {"name": "The moon", "frame": "moon", "position": [0, -9.0e6, 3.0e6], "lookAt": [0, 0, 0]},
     {"name": "1 AU out", "frame": "sol", "position": [0, -1.5e11, 3.0e10], "lookAt": [0, 0, 0]}
   ],
@@ -52,6 +57,11 @@
     "pixelsPerCell": 4.0,
     "tileMemoryMb": 512,
     "ramp": "textures/height-ramp.png",
-    "tint": [1, 1, 1]
+    "tint": [1, 1, 1],
+
+    // The voxels near the camera (ADR 017). `home` is a direction (any length) that the lattice puts at the centre of a face, where the cells are cubes: the ground the places above stand on.
+    // The chunks load within `loadRadius` metres of the camera once it is within reach of the ground, fade out to the far tiles between 0.8 and 1.0 of `loadRadius` less a chunk's diagonal,
+    // and the tiles go `handOverDrop` metres under them inside that ring.
+    "voxels": {"home": [-0.285360507, 0.467600896, 0.836611489], "loadRadius": 192.0, "handOverDrop": 2.0, "memoryMb": 512}
   }
 }

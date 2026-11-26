@@ -64,6 +64,13 @@ std::uint32_t cellsAcross(double radius) noexcept;
 /** @brief The lattice of a planet: `cellsAcross(radius)` cells, layer 0 starting at `radius - 0.5`, the given orientation (normalised: a quaternion that is not finite or has no length is the identity). */
 Lattice makeLattice(double radius, glm::dquat const &orientation = glm::dquat(1.0, 0.0, 0.0, 0.0)) noexcept;
 
+/**
+ * @brief The turn that puts `home` (a direction in the body's frame, of any length) at the centre of face 0, so that the cells there are cubes to 1.5% (ADR 016, section B): the shortest rotation from
+ * that face's outward axis to the direction, a unit quaternion for `makeLattice`. A `home` that is not finite or has no length gives the identity, and the direction opposite to the axis a half turn about
+ * a perpendicular one. Exact operations only: the same bits on every machine.
+ */
+glm::dquat turnHomeToFaceCentre(glm::dvec3 const &home) noexcept;
+
 /** @brief What is wrong with a lattice, in a sentence, or nothing: a `cells` that is not a multiple of `chunkCells` in range, a base radius that is not finite and positive, an orientation that is not a unit quaternion (to 1e-9). */
 std::optional<std::string> checkLattice(Lattice const &lattice);
 

@@ -10,7 +10,10 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include "Gen/Tile.hpp"
+#include "Planet/ChunkField.hpp"
+#include "Planet/HandOver.hpp"
 #include "Planet/Planet.hpp"
+#include "Planet/Voxels.hpp"
 #include "Scene/SceneTypes.hpp"
 #include "Serialization/GlmTypes.hpp"
 #include "Serialization/Type.hpp"
@@ -90,6 +93,18 @@ ENGINE_TYPE(SceneTerrain, "game.SceneTerrain", 1, ENGINE_FIELD(graph), ENGINE_FI
  * **The defaults are the planet scene's own entry** (`scenes/planet.scene.json`), for the reason `SceneTerrain`'s are the demo's: ticking `planet` in the Inspector makes
  * the optional from the struct's defaults, and an entry that is only defaults has to be one that works.
  */
+struct SceneVoxels {
+  /** A direction from the planet's centre, in its frame (any length: a position will do), that is put at the centre of a face of the voxels' lattice: the home colony, where the cells are cubes. */
+  glm::dvec3 home{-0.285360507, 0.467600896, 0.836611489};
+  /** Chunks that hold a block within this many metres of the camera are loaded, from the chunk's diagonal (56 m) to 1,024 m. */
+  double loadRadius = 192.0;
+  /** How far under the terrain the far tiles go inside the hand-over's ring, in metres (from 0 to 64): more than the voxels' tops lie above the tiles. */
+  double handOverDrop = 2.0;
+  /** The memory the chunks on the GPU may hold before the least recently used go, in MiB. */
+  std::uint32_t memoryMb = 512;
+};
+ENGINE_TYPE(SceneVoxels, "game.SceneVoxels", 1, ENGINE_FIELD(home).unit("m"), ENGINE_FIELD(loadRadius).unit("m"), ENGINE_FIELD(handOverDrop).unit("m"), ENGINE_FIELD(memoryMb))
+
 struct ScenePlanet {
   /** The virtual path of the generator document and the name of its output that is the height (metres above `radius`). */
   std::string graph = "generators/planet.generator.json";
@@ -116,11 +131,16 @@ struct ScenePlanet {
   /** A picture whose x is the height, from `lowestHeight` to `highestHeight`; empty is one flat colour. */
   std::string ramp = "textures/height-ramp.png";
   glm::vec3 tint{1.0f};
+  /**
+   * The voxels near the camera (ADR 017), drawn over the tiles when the camera is near the ground; `null`, the planet is tiles only. **Present by default**, like the rest of this struct's
+   * defaults (the planet scene's own entry), so a file written before this field has them too and ticking `planet` in the Inspector gives a planet with its voxels.
+   */
+  std::optional<SceneVoxels> voxels = SceneVoxels{};
 };
 ENGINE_TYPE(ScenePlanet, "game.ScenePlanet", 1, ENGINE_FIELD(graph), ENGINE_FIELD(output), ENGINE_FIELD(frame), ENGINE_FIELD(radius).unit("m"),
             ENGINE_FIELD(seaLevel).unit("m"), ENGINE_FIELD(hasSea), ENGINE_FIELD(lowestHeight).unit("m"), ENGINE_FIELD(highestHeight).unit("m"),
             ENGINE_FIELD(steepestSlope), ENGINE_FIELD(seed), ENGINE_FIELD(cells), ENGINE_FIELD(finestLevel), ENGINE_FIELD(pixelsPerCell), ENGINE_FIELD(tileMemoryMb),
-            ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color())
+            ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color(), ENGINE_FIELD(voxels))
 
 struct SceneFile {
   std::vector<universe::FrameEntry> frames;
@@ -161,6 +181,15 @@ struct ResolvedTerrain {
   glm::vec4 tint{1.0f};
 };
 
+/** @brief The voxels' entry resolved: the world the chunks are made from (the lattice turned to `home`, the planet's shape and the rules), the field's options and the hand-over's ring. */
+struct ResolvedVoxels {
+  planet::VoxelWorld world;
+  planet::FieldOptions field;
+  planet::HandOver handOver;
+  /** The entry as it was written, to tell a scene that changed it from one that did not. */
+  glm::dvec3 home{0.0};
+};
+
 /** @brief The planet entry with its frame resolved and its shape checked: what the tiles are made from, and the frame the camera is taken into to choose them. */
 struct ResolvedPlanet {
   std::string graph;
@@ -171,6 +200,7 @@ struct ResolvedPlanet {
   double pixelsPerCell = 4.0;
   std::uint64_t tileBudgetBytes = std::uint64_t{512} << 20;
   glm::vec4 tint{1.0f};
+  std::optional<ResolvedVoxels> voxels;
 };
 
 /** @brief A scene file with its names resolved to frame ids and its numbers checked. */

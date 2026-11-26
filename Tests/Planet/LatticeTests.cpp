@@ -686,3 +686,54 @@ TEST_CASE("planet_lattice_the_vertices_neighbours_and_inverse_of_a_set_of_cells_
     CHECK(expected == goldenLatticeHash[variant]);
   }
 }
+
+TEST_CASE("planet_lattice_the_home_turn_puts_a_direction_at_the_centre_of_face_0_and_is_the_shortest_turn") {
+  planet::FaceAxes const axes = planet::faceAxes(0);
+  glm::dvec3 centre(0.0);
+  centre[static_cast<int>(axes.normalAxis)] = axes.normalSign > 0 ? 1.0 : -1.0;
+  math::Stream random(7, 3);
+  int checked = 0;
+  for (int n = 0; n < 200; ++n) {
+    glm::dvec3 home(random.nextDouble() * 2.0 - 1.0, random.nextDouble() * 2.0 - 1.0, random.nextDouble() * 2.0 - 1.0);
+    if (n % 5 == 0) {
+      home *= 6.4e6; // a position and not a direction: only its way counts
+    }
+    if (glm::length(home) < 0.05) {
+      continue;
+    }
+    glm::dvec3 const direction = glm::normalize(home);
+    glm::dquat const turn = planet::turnHomeToFaceCentre(home);
+    CAPTURE(n);
+    CHECK(std::abs(glm::length(turn) - 1.0) < 1e-15);
+    glm::dvec3 const moved = universe::rotate(turn, centre);
+    CHECK(glm::length(moved - direction) < 1e-14);
+    // The shortest turn: its angle is that between the two directions, so no turn about the centre is added.
+    double const angle = 2.0 * std::acos(std::min(1.0, std::abs(turn.w)));
+    double const between = std::acos(std::max(-1.0, std::min(1.0, glm::dot(centre, direction))));
+    CHECK(std::abs(angle - between) < 1e-7);
+    // The cell under the direction is the middle of face 0.
+    planet::Lattice const lattice = planet::makeLattice(earthRadius, turn);
+    planet::Cell const cell = planet::cellAt(lattice, direction * earthRadius);
+    CHECK(cell.face == 0);
+    std::int32_t const middle = static_cast<std::int32_t>(lattice.cells / 2);
+    CHECK(std::abs(cell.i - middle) <= 1);
+    CHECK(std::abs(cell.j - middle) <= 1);
+    ++checked;
+  }
+  CHECK(checked > 150);
+  // The face's own axis is no turn, and the exact opposite one is a half turn about an axis that is not the face's.
+  CHECK(planet::turnHomeToFaceCentre(centre) == glm::dquat(1.0, 0.0, 0.0, 0.0));
+  glm::dquat const half = planet::turnHomeToFaceCentre(-centre);
+  CHECK(std::abs(glm::length(half) - 1.0) < 1e-15);
+  CHECK(glm::length(universe::rotate(half, centre) + centre) < 1e-15);
+  // A direction that is not one is no turn.
+  CHECK(planet::turnHomeToFaceCentre(glm::dvec3(0.0)) == glm::dquat(1.0, 0.0, 0.0, 0.0));
+  CHECK(planet::turnHomeToFaceCentre(glm::dvec3(std::numeric_limits<double>::quiet_NaN(), 1.0, 0.0)) == glm::dquat(1.0, 0.0, 0.0, 0.0));
+  CHECK(planet::turnHomeToFaceCentre(glm::dvec3(1.0, std::numeric_limits<double>::infinity(), 0.0)) == glm::dquat(1.0, 0.0, 0.0, 0.0));
+  CHECK(planet::turnHomeToFaceCentre(glm::dvec3(1e200, 1e200, 0.0)) == glm::dquat(1.0, 0.0, 0.0, 0.0)); // the square overflows
+  // A direction near the opposite one still turns (no loss of the cross product's direction at 1e-9).
+  glm::dvec3 const nearly = glm::normalize(-centre + glm::dvec3(1e-7, 2e-7, 3e-7));
+  glm::dquat const close = planet::turnHomeToFaceCentre(nearly);
+  CHECK(std::abs(glm::length(close) - 1.0) < 1e-15);
+  CHECK(glm::length(universe::rotate(close, centre) - nearly) < 1e-6);
+}

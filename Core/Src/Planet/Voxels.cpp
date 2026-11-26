@@ -169,7 +169,7 @@ std::optional<std::string> checkChunkRequest(VoxelWorld const &world, ChunkKey k
     return std::format("chunk face {} ({}, {}, {}) is not a chunk of the lattice (faces 0 to 5, {} chunks a side)", static_cast<unsigned>(key.face), key.ci, key.cj, key.ck, world.lattice.cells / chunkCells);
   }
   constexpr std::int32_t limit = 1 << 26;
-  if (key.ck < -limit || key.ck > limit) {
+  if (key.ck < -limit || key.ck >= limit) { // a layer index is an int32: the chunk at +limit would start at 32 * 2^26 = 2^31
     return std::format("chunk layer {} is beyond the {} chunks that a layer index holds", key.ck, limit);
   }
   return std::nullopt;

@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "Assert/Assert.hpp"
@@ -25,11 +26,15 @@
 #include "Logging/Log.hpp"
 #include "Math/Random.hpp"
 #include "Memory/Arena.hpp"
+#include "Planet/ChunkField.hpp"
+#include "Planet/HandOver.hpp"
+#include "Planet/Lattice.hpp"
 #include "Planet/Mapping.hpp"
 #include "Planet/Planet.hpp"
 #include "Planet/Sampler.hpp"
 #include "Planet/Select.hpp"
 #include "Planet/Stream.hpp"
+#include "Planet/Voxels.hpp"
 #include "Profiler/Profiler.hpp"
 #include "SceneCheck.hpp"
 #include "SceneData.hpp"
@@ -73,8 +78,15 @@ serialization::Path pathOf(std::string_view text) {
 
 double seconds(std::chrono::steady_clock::time_point since) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count(); }
 
+bool sameVoxelsEntry(std::optional<SceneVoxels> const &a, std::optional<SceneVoxels> const &b) {
+  if (a.has_value() != b.has_value()) {
+    return false;
+  }
+  return !a || (a->home == b->home && a->loadRadius == b->loadRadius && a->handOverDrop == b->handOverDrop && a->memoryMb == b->memoryMb);
+}
+
 bool samePlanetEntry(ScenePlanet const &a, ScenePlanet const &b) {
-  return a.graph == b.graph && a.output == b.output && a.frame == b.frame && a.radius == b.radius && a.seaLevel == b.seaLevel && a.hasSea == b.hasSea &&
+  return sameVoxelsEntry(a.voxels, b.voxels) && a.graph == b.graph && a.output == b.output && a.frame == b.frame && a.radius == b.radius && a.seaLevel == b.seaLevel && a.hasSea == b.hasSea &&
          a.lowestHeight == b.lowestHeight && a.highestHeight == b.highestHeight && a.steepestSlope == b.steepestSlope && a.seed == b.seed && a.cells == b.cells &&
          a.finestLevel == b.finestLevel && a.pixelsPerCell == b.pixelsPerCell && a.tileMemoryMb == b.tileMemoryMb && a.ramp == b.ramp && a.tint == b.tint;
 }
@@ -155,6 +167,33 @@ void checkRefusals(Checker &check, SceneFile const &file) {
   refuses("radius", [](ScenePlanet &p) { p.lowestHeight = 9000.0; });
   refuses("radius", [](ScenePlanet &p) { p.steepestSlope = 0.0; });
   refuses("radius", [](ScenePlanet &p) { p.finestLevel = 40; });
+  // The voxels' entry: each field named by its whole path, `$.planet.voxels.<field>`.
+  auto const refusesVoxels = [&](std::string_view field, auto const &change) {
+    SceneFile copy = file;
+    change(*copy.planet->voxels);
+    SceneState state;
+    std::expected<void, std::string> const applied = state.apply(copy);
+    std::string const needle = std::format("$.planet.voxels.{}", field);
+    check(!applied && contains(applied.error(), needle), std::format("a voxels entry with a wrong {} is refused and the sentence names {}{}", field, needle, applied ? "" : ": " + applied.error()));
+  };
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+  refusesVoxels("home", [](SceneVoxels &v) { v.home = glm::dvec3(0.0); });
+  refusesVoxels("home", [](SceneVoxels &v) { v.home = glm::dvec3(nan, 1.0, 0.0); });
+  refusesVoxels("home", [](SceneVoxels &v) { v.home = glm::dvec3(1e200, 1e200, 0.0); });
+  refusesVoxels("loadRadius", [](SceneVoxels &v) { v.loadRadius = 40.0; });
+  refusesVoxels("loadRadius", [](SceneVoxels &v) { v.loadRadius = 2000.0; });
+  refusesVoxels("loadRadius", [](SceneVoxels &v) { v.loadRadius = nan; });
+  refusesVoxels("memoryMb", [](SceneVoxels &v) { v.memoryMb = 1; });
+  refusesVoxels("memoryMb", [](SceneVoxels &v) { v.memoryMb = 100000; });
+  refusesVoxels("handOverDrop", [](SceneVoxels &v) { v.handOverDrop = -1.0; });
+  refusesVoxels("handOverDrop", [](SceneVoxels &v) { v.handOverDrop = 65.0; });
+  refusesVoxels("handOverDrop", [](SceneVoxels &v) { v.handOverDrop = nan; });
+  {
+    SceneFile copy = file;
+    copy.planet->voxels.reset();
+    SceneState state;
+    check(state.apply(copy).has_value() && state.world().planet && !state.world().planet->voxels, "a planet with `voxels` null is tiles only, and a scene");
+  }
 }
 
 /** Ticking `planet` in the Inspector gives the scene's own planet (the same reason as the terrain's: an entry that is only defaults has to work). */
@@ -181,6 +220,10 @@ void checkTicked(Checker &check, SceneFile const &file) {
     check(a.radius == b.radius && a.seaLevel == b.seaLevel && a.hasSea == b.hasSea && a.lowestHeight == b.lowestHeight && a.highestHeight == b.highestHeight &&
               a.steepestSlope == b.steepestSlope && a.seed == b.seed && a.cells == b.cells && a.finestLevel == b.finestLevel,
           "and the scene's own shape: radius, sea, range, slope, seed, cells and finest level");
+    check(ticked.voxels.has_value() && scene.voxels.has_value() && ticked.voxels->home == scene.voxels->home && ticked.voxels->field.loadRadius == scene.voxels->field.loadRadius &&
+              ticked.voxels->field.budgetBytes == scene.voxels->field.budgetBytes && ticked.voxels->handOver.drop == scene.voxels->handOver.drop &&
+              ticked.voxels->world.lattice.orientation == scene.voxels->world.lattice.orientation,
+          "and its voxels: the home direction, the lattice's turn, the load radius, the memory and the hand-over");
   }
 }
 
@@ -399,6 +442,166 @@ void checkEdit(Checker &check, assets::AssetResources<gen::GraphFile> &graphs, R
 }
 
 
+/** Spin (yielding) until `deadline`: a frame's pace in a check, where `sleep_for` of a few milliseconds is not reliable on every toolchain. */
+void paceTo(std::chrono::steady_clock::time_point deadline) {
+  while (std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+}
+
+/** What a field at rest around one place holds. */
+struct Resting {
+  std::size_t resident = 0;
+  std::size_t withFaces = 0;
+  std::uint64_t bytes = 0;
+  double milliseconds = 0.0;
+  bool settled = false;
+};
+
+/** `PlanetView::updateChunks` without the GPU: one `ChunkField`, moved to `position` a frame at a time on the job system until it has every chunk it wants. */
+Resting settleField(planet::ChunkField &field, glm::dvec3 const &position, std::uint64_t &frame) {
+  Resting result;
+  auto const begin = std::chrono::steady_clock::now();
+  while (!field.settled() && seconds(begin) < 120.0) {
+    field.update(position, frame++, jobs::Budget::microseconds(500));
+    std::this_thread::yield();
+  }
+  result.milliseconds = seconds(begin) * 1000.0;
+  result.settled = field.settled();
+  for (planet::ChunkKey const key : field.resident()) {
+    std::optional<planet::ChunkInfo> const info = field.info(key);
+    ++result.resident;
+    if (info && info->faces > 0) {
+      ++result.withFaces;
+      result.bytes += info->bytes;
+    }
+  }
+  return result;
+}
+
+/**
+ * The voxels near the camera (ADR 017), at the scene's two places that stand on the ground: the lattice puts the home direction at the middle of a face and the edge place is at a seam; a
+ * field settles around each with chunks that have faces and a memory that fits its budget; **the tiles, lowered by the hand-over's drop, lie under every voxel top inside the ring** (the
+ * thing the hand-over rests on: no tile pokes through a chunk before the chunk has faded); and a flight over the ground at 60 m/s, paced like frames, never has a wanted chunk within
+ * 64 m missing, evicts what it leaves behind and holds its memory.
+ */
+void checkVoxels(Checker &check, app::Application &application, Ground const &ground, ResolvedPlanet const &config, World const &world) {
+  if (!config.voxels) {
+    check(false, "the planet scene has voxels");
+    return;
+  }
+  ResolvedVoxels const &voxels = *config.voxels;
+  planet::VoxelWorld const &voxelWorld = voxels.world;
+  planet::Lattice const &lattice = voxelWorld.lattice;
+  double const radius = config.shape.radius;
+  logging::info(channel, "voxels: home ({:.4f}, {:.4f}, {:.4f}), lattice of {} cells a side, load radius {} m, hand-over whole to {:.1f} m and gone from {:.1f} m, tiles {} m lower", voxels.home.x,
+                voxels.home.y, voxels.home.z, lattice.cells, voxels.field.loadRadius, voxels.handOver.inner, voxels.handOver.outer, voxels.handOver.drop);
+
+  // The lattice: home at the middle of face 0, the cells there cubes.
+  glm::dvec3 const home = glm::normalize(voxels.home);
+  planet::Cell const middle = planet::cellAt(lattice, home * radius);
+  std::int32_t const half = static_cast<std::int32_t>(lattice.cells / 2);
+  check(middle.face == 0 && std::abs(middle.i - half) <= 1 && std::abs(middle.j - half) <= 1,
+        std::format("the lattice puts the home direction at the middle of face 0 (cell {}, {}, {} of {})", static_cast<int>(middle.face), middle.i, middle.j, lattice.cells));
+  planet::HandOver const ring = voxels.handOver;
+  check(!planet::checkHandOver(ring).has_value() && ring.outer + planet::chunkDiagonal <= voxels.field.loadRadius + 1e-9 && ring.inner < ring.outer,
+        std::format("the ring ({:.1f} to {:.1f} m) ends a chunk's diagonal inside the load radius, so the chunks that fade are loaded", ring.inner, ring.outer));
+  check(ring.drop > 0.5 + 0.2, std::format("and the tiles go {} m down, over the half metre between a voxel's top and the surface and a slope's share of it", ring.drop));
+
+  auto const named = [&](std::string_view name) { return std::ranges::find(world.places, name, &ResolvedPlace::name); };
+  for (std::string_view const name : {"On the ground", "Across the edge"}) {
+    auto const place = named(name);
+    check(place != world.places.end() && place->frame == config.frame, std::format("the scene has a place \"{}\" in the planet's frame", name));
+    if (place == world.places.end() || place->frame != config.frame) {
+      continue;
+    }
+    glm::dvec3 const position = place->position;
+    glm::dvec3 const direction = position / glm::length(position);
+    double const above = glm::length(position) - radius - ground.shownAt(direction);
+    check(above > 1.0 && above < 10.0, std::format("\"{}\" is {:.2f} m above the ground (1 to 10)", name, above));
+    planet::Cell const here = planet::cellAt(lattice, position);
+    glm::dvec3 const lookAt = place->lookAt;
+    planet::Cell const there = planet::cellAt(lattice, lookAt);
+    if (name == "Across the edge") {
+      check(here.face == 0 && there.face != 0, std::format("\"{}\" stands on face 0 and looks across the cube's edge onto face {} (it stands on face {})", name, static_cast<int>(there.face), static_cast<int>(here.face)));
+    } else {
+      check(here.face == 0 && there.face == 0, std::format("\"{}\" is on face 0, where the cells are cubes", name));
+    }
+
+    // A field settles around the place.
+    planet::ChunkField field(application.jobs(), ground.program, ground.entry, voxelWorld, voxels.field);
+    std::uint64_t frame = 1;
+    Resting const rest = settleField(field, position, frame);
+    planet::FieldStats const stats = field.stats();
+    logging::info(channel, "voxels at \"{}\": {} chunks resident ({} with faces, {:.1f} MiB) settled in {:.0f} ms, {} wanted, {} columns made", name, rest.resident, rest.withFaces,
+                  static_cast<double>(rest.bytes) / (1024.0 * 1024.0), rest.milliseconds, stats.wanted, field.streamStats().builtColumns);
+    check(rest.settled && stats.missing == 0 && stats.columnsInFlight == 0, std::format("a field around \"{}\" settles: every wanted chunk resident and no column out", name));
+    check(rest.withFaces >= 20, std::format("and {} of its chunks have faces to draw (the surface band)", rest.withFaces));
+    check(rest.bytes < voxels.field.budgetBytes / 2, std::format("and they hold {:.1f} MiB, under half of the {} MiB budget", static_cast<double>(rest.bytes) / (1024.0 * 1024.0), voxels.field.budgetBytes >> 20));
+    check(field.contains(planet::chunkOf(here)), "the chunk the camera is in is resident");
+
+    // The hand-over's rest: inside the ring the dropped tile is under every voxel top. A voxel top is the surface layer's upper face, 0.5 m above its layer's middle: radius + floor(h) + 0.5.
+    math::Stream stream(0x484f56ull, static_cast<std::uint64_t>(name.size()));
+    glm::dvec3 const helper = std::abs(direction.z) < 0.9 ? glm::dvec3(0.0, 0.0, 1.0) : glm::dvec3(1.0, 0.0, 0.0);
+    glm::dvec3 const east = glm::normalize(glm::cross(direction, helper));
+    glm::dvec3 const north = glm::cross(direction, east);
+    double leastMargin = 1.0e30;
+    double mostRise = -1.0e30;
+    for (int n = 0; n < 6000; ++n) {
+      double const reach = std::sqrt(stream.nextDouble()) * ring.inner;
+      double const turn = stream.nextDouble() * 6.283185307179586;
+      glm::dvec3 const there2 = glm::normalize(direction + (east * std::cos(turn) + north * std::sin(turn)) * (reach / radius));
+      double const h = ground.shownAt(there2);
+      double const top = static_cast<double>(planet::surfaceLevel(voxelWorld, static_cast<float>(h))) + 0.5;
+      leastMargin = std::min(leastMargin, top - (h - ring.drop));
+      mostRise = std::max(mostRise, (h - top));
+    }
+    logging::info(channel, "hand-over at \"{}\": over 6000 points inside {:.1f} m the lowered tile lies at least {:.3f} m under the voxel tops; a voxel top is at most {:.3f} m under the surface", name,
+                  ring.inner, leastMargin, mostRise);
+    check(leastMargin >= ring.drop - 0.5 - 0.25, std::format("inside the ring the tile, {} m down, is under every voxel top by at least {:.2f} m (a top is within half a metre of the surface, and a slope adds a little)", ring.drop, leastMargin));
+    check(mostRise < 0.5 + 0.25, std::format("and no voxel top is more than {:.2f} m under the surface the tile has (the chunks do not sink into it)", mostRise));
+
+    // A flight over the ground at 60 m/s, paced at 60 frames a second for three seconds: the chunks are where the camera goes.
+    if (name == "On the ground") {
+      glm::dvec3 const forward = glm::normalize(lookAt - position);
+      glm::dvec3 const tangent = glm::normalize(forward - direction * glm::dot(forward, direction));
+      constexpr double speed = 60.0;
+      constexpr double step = 1.0 / 60.0;
+      constexpr int frames = 180;
+      std::vector<double> times;
+      std::size_t worstMissingNear = 0;
+      std::uint64_t peakBytes = 0;
+      auto next = std::chrono::steady_clock::now();
+      for (int n = 0; n < frames; ++n) {
+        next += std::chrono::microseconds(16667);
+        glm::dvec3 const d = glm::normalize(direction + tangent * (speed * step * n / radius));
+        glm::dvec3 const camera = d * (radius + ground.shownAt(d) + above);
+        auto const begin = std::chrono::steady_clock::now();
+        field.update(camera, frame++, jobs::Budget::microseconds(500));
+        times.push_back(seconds(begin) * 1000.0);
+        std::size_t missingNear = 0;
+        for (planet::ChunkKey const key : field.wanted()) {
+          if (!field.contains(key) && glm::length(field.chunkCentre(key) - camera) < 64.0) {
+            ++missingNear;
+          }
+        }
+        worstMissingNear = std::max(worstMissingNear, missingNear);
+        peakBytes = std::max(peakBytes, field.stats().residentBytes);
+        paceTo(next);
+      }
+      std::ranges::sort(times);
+      planet::FieldStats const after = field.stats();
+      logging::info(channel, "a flight at {} m/s for {:.0f} s ({:.0f} m): update p50 {:.3f} ms, p99 {:.3f} ms, max {:.3f} ms; most chunks missing within 64 m: {}; evicted {} by distance, {} by budget; peak {:.1f} MiB",
+                    speed, frames * step, speed * step * frames, times[times.size() / 2], times[times.size() * 99 / 100], times.back(), worstMissingNear, after.evictedByDistance,
+                    after.evictedByBudget, static_cast<double>(peakBytes) / (1024.0 * 1024.0));
+      check(worstMissingNear == 0, std::format("in a flight at {} m/s no chunk within 64 m of the camera is ever missing ({} at worst)", speed, worstMissingNear));
+      check(after.evictedByDistance > 0, std::format("the chunks that were left behind are let go ({} by distance)", after.evictedByDistance));
+      check(peakBytes < voxels.field.budgetBytes, std::format("and the memory stays under the budget (peak {:.1f} MiB)", static_cast<double>(peakBytes) / (1024.0 * 1024.0)));
+      check(times.back() < 500.0, std::format("and no frame's update took half a second ({:.2f} ms at most: a measurement on a quiet machine, a bound that a busy one does not reach)", times.back()));
+    }
+  }
+}
+
 /** The camera's speed follows the distance to the ground, and a flight from 1 AU out to the ground gets there, through the frames, slowing by itself. */
 void checkFlight(Checker &check, SceneFile const &file, Ground const &ground, glm::dvec3 const &direction) {
   SceneState state;
@@ -422,7 +625,8 @@ void checkFlight(Checker &check, SceneFile const &file, Ground const &ground, gl
                   state.nearestIsPlanet() ? "the ground is nearest" : "an object is nearest");
     check(std::isfinite(state.speed()) && state.speed() >= SceneState::minSpeed, std::format("place {} has a finite speed", i + 1));
     if (world.places[i].frame == world.planet->frame) {
-      check(clearance >= 20.0, std::format("place {} (\"{}\") is above the ground: {:.1f} m", i + 1, world.places[i].name, clearance));
+      bool const onTheGround = world.places[i].name == "On the ground" || world.places[i].name == "Across the edge";
+      check(clearance >= (onTheGround ? 1.0 : 20.0), std::format("place {} (\"{}\") is above the ground: {:.1f} m", i + 1, world.places[i].name, clearance));
       check(state.nearestIsPlanet() || i == 0, std::format("and the ground is what its speed follows{}", state.nearestIsPlanet() ? "" : " (not so)"));
       if (state.nearestIsPlanet()) {
         check(std::abs(state.nearestDistance() - clearance) < 1e-6, "with the distance to it");
@@ -546,6 +750,7 @@ int runPlanetCheck(app::Application &application, std::string const &scenePath) 
   checkDescent(check, application, ground, config, direction);
   checkEdit(check, graphs, config, ground, direction);
   checkFlight(check, *file, ground, direction);
+  checkVoxels(check, application, ground, config, world);
 
   logging::info(channel, "{}", check.problems == 0 ? "all planet checks passed" : std::format("{} planet checks failed", check.problems));
   return check.problems == 0 ? 0 : 1;
