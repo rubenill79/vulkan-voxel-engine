@@ -767,6 +767,26 @@ void checkEdits(Checker &check, app::Application &application, Ground const &gro
   }
   check(leastSink >= static_cast<float>(craterRadius + 1) - 1.0e-4f, std::format("every tile over the crater sinks at least the deepest dig, {} m (the least is {:.3f} m)", craterRadius + 1, leastSink));
 
+  // From far out (ADR 019): the crater and the tower are a mark that survives distance. The smooth kernel alone makes a mark that falls away with the tile's coarseness (a mean); the marker holds it.
+  {
+    planet::SplatOptions const noMarker{false};
+    for (unsigned const level : {4u, 8u, 12u}) {
+      planet::TileKey const key = planet::keyAt(craterDirection, level);
+      std::optional<planet::TileEdits> const with = planet::splatSummary(config.shape, key, *summary);
+      std::optional<planet::TileEdits> const without = planet::splatSummary(config.shape, key, *summary, noMarker);
+      float peakWith = 0.0f;
+      float peakWithout = 0.0f;
+      for (float const mark : with ? std::span<float const>(with->mark) : std::span<float const>()) {
+        peakWith = std::max(peakWith, std::abs(mark));
+      }
+      for (float const mark : without ? std::span<float const>(without->mark) : std::span<float const>()) {
+        peakWithout = std::max(peakWithout, std::abs(mark));
+      }
+      check(with.has_value() && peakWith >= 0.9f, std::format("the crater is a mark of {:.2f} on the level-{} tile over it", peakWith, level));
+      check(peakWithout < 0.5f, std::format("without the marker it would be {:.4f} there: a mean has fallen away", peakWithout));
+    }
+  }
+
   // The hand-over's rest with the edits: the finest tile, lowered by the drop and its sink, is under every voxel top of the edited ground within the ring.
   planet::TileKey const finest = planet::keyAt(craterDirection, config.shape.finestLevel);
   memory::Arena arena;

@@ -33,7 +33,9 @@
 #include "Logging/Log.hpp"
 #include "Models/GltfImporter.hpp"
 #include "Models/GpuModels.hpp"
+#include "Jobs/JobSystem.hpp"
 #include "Planet/Bounds.hpp"
+#include "Planet/EditSummary.hpp"
 #include "Planet/HandOver.hpp"
 #include "Planet/ChunkMesh.hpp"
 #include "Planet/Mapping.hpp"
@@ -1755,6 +1757,89 @@ TEST_CASE("a_tile_whose_samples_carry_marks_shows_the_dug_row_for_a_dug_mark_the
       // The dug and built rows are one colour across: a pixel off the middle shows it too (the old ramp changes along the tile).
       CHECK(near(stage.pixel(shot, planetPicture / 2 + 6, planetPicture / 2 - 6), c.expected, 2));
     }
+  }
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_colony_is_a_mark_on_the_tile_over_it_from_every_distance_a_tile_of_that_level_is_drawn_at_and_without_the_marker_it_is_nothing_from_the_coarse_levels") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("ramp", "[1,1,1,1]", markedRampPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  StageOptions options;
+  options.width = planetPicture;
+  options.height = planetPicture;
+  SceneStage stage(world, assets, options);
+  planet_test::TestPlanet const planetWorld = planet_test::makeTestPlanet(16);
+  planet::Shape const &shape = planetWorld.shape;
+
+  // The colony of the far summary's tests (a pit of 10 x 10 x 5 and a tower of 3 x 3 x 9) in the middle of a face, and the summary the far field is told.
+  planet::VoxelWorld const voxels = planet_test::voxelWorldOf(planetWorld);
+  planet::EditOverlay overlay(voxels.lattice);
+  // Over a face, at places that are no multiple of anything: not on a tile's edge at any level (half the mark would fall on the tile beside it, which is not drawn) and not at a cube's corner.
+  auto const across = static_cast<std::uint64_t>(voxels.lattice.cells);
+  auto const colonyI = static_cast<std::int32_t>(across * 618 / 1000) + 12345;
+  auto const colonyJ = static_cast<std::int32_t>(across * 382 / 1000) + 777;
+  auto change = overlay.setMany(planet_test::colonyEdits(planetWorld, voxels, 0, colonyI, colonyJ));
+  REQUIRE(change.has_value());
+  std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay.snapshot();
+  jobs::JobSystem pool(0);
+  planet::EditSummaryTable table(std::make_shared<gen::Program const>(planetWorld.program), planetWorld.height, voxels);
+  std::shared_ptr<planet::EditSummary const> const summary = table.update(pool, *snapshot, change->columns);
+  glm::dvec3 const toward = planet::cellCentreDirection(voxels.lattice, planet::Cell{0, colonyI + 4, colonyJ + 4, 0});
+
+  Pixel const dug = shownColor(1, 0, 1);
+  Pixel const built = shownColor(0, 1, 1);
+  auto const marked = [&](SceneStage const &s, Shot const &shot) {
+    std::uint32_t count = 0;
+    for (std::uint32_t y = 0; y < planetPicture; ++y) {
+      for (std::uint32_t x = 0; x < planetPicture; ++x) {
+        Pixel const pixel = s.pixel(shot, x, y);
+        count += (near(pixel, dug, 40) || near(pixel, built, 40)) ? 1u : 0u;
+      }
+    }
+    return count;
+  };
+
+  // The colony's tile alone at each level, with a camera over the ground where a sample is six pixels from the next: the selection never lets a cell be wider than four, so this is a mark
+  // seen at the size it has at its smallest. The ground's height comes from the tile's own samples (a camera a fixed height over the reference sphere would be anywhere over a ground that
+  // lies thousands of metres up or down). Only the colony's tile is drawn, so the colony is placed off every edge of it (above).
+  std::vector<PlanetTile> tiles;
+  PlanetDraw what;
+  installPlanet(stage, what);
+  Sun const sun = planetSun(toward);
+  float const fov = 0.5235988f; // 30 degrees
+  for (unsigned const level : {1u, 3u, 5u, 8u, 12u, 14u}) {
+    CAPTURE(level);
+    planet::TileKey const key = planet::keyAt(toward, level);
+    planet::TileSamples samples = planet::sampleTile(planetWorld.program, planetWorld.height, shape, key);
+    double const spacing = planet::cellSize(shape, key);
+    double const ground = std::max(0.5 * (static_cast<double>(samples.lowest) + static_cast<double>(samples.highest)), shape.seaLevel);
+    double const height = spacing * static_cast<double>(planetPicture) / (12.0 * std::tan(0.5 * static_cast<double>(fov)));
+    Camera const camera = lookingAt(0, toward * (shape.radius + ground + height), toward * (shape.radius + ground), upHintFor(toward), fov, static_cast<float>(height / 100.0));
+    planet::SplatOptions const noMarker{false};
+    std::optional<planet::TileEdits> const withEdits = planet::splatSummary(shape, key, *summary);
+    std::optional<planet::TileEdits> const smoothEdits = planet::splatSummary(shape, key, *summary, noMarker);
+    REQUIRE(withEdits.has_value());
+    REQUIRE(smoothEdits.has_value());
+    planet::TileSamples smoothSamples = samples;
+    planet::applyTileEdits(samples, *withEdits);
+    planet::applyTileEdits(smoothSamples, *smoothEdits);
+    std::uint32_t counts[2] = {};
+    for (int withMarker = 1; withMarker >= 0; --withMarker) {
+      std::vector<planet::TileMeshData> const meshes = {withMarker != 0 ? planet::buildTileMesh(shape, samples, &*withEdits) : planet::buildTileMesh(shape, smoothSamples, &*smoothEdits)};
+      tiles = uploadPlanet(stage, meshes, true, [&] { stage.shoot(camera, {rampBehind(camera)}, sun); });
+      what.tiles = &tiles;
+      Shot const shot = shootPlanet(stage, camera, sun, tiles.size());
+      REQUIRE(shot.stats.drawn == tiles.size() + 1);
+      counts[withMarker] = marked(stage, shot);
+    }
+    MESSAGE("level ", level, ": a sample is ", spacing, " m, the camera ", height, " m over the ground: ", counts[1], " pixels of the colony's mark with the marker, ", counts[0], " without it");
+    CHECK(counts[1] >= 8);
+    CHECK(counts[0] == 0);
   }
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

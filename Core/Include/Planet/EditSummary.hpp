@@ -33,6 +33,10 @@
  * block's middle) to every sample within `w` of it, `w` the larger of a block's width (8 cells) and the tile's sample spacing. With `w` = 8 that is the piecewise-bilinear interpolation of the
  * blocks' values (equal on a block's middle, a partition of unity); with a coarser tile it is an **area-conserving smoothing** (the sum over the tile of `value * area` is the sum over the blocks).
  * The lattice is turned against the tiles' cube (ADR 016), so a sample's lattice coordinates come from its direction (`latticePointOf`) and a block's kernel is aligned with the lattice, not the tile.
+ * **A marker for a tile coarser than a block** (ADR 019): a tile whose samples are further apart than a block (`w` > 8) shows the height as a mean and so loses a small colony, but whether anything was built or dug
+ * is a presence and not an amount: each block with an edit marks the samples of the tile's own grid that hold at least a quarter of it by bilinear weight (the four corners of the tile's cell that holds the
+ * block's middle; their weights sum to 1, so **at least one corner always does, whatever the lattice's turn**), and a marked sample takes **+1 where the blocks that reached it built more than they dug and -1
+ * where they dug more** (the sums of their fractions), whatever the fractions: a lone tower of 3 x 3 is a mark as a whole block is. A tile at `w` = 8 or less is bit for bit what ADR 018 made.
  * Exact operations only, in a fixed order (blocks by key, samples row by row): **the same bits at any number of workers and on any machine**; a tile that no block reaches is `nullopt` and is bit for
  * bit the tile it was.
  *
@@ -129,11 +133,17 @@ private:
   std::shared_ptr<EditSummary const> current_;
 };
 
+/** @brief What `splatSummary` may leave out, for a test or a measurement that wants the tile of ADR 018 (the marker of ADR 019 is on by default). */
+struct SplatOptions {
+  /** Whether a tile coarser than a block gets the presence marker (the module's comment, "A marker for a tile coarser than a block"). */
+  bool marker = true;
+};
+
 /**
  * @brief The summary's effect on one tile of `shape`: a change of height and a mark for each sample with its apron, or `nullopt` when no block reaches the tile (the tile is then as it was, bit for bit).
  * The kernel's width is the larger of a block (8 cells) and the tile's spacing in lattice cells. Pure, deterministic, any thread.
  */
-std::optional<TileEdits> splatSummary(Shape const &shape, TileKey key, EditSummary const &summary);
+std::optional<TileEdits> splatSummary(Shape const &shape, TileKey key, EditSummary const &summary, SplatOptions options = {});
 
 /**
  * @brief Whether a change in any of `columns` can reach the tile (a conservative test made of chords, with no trigonometry: it may say yes for a tile no sample of which is moved, never no for one that is).

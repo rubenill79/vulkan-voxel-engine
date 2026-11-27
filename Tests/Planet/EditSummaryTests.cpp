@@ -9,12 +9,14 @@
 
 #include <doctest/doctest.h>
 
+#include "Assert/Assert.hpp"
 #include "Jobs/JobSystem.hpp"
 #include "Math/Hash.hpp"
 #include "Math/Integer.hpp"
 #include "Memory/Arena.hpp"
 #include "Planet/Bounds.hpp"
 #include "Planet/EditSummary.hpp"
+#include "Planet/EditTools.hpp"
 #include "Planet/Lattice.hpp"
 #include "Planet/Mesh.hpp"
 #include "Planet/Stream.hpp"
@@ -557,6 +559,600 @@ TEST_CASE("planet_summary_a_column_whose_blocks_would_reach_a_tiles_samples_is_a
   CHECK(listed < asked); // a test that says yes to everything is no test
 }
 
+TEST_CASE("planet_summary_a_tile_coarser_than_a_block_marks_the_colony_by_presence_and_keeps_its_heights_and_a_finer_tile_is_what_it_was") {
+  Colony const colony;
+  planet::Shape const &shape = colony.testPlanet.shape;
+  planet::Lattice const &lattice = colony.world.lattice;
+  Cell const colonyCell{0, centreI + 14, centreJ + 14, 0};
+  double const cellMetres = glm::length(planet::cellCentre(lattice, Cell{0, colonyCell.i + 1, colonyCell.j, 0}) - planet::cellCentre(lattice, colonyCell));
+  planet::SplatOptions off;
+  off.marker = false;
+  std::size_t coarse = 0;
+  for (unsigned level = 6; level <= 20; ++level) {
+    CAPTURE(level);
+    TileKey const key = colony.tileAt(level);
+    double const spacing = planet::cellSize(shape, key) / cellMetres;
+    std::optional<planet::TileEdits> const with = planet::splatSummary(shape, key, *colony.summary);
+    std::optional<planet::TileEdits> const without = planet::splatSummary(shape, key, *colony.summary, off);
+    REQUIRE(with.has_value());
+    REQUIRE(without.has_value());
+    CHECK(with->delta == without->delta); // the heights stay means: a marker is a presence, a height an amount
+    CHECK(with->sink == without->sink);
+    float peakWith = 0.0f;
+    float peakWithout = 0.0f;
+    for (std::size_t n = 0; n < with->mark.size(); ++n) {
+      CHECK(with->mark[n] >= -1.0f);
+      CHECK(with->mark[n] <= 1.0f);
+      peakWith = std::max(peakWith, std::fabs(with->mark[n]));
+      peakWithout = std::max(peakWithout, std::fabs(without->mark[n]));
+    }
+    std::size_t wholeMarks = 0;
+    for (float const mark : with->mark) {
+      wholeMarks += std::fabs(mark) == 1.0f ? 1u : 0u;
+    }
+    MESSAGE("level ", level, ": spacing ", spacing, " cells, the largest mark ", peakWithout, " without the marker and ", peakWith, " with it, ", wholeMarks, " samples of ", with->mark.size(), " are a whole mark");
+    if (spacing <= 8.0) {
+      CHECK(with->mark == without->mark); // a tile as fine as a block is bit for bit what ADR 018 made
+    } else {
+      ++coarse;
+      CHECK(peakWith == 1.0f); // seen from any distance the colony is a whole mark, whatever fraction of a block it is
+    }
+  }
+  CHECK(coarse >= 8);
+}
+
+TEST_CASE("planet_summary_a_block_that_is_wholly_built_or_dug_is_marked_with_its_full_value_at_every_coarse_level_wherever_it_lies_in_the_tiles_grid_and_however_the_lattice_is_turned") {
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet(16);
+  struct Turn {
+    char const *name;
+    glm::dquat orientation;
+    std::int32_t i;
+    std::int32_t j;
+  };
+  glm::dvec3 const axis = glm::normalize(glm::dvec3(0.3, 0.5, 0.8));
+  std::vector<Turn> const turns = {
+      {"unturned, near a corner", glm::dquat(1.0, 0.0, 0.0, 0.0), 150000, 150000},
+      {"turned 0.6 rad, near the middle", glm::dquat(std::cos(0.3), axis.x * std::sin(0.3), axis.y * std::sin(0.3), axis.z * std::sin(0.3)), 5000000, 5000000},
+      {"turned 2.1 rad, near an edge", glm::dquat(std::cos(1.05), axis.x * std::sin(1.05), axis.y * std::sin(1.05), axis.z * std::sin(1.05)), 9900000, 3000000},
+  };
+  planet::SplatOptions off;
+  off.marker = false;
+  std::size_t checked = 0;
+  std::size_t markerNeeded = 0;
+  for (Turn const &turn : turns) {
+    CAPTURE(turn.name);
+    planet::VoxelWorld world = planet_test::voxelWorldOf(testPlanet);
+    world.lattice = planet::makeLattice(world.shape.radius, turn.orientation);
+    Cell const here{0, turn.i, turn.j, 0};
+    double const cellMetres = glm::length(planet::cellCentre(world.lattice, Cell{0, here.i + 1, here.j, 0}) - planet::cellCentre(world.lattice, here));
+    for (int dug = 0; dug < 2; ++dug) {
+      for (std::int32_t step = 0; step < 36; ++step) {
+        // A block of 8 x 8 columns, wholly built one cell high or wholly dug one cell deep, at 36 places that sit differently against any grid.
+        std::int32_t const blockI = (turn.i / 8) * 8 + (step % 6) * 8 + (step % 4) * 8;
+        std::int32_t const blockJ = (turn.j / 8) * 8 + (step / 6) * 8 + (step % 5) * 8;
+        std::vector<CellEdit> edits;
+        for (std::int32_t di = 0; di < 8; ++di) {
+          for (std::int32_t dj = 0; dj < 8; ++dj) {
+            std::int32_t const level = planet_test::groundLevelAt(testPlanet, world, 0, blockI + di, blockJ + dj);
+            edits.push_back(dug != 0 ? CellEdit{Cell{0, blockI + di, blockJ + dj, level}, planet::blocks::air} : CellEdit{Cell{0, blockI + di, blockJ + dj, level + 1}, planet::blocks::stone});
+          }
+        }
+        planet::EditOverlay overlay(world.lattice);
+        auto change = overlay.setMany(edits);
+        REQUIRE(change.has_value());
+        std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay.snapshot();
+        jobs::JobSystem pool(0);
+        planet::EditSummaryTable table(shared(testPlanet), testPlanet.height, world);
+        std::shared_ptr<planet::EditSummary const> const summary = table.update(pool, *snapshot, change->columns);
+        REQUIRE(summary->entries().size() >= 1);
+        // The summary's blocks must be the whole block: the value is 1 for a built one and -1 for a dug one (the base surface may bend the dug run, so only a column dug below its level counts).
+        float value = 0.0f;
+        glm::dvec3 blockDirection(0.0);
+        for (planet::EditSummary::Entry const &entry : summary->entries()) {
+          if (entry.key.bi == blockI / 8 && entry.key.bj == blockJ / 8) {
+            value = entry.summary.built - entry.summary.dug;
+            blockDirection = entry.centre;
+          }
+        }
+        if (std::fabs(value) < 0.999f) {
+          continue; // a block whose ground the edits do not wholly change (water, say) is not this test's
+        }
+        glm::dvec3 const direction = planet::cellCentreDirection(world.lattice, Cell{0, blockI + 4, blockJ + 4, 0});
+        for (unsigned level = 8; level <= 16; ++level) {
+          TileKey const key = planet::keyAt(direction, level);
+          double const spacing = planet::cellSize(testPlanet.shape, key) / cellMetres;
+          if (spacing <= 8.0) {
+            continue;
+          }
+          CAPTURE(level);
+          CAPTURE(blockI);
+          CAPTURE(blockJ);
+          std::optional<planet::TileEdits> const with = planet::splatSummary(testPlanet.shape, key, *summary);
+          std::optional<planet::TileEdits> const without = planet::splatSummary(testPlanet.shape, key, *summary, off);
+          REQUIRE(with.has_value());
+          float peak = 0.0f;
+          for (float const mark : with->mark) {
+            peak = std::max(peak, std::fabs(mark));
+          }
+          CHECK(peak == 1.0f);
+          // And exactly the samples that hold a quarter of the block by bilinear weight are the whole marks: the corners of the tile's cell that holds the block's place and no sample beyond them.
+          planet::FacePoint const place = planet::facePointOf(blockDirection);
+          REQUIRE(place.face == key.face);
+          auto const cells = static_cast<std::int32_t>(testPlanet.shape.cells);
+          double const across = static_cast<double>(cells) * static_cast<double>(std::uint64_t{1} << level);
+          double const u = (place.s + 1.0) * 0.5 * across - static_cast<double>(key.i) * static_cast<double>(cells);
+          double const v = (place.t + 1.0) * 0.5 * across - static_cast<double>(key.j) * static_cast<double>(cells);
+          auto const side = static_cast<std::size_t>(cells + 3);
+          std::size_t wrong = 0;
+          for (std::int32_t b = -1; b <= cells + 1; ++b) {
+            for (std::int32_t a = -1; a <= cells + 1; ++a) {
+              double const du = std::fabs(static_cast<double>(a) - u);
+              double const dv = std::fabs(static_cast<double>(b) - v);
+              double const weight = (du < 1.0 && dv < 1.0) ? (1.0 - du) * (1.0 - dv) : 0.0;
+              if (std::fabs(weight - 0.25) < 1e-9) {
+                continue; // a tie, which the two ways of taking the weight may round either way
+              }
+              bool const whole = std::fabs(with->mark[static_cast<std::size_t>(b + 1) * side + static_cast<std::size_t>(a + 1)]) == 1.0f;
+              wrong += whole != (weight >= 0.25) ? 1 : 0;
+            }
+          }
+          CHECK(wrong == 0);
+          ++checked;
+          if (without.has_value()) {
+            float peakWithout = 0.0f;
+            for (float const mark : without->mark) {
+              peakWithout = std::max(peakWithout, std::fabs(mark));
+            }
+            markerNeeded += peakWithout < 0.5f ? 1 : 0;
+          } else {
+            ++markerNeeded;
+          }
+        }
+      }
+    }
+  }
+  MESSAGE(checked, " tiles of full blocks, ", markerNeeded, " of them with a smooth mark under one half");
+  CHECK(checked > 300);
+  CHECK(markerNeeded > checked / 4); // the control: the smooth kernel alone fails at the coarse levels, so the marker is what holds
+}
+
+TEST_CASE("planet_summary_a_coarse_marker_is_a_whole_mark_of_the_sign_of_what_the_blocks_that_reached_the_sample_did_most_however_small_the_edit") {
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet(16);
+  planet::VoxelWorld const world = voxelWorldOf(testPlanet);
+  struct Shape {
+    char const *name;
+    std::int32_t towerColumns; // a tower of towerColumns x towerColumns, one cell high, in the block's first columns
+    std::int32_t pitColumns;   // a pit of pitColumns x pitColumns, one cell deep, in the block's last columns
+    float expected;
+  };
+  std::vector<Shape> const shapes = {
+      {"a lone tower of 3 x 3", 3, 0, 1.0f}, {"a lone pit of one column", 0, 1, -1.0f}, {"a tower of 3 x 3 and a pit of one column", 3, 1, 1.0f}, {"a pit of 5 x 5 and a tower of one column", 1, 5, -1.0f},
+  };
+  std::size_t checked = 0;
+  for (Shape const &shape : shapes) {
+    CAPTURE(shape.name);
+    std::int32_t const blockI = 400000;
+    std::int32_t const blockJ = 400000;
+    std::vector<CellEdit> edits;
+    for (std::int32_t di = 0; di < shape.towerColumns; ++di) {
+      for (std::int32_t dj = 0; dj < shape.towerColumns; ++dj) {
+        std::int32_t const level = planet_test::groundLevelAt(testPlanet, world, 0, blockI + di, blockJ + dj);
+        edits.push_back({Cell{0, blockI + di, blockJ + dj, level + 1}, planet::blocks::stone});
+      }
+    }
+    for (std::int32_t di = 0; di < shape.pitColumns; ++di) {
+      for (std::int32_t dj = 0; dj < shape.pitColumns; ++dj) {
+        std::int32_t const level = planet_test::groundLevelAt(testPlanet, world, 0, blockI + 7 - di, blockJ + 7 - dj);
+        edits.push_back({Cell{0, blockI + 7 - di, blockJ + 7 - dj, level}, planet::blocks::air});
+      }
+    }
+    planet::EditOverlay overlay(world.lattice);
+    auto change = overlay.setMany(edits);
+    REQUIRE(change.has_value());
+    std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay.snapshot();
+    jobs::JobSystem pool(0);
+    planet::EditSummaryTable table(shared(testPlanet), testPlanet.height, world);
+    std::shared_ptr<planet::EditSummary const> const summary = table.update(pool, *snapshot, change->columns);
+    glm::dvec3 const direction = planet::cellCentreDirection(world.lattice, Cell{0, blockI + 4, blockJ + 4, 0});
+    double const cellMetres = glm::length(planet::cellCentre(world.lattice, Cell{0, blockI + 1, blockJ, 0}) - planet::cellCentre(world.lattice, Cell{0, blockI, blockJ, 0}));
+    for (unsigned level = 6; level <= 15; ++level) {
+      TileKey const key = planet::keyAt(direction, level);
+      if (planet::cellSize(testPlanet.shape, key) / cellMetres <= 8.0) {
+        continue;
+      }
+      CAPTURE(level);
+      std::optional<planet::TileEdits> const tileEdits = planet::splatSummary(testPlanet.shape, key, *summary);
+      REQUIRE(tileEdits.has_value());
+      std::size_t marked = 0;
+      for (float const mark : tileEdits->mark) {
+        if (std::fabs(mark) == 1.0f) {
+          CHECK(mark == shape.expected);
+          ++marked;
+        }
+      }
+      CHECK(marked >= 1);
+      CHECK(marked <= 4); // a block lands on at most the four corners of one cell of the tile's grid
+      ++checked;
+    }
+  }
+  CHECK(checked >= 28);
+}
+
+TEST_CASE("planet_summary_a_sample_that_a_built_block_and_a_dug_block_both_reached_takes_the_sign_of_the_larger_sum_and_a_block_on_another_face_marks_nothing") {
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet(16);
+  planet::VoxelWorld const world = voxelWorldOf(testPlanet);
+  // Two blocks side by side: a pit of 6 x 6 (36 columns: 0.5625 of a block dug) and, next to it, a tower of 8 x 4 (32 columns: 0.5 built). At a coarse level one sample holds both.
+  std::int32_t const blockI = 400000;
+  std::int32_t const blockJ = 400000;
+  auto const summaryOf = [&](std::int32_t pitColumns, std::int32_t towerRows) {
+    std::vector<CellEdit> edits;
+    for (std::int32_t di = 0; di < pitColumns; ++di) {
+      for (std::int32_t dj = 0; dj < pitColumns; ++dj) {
+        std::int32_t const level = planet_test::groundLevelAt(testPlanet, world, 0, blockI + di, blockJ + dj);
+        edits.push_back({Cell{0, blockI + di, blockJ + dj, level}, planet::blocks::air});
+      }
+    }
+    for (std::int32_t di = 0; di < 8; ++di) {
+      for (std::int32_t dj = 0; dj < towerRows; ++dj) {
+        std::int32_t const level = planet_test::groundLevelAt(testPlanet, world, 0, blockI + 8 + di, blockJ + dj);
+        edits.push_back({Cell{0, blockI + 8 + di, blockJ + dj, level + 1}, planet::blocks::stone});
+      }
+    }
+    planet::EditOverlay overlay(world.lattice);
+    auto change = overlay.setMany(edits);
+    REQUIRE(change.has_value());
+    std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay.snapshot();
+    jobs::JobSystem pool(0);
+    planet::EditSummaryTable table(shared(testPlanet), testPlanet.height, world);
+    return table.update(pool, *snapshot, change->columns);
+  };
+  glm::dvec3 const direction = planet::cellCentreDirection(world.lattice, Cell{0, blockI + 8, blockJ + 4, 0});
+  TileKey const key = planet::keyAt(direction, 8);
+  // 36 dug against 32 built: the dug blocks' sum is larger wherever the two land on one sample, and the sample that only the tower reaches (if any) is built.
+  std::shared_ptr<planet::EditSummary const> const moreDug = summaryOf(6, 4);
+  std::optional<planet::TileEdits> const dugTile = planet::splatSummary(testPlanet.shape, key, *moreDug);
+  REQUIRE(dugTile.has_value());
+  float dugSign = 0.0f;
+  for (float const mark : dugTile->mark) {
+    if (std::fabs(mark) == 1.0f) {
+      CHECK((dugSign == 0.0f || dugSign == mark));
+      dugSign = mark;
+    }
+  }
+  CHECK(dugSign == -1.0f);
+  // 4 dug columns against 32 built: the tower's sum is larger.
+  std::shared_ptr<planet::EditSummary const> const moreBuilt = summaryOf(2, 4);
+  std::optional<planet::TileEdits> const builtTile = planet::splatSummary(testPlanet.shape, key, *moreBuilt);
+  REQUIRE(builtTile.has_value());
+  float builtSign = 0.0f;
+  for (float const mark : builtTile->mark) {
+    if (std::fabs(mark) == 1.0f) {
+      CHECK((builtSign == 0.0f || builtSign == mark));
+      builtSign = mark;
+    }
+  }
+  CHECK(builtSign == 1.0f);
+  // The same colony seen by a tile of another face: the smooth kernel reaches it or not, but the marker puts nothing on a tile of a face the block is not on.
+  TileKey other = planet::keyAt(direction, 8);
+  other.face = static_cast<std::uint8_t>((other.face + 3) % 6);
+  std::optional<planet::TileEdits> const away = planet::splatSummary(testPlanet.shape, other, *moreDug);
+  CHECK(!away.has_value());
+}
+
+TEST_CASE("planet_summary_the_marker_makes_a_tile_only_where_a_sample_is_marked_and_a_tile_the_blocks_are_too_far_from_is_nothing_with_it_too") {
+  Colony const colony;
+  planet::Shape const &shape = colony.testPlanet.shape;
+  planet::SplatOptions off;
+  off.marker = false;
+  std::size_t nothing = 0;
+  std::size_t both = 0;
+  std::size_t byMarkerAlone = 0;
+  for (unsigned level = 6; level <= 16; ++level) {
+    auto const across = static_cast<std::int64_t>(1) << level;
+    for (std::int32_t dj = -5; dj <= 5; ++dj) {
+      for (std::int32_t di = -5; di <= 5; ++di) {
+        TileKey const key = colony.tileAt(level, di, dj);
+        if (key.i >= across || key.j >= across) {
+          continue; // off the face
+        }
+        CAPTURE(level);
+        CAPTURE(di);
+        CAPTURE(dj);
+        std::optional<planet::TileEdits> const with = planet::splatSummary(shape, key, *colony.summary);
+        std::optional<planet::TileEdits> const without = planet::splatSummary(shape, key, *colony.summary, off);
+        if (!with.has_value()) {
+          CHECK(!without.has_value()); // the marker never takes a tile away
+          ++nothing;
+          continue;
+        }
+        std::size_t wholeMarks = 0;
+        for (float const mark : with->mark) {
+          wholeMarks += std::fabs(mark) == 1.0f ? 1u : 0u;
+        }
+        if (without.has_value()) {
+          ++both;
+        } else {
+          // A tile that only the marker made has to have a mark: a block that is a candidate but out of the tile's apron and out of the kernel's reach makes no tile (the tile list the streamer works from would grow by tiles that change nothing).
+          CHECK(wholeMarks > 0);
+          ++byMarkerAlone;
+        }
+      }
+    }
+  }
+  MESSAGE(nothing, " tiles with nothing, ", both, " with the kernel's tile and ", byMarkerAlone, " that only the marker made");
+  CHECK(nothing > 500);
+  CHECK(both >= 11);
+}
+
+TEST_CASE("planet_summary_the_coarse_marker_is_exactly_the_samples_that_hold_a_quarter_of_a_block_apron_included_and_changes_no_other_sample") {
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet(16);
+  planet::VoxelWorld const world = voxelWorldOf(testPlanet);
+  planet::Shape const &shape = testPlanet.shape;
+  // A face's middle is a corner of every tile of level 1 and finer, so scattered blocks around it lie against the corners and the aprons of the four tiles that meet there, at every level.
+  auto const centre = static_cast<std::int32_t>(world.lattice.cells / 2);
+  std::vector<CellEdit> edits;
+  for (std::int32_t bj = -6; bj < 6; ++bj) {
+    for (std::int32_t bi = -6; bi < 6; ++bi) {
+      if ((bi * 7 + bj * 13 + 100) % 3 == 0) {
+        continue; // about a third of the blocks are absent
+      }
+      bool const dig = ((bi + 2 * bj) & 1) != 0;
+      for (std::int32_t dj = 0; dj < 8; ++dj) {
+        for (std::int32_t di = 0; di < 8; ++di) {
+          std::int32_t const i = centre + bi * 8 + di;
+          std::int32_t const j = centre + bj * 8 + dj;
+          std::int32_t const level = groundLevelAt(testPlanet, world, 0, i, j);
+          edits.push_back(dig ? CellEdit{Cell{0, i, j, level}, planet::blocks::air} : CellEdit{Cell{0, i, j, level + 1}, planet::blocks::stone});
+        }
+      }
+    }
+  }
+  planet::EditOverlay overlay(world.lattice);
+  auto change = overlay.setMany(edits);
+  REQUIRE(change.has_value());
+  std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay.snapshot();
+  jobs::JobSystem pool(0);
+  planet::EditSummaryTable table(shared(testPlanet), testPlanet.height, world);
+  std::shared_ptr<planet::EditSummary const> const summary = table.update(pool, *snapshot, change->columns);
+  REQUIRE(summary->entries().size() >= 80);
+  double const cellMetres = glm::length(planet::cellCentre(world.lattice, Cell{0, centre + 1, centre, 0}) - planet::cellCentre(world.lattice, Cell{0, centre, centre, 0}));
+  planet::SplatOptions off;
+  off.marker = false;
+  auto const cells = static_cast<std::int32_t>(shape.cells);
+  auto const side = static_cast<std::size_t>(cells + 3);
+  std::size_t tiles = 0;
+  std::size_t wholeSamples = 0;
+  std::size_t apronWholeSamples = 0;
+  std::size_t untouchedSamples = 0;
+  std::size_t wrong = 0;
+  for (unsigned level = 8; level <= 16; ++level) {
+    auto const half = static_cast<std::uint32_t>(std::uint64_t{1} << (level - 1));
+    double const across = static_cast<double>(cells) * static_cast<double>(std::uint64_t{1} << level);
+    for (std::uint32_t tj = half - 1; tj <= half; ++tj) {
+      for (std::uint32_t ti = half - 1; ti <= half; ++ti) {
+        TileKey const key{0, static_cast<std::uint8_t>(level), ti, tj};
+        if (planet::cellSize(shape, key) / cellMetres <= 8.0) {
+          continue; // as fine as a block: ADR 018's tile, tested elsewhere
+        }
+        CAPTURE(level);
+        CAPTURE(ti);
+        CAPTURE(tj);
+        std::optional<planet::TileEdits> const with = planet::splatSummary(shape, key, *summary);
+        std::optional<planet::TileEdits> const without = planet::splatSummary(shape, key, *summary, off);
+        REQUIRE(with.has_value());
+        REQUIRE(without.has_value());
+        ++tiles;
+        // Where each block lies in the tile's own sample units, the way the tile's own grid sees it (a block outside the apron still marks the apron's samples that hold a quarter of it, and the samples outside the apron are not the tile's).
+        struct Place {
+          double u;
+          double v;
+          float built;
+          float dug;
+        };
+        std::vector<Place> places;
+        for (planet::EditSummary::Entry const &entry : summary->entries()) {
+          planet::FacePoint const point = planet::facePointOf(entry.centre);
+          REQUIRE(point.face == key.face);
+          double const u = (point.s + 1.0) * 0.5 * across - static_cast<double>(key.i) * static_cast<double>(cells);
+          double const v = (point.t + 1.0) * 0.5 * across - static_cast<double>(key.j) * static_cast<double>(cells);
+          places.push_back({u, v, entry.summary.built, entry.summary.dug});
+        }
+        for (std::int32_t b = -1; b <= cells + 1; ++b) {
+          for (std::int32_t a = -1; a <= cells + 1; ++a) {
+            double built = 0.0;
+            double dug = 0.0;
+            bool reached = false;
+            bool tie = false;
+            for (Place const &place : places) {
+              double const du = std::fabs(static_cast<double>(a) - place.u);
+              double const dv = std::fabs(static_cast<double>(b) - place.v);
+              double const weight = (du < 1.0 && dv < 1.0) ? (1.0 - du) * (1.0 - dv) : 0.0;
+              if (std::fabs(weight - 0.25) < 1e-9) {
+                tie = true;
+              } else if (weight >= 0.25) {
+                reached = true;
+                built += static_cast<double>(place.built);
+                dug += static_cast<double>(place.dug);
+              }
+            }
+            if (tie) {
+              continue;
+            }
+            std::size_t const at = static_cast<std::size_t>(b + 1) * side + static_cast<std::size_t>(a + 1);
+            if (reached) {
+              wrong += with->mark[at] != (built >= dug ? 1.0f : -1.0f) ? 1 : 0;
+              ++wholeSamples;
+              apronWholeSamples += (a < 0 || b < 0 || a > cells || b > cells) ? 1 : 0;
+            } else {
+              wrong += with->mark[at] != without->mark[at] ? 1 : 0;
+              ++untouchedSamples;
+            }
+          }
+        }
+        CHECK(with->delta == without->delta);
+      }
+    }
+  }
+  MESSAGE(tiles, " tiles, ", wholeSamples, " samples that hold a quarter of a block (", apronWholeSamples, " in an apron) and ", untouchedSamples, " that hold none, ", wrong, " wrong");
+  CHECK(wrong == 0);
+  CHECK(tiles >= 12);
+  CHECK(wholeSamples >= 40);
+  CHECK(apronWholeSamples >= 8);
+}
+
+TEST_CASE("planet_summary_the_sink_of_a_tile_that_only_rises_is_the_largest_rise_of_its_own_samples_neither_the_apron_nor_less_than_the_last_row_and_column") {
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet(16);
+  planet::VoxelWorld const world = voxelWorldOf(testPlanet);
+  planet::Shape const &shape = testPlanet.shape;
+  auto const tower = planet::towerEdits(testPlanet.program, testPlanet.height, world, Cell{0, centreI + 14, centreJ + 14, 0}, 12, 20);
+  REQUIRE(tower.has_value());
+  planet::EditOverlay overlay(world.lattice);
+  auto change = overlay.setMany(*tower);
+  REQUIRE(change.has_value());
+  std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay.snapshot();
+  jobs::JobSystem pool(0);
+  planet::EditSummaryTable table(shared(testPlanet), testPlanet.height, world);
+  std::shared_ptr<planet::EditSummary const> const summary = table.update(pool, *snapshot, change->columns);
+  for (planet::EditSummary::Entry const &entry : summary->entries()) {
+    REQUIRE(entry.summary.deepest == 0.0f); // a tower digs nothing: the sink is its rise alone
+  }
+  glm::dvec3 const direction = planet::cellCentreDirection(world.lattice, Cell{0, centreI + 14, centreJ + 14, 0});
+  auto const cells = static_cast<std::uint32_t>(shape.cells);
+  auto const side = static_cast<std::size_t>(cells + 3);
+  std::size_t tiles = 0;
+  std::size_t apronHoldsMore = 0;
+  std::size_t lastRowOrColumnHoldsMost = 0;
+  std::size_t wrong = 0;
+  for (unsigned level = 12; level <= 20; ++level) {
+    TileKey const home = planet::keyAt(direction, level);
+    for (std::int32_t dj = -2; dj <= 2; ++dj) {
+      for (std::int32_t di = -2; di <= 2; ++di) {
+        TileKey key = home;
+        key.i = static_cast<std::uint32_t>(static_cast<std::int64_t>(home.i) + di);
+        key.j = static_cast<std::uint32_t>(static_cast<std::int64_t>(home.j) + dj);
+        std::optional<planet::TileEdits> const edits = planet::splatSummary(shape, key, *summary);
+        if (!edits.has_value()) {
+          continue;
+        }
+        ++tiles;
+        float own = 0.0f;
+        float all = 0.0f;
+        bool ownMostAtTheEnd = false;
+        for (std::uint32_t row = 0; row < side; ++row) {
+          for (std::uint32_t column = 0; column < side; ++column) {
+            float const delta = edits->delta[row * side + column];
+            all = std::max(all, delta);
+            if (row >= 1 && row <= cells + 1 && column >= 1 && column <= cells + 1) {
+              own = std::max(own, delta);
+            }
+          }
+        }
+        for (std::uint32_t row = 1; row <= cells + 1; ++row) {
+          for (std::uint32_t column = 1; column <= cells + 1; ++column) {
+            if (edits->delta[row * side + column] == own && own > 0.0f && (row == cells + 1 || column == cells + 1)) {
+              ownMostAtTheEnd = true;
+            }
+          }
+        }
+        wrong += edits->sink != own ? 1 : 0;
+        apronHoldsMore += all > own ? 1 : 0;
+        lastRowOrColumnHoldsMost += ownMostAtTheEnd ? 1 : 0;
+      }
+    }
+  }
+  MESSAGE(tiles, " tiles reached; the apron holds a larger rise than the tile's own samples in ", apronHoldsMore, " and the last row or column holds the largest in ", lastRowOrColumnHoldsMost, "; ", wrong, " wrong");
+  CHECK(wrong == 0);
+  CHECK(tiles >= 30);
+  CHECK(apronHoldsMore >= 1);
+  CHECK(lastRowOrColumnHoldsMost >= 1);
+}
+
+TEST_CASE("planet_summary_the_marker_of_two_neighbouring_tiles_agrees_on_the_samples_they_share_at_every_level_wherever_the_colony_lies_against_their_border") {
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet(16);
+  planet::Shape const &shape = testPlanet.shape;
+  planet::VoxelWorld const world = voxelWorldOf(testPlanet);
+  auto const across = static_cast<std::uint64_t>(world.lattice.cells);
+  std::size_t compared = 0;
+  std::size_t shownOnBoth = 0;
+  // Colonies at five places that sit differently against the grids of the tiles of every level. A tile and the one beside it hold the same samples along the border: the last column of the first and its
+  // apron are the first column of the second and its apron, so a sample that one marks and the other does not would be a seam in the mark.
+  for (std::uint64_t place = 0; place < 5; ++place) {
+    std::int32_t const blockI = static_cast<std::int32_t>((across * (230 + place * 131) / 1000) / 8 * 8) + static_cast<std::int32_t>(place * 24);
+    std::int32_t const blockJ = static_cast<std::int32_t>((across * (410 + place * 97) / 1000) / 8 * 8) + static_cast<std::int32_t>(place * 8);
+    std::vector<CellEdit> edits;
+    for (std::int32_t di = 0; di < 8; ++di) {
+      for (std::int32_t dj = 0; dj < 8; ++dj) {
+        std::int32_t const level = planet_test::groundLevelAt(testPlanet, world, 0, blockI + di, blockJ + dj);
+        edits.push_back({Cell{0, blockI + di, blockJ + dj, level}, planet::blocks::air});
+      }
+    }
+    planet::EditOverlay overlay(world.lattice);
+    auto change = overlay.setMany(edits);
+    REQUIRE(change.has_value());
+    std::shared_ptr<planet::EditSnapshot const> const snapshot = overlay.snapshot();
+    jobs::JobSystem pool(0);
+    planet::EditSummaryTable table(shared(testPlanet), testPlanet.height, world);
+    std::shared_ptr<planet::EditSummary const> const summary = table.update(pool, *snapshot, change->columns);
+    glm::dvec3 const direction = planet::cellCentreDirection(world.lattice, Cell{0, blockI + 4, blockJ + 4, 0});
+    double const cellMetres = glm::length(planet::cellCentre(world.lattice, Cell{0, blockI + 1, blockJ, 0}) - planet::cellCentre(world.lattice, Cell{0, blockI, blockJ, 0}));
+    for (unsigned level = 3; level <= 15; ++level) {
+      TileKey const here = planet::keyAt(direction, level);
+      if (planet::cellSize(shape, here) / cellMetres <= 8.0) {
+        continue;
+      }
+      for (int step = 0; step < 4; ++step) {
+        // The tile beside it along i (steps 0 and 1) or along j (2 and 3), on either side.
+        TileKey other = here;
+        std::int64_t const delta = (step % 2 == 0) ? 1 : -1;
+        std::int64_t const moved = static_cast<std::int64_t>(step < 2 ? other.i : other.j) + delta;
+        if (moved < 0 || moved >= (std::int64_t{1} << level)) {
+          continue;
+        }
+        (step < 2 ? other.i : other.j) = static_cast<std::uint32_t>(moved);
+        // `after` is the tile with the larger index along the axis: its sample `a` is the other's `a + cells`.
+        TileKey const before = delta > 0 ? here : other;
+        TileKey const after = delta > 0 ? other : here;
+        std::optional<planet::TileEdits> const first = planet::splatSummary(shape, before, *summary);
+        std::optional<planet::TileEdits> const second = planet::splatSummary(shape, after, *summary);
+        if (!first || !second) {
+          // A tile no block reaches has no marks at all: the other's samples along the border must then be unmarked too.
+          std::optional<planet::TileEdits> const &present = first ? first : second;
+          if (present) {
+            std::uint32_t const side = shape.cells + 3;
+            for (std::uint32_t k = 0; k < side; ++k) {
+              std::uint32_t const column = first ? side - 2 : 1; // the shared column: a = cells of the first (at column cells + 1 with the apron), a = 0 of the second
+              std::size_t const at = (step < 2) ? static_cast<std::size_t>(k) * side + column : static_cast<std::size_t>(column) * side + k;
+              CHECK(std::fabs(present->mark[at]) != 1.0f);
+            }
+          }
+          continue;
+        }
+        std::uint32_t const side = shape.cells + 3;
+        std::uint32_t const cells = shape.cells;
+        // The overlap: three columns (rows) of samples: a = cells - 1, cells, cells + 1 of `before` are a = -1, 0, 1 of `after`.
+        for (std::uint32_t k = 0; k < side; ++k) {
+          for (std::uint32_t d = 0; d < 3; ++d) {
+            std::size_t const inFirst = (step < 2) ? static_cast<std::size_t>(k) * side + (cells + d) : static_cast<std::size_t>(cells + d) * side + k;
+            std::size_t const inSecond = (step < 2) ? static_cast<std::size_t>(k) * side + d : static_cast<std::size_t>(d) * side + k;
+            bool const aMarked = std::fabs(first->mark[inFirst]) == 1.0f;
+            bool const bMarked = std::fabs(second->mark[inSecond]) == 1.0f;
+            ++compared;
+            if (aMarked || bMarked) {
+              CAPTURE(level);
+              CAPTURE(step);
+              CHECK(first->mark[inFirst] == second->mark[inSecond]);
+              shownOnBoth += (aMarked && bMarked) ? 1 : 0;
+            }
+          }
+        }
+      }
+    }
+  }
+  MESSAGE(compared, " samples of neighbouring tiles compared, ", shownOnBoth, " of them marked in both");
+  CHECK(compared > 1000);
+  CHECK(shownOnBoth >= 6); // the colonies do lie on the borders of some of the tiles at some of the levels: the comparison has marks in it
+}
+
 TEST_CASE("planet_summary_the_tile_sinks_far_enough_that_it_lies_under_the_voxels_of_a_crater_and_not_without_it") {
   Colony const colony;
   planet::Shape const &shape = colony.testPlanet.shape;
@@ -875,21 +1471,29 @@ TEST_CASE("planet_summary_what_each_level_shows_of_a_pit_and_a_tower_and_what_it
   struct Row {
     float dent = 0.0f;
     float rise = 0.0f;
+    float markWith = 0.0f;    // the largest |mark| of any sample, with the marker (ADR 019)
+    float markWithout = 0.0f; // and with the smooth kernel alone (ADR 018)
+    std::size_t whole = 0;    // the samples whose mark is a whole one with the marker
   };
   std::map<unsigned, Row> rows;
-  for (unsigned level = 20; level >= 12; --level) {
+  for (unsigned level = 20; level >= 6; --level) {
     double const spacing = static_cast<double>(colony.world.lattice.cells) / (static_cast<double>(std::uint32_t{1} << level) * shape.cells);
     auto const reach = static_cast<std::int32_t>(std::ceil(40.0 / (spacing * shape.cells))) + 1;
     Row row;
     std::size_t moved = 0;
     std::size_t tiles = 0;
     double microseconds = 0.0;
+    double microsecondsWithout = 0.0;
     for (std::int32_t di = -reach; di <= reach; ++di) {
       for (std::int32_t dj = -reach; dj <= reach; ++dj) {
         TileKey const key = colony.tileAt(level, di, dj);
+        auto const beginWithout = std::chrono::steady_clock::now();
+        std::optional<planet::TileEdits> const without = planet::splatSummary(shape, key, *colony.summary, planet::SplatOptions{false});
+        microsecondsWithout += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - beginWithout).count();
         auto const begin = std::chrono::steady_clock::now();
         std::optional<planet::TileEdits> const edits = planet::splatSummary(shape, key, *colony.summary);
         microseconds += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begin).count();
+        CHECK((!without.has_value() || edits.has_value())); // the marker only adds: a tile the smooth kernel reaches is reached with it too
         if (!edits) {
           continue;
         }
@@ -899,15 +1503,161 @@ TEST_CASE("planet_summary_what_each_level_shows_of_a_pit_and_a_tower_and_what_it
           row.rise = std::max(row.rise, delta);
           moved += delta != 0.0f ? 1 : 0;
         }
+        for (float const mark : edits->mark) {
+          row.markWith = std::max(row.markWith, std::fabs(mark));
+          row.whole += std::fabs(mark) == 1.0f ? 1 : 0;
+        }
+        if (without) {
+          for (float const mark : without->mark) {
+            row.markWithout = std::max(row.markWithout, std::fabs(mark));
+          }
+        }
       }
     }
     rows[level] = row;
     MESSAGE("level ", level, ": spacing ", spacing, " cells, kernel ", std::max(8.0, spacing), " cells, the deepest dent ", row.dent, " m (the pit's fullest block: 2.8 of 5), the highest rise ", row.rise,
-            " m (the tower's block: 1.3 of 9), ", moved, " samples moved in ", tiles, " tiles, ", microseconds / static_cast<double>(std::max<std::size_t>(tiles, 1)), " us a tile");
+            " m (the tower's block: 1.3 of 9), ", moved, " samples moved in ", tiles, " tiles, ", microseconds / static_cast<double>(std::max<std::size_t>(tiles, 1)), " us a tile with the marker and ", microsecondsWithout / static_cast<double>(std::max<std::size_t>(tiles, 1)), " without it; the largest mark ", row.markWithout, " with the smooth kernel alone, ",
+            row.markWith, " with the marker (", row.whole, " samples of a whole mark)");
+    if (spacing > 8.0) {
+      // Seen from a tile coarser than a block the smooth kernel gives less than the ramp's half (so the colony is not on the screen) and the marker gives a whole mark, at every one of these levels.
+      CHECK(row.markWithout < 0.5f);
+      CHECK(row.markWith == 1.0f);
+      CHECK(row.whole >= 1);
+    } else {
+      // A tile as fine as a block is ADR 018's: the marker adds nothing to it.
+      CHECK(row.markWith == row.markWithout);
+    }
   }
   // The finest tiles show the pit's block means (a dent of about 2.7 m and a rise of about 1.3 m); the coarsest here show less than a hundredth of a metre of them.
   CHECK(rows[20].dent > 2.0f);
   CHECK(rows[20].rise > 1.0f);
   CHECK(rows[12].dent < 0.05f);
   CHECK(rows[12].rise < 0.05f);
+}
+
+TEST_CASE("planet_summary_a_table_keeps_the_lattice_of_its_world_empty_or_not_and_a_table_without_a_program_is_a_failed_check") {
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet(16);
+  planet::VoxelWorld world = voxelWorldOf(testPlanet);
+  // A lattice that is not the default one: turned so that a place far from the unturned cube's face centre is home.
+  world.lattice = planet::makeLattice(world.shape.radius, planet::turnHomeToFaceCentre(glm::normalize(glm::dvec3(0.3, 0.5, 0.8))));
+  planet::Lattice const defaults;
+  REQUIRE(!(world.lattice.orientation == defaults.orientation));
+  planet::EditSummaryTable table(shared(testPlanet), testPlanet.height, world);
+  CHECK(table.current()->empty());
+  CHECK(table.current()->lattice().orientation == world.lattice.orientation);
+  CHECK(table.current()->lattice().cells == world.lattice.cells);
+  CHECK(table.current()->lattice().baseRadius == world.lattice.baseRadius);
+  std::vector<CellEdit> const edits = colonyEdits(testPlanet, world, 0, centreI + 10, centreJ + 10);
+  planet::EditOverlay overlay(world.lattice);
+  auto change = overlay.setMany(edits);
+  REQUIRE(change.has_value());
+  jobs::JobSystem pool(0);
+  std::shared_ptr<planet::EditSummary const> const summary = table.update(pool, *overlay.snapshot(), change->columns);
+  CHECK(!summary->empty());
+  CHECK(summary->lattice().orientation == world.lattice.orientation);
+  CHECK(summary->lattice().cells == world.lattice.cells);
+  CHECK(summary->lattice().baseRadius == world.lattice.baseRadius);
+
+  struct Handler {
+    static std::size_t &count() {
+      static std::size_t value = 0;
+      return value;
+    }
+    static void handle(assertion::Failure const &) { ++count(); }
+  };
+  assertion::ScopedHandler const handler(&Handler::handle);
+  Handler::count() = 0;
+  { planet::EditSummaryTable fine(shared(testPlanet), testPlanet.height, world); }
+  CHECK(Handler::count() == 0);
+  { planet::EditSummaryTable bad(nullptr, testPlanet.height, world); }
+  CHECK(Handler::count() == 1);
+}
+
+TEST_CASE("planet_summary_neighbouring_tiles_agree_on_the_heights_and_marks_of_the_samples_they_share_apron_included_and_a_tile_that_is_made_has_something_in_it") {
+  Colony const colony;
+  planet::Shape const &shape = colony.testPlanet.shape;
+  std::uint32_t const side = shape.cells + 3;
+  std::uint32_t const cells = shape.cells;
+  std::size_t compared = 0;
+  std::size_t shown = 0;
+  std::size_t made = 0;
+  std::size_t none = 0;
+  for (unsigned level = 10; level <= 20; ++level) {
+    auto const across = std::int64_t{1} << level;
+    for (std::int32_t dj = -3; dj <= 3; ++dj) {
+      for (std::int32_t di = -3; di <= 3; ++di) {
+        TileKey const key = colony.tileAt(level, di, dj);
+        for (int axis = 0; axis < 2; ++axis) {
+          TileKey next = key;
+          (axis == 0 ? next.i : next.j) += 1;
+          if (key.i >= across || key.j >= across || next.i >= across || next.j >= across) {
+            continue;
+          }
+          CAPTURE(level);
+          CAPTURE(di);
+          CAPTURE(dj);
+          CAPTURE(axis);
+          std::optional<planet::TileEdits> const first = planet::splatSummary(shape, key, *colony.summary);
+          std::optional<planet::TileEdits> const second = planet::splatSummary(shape, next, *colony.summary);
+          for (std::optional<planet::TileEdits> const *tile : {&first, &second}) {
+            if (!tile->has_value()) {
+              ++none;
+              continue;
+            }
+            ++made;
+            bool something = false;
+            for (std::size_t n = 0; n < (*tile)->delta.size(); ++n) {
+              something = something || (*tile)->delta[n] != 0.0f || (*tile)->mark[n] != 0.0f;
+            }
+            CHECK(something); // a tile that is returned is not a tile of zeros: that is what "no block reaches it" is for
+          }
+          // The overlap: three columns (rows) of samples, a = cells - 1, cells and cells + 1 of the first are a = -1, 0 and 1 of the second. A tile that is not made is a tile of zeros.
+          for (std::uint32_t k = 0; k < side; ++k) {
+            for (std::uint32_t d = 0; d < 3; ++d) {
+              std::size_t const inFirst = axis == 0 ? static_cast<std::size_t>(k) * side + (cells + d) : static_cast<std::size_t>(cells + d) * side + k;
+              std::size_t const inSecond = axis == 0 ? static_cast<std::size_t>(k) * side + d : static_cast<std::size_t>(d) * side + k;
+              float const aDelta = first ? first->delta[inFirst] : 0.0f;
+              float const bDelta = second ? second->delta[inSecond] : 0.0f;
+              float const aMark = first ? first->mark[inFirst] : 0.0f;
+              float const bMark = second ? second->mark[inSecond] : 0.0f;
+              ++compared;
+              CHECK(aDelta == bDelta);
+              CHECK(aMark == bMark);
+              shown += (aDelta != 0.0f || aMark != 0.0f) ? 1 : 0;
+            }
+          }
+        }
+      }
+    }
+  }
+  MESSAGE(compared, " shared samples compared, ", shown, " of them moved or marked; ", made, " tiles made and ", none, " not");
+  CHECK(compared > 5000);
+  CHECK(shown >= 100);
+  CHECK(made >= 20);
+}
+
+TEST_CASE("planet_summary_a_column_given_the_wrong_number_of_heights_is_summarized_as_nothing_and_is_not_read_past_them") {
+  Colony const colony;
+  struct Handler {
+    static std::size_t &count() {
+      static std::size_t value = 0;
+      return value;
+    }
+    static void handle(assertion::Failure const &) { ++count(); }
+  };
+  assertion::ScopedHandler const handler(&Handler::handle); // a debug build's assertion says so first, and the code goes on to refuse it the way a release build does
+  Handler::count() = 0;
+  ColumnKey const column{0, (centreI + 14) / 32, (centreJ + 14) / 32};
+  std::vector<float> const right(planet::surfaceCount, 0.0f);
+  planet::ColumnBlocks const known = planet::summarizeColumn(colony.world, right, column, *colony.snapshot);
+  std::size_t withEdits = 0;
+  for (BlockSummary const &block : known) {
+    withEdits += block.empty() ? 0 : 1;
+  }
+  REQUIRE(withEdits > 0); // the column does hold edits, so an empty answer below is the refusal and not an empty column
+  std::vector<float> const few(4, 0.0f);
+  planet::ColumnBlocks const blocks = planet::summarizeColumn(colony.world, few, column, *colony.snapshot);
+  for (BlockSummary const &block : blocks) {
+    CHECK(block.empty());
+  }
 }

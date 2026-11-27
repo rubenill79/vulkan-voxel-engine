@@ -201,8 +201,12 @@ TEST_CASE("planet_edits_file_every_refusal_names_the_file_the_place_and_what_is_
   CHECK(refusalOf(with("ci", "-1")).find("not one of the lattice's") != std::string::npos);
   CHECK(refusalOf(with("cj", "-1")).find("not one of the lattice's") != std::string::npos);
   auto const chunksAcross = planet::makeLattice(earthRadius).cells / planet::chunkCells;
-  CHECK(refusalOf(with("ci", std::to_string(chunksAcross))).find("not one of the lattice's") != std::string::npos);
-  CHECK(refusalOf(with("cj", std::to_string(chunksAcross))).find("not one of the lattice's") != std::string::npos);
+  CHECK(refusalOf(with("ci", std::to_string(chunksAcross))).find("$.chunks[0]: the chunk column (" + std::to_string(chunksAcross) + ", 0) is not one of the lattice's (" + std::to_string(chunksAcross) +
+                                                                  " chunks a side)") != std::string::npos);
+  CHECK(refusalOf(with("cj", std::to_string(chunksAcross))).find("$.chunks[0]: the chunk column (0, " + std::to_string(chunksAcross) + ") is not one of the lattice's (" + std::to_string(chunksAcross) +
+                                                                  " chunks a side)") != std::string::npos);
+  CHECK(planet::loadEditsJson(planet::makeLattice(earthRadius), with("ci", std::to_string(chunksAcross - 1))).has_value());
+  CHECK(planet::loadEditsJson(planet::makeLattice(earthRadius), with("cj", std::to_string(chunksAcross - 1))).has_value());
   CHECK(refusalOf(with("ck", "33554432")).find("$.chunks[0].ck: the chunk layer 33554432 is beyond") != std::string::npos);
   CHECK(refusalOf(with("ck", "-33554433")).find("$.chunks[0].ck: the chunk layer -33554433 is beyond") != std::string::npos);
   CHECK(!refusalOf(with("ck", "33554432")).empty());

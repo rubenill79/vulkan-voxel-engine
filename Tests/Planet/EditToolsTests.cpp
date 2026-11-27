@@ -119,6 +119,7 @@ TEST_CASE("planet_tools_refuse_what_they_cannot_make_and_say_why") {
   CHECK(message(planet::towerEdits(testPlanet.program, testPlanet.height, world, ok, 1, 0)).find("height is from 1 to 256") != std::string::npos);
   CHECK(message(planet::towerEdits(testPlanet.program, testPlanet.height, world, ok, 1, 257)).find("height is from 1 to 256") != std::string::npos);
   CHECK(message(planet::towerEdits(testPlanet.program, testPlanet.height, world, ok, 1, 256)).empty());
+  CHECK(message(planet::towerEdits(testPlanet.program, testPlanet.height, world, ok, 1, 1)).empty()); // the least a tower may be: one cell high
   // A world that is not the lattice's own (a shape that fails the check) is refused with the check's words.
   planet::VoxelWorld broken = world;
   broken.shape.radius = world.shape.radius * 2.0;
@@ -178,4 +179,58 @@ TEST_CASE("planet_tools_what_they_make_is_dug_or_built_in_the_voxels_and_in_the_
   }
   CHECK(dug == doctest::Approx(static_cast<double>(discColumns)));
   CHECK(built == doctest::Approx(49.0)); // 7 x 7 columns
+}
+
+TEST_CASE("planet_tools_a_footprint_may_touch_the_first_and_last_column_of_a_face_in_i_and_in_j_and_the_least_crater_and_the_widest_tower_are_made") {
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet();
+  planet::VoxelWorld const world = planet_test::voxelWorldOf(testPlanet);
+  auto const message = [](auto const &result) { return result.has_value() ? std::string() : result.error(); };
+  auto const crater = [&](Cell centre, std::int32_t radius) { return message(planet::craterEdits(testPlanet.program, testPlanet.height, world, centre, radius)); };
+  auto const last = static_cast<std::int32_t>(world.lattice.cells) - 1;
+  // A footprint of 6 cells reaches column 0 from cell 6 and the face's last column from `last - 6`, along i and along j, and crosses the edge from one cell beyond.
+  CHECK(crater(Cell{0, 6, centreJ, 0}, 6).empty());
+  CHECK(crater(Cell{0, centreI, 6, 0}, 6).empty());
+  CHECK(crater(Cell{1, last - 6, centreJ, 0}, 6).empty());
+  CHECK(crater(Cell{1, centreI, last - 6, 0}, 6).empty());
+  CHECK(crater(Cell{0, 5, centreJ, 0}, 6).find("crosses the edge of face 0") != std::string::npos);
+  CHECK(crater(Cell{0, centreI, 5, 0}, 6).find("crosses the edge of face 0") != std::string::npos);
+  CHECK(crater(Cell{1, last - 5, centreJ, 0}, 6).find("crosses the edge of face 1") != std::string::npos);
+  CHECK(crater(Cell{1, centreI, last - 5, 0}, 6).find("crosses the edge of face 1") != std::string::npos);
+  // The smallest crater (radius 1) is made, and the widest tower (half a width of 64: 129 x 129 columns).
+  Cell const ok{0, centreI, centreJ, 0};
+  auto const one = planet::craterEdits(testPlanet.program, testPlanet.height, world, ok, 1);
+  REQUIRE(one.has_value());
+  CHECK(!one->empty());
+  auto const widest = planet::towerEdits(testPlanet.program, testPlanet.height, world, ok, 64, 1);
+  REQUIRE(widest.has_value());
+  CHECK(widest->size() == 129u * 129u);
+}
+
+TEST_CASE("planet_tools_a_tower_stands_on_the_ground_of_each_of_its_own_columns_where_the_ground_is_not_flat") {
+  planet_test::TestPlanet const testPlanet = planet_test::makeTestPlanet();
+  planet::VoxelWorld const world = planet_test::voxelWorldOf(testPlanet);
+  constexpr std::int32_t half = 5;
+  constexpr std::int32_t height = 3;
+  auto const tower = planet::towerEdits(testPlanet.program, testPlanet.height, world, Cell{0, centreI, centreJ, 0}, half, height);
+  REQUIRE(tower.has_value());
+  CHECK(tower->size() == static_cast<std::size_t>((2 * half + 1) * (2 * half + 1) * height));
+  std::map<std::pair<std::int32_t, std::int32_t>, std::vector<std::int32_t>> columns;
+  for (CellEdit const &edit : *tower) {
+    CHECK(edit.block == planet::blocks::stone);
+    columns[{edit.cell.i, edit.cell.j}].push_back(edit.cell.k);
+  }
+  std::set<std::int32_t> grounds;
+  for (std::int32_t dj = -half; dj <= half; ++dj) {
+    for (std::int32_t di = -half; di <= half; ++di) {
+      std::int32_t const ground = planet_test::groundLevelAt(testPlanet, world, 0, centreI + di, centreJ + dj);
+      grounds.insert(ground);
+      auto const at = columns.find({centreI + di, centreJ + dj});
+      REQUIRE(at != columns.end());
+      REQUIRE(at->second.size() == static_cast<std::size_t>(height));
+      for (std::int32_t h = 1; h <= height; ++h) {
+        CHECK(at->second[static_cast<std::size_t>(h - 1)] == ground + h); // from the ground up, in the column's own ground
+      }
+    }
+  }
+  CHECK(grounds.size() >= 2); // the test means something only where the ground changes under the tower
 }

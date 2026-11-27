@@ -66,6 +66,66 @@ Reach reachOf(Shape const &shape, Lattice const &lattice, TileKey key) {
   return reach;
 }
 
+/**
+ * The presence marker of a tile coarser than a block (ADR 019): each candidate block lands on the samples of the tile's own grid that hold at least a quarter of it by bilinear weight, in the tile's own
+ * sample coordinates (`facePointOf` of the block's direction), so that **the nearest corner of the cell that holds the block always does** (the four weights sum to 1) whatever the lattice's turn against
+ * the tile. A sample that blocks landed on takes +1 when their built fractions sum to at least their dug fractions and -1 when they sum to less: the smooth mark it had is replaced. A block on another face
+ * of the cube puts nothing (the smooth kernel is clipped at a cube's edge in the same way), and a sample outside the apron (-1 to `cells + 1`) is not the tile's, so it is skipped. Returns whether any sample was marked.
+ */
+bool markPresence(Shape const &shape, TileKey key, std::span<EditSummary::Entry const *const> candidates, TileEdits &edits, std::uint32_t side) {
+  std::vector<double> built;
+  std::vector<double> dug;
+  double const across = static_cast<double>(shape.cells) * static_cast<double>(std::uint64_t{1} << key.level);
+  double const firstI = static_cast<double>(key.i) * static_cast<double>(shape.cells);
+  double const firstJ = static_cast<double>(key.j) * static_cast<double>(shape.cells);
+  for (EditSummary::Entry const *entry : candidates) {
+    if (entry->summary.built == 0.0f && entry->summary.dug == 0.0f) {
+      continue;
+    }
+    FacePoint const point = facePointOf(entry->centre);
+    if (point.face != key.face) {
+      continue;
+    }
+    // The block's middle in the tile's sample units: sample `a` of the tile is at `a`, so the apron runs from -1 to `cells + 1`.
+    double const u = (point.s + 1.0) * 0.5 * across - firstI;
+    double const v = (point.t + 1.0) * 0.5 * across - firstJ;
+    double const lowU = std::floor(u);
+    double const lowV = std::floor(v);
+    double const fractionU = u - lowU;
+    double const fractionV = v - lowV;
+    for (int db = 0; db < 2; ++db) {
+      for (int da = 0; da < 2; ++da) {
+        double const weight = (da == 0 ? 1.0 - fractionU : fractionU) * (db == 0 ? 1.0 - fractionV : fractionV);
+        if (weight < 0.25) {
+          continue;
+        }
+        double const a = lowU + static_cast<double>(da);
+        double const b = lowV + static_cast<double>(db);
+        // Sample (a, b) is at column a + 1 and row b + 1 of the grid with its apron.
+        if (a < -1.0 || b < -1.0 || a > static_cast<double>(shape.cells) + 1.0 || b > static_cast<double>(shape.cells) + 1.0) {
+          continue;
+        }
+        if (built.empty()) {
+          built.assign(edits.mark.size(), 0.0);
+          dug.assign(edits.mark.size(), 0.0);
+        }
+        std::size_t const at = static_cast<std::size_t>(b + 1.0) * side + static_cast<std::size_t>(a + 1.0);
+        built[at] += static_cast<double>(entry->summary.built);
+        dug[at] += static_cast<double>(entry->summary.dug);
+      }
+    }
+  }
+  bool marked = false;
+  for (std::size_t at = 0; at < built.size(); ++at) {
+    if (built[at] == 0.0 && dug[at] == 0.0) {
+      continue;
+    }
+    edits.mark[at] = built[at] >= dug[at] ? 1.0f : -1.0f;
+    marked = true;
+  }
+  return marked;
+}
+
 } // namespace
 
 ColumnBlocks summarizeColumn(VoxelWorld const &world, std::span<float const> heights, ColumnKey column, EditSnapshot const &edits) {
@@ -205,7 +265,7 @@ std::shared_ptr<EditSummary const> EditSummaryTable::update(jobs::JobSystem &job
   return current_;
 }
 
-std::optional<TileEdits> splatSummary(Shape const &shape, TileKey key, EditSummary const &summary) {
+std::optional<TileEdits> splatSummary(Shape const &shape, TileKey key, EditSummary const &summary, SplatOptions options) {
   if (summary.empty()) {
     return std::nullopt;
   }
@@ -263,6 +323,9 @@ std::optional<TileEdits> splatSummary(Shape const &shape, TileKey key, EditSumma
       edits.delta[at] = static_cast<float>(delta);
       edits.mark[at] = static_cast<float>(std::clamp(mark, -1.0, 1.0));
     }
+  }
+  if (options.marker && width > blockCellsD) {
+    any = markPresence(shape, key, candidates, edits, side) || any;
   }
   if (!any) {
     return std::nullopt;

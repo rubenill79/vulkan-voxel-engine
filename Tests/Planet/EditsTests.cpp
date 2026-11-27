@@ -199,6 +199,13 @@ TEST_CASE("planet_edits_a_batch_with_one_bad_edit_changes_nothing_and_says_which
   CHECK(refusedReplace.error().find("edit 1: ") == 0);
   CHECK(overlay.editCount() == 1u); // a refused replace keeps what was there
   CHECK(overlay.get(Cell{0, 1, 1, 1}).has_value());
+  // The bad edit may be the first: the checks of a replacement start at the first edit, and nothing is cleared before they are done.
+  auto refusedFirst = overlay.replace(std::vector<CellEdit>{{Cell{9, 7, 7, 7}, 1}});
+  REQUIRE(!refusedFirst.has_value());
+  CHECK(refusedFirst.error().find("edit 0: ") == 0);
+  CHECK(overlay.editCount() == 1u);
+  CHECK(overlay.get(Cell{0, 1, 1, 1}).has_value());
+  CHECK(overlay.revision() == revision);
 }
 
 TEST_CASE("planet_edits_a_snapshot_is_the_overlay_as_it_was_the_same_object_until_a_change_and_never_changes") {
@@ -239,6 +246,16 @@ TEST_CASE("planet_edits_a_snapshot_is_the_overlay_as_it_was_the_same_object_unti
   CHECK(three->find(planet::chunkOf(Cell{4, 100, 200, 300})) == two->find(planet::chunkOf(Cell{4, 100, 200, 300})));
   CHECK(three->find(planet::chunkOf(Cell{5, 1, 1, 1})) != nullptr);
   CHECK(two->find(planet::chunkOf(Cell{5, 1, 1, 1})) == nullptr);
+
+  // A write of what a chunk already holds changes nothing, and the chunk's list stays the very one the snapshots hold (not an equal copy of it).
+  auto const unchanged = overlay.set(Cell{5, 1, 1, 1}, planet::blocks::stone);
+  REQUIRE(unchanged.has_value());
+  CHECK(unchanged->empty());
+  CHECK(overlay.snapshot() == three); // no change: the same snapshot
+  REQUIRE(overlay.set(Cell{4, 100, 200, 302}, planet::blocks::stone).has_value());
+  auto const four = overlay.snapshot();
+  CHECK(four != three);
+  CHECK(four->find(planet::chunkOf(Cell{5, 1, 1, 1})) == three->find(planet::chunkOf(Cell{5, 1, 1, 1})));
 }
 
 TEST_CASE("planet_edits_the_overlay_agrees_with_a_plain_map_over_random_batches_clears_and_replacements") {
@@ -331,6 +348,7 @@ TEST_CASE("planet_edits_the_overlay_agrees_with_a_plain_map_over_random_batches_
       }
       auto const result = overlay.replace(batch);
       REQUIRE(result.has_value());
+      CHECK(result->cells == model.size() + next.size()); // the cells it cleared and the cells it set
       // Every place of the old edits and of the new ones is in the change.
       for (auto const &[cell, value] : model) {
         CHECK(std::binary_search(result->chunks.begin(), result->chunks.end(), planet::chunkOf(cell)));

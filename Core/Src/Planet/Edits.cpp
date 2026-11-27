@@ -258,8 +258,7 @@ std::expected<EditChange, std::string> EditOverlay::replace(std::span<CellEdit c
     return std::unexpected(made.error()); // cannot happen after the checks above
   }
   if (revision_ != revision) {
-    revision_ = revision + 1; // a replacement is one change, not a clear and a batch
-    cached_.reset();
+    revision_ = revision + 1; // a replacement is one change, not a clear and a batch (the cached snapshot was dropped by the clear and the batch: nothing took one in between)
   }
   change.cells += made->cells;
   change.chunks.insert(change.chunks.end(), made->chunks.begin(), made->chunks.end());
