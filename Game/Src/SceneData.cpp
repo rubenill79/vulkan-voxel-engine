@@ -205,6 +205,12 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
       }
       resolved.voxels = std::move(chunks);
     }
+    if (planet.atmosphere) {
+      if (std::optional<std::string> const problem = atmosphere::checkAtmosphere(*planet.atmosphere, resolved.shape.radius)) {
+        return fail("atmosphere", std::format("is not usable: {}", *problem));
+      }
+      resolved.atmosphere = *planet.atmosphere;
+    }
     world.planet = std::move(resolved);
   }
   return world;

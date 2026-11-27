@@ -17,6 +17,7 @@
 
 #include "Assert/Assert.hpp"
 #include "Assets/AssetResources.hpp"
+#include "Atmosphere/Atmosphere.hpp"
 #include "Edit/Document.hpp"
 #include "Edit/Walk.hpp"
 #include "Gen/Evaluate.hpp"
@@ -40,6 +41,7 @@
 #include "Planet/Stream.hpp"
 #include "Planet/Voxels.hpp"
 #include "Profiler/Profiler.hpp"
+#include "SceneAtmosphere.hpp"
 #include "SceneCheck.hpp"
 #include "SceneData.hpp"
 #include "SceneState.hpp"
@@ -89,8 +91,18 @@ bool sameVoxelsEntry(std::optional<SceneVoxels> const &a, std::optional<SceneVox
   return !a || (a->home == b->home && a->loadRadius == b->loadRadius && a->handOverDrop == b->handOverDrop && a->memoryMb == b->memoryMb);
 }
 
+bool sameAirEntry(std::optional<atmosphere::AtmosphereDesc> const &a, std::optional<atmosphere::AtmosphereDesc> const &b) {
+  if (a.has_value() != b.has_value()) {
+    return false;
+  }
+  return !a || (a->height == b->height && a->rayleighScattering == b->rayleighScattering && a->rayleighScaleHeight == b->rayleighScaleHeight &&
+                a->mieScattering == b->mieScattering && a->mieAbsorption == b->mieAbsorption && a->mieScaleHeight == b->mieScaleHeight && a->mieAnisotropy == b->mieAnisotropy &&
+                a->ozoneAbsorption == b->ozoneAbsorption && a->ozoneCenter == b->ozoneCenter && a->ozoneHalfWidth == b->ozoneHalfWidth && a->groundAlbedo == b->groundAlbedo &&
+                a->sunAngularRadius == b->sunAngularRadius);
+}
+
 bool samePlanetEntry(ScenePlanet const &a, ScenePlanet const &b) {
-  return sameVoxelsEntry(a.voxels, b.voxels) && a.graph == b.graph && a.output == b.output && a.frame == b.frame && a.radius == b.radius && a.seaLevel == b.seaLevel && a.hasSea == b.hasSea &&
+  return sameVoxelsEntry(a.voxels, b.voxels) && sameAirEntry(a.atmosphere, b.atmosphere) && a.graph == b.graph && a.output == b.output && a.frame == b.frame && a.radius == b.radius && a.seaLevel == b.seaLevel && a.hasSea == b.hasSea &&
          a.lowestHeight == b.lowestHeight && a.highestHeight == b.highestHeight && a.steepestSlope == b.steepestSlope && a.seed == b.seed && a.cells == b.cells &&
          a.finestLevel == b.finestLevel && a.pixelsPerCell == b.pixelsPerCell && a.tileMemoryMb == b.tileMemoryMb && a.ramp == b.ramp && a.tint == b.tint;
 }
@@ -198,6 +210,110 @@ void checkRefusals(Checker &check, SceneFile const &file) {
     SceneState state;
     check(state.apply(copy).has_value() && state.world().planet && !state.world().planet->voxels, "a planet with `voxels` null is tiles only, and a scene");
   }
+  // The air's entry (ADR 020): the whole entry is named, `$.planet.atmosphere`, with the model's own sentence after it.
+  auto const refusesAir = [&](std::string_view what, std::string_view word, auto const &change) {
+    SceneFile copy = file;
+    change(*copy.planet->atmosphere);
+    SceneState state;
+    std::expected<void, std::string> const applied = state.apply(copy);
+    check(!applied && contains(applied.error(), "$.planet.atmosphere") && contains(applied.error(), word),
+          std::format("an atmosphere with {} is refused, the sentence names $.planet.atmosphere and {}{}", what, word, applied ? "" : ": " + applied.error()));
+  };
+  refusesAir("a height of 0", "height", [](atmosphere::AtmosphereDesc &a) { a.height = 0.0; });
+  refusesAir("a height over half the planet", "height", [](atmosphere::AtmosphereDesc &a) { a.height = 4.0e6; });
+  refusesAir("a Rayleigh scale height that is not a number", "Rayleigh scale height", [](atmosphere::AtmosphereDesc &a) { a.rayleighScaleHeight = nan; });
+  refusesAir("a negative Mie scattering", "Mie scattering", [](atmosphere::AtmosphereDesc &a) { a.mieScattering.y = -1.0; });
+  refusesAir("a Mie anisotropy of 1", "Mie anisotropy", [](atmosphere::AtmosphereDesc &a) { a.mieAnisotropy = 1.0; });
+  refusesAir("an albedo of 2", "ground albedo", [](atmosphere::AtmosphereDesc &a) { a.groundAlbedo.x = 2.0f; });
+  refusesAir("a sun of no size", "sun", [](atmosphere::AtmosphereDesc &a) { a.sunAngularRadius = 0.0; });
+  {
+    SceneFile copy = file;
+    copy.planet->atmosphere.reset();
+    SceneState state;
+    check(state.apply(copy).has_value() && state.world().planet && !state.world().planet->atmosphere, "a planet with `atmosphere` null has no air, and is a scene");
+  }
+}
+
+/**
+ * What the scene gives the air (ADR 020): the camera's height and the vertical from the frame tree in `double`, none where the camera is past the limit or the planet has no
+ * air, the vertical turned into the camera's own axes when the camera is in another frame, and the sun's colour at the ground by the sun's height.
+ */
+void checkAir(Checker &check, SceneState const &state) {
+  World const &world = state.world();
+  ResolvedPlanet const &config = *world.planet;
+  check(config.atmosphere.has_value() && config.atmosphere->height == 60000.0, "the scene's planet has Earth's air, 60 km deep");
+  constexpr glm::vec3 sunColor{3.0f, 2.85f, 2.6f};
+  auto const cameraAt = [&](std::string const &place) {
+    auto const found = std::ranges::find(world.places, place, &ResolvedPlace::name);
+    ENGINE_CHECK(found != world.places.end(), "a place of the planet scene is missing");
+    scene::Camera camera;
+    camera.frame = found->frame;
+    camera.position = found->position;
+    return camera;
+  };
+  glm::vec3 const noon(0.0f, 0.0f, 1.0f);
+  for (std::string const &place : {std::string("Orbit"), std::string("300 km up"), std::string("3 km up"), std::string("On the ground"), std::string("Across the edge")}) {
+    scene::Camera const camera = cameraAt(place);
+    std::optional<atmosphere::AtmosphereFrame> const frame = makeAtmosphereFrame(config, state.tree(), state.locals(), camera, noon, sunColor, 1.5f);
+    check(frame.has_value(), std::format("the camera at \"{}\" is given an atmosphere", place));
+    if (!frame) {
+      continue;
+    }
+    // The cross-check goes the other way round: the camera in the planet's own frame, through the tree, in `double`.
+    glm::dvec3 const inPlanet = state.tree().transform(state.locals(), camera.position, camera.frame, config.frame);
+    double const radius = glm::length(inPlanet);
+    check(std::abs(frame->cameraHeight - std::max(radius - config.shape.radius, 0.0)) < 1e-6,
+          std::format("\"{}\": the height is {:.3f} m over the radius, as the planet frame's own position says", place, frame->cameraHeight));
+    check(std::abs(glm::length(frame->up) - 1.0) < 1e-12, std::format("\"{}\": the vertical is a unit vector", place));
+    glm::dvec3 const centre = state.tree().transform(state.locals(), glm::dvec3(0.0), config.frame, camera.frame);
+    glm::dvec3 const expectedUp = glm::normalize(camera.position - centre);
+    check(glm::length(frame->up - expectedUp) < 1e-12, std::format("\"{}\": the vertical points from the planet's centre to the camera in the camera's axes", place));
+    check(frame->planetRadius == config.shape.radius && frame->sunDirection == noon && frame->sunColor == sunColor && frame->aspect == 1.5f,
+          std::format("\"{}\": the radius, the sun and the aspect are the scene's", place));
+  }
+  // Past the limit, at the centre and with no air: none.
+  check(!makeAtmosphereFrame(config, state.tree(), state.locals(), cameraAt("1 AU out"), noon, sunColor, 1.0f).has_value(), "1 AU out the camera is given no atmosphere (past 1e9 m)");
+  check(makeAtmosphereFrame(config, state.tree(), state.locals(), cameraAt("The moon"), noon, sunColor, 1.0f).has_value(), "at the Moon, 3.8e8 m away, it is (the Earth's air is a thin ring there)");
+  {
+    scene::Camera centre;
+    centre.frame = config.frame;
+    centre.position = glm::dvec3(0.0);
+    check(!makeAtmosphereFrame(config, state.tree(), state.locals(), centre, noon, sunColor, 1.0f).has_value(), "a camera at the planet's centre is given none");
+    scene::Camera under = centre;
+    under.position = glm::dvec3(0.0, 0.0, config.shape.radius - 5000.0);
+    std::optional<atmosphere::AtmosphereFrame> const below = makeAtmosphereFrame(config, state.tree(), state.locals(), under, noon, sunColor, 1.0f);
+    check(below && below->cameraHeight == 0.0, "a camera under the sphere is on it: the height is held at 0");
+  }
+  ResolvedPlanet bare = config;
+  bare.atmosphere.reset();
+  check(!makeAtmosphereFrame(bare, state.tree(), state.locals(), cameraAt("On the ground"), noon, sunColor, 1.0f).has_value(), "a planet with no atmosphere gives none");
+
+  // The sun's colour at the ground: by the sun's height over the horizon at the camera.
+  std::optional<atmosphere::AtmosphereFrame> const sky = makeAtmosphereFrame(config, state.tree(), state.locals(), cameraAt("On the ground"), noon, sunColor, 1.0f);
+  check(sky.has_value(), "the camera on the ground has a sky to take the sun's colour from");
+  if (sky) {
+    auto const colourAt = [&](double elevationDegrees) {
+      // A sun `elevationDegrees` over the horizon: the vertical turned toward any direction at right angles to it.
+      glm::dvec3 const up = sky->up;
+      glm::dvec3 const helper = std::abs(up.y) < 0.9 ? glm::dvec3(0.0, 1.0, 0.0) : glm::dvec3(1.0, 0.0, 0.0);
+      glm::dvec3 const side = glm::normalize(glm::cross(up, helper));
+      double const e = elevationDegrees * 0.017453292519943295;
+      atmosphere::AtmosphereFrame copy = *sky;
+      copy.sunDirection = glm::vec3(up * std::sin(e) + side * std::cos(e));
+      return groundSunColor(copy);
+    };
+    glm::vec3 const zenith = colourAt(90.0);
+    glm::vec3 const high = colourAt(30.0);
+    glm::vec3 const low = colourAt(3.0);
+    glm::vec3 const night = colourAt(-10.0);
+    check(zenith.x < sunColor.x && zenith.x > 0.8f * sunColor.x && zenith.z < zenith.x && zenith.z > 0.5f * sunColor.z,
+          std::format("the sun at the zenith is a little dimmer and a little redder than it is above the air: ({:.3f}, {:.3f}, {:.3f}) of ({}, {}, {})", zenith.x, zenith.y, zenith.z,
+                      sunColor.x, sunColor.y, sunColor.z));
+    check(high.x < zenith.x && high.z < zenith.z, "at 30 degrees it is dimmer than at the zenith in red and in blue");
+    check(low.x < high.x * 0.8f && low.z / low.x < 0.5f * (high.z / high.x),
+          std::format("at 3 degrees it is much dimmer and much redder: the blue to red ratio is {:.3f} against {:.3f} at 30", low.z / low.x, high.z / high.x));
+    check(night == glm::vec3(0.0f), "with the sun under the horizon the ground gets none of it");
+  }
 }
 
 /** Ticking `planet` in the Inspector gives the scene's own planet (the same reason as the terrain's: an entry that is only defaults has to work). */
@@ -224,6 +340,7 @@ void checkTicked(Checker &check, SceneFile const &file) {
     check(a.radius == b.radius && a.seaLevel == b.seaLevel && a.hasSea == b.hasSea && a.lowestHeight == b.lowestHeight && a.highestHeight == b.highestHeight &&
               a.steepestSlope == b.steepestSlope && a.seed == b.seed && a.cells == b.cells && a.finestLevel == b.finestLevel,
           "and the scene's own shape: radius, sea, range, slope, seed, cells and finest level");
+    check(sameAirEntry(ticked.atmosphere, scene.atmosphere) && ticked.atmosphere.has_value(), "and its air: Earth's atmosphere");
     check(ticked.voxels.has_value() && scene.voxels.has_value() && ticked.voxels->home == scene.voxels->home && ticked.voxels->field.loadRadius == scene.voxels->field.loadRadius &&
               ticked.voxels->field.budgetBytes == scene.voxels->field.budgetBytes && ticked.voxels->handOver.drop == scene.voxels->handOver.drop &&
               ticked.voxels->world.lattice.orientation == scene.voxels->world.lattice.orientation,
@@ -956,6 +1073,7 @@ int runPlanetCheck(app::Application &application, std::string const &scenePath) 
   check(samePlanetEntry(*file->planet, ScenePlanet{}), "the scene's planet entry is the entry's defaults, field by field");
   checkTicked(check, *file);
   checkRefusals(check, *file);
+  checkAir(check, state);
 
   // The generator document and the picture of the colours go through the importers.
   assets::AssetResources<gen::GraphFile> graphs(application.assets(), application.bus(), assets::typedJsonDecoder<gen::GraphFile>());

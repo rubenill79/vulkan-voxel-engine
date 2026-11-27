@@ -25,6 +25,7 @@
 #include "Assets/AssetDatabase.hpp"
 #include "Assets/AssetResources.hpp"
 #include "Assets/Importers.hpp"
+#include "Atmosphere/AtmospherePass.hpp"
 #include "BindlessRig.hpp"
 #include "Graph/Execute.hpp"
 #include "Gen/Generator.hpp"
@@ -136,6 +137,7 @@ std::vector<std::uint8_t> flatPng(std::uint8_t red, std::uint8_t green, std::uin
 struct SceneWorld {
   SceneWorld() {
     setup.files.set("shaders/scene.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/scene.slang"));
+    setup.files.set("shaders/atmosphere.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/atmosphere.slang"));
     database = std::make_unique<assets::AssetDatabase>(setup.config());
     REQUIRE(database->addImporter(std::make_unique<SlangImporter>()));
     REQUIRE(database->addImporter(std::make_unique<assets::JsonImporter>()));
@@ -314,7 +316,15 @@ struct SceneStage {
         return graph::RecordFunction([this](graph::PassContext &context) { uploader->record(context.frame()); });
       });
     }
-    graph::ImageId const hdr = pass->addScene(frameGraph, meshes, {pixelWidth, pixelHeight}, constants, list, &shot.stats);
+    graph::ImageId depth;
+    graph::ImageId const hdr = pass->addScene(frameGraph, meshes, {pixelWidth, pixelHeight}, constants, list, &shot.stats, &depth);
+    // The atmosphere (ADR 020), when a test asks for it, sits between the scene and the present pass: the present pass reads what the composite wrote.
+    graph::ImageId toPresent = hdr;
+    if (atmospherePass && atmosphereFrame) {
+      atmosphereFrame->aspect = static_cast<float>(pixelWidth) / static_cast<float>(pixelHeight);
+      atmosphereConstants = atmosphere::makeAtmosphereConstants(*atmosphereFrame);
+      toPresent = atmospherePass->addAtmosphere(frameGraph, hdr, depth, {pixelWidth, pixelHeight}, atmosphereConstants, &atmosphereStats);
+    }
     graph::ImageImport import;
     import.desc = graph::ImageDesc{target->format(), target->extent()};
     import.image = target->color().handle();
@@ -324,7 +334,7 @@ struct SceneStage {
     import.usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc;
     graph::ImageId const back = frameGraph.importImage("target", import);
     // The target is cleared to magenta: a pixel the present pass did not write is easy to see.
-    pass->addPresent(frameGraph, hdr, back, target->format(),
+    pass->addPresent(frameGraph, toPresent, back, target->format(),
                      PresentOptions{.exposure = exposure, .encodeSrgb = encodeSrgb, .clear = presentClear}, &shot.presented);
     Frame run = frame;
     if (runSlot) {
@@ -356,7 +366,8 @@ struct SceneStage {
     Shot shot;
     for (int i = 0; i < limit; ++i) {
       shot = shoot(camera, items, sun, exposure, encodeSrgb);
-      if (shot.found == items.size() && shot.stats.pipelineReady && shot.presented) {
+      bool const airReady = !atmospherePass || !atmosphereFrame || atmosphereStats.pipelinesReady;
+      if (shot.found == items.size() && shot.stats.pipelineReady && shot.presented && airReady) {
         break;
       }
       pipelines->waitIdle();
@@ -365,6 +376,13 @@ struct SceneStage {
   }
 
   Pixel pixel(Shot const &shot, std::uint32_t x, std::uint32_t y) const { return at(shot.pixels, pixelWidth, x, y); }
+
+  /** The atmosphere's passes for the frames that follow (ADR 020); `atmosphereFrame` says what the sky is made of, and a frame with none is drawn without them. */
+  void useAtmosphere(gpu::World &world) {
+    auto made = atmosphere::AtmospherePass::create(*world.device, *set, *pipelines, 2, {});
+    REQUIRE_MESSAGE(made.has_value(), made.error());
+    atmospherePass = std::move(*made);
+  }
 
   SceneWorld &assets;
   std::uint32_t pixelWidth;
@@ -377,6 +395,10 @@ struct SceneStage {
   std::unique_ptr<PipelineLibrary> pipelines;
   std::optional<OffscreenTarget> target;
   std::unique_ptr<ScenePass> pass;
+  std::unique_ptr<atmosphere::AtmospherePass> atmospherePass;
+  std::optional<atmosphere::AtmosphereFrame> atmosphereFrame;
+  atmosphere::AtmosphereConstants atmosphereConstants{};
+  atmosphere::AtmosphereStats atmosphereStats;
   std::unique_ptr<graph::Executor> executor;
   graph::Graph frameGraph;
   graph::ExecuteStats lastRun;
@@ -2602,4 +2624,487 @@ TEST_CASE("the_hand_over_gives_the_same_picture_far_from_the_origin_and_a_draw_w
   CHECK(plain.tile == planetPicture * planetPicture);
   PaintCounts const handedOver = countPaint(stage, nearOrigin);
   CHECK(handedOver.neither == 0);
+}
+
+// ---- The atmosphere (Docs/adr/020-the-atmosphere.md) ----
+//
+// The sky and the air in front of a surface, drawn by the three full-screen passes and read back, held to `atmosphere::skyReference`: the same light by direct integration with no table
+// (96 steps, Psi evaluated at each of them). The picture is tone-mapped by the present pass, so the comparison decodes the byte back to a linear value (the exposure is chosen so that the
+// brightest expected channel lands at a half, where a byte is worth about 2% of a value) and measures each channel's error against the expected value plus 2% of the brightest. Measured when
+// this was written: the worst error is 1.6% by day, 1.3% at sunset, 1.4% at the limb and 2.6% for the quad in the air, and the bounds are 4% and 5%. (The day sky was 6.4% off before the
+// multiple-scattering table's lowest row was moved a metre above the surface: from the surface itself every ray down has length 0 and the ground's bounce is skipped.)
+
+namespace {
+
+constexpr double airPlanetRadius = 6371000.0;
+constexpr std::uint32_t airSide = 64;
+
+/** The inverse of `shown`: a byte of the sRGB-encoded, Reinhard-mapped picture back to the linear value that made it. */
+double decodeShown(std::uint8_t byte, double exposure) {
+  double const encoded = static_cast<double>(byte) / 255.0;
+  double const mapped = std::min(encoded <= 0.04045 ? encoded / 12.92 : std::pow((encoded + 0.055) / 1.055, 2.4), 0.9995);
+  return mapped / (1.0 - mapped) / exposure;
+}
+
+double largestOf(glm::dvec3 const &value) { return std::max({value.x, value.y, value.z}); }
+
+/** The view ray of a pixel's centre in the axes of the camera's frame: what the composite shader makes from the constants, made here from the camera's own numbers. */
+glm::dvec3 viewOf(Camera const &camera, std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height) {
+  double const tanHalf = std::tan(static_cast<double>(camera.verticalFov) * 0.5);
+  double const aspect = static_cast<double>(width) / static_cast<double>(height);
+  double const ndcX = (static_cast<double>(x) + 0.5) / static_cast<double>(width) * 2.0 - 1.0;
+  double const ndcY = (static_cast<double>(y) + 0.5) / static_cast<double>(height) * 2.0 - 1.0;
+  return glm::normalize(glm::mat3_cast(camera.orientation) * glm::dvec3(ndcX * tanHalf * aspect, -ndcY * tanHalf, -1.0));
+}
+
+/** A camera that looks along `yaw` (about +Y, 0 looks along -Z, +90 degrees along -X) and `pitch` up. +Y is the planet's vertical in these tests. */
+Camera lookingAt(double yawDegrees, double pitchDegrees, float verticalFovDegrees) {
+  Camera camera;
+  camera.verticalFov = glm::radians(verticalFovDegrees);
+  camera.nearPlane = 0.1f;
+  camera.orientation = glm::angleAxis(glm::radians(yawDegrees), glm::dvec3(0, 1, 0)) * glm::angleAxis(glm::radians(pitchDegrees), glm::dvec3(1, 0, 0));
+  return camera;
+}
+
+Sun sunAt(double azimuthDegrees, double elevationDegrees, glm::vec3 color) {
+  double const az = glm::radians(azimuthDegrees);
+  double const el = glm::radians(elevationDegrees);
+  Sun sun;
+  // Azimuth 0 is toward -Z, 90 toward -X, like the camera's yaw.
+  sun.direction = glm::vec3(static_cast<float>(-std::sin(az) * std::cos(el)), static_cast<float>(std::sin(el)), static_cast<float>(-std::cos(az) * std::cos(el)));
+  sun.color = color;
+  sun.ambient = glm::vec3(0.0f);
+  return sun;
+}
+
+struct AirView {
+  atmosphere::AtmosphereDesc desc;
+  double height = 2.0;
+  Camera camera;
+  Sun sun;
+  bool multipleScattering = true;
+};
+
+atmosphere::AtmosphereFrame frameOf(AirView const &view) {
+  atmosphere::AtmosphereFrame frame;
+  frame.desc = view.desc;
+  frame.planetRadius = airPlanetRadius;
+  frame.cameraHeight = view.height;
+  frame.camera = view.camera;
+  frame.sunDirection = view.sun.direction;
+  frame.sunColor = view.sun.color;
+  frame.up = glm::dvec3(0.0, 1.0, 0.0);
+  frame.multipleScattering = view.multipleScattering;
+  return frame;
+}
+
+/** What the picture should hold at a pixel, linear: `scene * transmittance + illuminance * in-scattered`, from the reference. `distance` is how far the surface is (none: the sky). */
+glm::dvec3 expectedAt(AirView const &view, glm::dvec3 const &direction, std::optional<double> distance, glm::dvec3 const &scene) {
+  atmosphere::Shell const shell = atmosphere::shellOf(view.desc, airPlanetRadius);
+  atmosphere::SkyQuery query;
+  query.height = view.height;
+  query.view = direction;
+  query.sun = glm::normalize(glm::dvec3(view.sun.direction));
+  query.distance = distance;
+  query.steps = 96;
+  query.multipleScattering = view.multipleScattering;
+  atmosphere::Sky const sky = atmosphere::skyReference(view.desc, shell, query);
+  glm::dvec3 const illuminance = glm::dvec3(view.sun.color) * std::numbers::pi;
+  return scene * sky.transmittance + illuminance * sky.inScattered;
+}
+
+struct SkyPixel {
+  std::uint32_t x = 0;
+  std::uint32_t y = 0;
+  /** The surface's distance and colour, or none for the sky. */
+  std::optional<double> distance;
+  glm::dvec3 scene{0.0};
+};
+
+struct SkyResult {
+  /** The worst error over the pixels and channels, measured against the expected value plus 2% of the brightest expected channel of the picture. */
+  double worst = 0.0;
+  double peak = 0.0;
+  /** The exposure the picture was tone-mapped with: the brightest expected channel at a half. */
+  double exposure = 1.0;
+  std::vector<glm::dvec3> expected;
+  std::vector<glm::dvec3> actual;
+  Shot shot;
+};
+
+/** Draw the sky of `view` and compare the pixels in `pixels` with the reference. The scene's items are drawn as well. */
+SkyResult compareSky(SceneStage &stage, AirView const &view, std::vector<SkyPixel> const &pixels, std::vector<Item> const &items = {}) {
+  SkyResult result;
+  stage.atmosphereFrame = frameOf(view);
+  for (SkyPixel const &pixel : pixels) {
+    glm::dvec3 const direction = viewOf(view.camera, pixel.x, pixel.y, stage.pixelWidth, stage.pixelHeight);
+    result.expected.push_back(expectedAt(view, direction, pixel.distance, pixel.scene));
+    result.peak = std::max(result.peak, largestOf(result.expected.back()));
+  }
+  double const exposure = 0.5 / std::max(result.peak, 1e-6);
+  result.exposure = exposure;
+  result.shot = stage.settle(view.camera, items, view.sun, static_cast<float>(exposure));
+  for (std::size_t i = 0; i < pixels.size(); ++i) {
+    Pixel const shown = stage.pixel(result.shot, pixels[i].x, pixels[i].y);
+    glm::dvec3 const actual(decodeShown(shown.r, exposure), decodeShown(shown.g, exposure), decodeShown(shown.b, exposure));
+    result.actual.push_back(actual);
+    for (int c = 0; c < 3; ++c) {
+      double const error = std::abs(actual[c] - result.expected[i][c]) / (result.expected[i][c] + 0.02 * result.peak);
+      result.worst = std::max(result.worst, error);
+    }
+  }
+  return result;
+}
+
+std::vector<SkyPixel> columnOfSky(std::uint32_t firstRow, std::uint32_t lastRow, std::uint32_t step, std::uint32_t x = airSide / 2) {
+  std::vector<SkyPixel> pixels;
+  for (std::uint32_t y = firstRow; y <= lastRow; y += step) {
+    pixels.push_back({x, y, std::nullopt, glm::dvec3(0.0)});
+  }
+  return pixels;
+}
+
+bool airShaderOk(SceneWorld &assets) {
+  auto const shader = assets.shaderResources->acquire("shaders/atmosphere.slang");
+  if (!shader.isReady()) {
+    FAIL_CHECK("the atmosphere shader did not compile: " << shader.error());
+    return false;
+  }
+  return true;
+}
+
+} // namespace
+
+TEST_CASE("the_sky_seen_from_the_ground_matches_the_reference_by_day_looking_away_from_the_sun_and_toward_a_low_sun") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(airShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = airSide, .height = airSide});
+  stage.useAtmosphere(world);
+
+  // By day, the sun 40 degrees up toward -X; the camera looks the other way, 20 degrees up, with a field of 100 degrees: from 30 degrees below the horizon to 70 above it.
+  AirView day;
+  day.camera = lookingAt(-90.0, 20.0, 100.0f);
+  day.sun = sunAt(90.0, 40.0, glm::vec3(1.0f));
+  SkyResult const away = compareSky(stage, day, columnOfSky(4, 60, 4));
+  REQUIRE(away.shot.presented);
+  REQUIRE(stage.atmosphereStats.pipelinesReady);
+  MESSAGE("day, away from the sun: worst error ", away.worst, ", peak ", away.peak);
+  CHECK(away.worst < 0.04);
+  // The sky is bluer overhead than at the horizon: the reference's own ordering is what the picture must show (not only a number within a tolerance).
+  // Row 4 looks 68 degrees up, row 40 about 2 degrees up.
+  CHECK(away.actual[0].z / away.actual[0].x > away.actual[9].z / away.actual[9].x);
+
+  // The same sky toward the sun, 20 degrees below it: Mie's forward lobe is in the picture.
+  AirView toward = day;
+  toward.camera = lookingAt(90.0, 20.0, 100.0f);
+  SkyResult const into = compareSky(stage, toward, columnOfSky(8, 60, 4));
+  MESSAGE("day, toward the sun: worst error ", into.worst, ", peak ", into.peak);
+  CHECK(into.worst < 0.04);
+
+  // A low sun, 1.5 degrees up, with a wide disk (3 degrees across a pixel of 0.6) so that it is in the picture: the sky next to it is red and orange.
+  AirView sunset;
+  sunset.desc.sunAngularRadius = 0.05;
+  sunset.camera = lookingAt(90.0, 8.0, 40.0f);
+  sunset.sun = sunAt(90.0, 1.5, glm::vec3(1.0f));
+  SkyResult const low = compareSky(stage, sunset, columnOfSky(2, 28, 4, 20));
+  MESSAGE("sunset: worst error ", low.worst, ", peak ", low.peak);
+  CHECK(low.worst < 0.04);
+  // The disk itself: the pixel the sun is in is far brighter than the sky beside it, and white (the reference's number is over what a byte holds).
+  glm::dvec3 const sunView = glm::normalize(glm::dvec3(sunset.sun.direction));
+  std::uint32_t diskX = 0;
+  std::uint32_t diskY = 0;
+  double best = -2.0;
+  for (std::uint32_t y = 0; y < airSide; ++y) {
+    for (std::uint32_t x = 0; x < airSide; ++x) {
+      double const alignment = glm::dot(viewOf(sunset.camera, x, y, airSide, airSide), sunView);
+      if (alignment > best) {
+        best = alignment;
+        diskX = x;
+        diskY = y;
+      }
+    }
+  }
+  REQUIRE(best > std::cos(sunset.desc.sunAngularRadius));
+  Pixel const disk = stage.pixel(low.shot, diskX, diskY);
+  Pixel const far = stage.pixel(low.shot, diskX > 32 ? 4 : 60, diskY);
+  CHECK(disk.r >= 250);
+  CHECK(disk.g >= 235);
+  CHECK(static_cast<int>(disk.g) > static_cast<int>(far.g) + 30);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_limb_of_a_planet_seen_from_orbit_matches_the_reference_the_air_above_it_and_the_planet_below_it") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(airShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = airSide, .height = airSide});
+  stage.useAtmosphere(world);
+
+  // 400 km up, looking 20 degrees under the horizontal with a field of 40 degrees: the limb of the planet is 19.8 degrees under it, in the middle of the picture. Above it is the air
+  // seen edge on, black space over it; below it the planet's own surface, where no scene is drawn and the ray ends at the sphere. The day side, the sun 30 degrees up behind the camera.
+  AirView orbit;
+  orbit.height = 400000.0;
+  orbit.camera = lookingAt(0.0, -20.0, 40.0f);
+  orbit.sun = sunAt(180.0, 30.0, glm::vec3(1.0f));
+  SkyResult const limb = compareSky(stage, orbit, columnOfSky(2, 62, 4));
+  REQUIRE(stage.atmosphereStats.pipelinesReady);
+  MESSAGE("limb: worst error ", limb.worst, ", peak ", limb.peak);
+  CHECK(limb.worst < 0.04);
+  // Space is black high in the picture; the air is a bright band that the limb ends.
+  CHECK(limb.expected.front().x < 0.001 * limb.peak);
+  CHECK(limb.actual.front().x < 0.03 * limb.peak);
+  double brightest = 0.0;
+  for (glm::dvec3 const &value : limb.actual) {
+    brightest = std::max(brightest, largestOf(value));
+  }
+  CHECK(brightest > 0.3 * limb.peak);
+
+  // Far enough that no ray of the picture meets the atmosphere (a camera 2,000 km up looking away from the planet): the scene's own picture, black.
+  AirView away;
+  away.height = 2000000.0;
+  away.camera = lookingAt(0.0, 70.0, 40.0f);
+  away.sun = sunAt(180.0, 30.0, glm::vec3(1.0f));
+  SkyResult const space = compareSky(stage, away, columnOfSky(4, 60, 8));
+  CHECK(space.peak == 0.0);
+  for (glm::dvec3 const &value : space.actual) {
+    CHECK(value.x < 0.002);
+  }
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_surface_in_the_air_is_dimmed_and_whitened_by_its_distance_and_the_sky_around_it_matches_the_reference") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("grey", "[0.5,0.5,0.5,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(airShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = airSide, .height = airSide});
+  stage.useAtmosphere(world);
+
+  // A grey quad of 8 km across, 20 km ahead of a camera on the ground, facing it; the sun is 30 degrees up behind the camera, so the quad's own light is 0.5 times the sun's colour times
+  // cos(30) (the scene shader's), and what reaches the eye is that through 20 km of air plus the air's light.
+  AirView view;
+  view.camera = lookingAt(0.0, 0.0, 90.0f);
+  view.sun = sunAt(180.0, 30.0, glm::vec3(1.0f));
+  Placement placement;
+  placement.position = {0.0, 0.0, -20000.0};
+  placement.scale = 4000.0;
+  std::vector<Item> const items{{"models/grey.gltf", placement, glm::vec4(1.0f)}};
+  double const lit = 0.5 * std::cos(glm::radians(30.0));
+  std::vector<SkyPixel> pixels;
+  for (std::uint32_t y : {28u, 32u, 36u}) {
+    for (std::uint32_t x : {28u, 32u, 36u}) {
+      double const distance = 20000.0 / -viewOf(view.camera, x, y, airSide, airSide).z;
+      pixels.push_back({x, y, distance, glm::dvec3(lit)});
+    }
+  }
+  // And the sky above the quad's top edge and either side of it.
+  for (SkyPixel const &sky : columnOfSky(4, 16, 6)) {
+    pixels.push_back(sky);
+  }
+  pixels.push_back({6, 32, std::nullopt, glm::dvec3(0.0)});
+  pixels.push_back({58, 32, std::nullopt, glm::dvec3(0.0)});
+  SkyResult const result = compareSky(stage, view, pixels, items);
+  REQUIRE(result.shot.found == 1);
+  REQUIRE(stage.atmosphereStats.pipelinesReady);
+  MESSAGE("a quad 20 km away: worst error ", result.worst, ", peak ", result.peak);
+  CHECK(result.worst < 0.05);
+  glm::dvec3 const middle = result.actual[4];
+  MESSAGE("the quad lit with ", lit, " is seen as ", middle.x, " ", middle.y, " ", middle.z, " (expected ", result.expected[4].x, " ", result.expected[4].y, " ", result.expected[4].z, ")");
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("an_atmosphere_with_no_air_changes_nothing_and_a_frame_without_the_passes_is_the_scene_alone") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("quad", "[1,1,1,1]", fourColorPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(airShaderOk(assets));
+  SceneStage stage(world, assets);
+  std::vector<Item> const items{{"models/quad.gltf", {}, glm::vec4(1.0f)}};
+  Shot const plain = stage.settle(frontCamera(), items, straightOn());
+  REQUIRE(plain.presented);
+
+  // The passes are added and the air is empty (every coefficient zero): the composite's output is the scene, to the byte.
+  stage.useAtmosphere(world);
+  AirView vacuum;
+  vacuum.desc.rayleighScattering = glm::dvec3(0.0);
+  vacuum.desc.mieScattering = glm::dvec3(0.0);
+  vacuum.desc.mieAbsorption = glm::dvec3(0.0);
+  vacuum.desc.ozoneAbsorption = glm::dvec3(0.0);
+  vacuum.camera = frontCamera();
+  vacuum.sun = straightOn();
+  stage.atmosphereFrame = frameOf(vacuum);
+  Shot const empty = stage.settle(frontCamera(), items, straightOn());
+  REQUIRE(stage.atmosphereStats.pipelinesReady);
+  REQUIRE(empty.presented);
+  int different = 0;
+  for (std::uint32_t y = 0; y < side; ++y) {
+    for (std::uint32_t x = 0; x < side; ++x) {
+      if (!near(stage.pixel(empty, x, y), stage.pixel(plain, x, y), 1)) {
+        ++different;
+      }
+    }
+  }
+  CHECK(different == 0);
+
+  // With the air back, the same scene is not the same picture (the background is the sky now), so the passes did something.
+  AirView earth;
+  earth.camera = frontCamera();
+  earth.sun = straightOn();
+  stage.atmosphereFrame = frameOf(earth);
+  Shot const withAir = stage.settle(frontCamera(), items, straightOn());
+  int changed = 0;
+  for (std::uint32_t y = 0; y < side; ++y) {
+    for (std::uint32_t x = 0; x < side; ++x) {
+      if (!near(stage.pixel(withAir, x, y), stage.pixel(plain, x, y), 1)) {
+        ++changed;
+      }
+    }
+  }
+  CHECK(changed > 0);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_air_of_a_planet_seen_from_the_moons_distance_still_matches_the_reference_in_float") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(airShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = airSide, .height = airSide});
+  stage.useAtmosphere(world);
+
+  // 3.74e8 m over the surface, 3.8e8 from the centre (the Moon's distance), looking straight at the planet with a field of 4 degrees: the disk is 0.96 degrees in radius, 15 pixels, and the
+  // air is 0.9% of that, a seventh of a pixel. What is held is that the shader, made in float, gives what the reference gives in double for the rays through the disk: the ray's closest
+  // approach is made from the camera's distance of 3.8e8, where a float's spacing is 32 metres.
+  AirView moon;
+  moon.height = 3.74e8;
+  moon.camera = lookingAt(0.0, -90.0, 4.0f);
+  moon.sun = sunAt(0.0, 90.0, glm::vec3(1.0f));
+  // The sun is over the camera's side of the planet and a little off the vertical, so that the disk is lit across (a full disk, no terminator).
+  moon.sun.direction = glm::normalize(glm::vec3(0.35f, 0.9f, 0.1f));
+  std::vector<SkyPixel> pixels = columnOfSky(14, 50, 2);
+  for (std::uint32_t x : {20u, 44u}) {
+    pixels.push_back({x, 32, std::nullopt, glm::dvec3(0.0)});
+  }
+  SkyResult const result = compareSky(stage, moon, pixels);
+  REQUIRE(stage.atmosphereStats.pipelinesReady);
+  MESSAGE("the planet from 3.8e8 m: worst error ", result.worst, ", peak ", result.peak);
+  CHECK(result.worst < 0.03);
+
+  // And at the limit the scene gives the air, 1e9 m from the centre (a float's spacing there is 64 m), with a field of 1.6 degrees: the disk is 0.37 degrees in radius, 14 pixels.
+  AirView limit = moon;
+  limit.height = 1.0e9 - airPlanetRadius;
+  limit.camera = lookingAt(0.0, -90.0, 1.6f);
+  SkyResult const far = compareSky(stage, limit, columnOfSky(14, 50, 2));
+  MESSAGE("the planet from 1e9 m: worst error ", far.worst, ", peak ", far.peak);
+  // Every row but the one next to the limb is within 2%; that row is 6.7% off. A tangent ray's brightness changes by a factor of e for each scale height (8 km) of its lowest point, so the
+  // few hundred metres that a float direction cannot place at a billion metres (6e-8 of it is 60 m, a few operations deep) are the 6.7%, and are a thousandth of a pixel of shift.
+  CHECK(far.worst < 0.08);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_atmospheres_tables_are_made_once_and_again_only_when_the_description_changes") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(airShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = airSide, .height = airSide});
+  stage.useAtmosphere(world);
+
+  AirView day;
+  day.camera = lookingAt(-90.0, 20.0, 100.0f);
+  day.sun = sunAt(90.0, 40.0, glm::vec3(1.0f));
+  SkyResult const first = compareSky(stage, day, columnOfSky(4, 60, 8));
+  REQUIRE(stage.atmosphereStats.pipelinesReady);
+  CHECK(first.worst < 0.04);
+  CHECK(stage.atmosphereStats.tablesMade == 1);
+
+  // The camera, its height, the sun and the sun's size move: the tables are what they were, and the frame has no pass that writes them.
+  AirView moved = day;
+  moved.camera = lookingAt(30.0, 5.0, 80.0f);
+  moved.height = 1500.0;
+  moved.sun = sunAt(200.0, 12.0, glm::vec3(2.0f, 1.8f, 1.5f));
+  moved.desc.sunAngularRadius = 0.01;
+  SkyResult const cached = compareSky(stage, moved, columnOfSky(4, 60, 8));
+  CHECK(stage.atmosphereStats.tablesMade == 1);
+  CHECK(!stage.atmosphereStats.tablesInFrame);
+  CHECK(cached.worst < 0.04);
+
+  // The same view with tables made in its own first frame, in another stage: the picture of the kept tables is that picture, byte for byte.
+  {
+    SceneStage fresh(world, assets, StageOptions{.width = airSide, .height = airSide});
+    fresh.useAtmosphere(world);
+    fresh.atmosphereFrame = frameOf(moved);
+    Shot const again = fresh.settle(moved.camera, {}, moved.sun, static_cast<float>(cached.exposure));
+    CHECK(fresh.atmosphereStats.tablesMade == 1);
+    CHECK(again.pixels == cached.shot.pixels);
+  }
+
+  // The air's numbers change: the tables are made again, in the frame that needs them, and the picture is the new air's, held to the reference.
+  std::uint32_t const liveSlots = stage.set->counts().live;
+  AirView redder = moved;
+  redder.desc.rayleighScattering = glm::dvec3(30.0, 13.558, 5.802);
+  SkyResult const changed = compareSky(stage, redder, columnOfSky(4, 60, 8));
+  CHECK(stage.atmosphereStats.tablesMade == 2);
+  CHECK(changed.worst < 0.04);
+  Shot const after = stage.shoot(redder.camera, {}, redder.sun, static_cast<float>(changed.exposure));
+  CHECK(!stage.atmosphereStats.tablesInFrame);
+  CHECK(stage.atmosphereStats.tablesMade == 2);
+  CHECK(after.pixels == changed.shot.pixels);
+  // The old tables' two slots went back (a leak would be two more for each change of the air).
+  CHECK(stage.set->counts().live == liveSlots);
+
+  // The multiple scattering and the camera's height are not the tables' (the first is a switch the composite reads, the second the axis they are looked up by).
+  AirView plain = redder;
+  plain.multipleScattering = false;
+  plain.height = 9000.0;
+  (void)compareSky(stage, plain, columnOfSky(4, 60, 8));
+  CHECK(stage.atmosphereStats.tablesMade == 2);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_atmosphere_shaders_numbers_are_the_models") {
+  // The shader cannot include a header of Core: the numbers the reference and the shader must share are written twice, and this holds the two to each other (a step count that
+  // drifts in one is a sky that the reference no longer describes).
+  std::string const source = readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/atmosphere.slang");
+  REQUIRE(!source.empty());
+  auto const constantOf = [&](std::string const &name) {
+    std::string const key = " " + name + " = ";
+    std::size_t const at = source.find(key);
+    REQUIRE_MESSAGE(at != std::string::npos, "the shader has no constant named " << name);
+    CHECK_MESSAGE(source.find(key, at + 1) == std::string::npos, name << " is defined twice");
+    return std::stod(source.substr(at + key.size()));
+  };
+  CHECK(constantOf("transmittanceWidth") == atmosphere::transmittanceWidth);
+  CHECK(constantOf("transmittanceHeight") == atmosphere::transmittanceHeight);
+  CHECK(constantOf("multiScatterSize") == atmosphere::multiScatterSize);
+  CHECK(constantOf("transmittanceSteps") == atmosphere::transmittanceSteps);
+  CHECK(constantOf("multiScatterDirections") == atmosphere::multiScatterDirections);
+  CHECK(constantOf("multiScatterSteps") == atmosphere::multiScatterSteps);
+  CHECK(constantOf("minSkySteps") == atmosphere::minSkySteps);
+  CHECK(constantOf("maxSkySteps") == atmosphere::maxSkySteps);
+  CHECK(constantOf("metresPerSkyStep") == atmosphere::metresPerSkyStep);
+  CHECK(constantOf("goldenAngle") == doctest::Approx(2.399963229728653).epsilon(1e-15));
 }

@@ -70,10 +70,11 @@ public:
    * image, for the passes that read it.
    *
    * The pass writes the constants and the draws to the frame slot's buffer when it records. **`constants`, `list` and `stats` must outlive
-   * `Executor::run`**, which is when the function the pass returns runs; `stats`, when not null, is written then.
+   * `Executor::run`**, which is when the function the pass returns runs; `stats`, when not null, is written then. `depth`, when not null, is set to the depth image (reverse-Z,
+   * cleared to 0, so a pixel that holds 0 was never drawn: ADR 020 reads it for the air in front of a surface and for the sky).
    */
   graph::ImageId addScene(graph::Graph &graph, graph::MemoryId meshes, vk::Extent2D extent, FrameConstants const &constants, SceneList const &list,
-                          SceneStats *stats = nullptr);
+                          SceneStats *stats = nullptr, graph::ImageId *depth = nullptr);
 
   /**
    * @brief Add the present pass: a full-screen triangle that tone-maps `hdr` into `destination` (an image of `destinationFormat`),

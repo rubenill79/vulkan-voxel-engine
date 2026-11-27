@@ -5,11 +5,13 @@
 #include <filesystem>
 #include <format>
 #include <initializer_list>
+#include <numbers>
 
 #include <imgui.h>
 
 #include "Assert/Assert.hpp"
 #include "Logging/Log.hpp"
+#include "SceneAtmosphere.hpp"
 
 namespace game {
 
@@ -103,6 +105,12 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
     return std::unexpected(std::format("cannot make the scene pass: {}", pass.error()));
   }
   view->pass_ = std::move(*pass);
+  std::expected<std::unique_ptr<atmosphere::AtmospherePass>, std::string> air =
+      atmosphere::AtmospherePass::create(viewer.device(), viewer.bindless(), viewer.pipelines(), viewer.frames().framesInFlight(), atmosphere::AtmospherePass::Options{});
+  if (!air) {
+    return std::unexpected(std::format("cannot make the atmosphere pass: {}", air.error()));
+  }
+  view->airPass_ = std::move(*air);
 
   view->sceneRef_ = view->sceneResources_.acquire(view->scenePath_);
   if (!view->sceneRef_.isReady()) {
@@ -251,10 +259,26 @@ void SceneView::draw(frame::FrameInput const &input) {
   sun.direction = state_.sunDirection();
   sun.color = glm::vec3(3.0f, 2.85f, 2.6f);
   sun.ambient = glm::vec3(0.04f, 0.045f, 0.06f);
+  // The air (ADR 020): the frame is made in `double` from the camera and the planet, and the light on a surface is the sun's colour through the air above the ground under the camera.
+  std::optional<atmosphere::AtmosphereFrame> air;
+  if (!airDisabled_ && state_.world().planet) {
+    air = makeAtmosphereFrame(*state_.world().planet, state_.tree(), state_.locals(), state_.camera(), sun.direction, sun.color, aspect);
+  }
+  airOn_ = air.has_value();
+  if (air) {
+    sun.color = groundSunColor(*air);
+    airHeight_ = air->cameraHeight;
+    sunElevation_ = std::asin(std::clamp(glm::dot(air->up, glm::dvec3(sun.direction)), -1.0, 1.0)) * (180.0 / std::numbers::pi);
+  }
   constants_ = scene::makeFrameConstants(state_.camera(), aspect, sun);
 
-  rhi::graph::ImageId const hdr = pass_->addScene(input.graph, input.uploads, input.extent, constants_, list_, &stats_);
-  pass_->addPresent(input.graph, hdr, input.backbuffer, input.format,
+  rhi::graph::ImageId depth;
+  rhi::graph::ImageId shown = pass_->addScene(input.graph, input.uploads, input.extent, constants_, list_, &stats_, &depth);
+  if (air) {
+    airConstants_ = atmosphere::makeAtmosphereConstants(*air);
+    shown = airPass_->addAtmosphere(input.graph, shown, depth, input.extent, airConstants_, &airStats_);
+  }
+  pass_->addPresent(input.graph, shown, input.backbuffer, input.format,
                     scene::PresentOptions{.exposure = exposure_, .encodeSrgb = !isSrgb(input.format), .clear = {0.0f, 0.0f, 0.0f, 1.0f}}, &presented_);
 }
 
@@ -301,6 +325,15 @@ void SceneView::widgets() {
   planet_->widgets();
   ImGui::Separator();
   ImGui::SliderFloat("exposure", &exposure_, 0.05f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+  if (world.planet && world.planet->atmosphere) {
+    ImGui::Checkbox("atmosphere off", &airDisabled_);
+    if (airOn_) {
+      ImGui::Text("Air: camera %s over the planet, sun %.1f degrees over the horizon, %s", formatLength(airHeight_).c_str(), sunElevation_,
+                  airStats_.pipelinesReady ? "passes ready" : "pipelines building");
+    } else if (!airDisabled_) {
+      ImGui::TextUnformatted("Air: too far from the planet for it");
+    }
+  }
   models::GpuModelStats const models = gpuModels_->stats();
   ImGui::Text("%u draws, %u building, %llu swapped in, %s", stats_.drawn, models.building, static_cast<unsigned long long>(models.swaps),
               stats_.pipelineReady ? "pipeline ready" : "pipeline building");

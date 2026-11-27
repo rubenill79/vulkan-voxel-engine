@@ -8,6 +8,7 @@
 #include <string>
 
 #include "Assets/AssetResources.hpp"
+#include "Atmosphere/AtmospherePass.hpp"
 #include "Edit/Document.hpp"
 #include "Frame/FrameInput.hpp"
 #include "Frame/Viewer.hpp"
@@ -80,6 +81,8 @@ private:
   /** The terrain tile's ramp (a picture that is not part of a model). */
   std::unique_ptr<textures::GpuTextures> gpuTextures_;
   std::unique_ptr<scene::ScenePass> pass_;
+  /** The atmosphere's three passes (ADR 020): added between the scene and the present passes while the camera is within reach of a planet that has air. */
+  std::unique_ptr<atmosphere::AtmospherePass> airPass_;
   resources::Ref<SceneFile> sceneRef_;
   /** The working copy of the scene file and the editor that shows it (the workspace is declared after the document, so it is destroyed first). */
   std::unique_ptr<edit::Document> document_;
@@ -99,6 +102,14 @@ private:
   scene::SceneList list_;
   scene::FrameConstants constants_{};
   scene::SceneStats stats_;
+  atmosphere::AtmosphereConstants airConstants_{};
+  atmosphere::AtmosphereStats airStats_;
+  /** The camera's height over the planet and the sun's height over the horizon there, for the Scene window; `airOn_` is whether this frame had an atmosphere. */
+  bool airOn_ = false;
+  double airHeight_ = 0.0;
+  double sunElevation_ = 0.0;
+  /** Set from the Scene window: the passes are left out (to see the scene without the air). */
+  bool airDisabled_ = false;
   bool presented_ = false;
   float exposure_ = 1.0f;
 

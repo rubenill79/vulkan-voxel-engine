@@ -9,6 +9,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "Atmosphere/Atmosphere.hpp"
 #include "Gen/Tile.hpp"
 #include "Planet/ChunkField.hpp"
 #include "Planet/HandOver.hpp"
@@ -139,11 +140,17 @@ struct ScenePlanet {
    * defaults (the planet scene's own entry), so a file written before this field has them too and ticking `planet` in the Inspector gives a planet with its voxels.
    */
   std::optional<SceneVoxels> voxels = SceneVoxels{};
+  /**
+   * The air over the planet (ADR 020): the sky seen from the ground and from orbit and the air in front of a surface, drawn after the scene and before the tone map. **Present by default**
+   * (Earth's), like `voxels`, so a file written before this field has it and ticking `planet` in the Inspector gives a planet with its air; `null` is no atmosphere. A field that is not
+   * usable is refused by the entry as a whole (`$.planet.atmosphere`), with the model's own sentence.
+   */
+  std::optional<atmosphere::AtmosphereDesc> atmosphere = atmosphere::earthAtmosphere();
 };
 ENGINE_TYPE(ScenePlanet, "game.ScenePlanet", 1, ENGINE_FIELD(graph), ENGINE_FIELD(output), ENGINE_FIELD(frame), ENGINE_FIELD(radius).unit("m"),
             ENGINE_FIELD(seaLevel).unit("m"), ENGINE_FIELD(hasSea), ENGINE_FIELD(lowestHeight).unit("m"), ENGINE_FIELD(highestHeight).unit("m"),
             ENGINE_FIELD(steepestSlope), ENGINE_FIELD(seed), ENGINE_FIELD(cells), ENGINE_FIELD(finestLevel), ENGINE_FIELD(pixelsPerCell), ENGINE_FIELD(tileMemoryMb),
-            ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color(), ENGINE_FIELD(voxels))
+            ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color(), ENGINE_FIELD(voxels), ENGINE_FIELD(atmosphere))
 
 struct SceneFile {
   std::vector<universe::FrameEntry> frames;
@@ -204,6 +211,8 @@ struct ResolvedPlanet {
   std::uint64_t tileBudgetBytes = std::uint64_t{512} << 20;
   glm::vec4 tint{1.0f};
   std::optional<ResolvedVoxels> voxels;
+  /** The air, checked against the radius: `null` in the entry is none. */
+  std::optional<atmosphere::AtmosphereDesc> atmosphere;
 };
 
 /** @brief A scene file with its names resolved to frame ids and its numbers checked. */

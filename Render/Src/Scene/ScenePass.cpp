@@ -65,9 +65,12 @@ rhi::GraphicsPipelineDesc ScenePass::presentDesc(vk::Format destination) const {
 }
 
 graph::ImageId ScenePass::addScene(graph::Graph &graph, graph::MemoryId meshes, vk::Extent2D extent, FrameConstants const &constants,
-                                   SceneList const &list, SceneStats *stats) {
+                                   SceneList const &list, SceneStats *stats, graph::ImageId *depthOut) {
   graph::ImageId const hdr = graph.createImage("scene.hdr", graph::ImageDesc{hdrFormat, extent});
   graph::ImageId const depth = graph.createImage("scene.depth", graph::ImageDesc{depthFormat, extent});
+  if (depthOut != nullptr) {
+    *depthOut = depth;
+  }
   graph.addPass("scene", graph::PassKind::Raster, [&](graph::PassBuilder &builder) {
     builder.colorOutput(hdr, graph::AttachmentOp::clearColor(options_.clearColor[0], options_.clearColor[1], options_.clearColor[2], options_.clearColor[3]));
     // Reverse-Z: the far plane is 0, so the depth is cleared to 0 and a nearer fragment is greater.
