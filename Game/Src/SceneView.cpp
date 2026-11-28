@@ -6,10 +6,12 @@
 #include <format>
 #include <initializer_list>
 #include <numbers>
+#include <span>
 
 #include <imgui.h>
 
 #include "Assert/Assert.hpp"
+#include "Cvar/Console.hpp"
 #include "Logging/Log.hpp"
 #include "Exposure/Exposure.hpp"
 #include "SceneAtmosphere.hpp"
@@ -49,13 +51,70 @@ SceneView::SceneView(frame::Viewer &viewer, std::string scenePath)
       sceneResources_(viewer.application().assets(), viewer.application().bus(), assets::typedJsonDecoder<SceneFile>()),
       textureResources_(viewer.application().assets(), viewer.application().bus(), textures::textureDecoder()),
       starResources_(viewer.application().assets(), viewer.application().bus(), stars::catalogueDecoder()),
+      systemResources_(viewer.application().assets(), viewer.application().bus(), assets::typedJsonDecoder<universe::SystemFile>()),
       pool_(viewer.device(), rhi::MeshPoolOptions{.vertexBytesPerPage = vk::DeviceSize{16} << 20, .indexBytesPerPage = vk::DeviceSize{4} << 20}) {}
 
 SceneView::~SceneView() {
+  if (self_ != nullptr) {
+    *self_ = nullptr;
+  }
   // A save that was asked for just before the window closed is written: the job system drops what is still queued when it goes.
   if (workspace_ != nullptr) {
     workspace_->waitForSaves();
   }
+}
+
+universe::SystemFile const *SceneView::systemData() const { return systemDocument_ != nullptr ? &systemDocument_->get<universe::SystemFile>() : nullptr; }
+
+bool SceneView::adoptSystem(std::string const &path) {
+  if (path == systemPath_ && (path.empty() || systemDocument_ != nullptr)) {
+    return true;
+  }
+  if (systemDocument_ != nullptr) {
+    // A save that was asked for is written before the document goes.
+    workspace_->waitForSaves();
+    workspace_->remove(*systemDocument_);
+    systemDocument_.reset();
+  }
+  systemRef_ = {};
+  systemPath_.clear();
+  if (path.empty()) {
+    return true;
+  }
+  systemRef_ = systemResources_.acquire(path);
+  if (!systemRef_.isReady()) {
+    lastError_ = std::format("cannot read the system {}: {}", path, systemRef_.error());
+    logging::error(channel, "{}", lastError_);
+    systemRef_ = {};
+    return false;
+  }
+  systemPath_ = path;
+  systemDocument_ = edit::Document::make<universe::SystemFile>(std::filesystem::path(path).filename().string(), *systemRef_, path, systemRef_.version());
+  editor::DocumentHooks hooks;
+  SceneView *const self = this;
+  hooks.reload = [self](edit::Document &document) { document.resolveReload(*self->systemRef_, self->systemRef_.version()); };
+  workspace_->add(*systemDocument_, std::move(hooks));
+  systemRevision_ = systemDocument_->revision();
+  logging::info(channel, "system {}: {} bodies", path, systemDocument_->get<universe::SystemFile>().bodies.size());
+  return true;
+}
+
+std::expected<std::string, std::string> SceneView::systemCommand(std::span<std::string const> arguments) const {
+  if (!state_.hasWorld() || !state_.world().system) {
+    return std::unexpected("the scene has no system");
+  }
+  universe::BuiltSystem const &system = *state_.world().system;
+  if (arguments.empty() || arguments[0] == "list") {
+    return universe::formatSystem(system);
+  }
+  if (arguments[0] == "body" && arguments.size() == 2) {
+    universe::BodyInfo const *const body = system.find(arguments[1]);
+    if (body == nullptr) {
+      return std::unexpected(std::format("there is no body \"{}\" in the system", arguments[1]));
+    }
+    return universe::formatBody(*body);
+  }
+  return std::unexpected("usage: system [list | body <name>]");
 }
 
 std::expected<void, std::string> SceneView::registerActions() {
@@ -126,17 +185,9 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
   if (!view->sceneRef_.isReady()) {
     return std::unexpected(std::format("cannot read the scene {}: {}", view->scenePath_, view->sceneRef_.error()));
   }
-  if (std::expected<void, std::string> const applied = view->state_.apply(*view->sceneRef_); !applied) {
-    return std::unexpected(std::format("the scene {} is not usable: {}", view->scenePath_, applied.error()));
-  }
-  for (std::string const &model : view->state_.world().models) {
-    if (view->held_.insert(model).second) {
-      view->gpuModels_->acquire(model);
-    }
-  }
 
   // The working copy of the file, and the editor that shows it. The workspace's Save writes into the editor layer (mounted by `main` before the
-  // scene is read, so that an earlier save is the file that was just read).
+  // scene is read, so that an earlier save is the file that was just read). The scene's window is the first, so the focused one.
   view->document_ = edit::Document::make<SceneFile>(std::filesystem::path(view->scenePath_).filename().string(), *view->sceneRef_, view->scenePath_,
                                                     view->sceneRef_.version());
   editor::WorkspaceOptions editorOptions;
@@ -148,6 +199,19 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
   hooks.reload = [self](edit::Document &document) { document.resolveReload(*self->sceneRef_, self->sceneRef_.version()); };
   view->workspace_->add(*view->document_, std::move(hooks));
   view->appliedRevision_ = view->document_->revision();
+
+  // The system the scene names (ADR 022) is the workspace's next document, and the scene is built from it.
+  if (!view->adoptSystem(view->sceneRef_->system)) {
+    return std::unexpected(view->lastError_);
+  }
+  if (std::expected<void, std::string> const applied = view->state_.apply(*view->sceneRef_, view->systemData()); !applied) {
+    return std::unexpected(std::format("the scene {} is not usable: {}", view->scenePath_, applied.error()));
+  }
+  for (std::string const &model : view->state_.world().models) {
+    if (view->held_.insert(model).second) {
+      view->gpuModels_->acquire(model);
+    }
+  }
   // The tile of a generator, if the scene has one: its document is the workspace's second.
   view->terrain_ = std::make_unique<TerrainView>(viewer.application(), view->pool_, viewer.uploader(), *view->gpuTextures_, *view->workspace_);
   view->terrain_->configure(view->state_.world().terrain);
@@ -156,13 +220,29 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
   view->planet_->configure(view->state_.world().planet);
   view->configureStars();
 
+  // The console outlives this view, so its command finds the view through a pointer that the destructor takes away.
+  view->self_ = std::make_shared<SceneView *>(view.get());
+  viewer.application().console().addCommand("system", "system [list | body <name>]", "The bodies of the scene's system with the numbers that follow from them (ADR 022).",
+                                            [shown = view->self_](std::span<std::string const> arguments) {
+                                              SceneView const *const scene = *shown;
+                                              if (scene == nullptr) {
+                                                return cvar::CommandResult{false, "there is no scene"};
+                                              }
+                                              std::expected<std::string, std::string> const done = scene->systemCommand(arguments);
+                                              return done ? cvar::CommandResult{true, *done} : cvar::CommandResult{false, done.error()};
+                                            });
+
   logging::info(channel, "scene {}: {} frames, {} objects, {} places, {} models", view->scenePath_, view->state_.tree().size(),
                 view->state_.world().objects.size(), view->state_.world().places.size(), view->state_.world().models.size());
   return view;
 }
 
 bool SceneView::rebuild(SceneFile const &file) {
-  if (std::expected<void, std::string> const applied = state_.apply(file); !applied) {
+  if (!adoptSystem(file.system)) {
+    logging::error(channel, "the scene {} is not usable, keeping the last good one: {}", scenePath_, lastError_);
+    return false;
+  }
+  if (std::expected<void, std::string> const applied = state_.apply(file, systemData()); !applied) {
     lastError_ = applied.error();
     logging::error(channel, "the scene {} is not usable, keeping the last good one: {}", scenePath_, lastError_);
     return false;
@@ -246,8 +326,15 @@ void SceneView::applyEdits() {
   if (sceneRef_.isReady()) {
     document_->sync(*sceneRef_, sceneRef_.version());
   }
-  // The scene follows the copy. A gesture (a drag) goes through here once a frame, each time with the value at that moment.
-  if (document_->revision() != appliedRevision_) {
+  if (systemRef_.isReady() && systemDocument_ != nullptr) {
+    systemDocument_->sync(*systemRef_, systemRef_.version());
+  }
+  // The scene follows the copy, and the system's copy too (an edit of a body builds the scene again). A gesture (a drag) goes through here once a frame, each time with the value at that moment.
+  bool const systemChanged = systemDocument_ != nullptr && systemDocument_->revision() != systemRevision_;
+  if (systemChanged) {
+    systemRevision_ = systemDocument_->revision();
+  }
+  if (document_->revision() != appliedRevision_ || systemChanged) {
     appliedRevision_ = document_->revision();
     if (rebuild(document_->get<SceneFile>())) {
       logging::debug(channel, "scene {} rebuilt: {} frames, {} objects, {} places", scenePath_, state_.tree().size(), state_.world().objects.size(),
@@ -413,10 +500,25 @@ void SceneView::widgets() {
     pendingWarp_ = 1;
   }
   ImGui::Separator();
-  for (std::size_t i = 0; i < world.places.size(); ++i) {
+  for (std::size_t i = 0; i < world.filePlaces; ++i) {
     std::string const label = std::format("{}  {}", i + 1, world.places[i].name);
     if (ImGui::Button(label.c_str())) {
       pendingGoTo_ = i;
+    }
+  }
+  if (world.system && ImGui::CollapsingHeader("Bodies")) {
+    // A button for each body takes the camera to it; its numbers (all derived from the document) are beside it.
+    for (std::size_t i = 0; i < world.system->bodies.size(); ++i) {
+      universe::BodyInfo const &body = world.system->bodies[i];
+      if (ImGui::SmallButton(body.name.c_str())) {
+        pendingGoTo_ = world.filePlaces + i;
+      }
+      ImGui::SameLine();
+      if (body.kind == universe::BodyKind::Star) {
+        ImGui::Text("radius %.0f km, %.3g W", body.radius / 1000.0, body.luminosity);
+      } else {
+        ImGui::Text("radius %.0f km, g %.2f m/s2, year %.2f d, %.0f K", body.radius / 1000.0, body.surfaceGravity, body.orbitalPeriod / 86400.0, body.equilibriumTemperature);
+      }
     }
   }
   terrain_->widgets();

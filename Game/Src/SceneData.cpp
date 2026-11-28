@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <span>
+#include <string_view>
 
+#include "Universe/Clock.hpp"
 #include "Universe/Pose.hpp"
 
 namespace game {
@@ -17,13 +20,73 @@ bool finite(glm::vec3 const &v) noexcept { return std::isfinite(v.x) && std::isf
 
 std::string where(char const *array, std::size_t index, std::string const &name) { return std::format("$.{}[{}] (\"{}\")", array, index, name); }
 
+/**
+ * `buildFrames` names an entry by its place in the list it was given, and the scene's own frames come after the system's: an error about entry `n` is about the scene's frame `n - offset`
+ * (or, for an entry of the system's own, said so, which only a clash of names could cause, and that is reported on the later entry, the scene's).
+ */
+std::string rebasedFramePath(std::string message, std::size_t offset) {
+  constexpr std::string_view prefix = "$.frames[";
+  if (offset == 0 || !message.starts_with(prefix)) {
+    return message;
+  }
+  std::size_t end = prefix.size();
+  std::size_t index = 0;
+  while (end < message.size() && message[end] >= '0' && message[end] <= '9' && index < (std::size_t{1} << 40)) {
+    index = index * 10 + static_cast<std::size_t>(message[end] - '0');
+    ++end;
+  }
+  if (end == prefix.size() || end >= message.size() || message[end] != ']') {
+    return message;
+  }
+  if (index < offset) {
+    return std::format("the system's frame {}: {}", index, message);
+  }
+  return std::format("{}{}{}", prefix, index - offset, message.substr(end));
+}
+
+/** The camera's place for looking at a body: four radii out on the star's side and 40 degrees round from it (a gibbous phase), a little above the plane, looking at the centre. */
+ResolvedPlace placeForBody(universe::FrameTree const &tree, std::span<universe::Pose const> locals, universe::FrameId root, universe::FrameId frame, universe::BodyInfo const &body) {
+  glm::dvec3 toStar = tree.transform(locals, glm::dvec3(0.0), root, frame);
+  double const length = std::sqrt(toStar.x * toStar.x + toStar.y * toStar.y + toStar.z * toStar.z);
+  toStar = length > 0.0 ? toStar / length : glm::dvec3(0.0, -1.0, 0.0);
+  glm::dvec3 const planeNormal{0.0, 0.0, 1.0};
+  glm::dvec3 side = glm::dvec3(planeNormal.y * toStar.z - planeNormal.z * toStar.y, planeNormal.z * toStar.x - planeNormal.x * toStar.z, planeNormal.x * toStar.y - planeNormal.y * toStar.x);
+  double const sideLength = std::sqrt(side.x * side.x + side.y * side.y + side.z * side.z);
+  side = sideLength > 1e-9 ? side / sideLength : glm::dvec3(1.0, 0.0, 0.0);
+  constexpr double turn = 40.0 * degrees;
+  glm::dvec3 const view = toStar * std::cos(turn) + side * std::sin(turn);
+  ResolvedPlace place;
+  place.name = body.name;
+  place.frame = frame;
+  place.position = (view * 4.0 + planeNormal * 0.8) * body.radius;
+  place.lookAt = glm::dvec3(0.0);
+  return place;
+}
+
 } // namespace
 
-std::expected<World, std::string> buildWorld(SceneFile const &file) {
+std::expected<World, std::string> buildWorld(SceneFile const &file, universe::SystemFile const *systemFile) {
   World world;
-  std::expected<universe::BuiltFrames, std::string> frames = universe::buildFrames(file.frames);
+  if (!file.system.empty()) {
+    if (systemFile == nullptr) {
+      return std::unexpected(std::format("$.system is \"{}\", a document that is not available", file.system));
+    }
+    std::expected<universe::BuiltSystem, std::string> built = universe::buildSystem(*systemFile);
+    if (!built) {
+      return std::unexpected(std::format("the system {}: {}", file.system, built.error()));
+    }
+    world.system = std::move(*built);
+  }
+  // The system's frames come first, so that a frame of the scene may have one for its parent.
+  std::vector<universe::FrameEntry> entries;
+  std::size_t const systemFrames = world.system ? world.system->frames.size() : 0;
+  if (world.system) {
+    entries = world.system->frames;
+  }
+  entries.insert(entries.end(), file.frames.begin(), file.frames.end());
+  std::expected<universe::BuiltFrames, std::string> frames = universe::buildFrames(entries);
   if (!frames) {
-    return std::unexpected(std::move(frames.error()));
+    return std::unexpected(rebasedFramePath(std::move(frames.error()), systemFrames));
   }
   world.frames = std::move(*frames);
 
@@ -32,6 +95,9 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     if (!world.sun) {
       return std::unexpected(std::format("$.sun is \"{}\", which is not the name of a frame", file.sun));
     }
+  } else if (world.system) {
+    // No sun named: the system's star is the light.
+    world.sun = world.frames.find(world.system->bodies.front().orbitFrame);
   }
 
   for (std::size_t index = 0; index < file.objects.size(); ++index) {
@@ -78,6 +144,8 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     }
   }
 
+  world.fileObjects = world.objects.size();
+
   for (std::size_t index = 0; index < file.places.size(); ++index) {
     ScenePlace const &place = file.places[index];
     auto const fail = [&](std::string_view field, std::string const &what) {
@@ -95,6 +163,7 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     }
     world.places.push_back(ResolvedPlace{place.name, *frame, place.position, place.lookAt});
   }
+  world.filePlaces = world.places.size();
 
   if (file.terrain) {
     SceneTerrain const &terrain = *file.terrain;
@@ -142,9 +211,31 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     if (planet.output.empty()) {
       return fail("output", "is empty: name the output of the document that is the height");
     }
-    std::optional<universe::FrameId> const frame = world.frames.find(planet.frame);
+    // With a body (ADR 022) the frame, the radius and the air are the body's, and the entry's own are not read.
+    std::string frameName = planet.frame;
+    double radius = planet.radius;
+    std::optional<atmosphere::AtmosphereDesc> air = planet.atmosphere;
+    if (!planet.body.empty()) {
+      if (!world.system) {
+        return fail("body", std::format("is \"{}\", but the scene has no `system` to take a body from", planet.body));
+      }
+      universe::BodyInfo const *const body = world.system->find(planet.body);
+      if (body == nullptr) {
+        return fail("body", std::format("is \"{}\", which is not a body of the system {}", planet.body, file.system));
+      }
+      if (body->kind == universe::BodyKind::Star) {
+        return fail("body", std::format("is \"{}\", a star: it has no ground to draw tiles of", planet.body));
+      }
+      if (body->bodyFrame.empty()) {
+        return fail("body", std::format("is \"{}\", which has no `rotation` and so no body frame for the tiles to turn with", planet.body));
+      }
+      frameName = body->bodyFrame;
+      radius = body->radius;
+      air = body->atmosphere;
+    }
+    std::optional<universe::FrameId> const frame = world.frames.find(frameName);
     if (!frame) {
-      return fail("frame", std::format("is \"{}\", which is not the name of a frame{}", planet.frame, planet.frame.empty() ? ": name the frame the planet turns with" : ""));
+      return fail("frame", std::format("is \"{}\", which is not the name of a frame{}", frameName, frameName.empty() ? ": name the frame the planet turns with" : ""));
     }
     if (!finite(planet.tint)) {
       return fail("tint", "has a number that is not finite");
@@ -160,7 +251,7 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     resolved.output = planet.output;
     resolved.ramp = planet.ramp;
     resolved.frame = *frame;
-    resolved.shape.radius = planet.radius;
+    resolved.shape.radius = radius;
     resolved.shape.seaLevel = planet.seaLevel;
     resolved.shape.hasSea = planet.hasSea;
     resolved.shape.lowestHeight = planet.lowestHeight;
@@ -205,11 +296,11 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
       }
       resolved.voxels = std::move(chunks);
     }
-    if (planet.atmosphere) {
-      if (std::optional<std::string> const problem = atmosphere::checkAtmosphere(*planet.atmosphere, resolved.shape.radius)) {
-        return fail("atmosphere", std::format("is not usable: {}", *problem));
+    if (air) {
+      if (std::optional<std::string> const problem = atmosphere::checkAtmosphere(*air, resolved.shape.radius)) {
+        return fail(planet.body.empty() ? "atmosphere" : "body", std::format("{}is not usable: {}", planet.body.empty() ? "" : "has an air that ", *problem));
       }
-      resolved.atmosphere = *planet.atmosphere;
+      resolved.atmosphere = *air;
     }
     world.planet = std::move(resolved);
   }
@@ -235,6 +326,33 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
       }
     }
     world.stars = ResolvedStars{sky.catalogue, sky.procedural, sky.limitingMagnitude, sky.psfSigma, static_cast<double>(sky.maxExposure)};
+  }
+
+  if (world.system) {
+    // A proxy sphere for every body but the one whose tiles are drawn, in its orbit frame (which does not turn: a sphere shows no turn), and a place for every body.
+    std::string const &drawn = file.planet ? file.planet->body : std::string();
+    universe::FrameTree const &tree = world.frames.tree;
+    std::vector<universe::Pose> locals(tree.size());
+    tree.evaluateLocal(universe::Time{universe::durationFromSeconds(file.startSeconds).ticks}, locals);
+    universe::FrameId const root = *world.frames.find(world.system->bodies.front().orbitFrame);
+    constexpr char const *sphere = "models/sphere.gltf";
+    for (universe::BodyInfo const &body : world.system->bodies) {
+      universe::FrameId const frame = *world.frames.find(body.orbitFrame);
+      if (body.name != drawn) {
+        ResolvedObject proxy;
+        proxy.name = body.name;
+        proxy.frame = frame;
+        proxy.model = sphere;
+        proxy.placement = scene::Placement{frame, glm::dvec3(0.0), glm::dquat{1.0, 0.0, 0.0, 0.0}, 2.0 * body.radius};
+        proxy.tint = glm::vec4(body.colour, 1.0f);
+        proxy.round = true;
+        world.objects.push_back(std::move(proxy));
+      }
+      world.places.push_back(placeForBody(tree, locals, root, frame, body));
+    }
+    if (std::ranges::find(world.models, std::string(sphere)) == world.models.end()) {
+      world.models.push_back(sphere);
+    }
   }
   return world;
 }

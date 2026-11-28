@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 
 #include "Assets/AssetResources.hpp"
@@ -27,6 +28,7 @@
 #include "TerrainView.hpp"
 #include "Textures/GpuTextures.hpp"
 #include "Textures/TextureBinary.hpp"
+#include "Universe/Bodies.hpp"
 #include "Workspace/Workspace.hpp"
 
 /**
@@ -62,6 +64,9 @@ public:
 
   SceneState const &state() const noexcept { return state_; }
 
+  /** @brief The `system` console command's answer (ADR 022): `list` (the default) or `body <name>`; an error is a sentence. */
+  std::expected<std::string, std::string> systemCommand(std::span<std::string const> arguments) const;
+
 private:
   SceneView(frame::Viewer &viewer, std::string scenePath);
 
@@ -75,6 +80,13 @@ private:
   void configureStars();
   /** Put a catalogue asset on the GPU when it has been read or has been read again. */
   void updateStars();
+  /**
+   * Hold the system document the scene names (ADR 022): read as an asset and kept as a working copy in a window of the workspace, like the scene's own file. An empty path drops it. False
+   * (and `lastError_` says why) when the document cannot be read; a path that is already held is left as it is.
+   */
+  bool adoptSystem(std::string const &path);
+  /** The working copy of the system, or null when the scene names none. */
+  universe::SystemFile const *systemData() const;
 
   frame::Viewer &viewer_;
   std::string scenePath_;
@@ -84,6 +96,7 @@ private:
   assets::AssetResources<SceneFile> sceneResources_;
   assets::AssetResources<textures::TextureBinary> textureResources_;
   assets::AssetResources<stars::Catalogue> starResources_;
+  assets::AssetResources<universe::SystemFile> systemResources_;
   rhi::MeshPool pool_;
   std::unique_ptr<models::GpuModels> gpuModels_;
   /** The terrain tile's ramp (a picture that is not part of a model). */
@@ -96,6 +109,11 @@ private:
   resources::Ref<SceneFile> sceneRef_;
   /** The catalogue asset the entry names, held while it does. */
   resources::Ref<stars::Catalogue> starRef_;
+  /** The system document the scene names (ADR 022), as the resource and as a working copy: the copy is declared before the workspace that shows it, so that it is destroyed after it. */
+  resources::Ref<universe::SystemFile> systemRef_;
+  std::string systemPath_;
+  std::unique_ptr<edit::Document> systemDocument_;
+  std::uint64_t systemRevision_ = 0;
   /** Measures the light the camera stands in on a job (a query is 10 ms: not for a frame). */
   std::unique_ptr<exposure::LightMeter> lightMeter_;
   /** The working copy of the scene file and the editor that shows it (the workspace is declared after the document, so it is destroyed first). */
@@ -108,6 +126,8 @@ private:
   /** The revision of `document_` that `state_` was last built from. */
   std::uint64_t appliedRevision_ = 0;
   std::string lastError_;
+  /** The console's command finds this view through a pointer that the destructor takes away (the console outlives the view). */
+  std::shared_ptr<SceneView *> self_;
 
   SceneState state_;
   std::set<std::string> held_;

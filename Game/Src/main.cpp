@@ -33,6 +33,7 @@
 #include "Shaders/SlangImporter.hpp"
 #include "Stars/CatalogueFile.hpp"
 #include "Textures/TextureImporter.hpp"
+#include "Universe/Bodies.hpp"
 
 namespace {
 
@@ -59,6 +60,9 @@ struct GameArguments {
 /** The first scene's file, in the base game's folder, and the planet's (ADR 015), which `--scene-check` also runs. */
 constexpr char const *defaultScene = "scenes/demo.scene.json";
 constexpr char const *planetScene = "scenes/planet.scene.json";
+/** The two scenes that name a system (ADR 022), which `--scene-check` also runs: the real one and the invented one. */
+constexpr char const *solScene = "scenes/sol.scene.json";
+constexpr char const *aureliaScene = "scenes/aurelia.scene.json";
 
 /** Take this program's options out of the arguments and leave the others; the error is a sentence for the user. */
 std::expected<GameArguments, std::string> takeGameArguments(std::vector<std::string> &arguments) {
@@ -224,8 +228,8 @@ int main(int argc, char **argv) {
                  "  --stress              with --window: resize, minimize and change the present mode on a schedule\n"
                  "  --debug-ui            with --window: open the Frame, Render graph and Console windows (F1 shows and hides them)\n"
                  "  --scene               the first scene in a window: a star, a planet, a moon and cubes, with a fly camera (implies --window)\n"
-                 "  --scene-file PATH     with --scene: the scene file, a path in the base game's folder (default scenes/demo.scene.json; scenes/planet.scene.json is a planet)\n"
-                 "  --scene-check         the scenes' checks (the first scene's and the planet's) with no window or GPU (exit 1 if one fails)\n";
+                 "  --scene-file PATH     with --scene: the scene file, a path in the base game's folder (default scenes/demo.scene.json; scenes/planet.scene.json is a planet, scenes/sol.scene.json the real solar system, scenes/aurelia.scene.json an invented one)\n"
+                 "  --scene-check         the scenes' checks (the first scene's, the planet's and the two systems') with no window or GPU (exit 1 if one fails)\n";
     return 0;
   }
 
@@ -260,12 +264,14 @@ int main(int argc, char **argv) {
   application.assets().addImporter(std::make_unique<stars::StarCsvImporter>());
   application.assets().addImporter(std::make_unique<assets::TypedJsonImporter<game::SceneFile>>("json:scene", std::vector<std::string>{".scene.json"}));
   application.assets().addImporter(std::make_unique<assets::TypedJsonImporter<gen::GraphFile>>("json:generator", std::vector<std::string>{".generator.json"}));
+  application.assets().addImporter(std::make_unique<assets::TypedJsonImporter<universe::SystemFile>>("json:system", std::vector<std::string>{".system.json"}));
   application.assets().scan();
 
   if (game->sceneCheck) {
     int const demo = game::runSceneCheck(application, defaultScene);
     int const planet = game::runPlanetCheck(application, planetScene);
-    return demo == 0 && planet == 0 ? 0 : 1;
+    int const systems = game::runSystemCheck(application, solScene, aureliaScene);
+    return demo == 0 && planet == 0 && systems == 0 ? 0 : 1;
   }
   if (game->scene && game->stress) {
     logging::error(channel, "--stress drives the window of the clear colour; it cannot be combined with --scene");

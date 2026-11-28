@@ -1,0 +1,34 @@
+// An invented system (Docs/adr/022-bodies-as-data.md, section F), the plan's "alien world you can edit": a K dwarf, **Tyr**, its planet **Aurelia** and Aurelia's moon **Cinder**. None of
+// these numbers is a measurement: they are a choice, written in the same units and the same form as sol.system.json, to be changed (open the system in the Inspector and edit the
+// radius, the gravity, the orbit or the air, and the scene is built again).
+//
+//  - Tyr: 0.29 of the Sun's luminosity, 0.78 of its gravitational parameter, 0.72 of its radius.
+//  - The plane of the orbits is not the ecliptic: its pole is at right ascension 140 and declination 35 degrees (the system's own north), and the planet's pole is 29 degrees from it
+//    (the same right ascension, declination 6), so Aurelia has seasons.
+//  - Aurelia: 0.52 AU out, 155 days a year; 1.15 Earth radii and 1.6 Earth masses, a surface gravity of 11.9 m/s^2; a day of 31 hours; the light it gets is 1.07 times the Earth's, and
+//    its equilibrium temperature at an albedo of 0.32 is 257 K. Its air is thicker, with a haze that absorbs the blue (so the sky is ochre and the sun is redder than ours).
+//  - Cinder: 900 km across, 10.7 days round Aurelia at 240,000 km (inside a third of Aurelia's Hill sphere), turning once an orbit.
+{
+  "epoch": "an invented epoch: the clock's zero",
+  "plane": {"poleRightAscension": 140.0, "poleDeclination": 35.0},
+  "bodies": [
+    {"name": "tyr", "kind": "Star", "radius": 500900000.0, "gm": 1.0351e20, "bondAlbedo": 0.0, "colour": [8.0, 4.5, 1.8], "luminosity": 1.11e26,
+     "rotation": {"poleRightAscension": 140.0, "poleDeclination": 35.0, "primeMeridianAtEpoch": 0.0, "periodSeconds": 2500000.0}},
+
+    {"name": "aurelia", "parent": "tyr", "kind": "Planet", "radius": 7326650.0, "gm": 6.3776e14, "bondAlbedo": 0.32, "colour": [0.45, 0.4, 0.3],
+     "orbit": {"semiMajorAxis": 77790000000.0, "eccentricity": 0.04, "inclination": 1.2, "longitudeOfAscendingNode": 60.0, "argumentOfPeriapsis": 80.0, "meanAnomalyAtEpoch": 25.0},
+     "rotation": {"poleRightAscension": 140.0, "poleDeclination": 6.0, "primeMeridianAtEpoch": 75.0, "periodSeconds": 111600.0},
+     "atmosphere": {
+       "height": 90000.0,
+       "rayleighScattering": [4.5, 10.0, 22.0], "rayleighScaleHeight": 9500.0,
+       "mieScattering": [6.0, 6.0, 6.0], "mieAbsorption": [4.0, 7.0, 9.0], "mieScaleHeight": 2000.0, "mieAnisotropy": 0.7,
+       "ozoneAbsorption": [0.0, 0.0, 0.0],
+       "groundAlbedo": [0.25, 0.18, 0.1],
+       "sunAngularRadius": 0.00644
+     }},
+
+    {"name": "cinder", "parent": "aurelia", "kind": "Moon", "radius": 900000.0, "gm": 9.0e11, "bondAlbedo": 0.12, "colour": [0.5, 0.45, 0.42],
+     "orbit": {"semiMajorAxis": 240000000.0, "eccentricity": 0.02, "inclination": 3.0, "longitudeOfAscendingNode": 20.0, "argumentOfPeriapsis": 100.0, "meanAnomalyAtEpoch": 200.0},
+     "rotation": {"poleRightAscension": 100.0, "poleDeclination": 40.0, "primeMeridianAtEpoch": 0.0, "periodSeconds": 924400.0}}
+  ]
+}

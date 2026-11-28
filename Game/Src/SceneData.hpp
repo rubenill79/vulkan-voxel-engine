@@ -19,6 +19,7 @@
 #include "Serialization/GlmTypes.hpp"
 #include "Serialization/Type.hpp"
 #include "Stars/Procedural.hpp"
+#include "Universe/Bodies.hpp"
 #include "Universe/FrameData.hpp"
 #include "Universe/Frames.hpp"
 
@@ -147,11 +148,17 @@ struct ScenePlanet {
    * usable is refused by the entry as a whole (`$.planet.atmosphere`), with the model's own sentence.
    */
   std::optional<atmosphere::AtmosphereDesc> atmosphere = atmosphere::earthAtmosphere();
+  /**
+   * A body of the scene's system (ADR 022; empty is none, as before): **with it the planet's frame is the body's own (`<body>.body`), its radius the body's and its air the body's, and the
+   * entry's `frame`, `radius` and `atmosphere` are not read** (a transitional state that a later record ends: ADR 015's own wording was "until bodies are data"). The body is drawn by these
+   * tiles and so has no proxy sphere.
+   */
+  std::string body;
 };
 ENGINE_TYPE(ScenePlanet, "game.ScenePlanet", 1, ENGINE_FIELD(graph), ENGINE_FIELD(output), ENGINE_FIELD(frame), ENGINE_FIELD(radius).unit("m"),
             ENGINE_FIELD(seaLevel).unit("m"), ENGINE_FIELD(hasSea), ENGINE_FIELD(lowestHeight).unit("m"), ENGINE_FIELD(highestHeight).unit("m"),
             ENGINE_FIELD(steepestSlope), ENGINE_FIELD(seed), ENGINE_FIELD(cells), ENGINE_FIELD(finestLevel), ENGINE_FIELD(pixelsPerCell), ENGINE_FIELD(tileMemoryMb),
-            ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color(), ENGINE_FIELD(voxels), ENGINE_FIELD(atmosphere))
+            ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color(), ENGINE_FIELD(voxels), ENGINE_FIELD(atmosphere), ENGINE_FIELD(body))
 
 /**
  * @brief The stars of the scene (Docs/adr/021-stars-and-the-night-sky.md, section E): a catalogue asset or a made sky, drawn into the scene's image before the atmosphere, and the exposure
@@ -187,9 +194,17 @@ struct SceneFile {
   std::optional<ScenePlanet> planet;
   /** The stars and the exposure that follows the light, if the scene has them (a file written before this field has none). */
   std::optional<SceneStars> stars;
+  /**
+   * The virtual path of a system document (`systems/sol.system.json`, ADR 022; empty is none, as in a file written before this field). A scene with a system has the system's frames first
+   * (the scene's own `frames` may name them as parents), **a proxy sphere for every body** (but the one the planet entry names, which its tiles draw) and **a place for every body**
+   * after the file's own, and its `sun` is the system's star when the file names none.
+   */
+  std::string system;
+  /** The clock's value at the start, in seconds from the system's epoch (J2000 for Sol): negative is before it. It is read when the scene is first built, not when it is edited. */
+  double startSeconds = 0.0;
 };
 ENGINE_TYPE(SceneFile, "game.Scene", 1, ENGINE_FIELD(frames), ENGINE_FIELD(sun), ENGINE_FIELD(objects), ENGINE_FIELD(places), ENGINE_FIELD(terrain), ENGINE_FIELD(planet),
-            ENGINE_FIELD(stars))
+            ENGINE_FIELD(stars), ENGINE_FIELD(system), ENGINE_FIELD(startSeconds).unit("s"))
 
 struct ResolvedObject {
   std::string name;
@@ -197,6 +212,8 @@ struct ResolvedObject {
   std::string model;
   scene::Placement placement;
   glm::vec4 tint{1.0f};
+  /** The model is a sphere of diameter `scale` and not a box: a body's proxy (ADR 022). The distance to it is the sphere's. */
+  bool round = false;
 };
 
 struct ResolvedPlace {
@@ -260,11 +277,19 @@ struct World {
   std::optional<ResolvedTerrain> terrain;
   std::optional<ResolvedPlanet> planet;
   std::optional<ResolvedStars> stars;
+  /** The system's bodies (ADR 022), when the scene names one: what the Scene window and the `system` command list. */
+  std::optional<universe::BuiltSystem> system;
+  /** How many of `places` are the file's own (the keys 1 to 0 are theirs) and how many of `objects` (the rest are the bodies' proxies). */
+  std::size_t filePlaces = 0;
+  std::size_t fileObjects = 0;
   /** The distinct model paths of the objects, in the order they first appear: what the scene has to hold. */
   std::vector<std::string> models;
 };
 
-/** @brief Check a file and make a world of it. Nothing is built on an error; the message is the first problem, with the path of the entry. */
-std::expected<World, std::string> buildWorld(SceneFile const &file);
+/**
+ * @brief Check a file and make a world of it. Nothing is built on an error; the message is the first problem, with the path of the entry. `system` is the document the file's `system`
+ * names, read by the caller (a file with a `system` and no document is refused, and a document with no `system` is not looked at).
+ */
+std::expected<World, std::string> buildWorld(SceneFile const &file, universe::SystemFile const *system = nullptr);
 
 } // namespace game

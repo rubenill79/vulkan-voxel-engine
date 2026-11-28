@@ -82,7 +82,7 @@ public:
    * of the camera's frame (the position is the same numbers in the new frame); otherwise it goes to the first place, or, in a scene with
    * no places, 10 m behind the first frame's origin looking at it. The reason for a failure is a sentence, and nothing changes.
    */
-  std::expected<void, std::string> apply(SceneFile const &file);
+  std::expected<void, std::string> apply(SceneFile const &file, universe::SystemFile const *system = nullptr);
 
   bool hasWorld() const noexcept { return world_.has_value(); }
   World const &world() const { return *world_; }

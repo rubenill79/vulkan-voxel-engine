@@ -54,7 +54,7 @@ if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
     # So is the made sky of the stars (Docs/adr/021-stars-and-the-night-sky.md, Procedural.cpp): the same pinned hash with the compiler allowed to fuse.
     file(GLOB FMA_PLANET_SOURCES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/Core/Src/Planet/*.cpp")
     # (The copy of Frames.cpp in this program comes before Core's in the link, so Core's is not used here; the same for the generation graph's.)
-    add_executable(FmaTests ${FMA_SOURCES} ${FMA_PLANET_SOURCES} "${PROJECT_SOURCE_DIR}/Core/Src/Universe/Frames.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Universe/FrameData.cpp"
+    add_executable(FmaTests ${FMA_SOURCES} ${FMA_PLANET_SOURCES} "${PROJECT_SOURCE_DIR}/Core/Src/Universe/Frames.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Universe/FrameData.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Universe/Bodies.cpp"
                    "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Ops.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Program.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Evaluate.cpp"
                    "${PROJECT_SOURCE_DIR}/Core/Src/Stars/Procedural.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Stars/Catalogue.cpp")
     target_link_libraries(FmaTests PRIVATE Core EngineWarnings doctest::doctest)

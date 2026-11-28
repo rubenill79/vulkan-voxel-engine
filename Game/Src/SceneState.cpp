@@ -36,15 +36,19 @@ glm::dquat levelled(glm::dquat const &orientation) {
   return glm::quatLookAt(forward / lengthOf(forward), up);
 }
 
-std::expected<void, std::string> SceneState::apply(SceneFile const &file) {
-  if (file.frames.empty()) {
+std::expected<void, std::string> SceneState::apply(SceneFile const &file, universe::SystemFile const *system) {
+  if (file.frames.empty() && file.system.empty()) {
     return std::unexpected("the scene has no frames");
   }
-  std::expected<World, std::string> built = buildWorld(file);
+  std::expected<World, std::string> built = buildWorld(file, system);
   if (!built) {
     return std::unexpected(std::move(built.error()));
   }
   std::optional<std::string> const previousFrame = world_ ? std::optional<std::string>(frameName()) : std::nullopt;
+  if (!world_) {
+    // The first scene sets the clock; an edit of it later leaves the clock where it is.
+    clock_ = universe::Time{universe::durationFromSeconds(file.startSeconds).ticks};
+  }
   world_ = std::move(*built);
   locals_.assign(world_->frames.tree.size(), universe::Pose{});
   evaluate();
@@ -144,6 +148,10 @@ void SceneState::step(Controls const &controls, double dt) {
 double SceneState::distanceToObject(ResolvedObject const &object) const {
   glm::dvec3 const inObjectFrame = tree().transform(locals_, camera_.position, camera_.frame, object.frame);
   glm::dvec3 const offset = inObjectFrame - object.placement.position;
+  if (object.round) {
+    // A sphere of diameter `scale`: the box would be nearer than the surface at the box's corners.
+    return std::max(lengthOf(offset) - 0.5 * object.placement.scale, 0.0);
+  }
   glm::dvec3 const local = universe::rotate(glm::conjugate(object.placement.orientation), offset) / object.placement.scale;
   glm::dvec3 const outside = glm::max(glm::abs(local) - 0.5, glm::dvec3(0.0));
   return lengthOf(outside) * object.placement.scale;

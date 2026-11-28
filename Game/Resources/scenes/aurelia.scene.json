@@ -1,0 +1,52 @@
+// An invented world (Docs/adr/022-bodies-as-data.md): `Game --scene --scene-file scenes/aurelia.scene.json`. Everything that is a body comes from systems/aurelia.system.json: the K dwarf
+// Tyr, the planet Aurelia (1.15 Earth radii, 11.9 m/s^2, a day of 31 hours, a pole 29 degrees off its orbit's plane, a thicker air that makes an ochre sky) and its moon Cinder, which
+// the Scene window lists and `system` on the console describes. None of it is real: open the system in the Inspector (F1) and change the radius, the gravity, the orbit or the air, and the
+// scene is built again; the far terrain, the voxels and the atmosphere follow the body's numbers. The terrain is the generator of the planet scene with another seed. The clock starts so that
+// the colony is lit (the star is 60 degrees up at "On the ground", two hours before local noon: `--scene-check` says). The keys 1 to 9 and 0 go to the places below.
+{
+  "system": "systems/aurelia.system.json",
+  "startSeconds": 14400.0,
+
+  "places": [
+    {"name": "Orbit", "frame": "aurelia.body", "position": [-13959430.6, 12281091.8, 13044997.6], "lookAt": [0.0, 0.0, 0.0]},
+    {"name": "3,000 km up", "frame": "aurelia.body", "position": [-9133166.4, -2674827.2, 4310868.7], "lookAt": [-5876131.2, -2789219.0, 3373512.8]},
+    {"name": "400 km up", "frame": "aurelia.body", "position": [-6333100.7, -2740463.4, 3486657.5], "lookAt": [-5876131.2, -2789219.0, 3373512.8]},
+    {"name": "30 km up", "frame": "aurelia.body", "position": [-5911261.5, -2783755.6, 3381998.6], "lookAt": [-5876131.2, -2789219.0, 3373512.8]},
+    {"name": "3 km up", "frame": "aurelia.body", "position": [-5879644.2, -2788672.7, 3374361.4], "lookAt": [-5876131.2, -2789219.0, 3373512.8]},
+    {"name": "Above the ground", "frame": "aurelia.body", "position": [-5876364.0, -2788997.5, 3373459.9], "lookAt": [-5876041.9, -2789342.7, 3373566.1]},
+    {"name": "On the ground", "frame": "aurelia.body", "position": [-5876133.2, -2789220.0, 3373513.9], "lookAt": [-5876110.2, -2789253.4, 3373526.4]},
+    {"name": "Cinder", "frame": "cinder", "position": [0, -3.0e6, 1.0e6], "lookAt": [0, 0, 0]},
+    {"name": "Tyr, 1 AU out", "frame": "tyr", "position": [0, -1.5e11, 3.0e10], "lookAt": [0, 0, 0]},
+    {"name": "Night, 30 km up", "frame": "aurelia.body", "position": [5900189.7, 2800638.9, -3387324.9], "lookAt": [5886377.7, 2705527.7, -3359700.7]}
+  ],
+
+  // The far terrain of Aurelia: `body` names it, so the entry's `frame`, `radius` and `atmosphere` are not read. The seed is not the Earth's; the home is a face's centre of the voxels' lattice,
+  // on land that this generator, at this radius, makes 645 m over the sea and flat to within a few metres for 600 m.
+  "planet": {
+    "body": "aurelia",
+    "graph": "generators/planet.generator.json",
+    "output": "height",
+    "seaLevel": 0.0,
+    "hasSea": true,
+    "lowestHeight": -3000.0,
+    "highestHeight": 7500.0,
+    "steepestSlope": 0.15,
+    "seed": 4242,
+    "cells": 64,
+    "finestLevel": 18,
+    "pixelsPerCell": 4.0,
+    "tileMemoryMb": 512,
+    "ramp": "textures/height-ramp-marked.png",
+    "tint": [1, 1, 1],
+    "voxels": {"home": [-0.801950971, -0.380661502, 0.460403585], "loadRadius": 192.0, "handOverDrop": 2.0, "memoryMb": 512}
+  },
+
+  // The sky: a made one with another seed (an alien sky), and the exposure that follows the light of the scene.
+  "stars": {
+    "catalogue": "",
+    "procedural": {"seed": 7, "count": 30000, "brightest": -1.0, "faintest": 8.0, "slope": 0.5, "band": 0.6, "bandPole": [-0.8676, -0.1984, 0.456], "bandWidth": 12.0, "colourMean": 0.6, "colourSpread": 0.45},
+    "limitingMagnitude": 6.5,
+    "psfSigma": 0.75,
+    "maxExposure": 8000.0
+  }
+}

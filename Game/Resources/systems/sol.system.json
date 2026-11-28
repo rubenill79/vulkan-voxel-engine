@@ -1,0 +1,79 @@
+// The solar system as data (Docs/adr/022-bodies-as-data.md): the Sun, the eight planets and the Moon, at the clock's zero, J2000.0 (JD 2451545.0 TT, noon on 1 January 2000).
+// The root frame's axes are the ICRF's (the equatorial J2000 axes, in which the stars of ADR 021 are given) and the orbits are in the ecliptic (the `plane`: the pole at right
+// ascension 270, declination 66.5607089 degrees), the plane the elements below are published in.
+//
+// Where the numbers come from (read from the sources' own pages on 2026-11-28, not typed from memory, unless a line says so):
+//  - Orbits: E. M. Standish, "Keplerian Elements for Approximate Positions of the Major Planets" (JPL, ssd.jpl.nasa.gov/planets/approx_pos.html), Table 1, valid 1800 to 2050,
+//    the J2000 row without the rates. The table gives a (au), e, I, L (mean longitude), the longitude of the perihelion and the longitude of the node; a file's argument of
+//    periapsis is `longitude of perihelion - longitude of node` and its mean anomaly `L - longitude of perihelion`, both made by a script and checked by a test against the table.
+//    A planet's period is left at 0 so that Kepler's third law gives it from the two gravitational parameters (the Earth's is the Earth-Moon barycentre's orbit, 4,670 km from the Earth's
+//    centre). **The elements drift over a century and this file uses none of the rates**: the positions are good to about an arcminute near the clock's zero and worse the further
+//    the clock goes (a limit of the data and of a mean element, not of the engine).
+//  - Gravitational parameters: the DE431 ephemeris (NAIF's gm_de431.tpc), in km^3/s^2 there and in m^3/s^2 here; a giant planet's is its **system's** (the barycentre's, with the moons).
+//  - Radii: the volumetric mean radii of the IAU / NASA's planetary fact sheets (typed from memory, not read on 2026-11-28, but the Sun's 695,700 km and the Moon's 1,737.4 km are in
+//    NAIF's kernel; the Earth's 6,371.000 km and Jupiter's 69,911 km are the IAU's nominal values). Bond albedos: NASA's fact sheets (typed from memory). The Sun's luminosity is the IAU's nominal 3.828e26 W.
+//  - Rotations: the IAU Working Group's pole (right ascension and declination in the ICRF) and prime meridian W0 at J2000, read from NAIF's pck00011.tpc on 2026-11-28 (the IAU 2015
+//    report's values for the planets and the Sun, the 2009 report's for the Moon: the 2015 report gives none), without the terms in T (the precession of the poles: arcminutes a
+//    century) and the periodic ones, with the period from the rate of W (degrees a day; a negative one turns the other way: Venus, Uranus). **The Moon's** pole and W0 and
+//    **Neptune's** are the formulas' values at the epoch with their libration terms (the Moon's thirteen angles E1 to E13, Neptune's N = 357.85 degrees), which is what puts the Moon's pole
+//    1.57 degrees from the ecliptic's as the test measures it (the 1.54 of the Moon's Cassini state, to the test's tolerance of 0.05). The Moon's pole precesses in 18.6 years and this file's does not: a stated limit. Mars's pole is the 2015 one, 1.5 degrees from the 2009
+//    one that NASA's fact sheet (an obliquity of 25.19) is made from: with this pole Mars's axis is 23.9 degrees from its orbit's normal (a test shows both). The Moon's orbit is
+//    the mean one (Meeus: node 125.0445479, mean anomaly 134.9633964, argument of latitude 93.2720950 and so argument of periapsis 318.3085; typed from memory) with its
+//    **sidereal month, 27.321661547 days, given**, because Kepler's third law with the mean distance gives a month 0.14% too short (the Sun pulls on it) and that would put the Moon
+//    6 degrees off in a year.
+//  - Not here: atmospheres but the Earth's (the model is parametrised for them, the coefficients are not in this file), the moons of the giant planets, Pluto and the small bodies.
+{
+  "epoch": "J2000.0 (JD 2451545.0 TT)",
+  "plane": {"poleRightAscension": 270.0, "poleDeclination": 66.5607089},
+  "bodies": [
+    {"name": "sol", "kind": "Star", "radius": 695700000.0, "gm": 1.3271244004193938e20, "bondAlbedo": 0.0, "colour": [14.0, 10.0, 4.0], "luminosity": 3.828e26,
+     "rotation": {"poleRightAscension": 286.13, "poleDeclination": 63.87, "primeMeridianAtEpoch": 84.176, "periodSeconds": 2192831.56143}},
+
+    {"name": "mercury", "parent": "sol", "kind": "Planet", "radius": 2439700.0, "gm": 2.2031780000000021e13, "bondAlbedo": 0.088, "colour": [0.55, 0.5, 0.45],
+     "orbit": {"semiMajorAxis": 57909226541.5, "eccentricity": 0.20563593, "inclination": 7.00497902, "longitudeOfAscendingNode": 48.33076593,
+               "argumentOfPeriapsis": 29.12703035, "meanAnomalyAtEpoch": 174.79252722},
+     "rotation": {"poleRightAscension": 281.0103, "poleDeclination": 61.4155, "primeMeridianAtEpoch": 329.5988, "periodSeconds": 5067027.00596}},
+
+    {"name": "venus", "parent": "sol", "kind": "Planet", "radius": 6051800.0, "gm": 3.2485859200000006e14, "bondAlbedo": 0.76, "colour": [0.9, 0.8, 0.6],
+     "orbit": {"semiMajorAxis": 108209474537.0, "eccentricity": 0.00677672, "inclination": 3.39467605, "longitudeOfAscendingNode": 76.67984255,
+               "argumentOfPeriapsis": 54.92262463, "meanAnomalyAtEpoch": 50.37663232},
+     "rotation": {"poleRightAscension": 272.76, "poleDeclination": 67.16, "primeMeridianAtEpoch": 160.20, "periodSeconds": -20996797.0164}},
+
+    {"name": "earth", "parent": "sol", "kind": "Planet", "radius": 6371000.0, "gm": 3.9860043543609598e14, "bondAlbedo": 0.306, "colour": [0.2, 0.35, 0.7],
+     "orbit": {"semiMajorAxis": 149598261150.0, "eccentricity": 0.01671123, "inclination": -0.00001531, "longitudeOfAscendingNode": 0.0,
+               "argumentOfPeriapsis": 102.93768193, "meanAnomalyAtEpoch": -2.47311027},
+     // The IAU's Earth: the pole at the celestial pole (alpha0 0, delta0 90: the ICRF's equator is the Earth's at J2000), so the tilt of 23.44 degrees to the orbit is the ecliptic's own.
+     "rotation": {"poleRightAscension": 0.0, "poleDeclination": 90.0, "primeMeridianAtEpoch": 190.147, "periodSeconds": 86164.0905},
+     "atmosphere": {}},
+
+    {"name": "moon", "parent": "earth", "kind": "Moon", "radius": 1737400.0, "gm": 4.9028000661637961e12, "bondAlbedo": 0.11, "colour": [0.6, 0.6, 0.58],
+     "orbit": {"semiMajorAxis": 384399000.0, "eccentricity": 0.0549, "inclination": 5.145396, "longitudeOfAscendingNode": 125.0445479,
+               "argumentOfPeriapsis": 318.3085, "meanAnomalyAtEpoch": 134.9633964, "periodSeconds": 2360591.5577},
+     "rotation": {"poleRightAscension": 266.857733, "poleDeclination": 65.641103, "primeMeridianAtEpoch": 41.195264, "periodSeconds": 2360591.57211}},
+
+    {"name": "mars", "parent": "sol", "kind": "Planet", "radius": 3389500.0, "gm": 4.2828375214000022e13, "bondAlbedo": 0.25, "colour": [0.7, 0.35, 0.2],
+     "orbit": {"semiMajorAxis": 227943822428.0, "eccentricity": 0.0933941, "inclination": 1.84969142, "longitudeOfAscendingNode": 49.55953891,
+               "argumentOfPeriapsis": -73.5031685, "meanAnomalyAtEpoch": 19.39019754},
+     "rotation": {"poleRightAscension": 317.269202, "poleDeclination": 54.432516, "primeMeridianAtEpoch": 176.049863, "periodSeconds": 88642.663715}},
+
+    {"name": "jupiter", "parent": "sol", "kind": "Planet", "radius": 69911000.0, "gm": 1.2671276480000021e17, "bondAlbedo": 0.503, "colour": [0.75, 0.65, 0.5],
+     "orbit": {"semiMajorAxis": 778340816693.0, "eccentricity": 0.04838624, "inclination": 1.30439695, "longitudeOfAscendingNode": 100.47390909,
+               "argumentOfPeriapsis": -85.74542926, "meanAnomalyAtEpoch": 19.66796068},
+     "rotation": {"poleRightAscension": 268.056595, "poleDeclination": 64.495303, "primeMeridianAtEpoch": 284.95, "periodSeconds": 35729.7113502}},
+
+    {"name": "saturn", "parent": "sol", "kind": "Planet", "radius": 58232000.0, "gm": 3.7940585200000003e16, "bondAlbedo": 0.342, "colour": [0.8, 0.72, 0.5],
+     "orbit": {"semiMajorAxis": 1426666414180.0, "eccentricity": 0.05386179, "inclination": 2.48599187, "longitudeOfAscendingNode": 113.66242448,
+               "argumentOfPeriapsis": -21.06354617, "meanAnomalyAtEpoch": -42.64463408},
+     "rotation": {"poleRightAscension": 40.589, "poleDeclination": 83.537, "primeMeridianAtEpoch": 38.90, "periodSeconds": 38362.3999982}},
+
+    {"name": "uranus", "parent": "sol", "kind": "Planet", "radius": 25362000.0, "gm": 5.794548600000008e15, "bondAlbedo": 0.30, "colour": [0.55, 0.75, 0.8],
+     "orbit": {"semiMajorAxis": 2870658170660.0, "eccentricity": 0.04725744, "inclination": 0.77263783, "longitudeOfAscendingNode": 74.01692503,
+               "argumentOfPeriapsis": 96.93735127, "meanAnomalyAtEpoch": 142.28382821},
+     "rotation": {"poleRightAscension": 257.311, "poleDeclination": -15.175, "primeMeridianAtEpoch": 203.81, "periodSeconds": -62064.0000009}},
+
+    {"name": "neptune", "parent": "sol", "kind": "Planet", "radius": 24622000.0, "gm": 6.8365271005800236e15, "bondAlbedo": 0.29, "colour": [0.3, 0.4, 0.8],
+     "orbit": {"semiMajorAxis": 4498396417010.0, "eccentricity": 0.00859048, "inclination": 1.77004347, "longitudeOfAscendingNode": 131.78422574,
+               "argumentOfPeriapsis": -86.81946347, "meanAnomalyAtEpoch": -100.08479196},
+     "rotation": {"poleRightAscension": 299.3337, "poleDeclination": 42.9504, "primeMeridianAtEpoch": 249.9960, "periodSeconds": 57478.679995}}
+  ]
+}

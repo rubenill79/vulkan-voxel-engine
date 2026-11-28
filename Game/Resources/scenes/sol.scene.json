@@ -1,0 +1,62 @@
+// The solar system, the real one (Docs/adr/022-bodies-as-data.md): `Game --scene --scene-file scenes/sol.scene.json`. Everything that is a body comes from systems/sol.system.json: the Sun,
+// the eight planets and the Moon at the places the published elements give them, the Earth turning about the pole the IAU gives, so that the seasons, the day and the way the stars turn are the
+// real ones; each body is a sphere of its radius, the Earth is the far terrain and the voxels of ADR 015 to 018 (a planet entry that names `body`: its frame, radius and air are the body's),
+// and the Scene window lists the bodies with a button each (and `system` on the console says their numbers). The clock starts 183.67 days after J2000.0, which is local noon at the colony
+// of this generator (56.8 north, 121.4 east) in the northern summer: a day of 56 degrees of sun. The keys 1 to 9 and 0 go to the places below, from orbit down to the ground.
+// With the time warp (`.` and `,`) the planets move: a year of the Earth passes in about five minutes at x100,000.
+{
+  "system": "systems/sol.system.json",
+  "startSeconds": 15868800.0,
+
+  // Positions are in the Earth's body frame, metres from its centre; the pole is +z, the real one. Places 2 to 6 come down on one point of this generator's land, 1,665 m above the sea
+  // with mountains of 3,400 m within 80 km, which is at 56.8 degrees north and 121.4 east of the Earth's prime meridian: it is local noon there at the start (the Sun is 56 degrees up, in
+  // July: the clock starts 183.67 days after J2000); each is above the ground (`--scene-check` says by how much). The bodies' own places follow these, from the Sun to Neptune.
+  "places": [
+    {"name": "Orbit", "frame": "earth.body", "position": [-9600211, -7200158, 20784457], "lookAt": [0, 0, 0]},
+    {"name": "2,500 km up", "frame": "earth.body", "position": [-4950037, 2352293, 7004668], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "300 km up", "frame": "earth.body", "position": [-2416277, 2807589, 5582428], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "30 km up", "frame": "earth.body", "position": [-1878284, 2962636, 5356543], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "3 km up", "frame": "earth.body", "position": [-1824485, 2978141, 5333955], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "Above the ground", "frame": "earth.body", "position": [-1818649.3, 2979828.0, 5331511.8], "lookAt": [-1818174.1, 2980085.9, 5331470.0]},
+    // 2.5 m over the ground at the home colony (the centre of a face of the voxels' lattice), looking along the ground. Over the coast to the cube's edge: 25 m before the edge between
+    // two faces, on a plateau 1,093 m above the sea (slope 0.004), looking 40 m across it: the lattice's seam, 5,000 km from home.
+    {"name": "On the ground", "frame": "earth.body", "position": [-1818507.7, 2979865.2, 5331447.1], "lookAt": [-1818473.0, 2979885.1, 5331445.4]},
+    {"name": "Across the edge", "frame": "earth.body", "position": [-5117041.9, 3582200.8, 1259892.8], "lookAt": [-5117034.8, 3582227.6, 1259833.9]},
+    {"name": "The moon", "frame": "moon", "position": [0, -9.0e6, 3.0e6], "lookAt": [0, 0, 0]},
+    {"name": "1 AU out", "frame": "sol", "position": [0, -1.5e11, 3.0e10], "lookAt": [0, 0, 0]},
+    // The other side of the planet from the colony, 30 km up, looking toward the horizon: night at the start of the clock (the Sun is 55 degrees under the horizon there). ADR 021's stars
+    // and the exposure that follows the light of the scene (it is a button, not a key: the keys are the ten places before it).
+    {"name": "Night, 30 km up", "frame": "earth.body", "position": [1826592.6, -2993113.3, -5355150.1], "lookAt": [1745512.7, -3052219.8, -5367699.3]}
+  ],
+
+  // The far terrain of the Earth. `body` names it in the system: the entry's `frame`, `radius` and `atmosphere` are then not read (the body's are used). The rest is the planet scene's entry.
+  "planet": {
+    "body": "earth",
+    "graph": "generators/planet.generator.json",
+    "output": "height",
+    "seaLevel": 0.0,
+    "hasSea": true,
+    "lowestHeight": -3000.0,
+    "highestHeight": 7500.0,
+    "steepestSlope": 0.15,
+    "seed": 1337,
+    "cells": 64,
+    "finestLevel": 18,
+    "pixelsPerCell": 4.0,
+    "tileMemoryMb": 512,
+    "ramp": "textures/height-ramp-marked.png",
+    "tint": [1, 1, 1],
+    "voxels": {"home": [-0.285360507, 0.467600896, 0.836611489], "loadRadius": 192.0, "handOverDrop": 2.0, "memoryMb": 512}
+  },
+
+  // The sky (ADR 021): a made one, 30,000 stars from a seed with a Milky Way's band, down to magnitude 8 and drawn to 6.5, and the exposure that follows the light of the scene (it goes up to
+  // x8000 at night, so that the stars come out, and is 1 at noon). A real catalogue is a `.stars.csv` asset named by `catalogue`, which then replaces the made one. These are the defaults of the
+  // entry (ticking `stars` in the Inspector gives this), held to them by `--scene-check`.
+  "stars": {
+    "catalogue": "",
+    "procedural": {"seed": 1, "count": 30000, "brightest": -1.0, "faintest": 8.0, "slope": 0.5, "band": 0.6, "bandPole": [-0.8676, -0.1984, 0.456], "bandWidth": 12.0, "colourMean": 0.6, "colourSpread": 0.45},
+    "limitingMagnitude": 6.5,
+    "psfSigma": 0.75,
+    "maxExposure": 8000.0
+  }
+}
