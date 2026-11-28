@@ -43,6 +43,8 @@ struct AtmosphereDesc {
   glm::vec3 groundAlbedo{0.3f};
   /** The sun's angular radius in radians (0.004675 from the Earth). */
   double sunAngularRadius = 0.004675;
+
+  bool operator==(AtmosphereDesc const &) const = default;
 };
 ENGINE_TYPE(AtmosphereDesc, "atmosphere.Atmosphere", 1, ENGINE_FIELD(height).unit("m"), ENGINE_FIELD(rayleighScattering).unit("1/Mm"), ENGINE_FIELD(rayleighScaleHeight).unit("m"),
             ENGINE_FIELD(mieScattering).unit("1/Mm"), ENGINE_FIELD(mieAbsorption).unit("1/Mm"), ENGINE_FIELD(mieScaleHeight).unit("m"), ENGINE_FIELD(mieAnisotropy).range(-0.999, 0.999),

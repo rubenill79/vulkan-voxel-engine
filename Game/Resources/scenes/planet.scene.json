@@ -37,7 +37,10 @@
     {"name": "On the ground", "frame": "earth.body", "position": [-1818507.7, 2979865.2, 5331447.1], "lookAt": [-1818473.0, 2979885.1, 5331445.4]},
     {"name": "Across the edge", "frame": "earth.body", "position": [-5117041.9, 3582200.8, 1259892.8], "lookAt": [-5117034.8, 3582227.6, 1259833.9]},
     {"name": "The moon", "frame": "moon", "position": [0, -9.0e6, 3.0e6], "lookAt": [0, 0, 0]},
-    {"name": "1 AU out", "frame": "sol", "position": [0, -1.5e11, 3.0e10], "lookAt": [0, 0, 0]}
+    {"name": "1 AU out", "frame": "sol", "position": [0, -1.5e11, 3.0e10], "lookAt": [0, 0, 0]},
+    // The other side of the planet from the colony, 30 km up, looking toward the horizon: night at the start of the clock (the Sun is 55 degrees under the horizon there). ADR 021's stars
+    // and the exposure that follows the light of the scene (it is a button, not a key: the keys are the ten places before it).
+    {"name": "Night, 30 km up", "frame": "earth.body", "position": [1826592.6, -2993113.3, -5355150.1], "lookAt": [1745512.7, -3052219.8, -5367699.3]}
   ],
 
   // The far terrain. These are the defaults of the entry (ticking `planet` in the Inspector gives this), held to them by `--scene-check`.
@@ -63,5 +66,16 @@
     // The chunks load within `loadRadius` metres of the camera once it is within reach of the ground, fade out to the far tiles between 0.8 and 1.0 of `loadRadius` less a chunk's diagonal,
     // and the tiles go `handOverDrop` metres under them inside that ring.
     "voxels": {"home": [-0.285360507, 0.467600896, 0.836611489], "loadRadius": 192.0, "handOverDrop": 2.0, "memoryMb": 512}
+  },
+
+  // The sky (ADR 021): a made one, 30,000 stars from a seed with a Milky Way's band, down to magnitude 8 and drawn to 6.5, and the exposure that follows the light of the scene (it goes up to
+  // x8000 at night, so that the stars come out, and is 1 at noon). A real catalogue is a `.stars.csv` asset named by `catalogue`, which then replaces the made one. These are the defaults of the
+  // entry (ticking `stars` in the Inspector gives this), held to them by `--scene-check`.
+  "stars": {
+    "catalogue": "",
+    "procedural": {"seed": 1, "count": 30000, "brightest": -1.0, "faintest": 8.0, "slope": 0.5, "band": 0.6, "bandPole": [-0.8676, -0.1984, 0.456], "bandWidth": 12.0, "colourMean": 0.6, "colourSpread": 0.45},
+    "limitingMagnitude": 6.5,
+    "psfSigma": 0.75,
+    "maxExposure": 8000.0
   }
 }

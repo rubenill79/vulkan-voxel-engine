@@ -382,6 +382,27 @@ TEST_CASE("the_planets_far_terrain_uses_none_of_the_calls_adr_002_bans") {
   }
 }
 
+TEST_CASE("the_made_sky_and_the_catalogue_use_none_of_the_calls_adr_002_bans") {
+  // ADR 021: the catalogue's order, the cooked form, the CSV and the procedural sky are deterministic code (a sky from a seed is the same on every machine); the photometry and the colour
+  // of a star are made for a picture and are not under the scan.
+  std::filesystem::path const root(ENGINE_SOURCE_DIR);
+  ScanOptions strict;
+  strict.unqualified = true;
+  strict.unordered = true;
+  for (char const *name : {"Catalogue.hpp", "Procedural.hpp", "CatalogueFile.hpp"}) {
+    std::string const text = readFile(root / "Core" / "Include" / "Stars" / name);
+    REQUIRE(!text.empty());
+    std::vector<Finding> const findings = scan(text, strict);
+    CHECK_MESSAGE(findings.empty(), name << ": " << describe(findings));
+  }
+  for (char const *name : {"Catalogue.cpp", "Procedural.cpp", "CatalogueFile.cpp"}) {
+    std::string const text = readFile(root / "Core" / "Src" / "Stars" / name);
+    REQUIRE(!text.empty());
+    std::vector<Finding> const findings = scan(text, strict);
+    CHECK_MESSAGE(findings.empty(), name << ": " << describe(findings));
+  }
+}
+
 TEST_CASE("the_math_layer_and_the_universe_use_no_standard_library_math_functions") {
   // Their own `exp`, `log` and the rest are defined and called inside `namespace math`, so only the qualified calls are looked for here: `std::`,
   // `glm::` and a leading `::`, and the random engines and distributions.

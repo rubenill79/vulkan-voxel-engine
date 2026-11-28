@@ -18,6 +18,7 @@
 #include "Scene/SceneTypes.hpp"
 #include "Serialization/GlmTypes.hpp"
 #include "Serialization/Type.hpp"
+#include "Stars/Procedural.hpp"
 #include "Universe/FrameData.hpp"
 #include "Universe/Frames.hpp"
 
@@ -152,6 +153,28 @@ ENGINE_TYPE(ScenePlanet, "game.ScenePlanet", 1, ENGINE_FIELD(graph), ENGINE_FIEL
             ENGINE_FIELD(steepestSlope), ENGINE_FIELD(seed), ENGINE_FIELD(cells), ENGINE_FIELD(finestLevel), ENGINE_FIELD(pixelsPerCell), ENGINE_FIELD(tileMemoryMb),
             ENGINE_FIELD(ramp), ENGINE_FIELD(tint).color(), ENGINE_FIELD(voxels), ENGINE_FIELD(atmosphere))
 
+/**
+ * @brief The stars of the scene (Docs/adr/021-stars-and-the-night-sky.md, section E): a catalogue asset or a made sky, drawn into the scene's image before the atmosphere, and the exposure
+ * that follows the light of the scene so that they come out at night. **The defaults are the planet scene's own entry**, as `ScenePlanet`'s are: ticking `stars` in the Inspector makes the
+ * optional from them. A scene file with no `stars` entry has no stars and an exposure of 1, as before.
+ */
+struct SceneStars {
+  /** The virtual path of a catalogue (a `.stars.csv`); empty makes the sky from `procedural`. */
+  std::string catalogue;
+  /** The numbers of the made sky, used when there is no catalogue. */
+  stars::ProceduralSky procedural;
+  /** Stars fainter than this are not drawn (the catalogue's prefix): 6.5 is what the naked eye sees under a dark sky. */
+  float limitingMagnitude = 6.5f;
+  /** The width of a star's point-spread function in pixels, as a standard deviation. */
+  float psfSigma = 0.75f;
+  /** The most the exposure that follows the light of the scene may go up to: with it a star of magnitude 6.5 is about 3 levels above black in an 8-bit picture. */
+  float maxExposure = 8000.0f;
+
+  bool operator==(SceneStars const &) const = default;
+};
+ENGINE_TYPE(SceneStars, "game.SceneStars", 1, ENGINE_FIELD(catalogue), ENGINE_FIELD(procedural), ENGINE_FIELD(limitingMagnitude).unit("mag"), ENGINE_FIELD(psfSigma).range(0.3, 3.0).unit("px"),
+            ENGINE_FIELD(maxExposure).range(1.0, 1000000.0))
+
 struct SceneFile {
   std::vector<universe::FrameEntry> frames;
   /** The frame whose origin the light comes from; empty is no sun (only the ambient light). */
@@ -162,8 +185,11 @@ struct SceneFile {
   std::optional<SceneTerrain> terrain;
   /** The far terrain of a planet, if the scene has one (a file written before this field has none). */
   std::optional<ScenePlanet> planet;
+  /** The stars and the exposure that follows the light, if the scene has them (a file written before this field has none). */
+  std::optional<SceneStars> stars;
 };
-ENGINE_TYPE(SceneFile, "game.Scene", 1, ENGINE_FIELD(frames), ENGINE_FIELD(sun), ENGINE_FIELD(objects), ENGINE_FIELD(places), ENGINE_FIELD(terrain), ENGINE_FIELD(planet))
+ENGINE_TYPE(SceneFile, "game.Scene", 1, ENGINE_FIELD(frames), ENGINE_FIELD(sun), ENGINE_FIELD(objects), ENGINE_FIELD(places), ENGINE_FIELD(terrain), ENGINE_FIELD(planet),
+            ENGINE_FIELD(stars))
 
 struct ResolvedObject {
   std::string name;
@@ -215,6 +241,15 @@ struct ResolvedPlanet {
   std::optional<atmosphere::AtmosphereDesc> atmosphere;
 };
 
+/** @brief The stars' entry, checked: the numbers the sky and the exposure are made from. */
+struct ResolvedStars {
+  std::string catalogue;
+  stars::ProceduralSky procedural;
+  float limitingMagnitude = 6.5f;
+  float psfSigma = 0.75f;
+  double maxExposure = 8000.0;
+};
+
 /** @brief A scene file with its names resolved to frame ids and its numbers checked. */
 struct World {
   universe::BuiltFrames frames;
@@ -224,6 +259,7 @@ struct World {
   std::vector<ResolvedPlace> places;
   std::optional<ResolvedTerrain> terrain;
   std::optional<ResolvedPlanet> planet;
+  std::optional<ResolvedStars> stars;
   /** The distinct model paths of the objects, in the order they first appear: what the scene has to hold. */
   std::vector<std::string> models;
 };

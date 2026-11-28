@@ -49,6 +49,8 @@
 #include "RHI/Pipelines.hpp"
 #include "RHI/Upload.hpp"
 #include "Scene/ScenePass.hpp"
+#include "Stars/Photometry.hpp"
+#include "Stars/StarPass.hpp"
 #include "Support/AssetFixtures.hpp"
 #include "Support/GltfBuilders.hpp"
 #include "Support/GenFixtures.hpp"
@@ -138,6 +140,7 @@ struct SceneWorld {
   SceneWorld() {
     setup.files.set("shaders/scene.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/scene.slang"));
     setup.files.set("shaders/atmosphere.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/atmosphere.slang"));
+    setup.files.set("shaders/stars.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/stars.slang"));
     database = std::make_unique<assets::AssetDatabase>(setup.config());
     REQUIRE(database->addImporter(std::make_unique<SlangImporter>()));
     REQUIRE(database->addImporter(std::make_unique<assets::JsonImporter>()));
@@ -318,6 +321,13 @@ struct SceneStage {
     }
     graph::ImageId depth;
     graph::ImageId const hdr = pass->addScene(frameGraph, meshes, {pixelWidth, pixelHeight}, constants, list, &shot.stats, &depth);
+    // The stars (ADR 021), when a test asks for them, are added into the scene's image before the atmosphere reads it.
+    if (starPass && starFrame) {
+      starFrame->aspect = static_cast<float>(pixelWidth) / static_cast<float>(pixelHeight);
+      starFrame->extent = {pixelWidth, pixelHeight};
+      starConstants = stars::makeStarConstants(*starFrame);
+      starPass->addStars(frameGraph, hdr, depth, starConstants, starPass->countBrighterThan(starLimit), &starStats);
+    }
     // The atmosphere (ADR 020), when a test asks for it, sits between the scene and the present pass: the present pass reads what the composite wrote.
     graph::ImageId toPresent = hdr;
     if (atmospherePass && atmosphereFrame) {
@@ -367,7 +377,8 @@ struct SceneStage {
     for (int i = 0; i < limit; ++i) {
       shot = shoot(camera, items, sun, exposure, encodeSrgb);
       bool const airReady = !atmospherePass || !atmosphereFrame || atmosphereStats.pipelinesReady;
-      if (shot.found == items.size() && shot.stats.pipelineReady && shot.presented && airReady) {
+      bool const starsReady = !starPass || !starFrame || starStats.pipelineReady;
+      if (shot.found == items.size() && shot.stats.pipelineReady && shot.presented && airReady && starsReady) {
         break;
       }
       pipelines->waitIdle();
@@ -384,6 +395,13 @@ struct SceneStage {
     atmospherePass = std::move(*made);
   }
 
+  /** The star pass for the frames that follow (ADR 021); `starFrame` says where the camera is and what the sun's light is, and a frame with none is drawn without the stars. */
+  void useStars(gpu::World &world) {
+    auto made = stars::StarPass::create(*world.device, *set, *pipelines, 2, {});
+    REQUIRE_MESSAGE(made.has_value(), made.error());
+    starPass = std::move(*made);
+  }
+
   SceneWorld &assets;
   std::uint32_t pixelWidth;
   std::uint32_t pixelHeight = 0;
@@ -397,6 +415,12 @@ struct SceneStage {
   std::unique_ptr<ScenePass> pass;
   std::unique_ptr<atmosphere::AtmospherePass> atmospherePass;
   std::optional<atmosphere::AtmosphereFrame> atmosphereFrame;
+  std::unique_ptr<stars::StarPass> starPass;
+  std::optional<stars::StarFrame> starFrame;
+  stars::StarConstants starConstants{};
+  stars::StarStats starStats;
+  /** The faintest magnitude drawn: the pass takes the catalogue's prefix this allows. */
+  float starLimit = 30.0f;
   atmosphere::AtmosphereConstants atmosphereConstants{};
   atmosphere::AtmosphereStats atmosphereStats;
   std::unique_ptr<graph::Executor> executor;
@@ -3107,4 +3131,549 @@ TEST_CASE("the_atmosphere_shaders_numbers_are_the_models") {
   CHECK(constantOf("maxSkySteps") == atmosphere::maxSkySteps);
   CHECK(constantOf("metresPerSkyStep") == atmosphere::metresPerSkyStep);
   CHECK(constantOf("goldenAngle") == doctest::Approx(2.399963229728653).epsilon(1e-15));
+}
+
+// ---- Stars (ADR 021) ----
+//
+// The star pass adds a Gaussian for each star to the scene's HDR image, where the depth is still the cleared 0, and the atmosphere composite then attenuates what it reads. The pictures
+// are read back through the present pass's Reinhard curve and sRGB encoding, so a test decodes each pixel to the radiance that made it (`decodeShown`) and **sums the radiances
+// in a window times the pixel's solid angle: that is the star's illuminance** whatever the star's place in its pixel, which is what the shader's normalisation promises.
+
+namespace {
+
+constexpr std::uint32_t starSide = 48;
+constexpr double starPsf = 0.75;
+constexpr int starWindow = 4;
+
+bool starsShaderOk(SceneWorld &assets) {
+  auto const shader = assets.shaderResources->acquire("shaders/stars.slang");
+  if (!shader.isReady()) {
+    FAIL_CHECK("the stars shader did not compile: " << shader.error());
+    return false;
+  }
+  return true;
+}
+
+/** The direction, in the root's axes (the camera's frame is the root and is not turned), of the point of the picture `ndc`: what the shader inverts. */
+glm::vec3 starDirection(Camera const &camera, double aspect, double ndcX, double ndcY) {
+  double const tanHalf = std::tan(static_cast<double>(camera.verticalFov) * 0.5);
+  return glm::vec3(glm::normalize(glm::mat3_cast(camera.orientation) * glm::dvec3(ndcX * tanHalf * aspect, -ndcY * tanHalf, -1.0)));
+}
+
+/** Where a direction falls in a picture, in pixels with the first pixel's centre at (0.5, 0.5): the inverse of `starDirection`. */
+glm::dvec2 pixelOfDirection(Camera const &camera, double aspect, glm::dvec3 const &direction, std::uint32_t width, std::uint32_t height) {
+  double const tanHalf = std::tan(static_cast<double>(camera.verticalFov) * 0.5);
+  glm::dvec3 const local = glm::conjugate(camera.orientation) * direction;
+  double const depth = -local.z;
+  double const ndcX = local.x / (depth * tanHalf * aspect);
+  double const ndcY = -local.y / (depth * tanHalf);
+  return {(ndcX + 1.0) * 0.5 * static_cast<double>(width), (ndcY + 1.0) * 0.5 * static_cast<double>(height)};
+}
+
+struct StarSpec {
+  /** Where in the picture, in pixels. */
+  glm::dvec2 pixel{0.0};
+  float magnitude = 0.0f;
+  float colourIndex = 0.65f;
+};
+
+struct StarMeasure {
+  /** The sum of the decoded radiances in the window times a pixel's solid angle. */
+  glm::dvec3 flux{0.0};
+  /** The radiance-weighted centre of the window, in pixels; (-1, -1) when the window is black. */
+  glm::dvec2 centroid{-1.0};
+  /** The largest green radiance of any pixel of the window: with the star at a pixel's centre, the Gaussian's peak. */
+  double peak = 0.0;
+};
+
+struct StarRun {
+  std::vector<StarMeasure> measures;
+  Shot shot;
+};
+
+double gaussianPeak() { return 1.0 / (2.0 * std::numbers::pi * starPsf * starPsf); }
+
+/** The star's illuminance as the pass makes it: the colour times the star's fraction of the sun's light times the sun's light (pi times white of `sunScale`). */
+glm::dvec3 starIlluminance(StarSpec const &spec, double sunScale) {
+  return glm::dvec3(stars::colourOfIndex(spec.colourIndex)) * stars::irradianceRatio(static_cast<double>(spec.magnitude)) * std::numbers::pi * sunScale;
+}
+
+/** The sun's scale that makes the brightest channel of a star's peak pixel a radiance of 1. */
+double sunScaleFor(StarSpec const &spec, double omega) {
+  glm::dvec3 const colour = glm::dvec3(stars::colourOfIndex(spec.colourIndex));
+  double const brightest = std::max({colour.x, colour.y, colour.z});
+  return omega / (std::numbers::pi * stars::irradianceRatio(static_cast<double>(spec.magnitude)) * brightest * gaussianPeak());
+}
+
+/** The exposure that puts a peak radiance at half of what the picture can show. */
+double exposureForPeak(double peakRadiance) { return 1.0 / std::max(peakRadiance, 1e-12); }
+
+/**
+ * Draw `specs` as stars with the frame the caller made (the camera, the planet, the sun's colour) and measure what the picture holds in a window around each. The stars are what the
+ * stage's catalogue holds afterwards, in the catalogue's order, which is not the specs'.
+ */
+StarRun drawStars(SceneStage &stage, stars::StarFrame frame, std::vector<StarSpec> const &specs, double exposure, std::vector<Item> const &items = {}) {
+  double const aspect = static_cast<double>(stage.pixelWidth) / static_cast<double>(stage.pixelHeight);
+  stars::Catalogue catalogue;
+  for (StarSpec const &spec : specs) {
+    stars::Star star;
+    glm::dvec2 const ndc = glm::dvec2(spec.pixel.x / static_cast<double>(stage.pixelWidth), spec.pixel.y / static_cast<double>(stage.pixelHeight)) * 2.0 - 1.0;
+    star.direction = starDirection(frame.camera, aspect, ndc.x, ndc.y);
+    star.magnitude = spec.magnitude;
+    star.colourIndex = spec.colourIndex;
+    catalogue.stars.push_back(star);
+  }
+  stars::sortCatalogue(catalogue);
+  REQUIRE(stage.starPass->setCatalogue(catalogue));
+  stage.starFrame = frame;
+  StarRun run;
+  run.shot = stage.settle(frame.camera, items, straightOn(), static_cast<float>(exposure));
+  REQUIRE(run.shot.presented);
+  double const omega = stars::pixelSolidAngle(static_cast<double>(frame.camera.verticalFov), stage.pixelHeight);
+  int const width = static_cast<int>(stage.pixelWidth);
+  int const height = static_cast<int>(stage.pixelHeight);
+  for (StarSpec const &spec : specs) {
+    StarMeasure measure;
+    double weight = 0.0;
+    glm::dvec2 sum(0.0);
+    int const cx = static_cast<int>(std::floor(spec.pixel.x));
+    int const cy = static_cast<int>(std::floor(spec.pixel.y));
+    for (int dy = -starWindow; dy <= starWindow; ++dy) {
+      for (int dx = -starWindow; dx <= starWindow; ++dx) {
+        int const x = cx + dx;
+        int const y = cy + dy;
+        if (x < 0 || y < 0 || x >= width || y >= height) {
+          continue;
+        }
+        Pixel const shown = stage.pixel(run.shot, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+        glm::dvec3 const radiance(decodeShown(shown.r, exposure), decodeShown(shown.g, exposure), decodeShown(shown.b, exposure));
+        measure.flux += radiance * omega;
+        measure.peak = std::max(measure.peak, radiance.y);
+        double const light = radiance.x + radiance.y + radiance.z;
+        weight += light;
+        sum += glm::dvec2(static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5) * light;
+      }
+    }
+    if (weight > 0.0) {
+      measure.centroid = sum / weight;
+    }
+    run.measures.push_back(measure);
+  }
+  return run;
+}
+
+stars::StarFrame starFrameOf(Camera const &camera, double sunScale) {
+  stars::StarFrame frame;
+  frame.camera = camera;
+  frame.sunColor = glm::vec3(static_cast<float>(sunScale));
+  frame.psfSigma = static_cast<float>(starPsf);
+  return frame;
+}
+
+double relative(double actual, double expected) { return std::abs(actual - expected) / std::max(std::abs(expected), 1e-30); }
+
+} // namespace
+
+TEST_CASE("the_stars_shader_builds_into_an_additive_pipeline_and_draws_the_prefix_the_limit_allows_or_no_pass_at_all") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = starSide, .height = starSide});
+  stage.useStars(world);
+
+  stars::Catalogue catalogue;
+  for (float magnitude : {-1.0f, 0.5f, 2.0f, 4.0f, 7.0f}) {
+    stars::Star star;
+    star.direction = glm::vec3(0.0f, 0.0f, -1.0f);
+    star.magnitude = magnitude;
+    catalogue.stars.push_back(star);
+  }
+  stars::sortCatalogue(catalogue);
+  REQUIRE(stage.starPass->setCatalogue(catalogue));
+  CHECK(stage.starPass->starCount() == 5);
+  CHECK(stage.starPass->countBrighterThan(3.0f) == 3);
+  CHECK(stage.starPass->countBrighterThan(2.0f) == 3);
+  CHECK(stage.starPass->countBrighterThan(-5.0f) == 0);
+  CHECK(stage.starPass->countBrighterThan(30.0f) == 5);
+
+  stage.starFrame = starFrameOf(lookingAt(0.0, 0.0, 60.0f), 1.0);
+  auto const drawsStars = [&] {
+    for (graph::PlannedPass const &planned : stage.frameGraph.plan().passes) {
+      if (planned.name == "stars.draw") {
+        return true;
+      }
+    }
+    return false;
+  };
+  stage.starLimit = 3.0f;
+  Shot shot = stage.settle(lookingAt(0.0, 0.0, 60.0f), {}, straightOn());
+  REQUIRE(shot.presented);
+  CHECK(stage.starStats.pipelineReady);
+  CHECK(stage.starStats.drawn == 3);
+  CHECK(stage.starStats.catalogues == 1);
+  CHECK(drawsStars());
+  // The pipeline is the additive one: blending is part of what the pass asked the library for.
+  CHECK(stage.starPass->pipelineDesc().additive);
+  CHECK_FALSE(stage.starPass->pipelineDesc().alphaBlend);
+  CHECK_FALSE(stage.starPass->pipelineDesc().depthWrite);
+
+  stage.starLimit = 30.0f;
+  shot = stage.shoot(lookingAt(0.0, 0.0, 60.0f), {}, straightOn());
+  CHECK(stage.starStats.drawn == 5);
+
+  // No star as bright as the limit: nothing is drawn and the graph has no pass for them.
+  stage.starLimit = -5.0f;
+  shot = stage.shoot(lookingAt(0.0, 0.0, 60.0f), {}, straightOn());
+  CHECK(stage.starStats.drawn == 0);
+  CHECK_FALSE(drawsStars());
+
+  // An empty catalogue draws no star either.
+  REQUIRE(stage.starPass->setCatalogue(stars::Catalogue{}));
+  stage.starLimit = 30.0f;
+  shot = stage.shoot(lookingAt(0.0, 0.0, 60.0f), {}, straightOn());
+  CHECK(stage.starPass->starCount() == 0);
+  CHECK(stage.starStats.drawn == 0);
+  CHECK_FALSE(drawsStars());
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_star_adds_its_illuminance_as_a_gaussian_whatever_its_place_in_the_pixel_and_the_picture_holds_it_where_it_is") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = starSide, .height = starSide});
+  stage.useStars(world);
+
+  Camera const camera = lookingAt(0.0, 0.0, 60.0f);
+  double const omega = stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), starSide);
+  // Magnitude 0 of a colour index of 0.65: white, the sun's own colour. Five places: a pixel's centre, a vertical edge, a corner, and two that are neither.
+  std::vector<StarSpec> specs;
+  for (glm::dvec2 const place : {glm::dvec2(10.5, 10.5), glm::dvec2(24.0, 10.5), glm::dvec2(36.0, 11.0), glm::dvec2(12.9, 30.2), glm::dvec2(30.35, 34.7)}) {
+    specs.push_back({place, 0.0f, 0.65f});
+  }
+  double const scale = sunScaleFor(specs[0], omega);
+  double const peak = std::max({starIlluminance(specs[0], scale).x, starIlluminance(specs[0], scale).y, starIlluminance(specs[0], scale).z}) * gaussianPeak() / omega;
+  StarRun const run = drawStars(stage, starFrameOf(camera, scale), specs, exposureForPeak(peak));
+  REQUIRE(stage.starStats.drawn == 5);
+
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    glm::dvec3 const expected = starIlluminance(specs[i], scale);
+    StarMeasure const &measured = run.measures[i];
+    MESSAGE("star ", i, " at (", specs[i].pixel.x, ", ", specs[i].pixel.y, "): flux ", measured.flux.x / expected.x, " ", measured.flux.y / expected.y, " ", measured.flux.z / expected.z,
+            " of the expected, centroid (", measured.centroid.x, ", ", measured.centroid.y, ")");
+    for (int c = 0; c < 3; ++c) {
+      CHECK(relative(measured.flux[c], expected[c]) < 0.04);
+    }
+    // The picture is where the star is: a few hundredths of a pixel.
+    CHECK(std::abs(measured.centroid.x - specs[i].pixel.x) < 0.08);
+    CHECK(std::abs(measured.centroid.y - specs[i].pixel.y) < 0.08);
+  }
+  // The same total from the five places, to a few percent: the sum of a Gaussian's samples does not depend on where the samples fall.
+  for (std::size_t i = 1; i < specs.size(); ++i) {
+    CHECK(relative(run.measures[i].flux.y, run.measures[0].flux.y) < 0.04);
+  }
+  // The total does not tell the Gaussian's width (a wider one with its own normalisation adds up to the same): the pixel the first star is at the centre of is the peak, 1 / (2 pi sigma^2) of the flux a steradian.
+  CHECK(relative(run.measures[0].peak, starIlluminance(specs[0], scale).y * gaussianPeak() / omega) < 0.05);
+  // Far from every star the picture is black.
+  Pixel const away = stage.pixel(run.shot, 40, 3);
+  CHECK(near(away, Pixel{0, 0, 0, 255}, 1));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("stars_five_magnitudes_apart_are_a_hundred_times_apart_in_light_and_a_colour_index_is_the_colour_of_the_light") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = starSide, .height = starSide});
+  stage.useStars(world);
+
+  Camera const camera = lookingAt(0.0, 0.0, 60.0f);
+  double const omega = stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), starSide);
+
+  // Magnitudes 0, 2.5 and 5 in one picture: a tenth and a hundredth of the first's light, with the exposure of the first.
+  std::vector<StarSpec> const levels{{{10.5, 24.5}, 0.0f, 0.65f}, {{24.5, 24.5}, 2.5f, 0.65f}, {{38.5, 24.5}, 5.0f, 0.65f}};
+  double const scale = sunScaleFor(levels[0], omega);
+  double const peak = starIlluminance(levels[0], scale).y * gaussianPeak() / omega;
+  StarRun const magnitudes = drawStars(stage, starFrameOf(camera, scale), levels, exposureForPeak(peak));
+  double const first = magnitudes.measures[0].flux.y;
+  MESSAGE("flux of the second over the first ", magnitudes.measures[1].flux.y / first, " (0.1), of the third ", magnitudes.measures[2].flux.y / first, " (0.01)");
+  CHECK(relative(magnitudes.measures[1].flux.y / first, 0.1) < 0.06);
+  CHECK(relative(magnitudes.measures[2].flux.y / first, 0.01) < 0.12);
+  for (std::size_t i = 0; i < levels.size(); ++i) {
+    CHECK(relative(magnitudes.measures[i].flux.y, starIlluminance(levels[i], scale).y) < (i == 2 ? 0.12 : 0.05));
+  }
+
+  // A blue star, a white one and a red one of one magnitude: the light of each channel is what the colour index gives, and blue and red lean the way they should.
+  std::vector<StarSpec> const colours{{{10.5, 24.5}, 0.0f, -0.3f}, {{24.5, 24.5}, 0.0f, 0.65f}, {{38.5, 24.5}, 0.0f, 1.8f}};
+  StarRun const tinted = drawStars(stage, starFrameOf(camera, scale), colours, exposureForPeak(peak));
+  for (std::size_t i = 0; i < colours.size(); ++i) {
+    glm::dvec3 const expected = starIlluminance(colours[i], scale);
+    for (int c = 0; c < 3; ++c) {
+      CHECK(relative(tinted.measures[i].flux[c], expected[c]) < 0.06);
+    }
+  }
+  CHECK(tinted.measures[0].flux.z > tinted.measures[0].flux.x);
+  CHECK(tinted.measures[2].flux.x > tinted.measures[2].flux.z);
+  // The three have the same luminance, since the colour has luminance 1 whatever it is.
+  auto luminanceOf = [](glm::dvec3 const &flux) { return 0.2126 * flux.x + 0.7152 * flux.y + 0.0722 * flux.z; };
+  CHECK(relative(luminanceOf(tinted.measures[0].flux), luminanceOf(tinted.measures[1].flux)) < 0.06);
+  CHECK(relative(luminanceOf(tinted.measures[2].flux), luminanceOf(tinted.measures[1].flux)) < 0.06);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_surface_in_front_of_a_star_hides_it_by_the_depth_test_and_the_star_beside_it_is_there") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("quad", "[1,1,1,1]", fourColorPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  SceneStage stage(world, assets);
+  stage.useStars(world);
+  std::vector<Item> const items{{"models/quad.gltf", {}, glm::vec4(1.0f)}};
+
+  // The quad covers pixels 8 to 24 of 32 (frontCamera, 90 degrees). One star is behind its middle, another is outside it at the right.
+  Camera const camera = frontCamera();
+  double const omega = stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), side);
+  std::vector<StarSpec> const specs{{{16.0, 16.0}, 0.0f, 0.65f}, {{28.8, 16.0}, 0.0f, 0.65f}};
+  double const scale = sunScaleFor(specs[0], omega);
+  StarRun const with = drawStars(stage, starFrameOf(camera, scale), specs, 1.0, items);
+  REQUIRE(stage.starStats.drawn == 2);
+  // The same picture with no star drawn.
+  stage.starLimit = -50.0f;
+  Shot const without = stage.settle(camera, items, straightOn(), 1.0f);
+  REQUIRE(without.presented);
+  REQUIRE(stage.starStats.drawn == 0);
+  auto largestChange = [&](std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1) {
+    int largest = 0;
+    for (std::uint32_t y = y0; y <= y1; ++y) {
+      for (std::uint32_t x = x0; x <= x1; ++x) {
+        Pixel const a = stage.pixel(with.shot, x, y);
+        Pixel const b = stage.pixel(without, x, y);
+        largest = std::max({largest, std::abs(int(a.r) - int(b.r)), std::abs(int(a.g) - int(b.g)), std::abs(int(a.b) - int(b.b))});
+      }
+    }
+    return largest;
+  };
+  // Behind the quad nothing changed, to the byte; beside it the star is far brighter than the background.
+  CHECK(largestChange(9, 9, 22, 22) == 0);
+  CHECK(largestChange(26, 12, 31, 20) > 60);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("in_a_wide_picture_each_star_is_where_it_is_and_a_star_behind_the_camera_is_never_drawn") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  // Twice as wide as high: the horizontal scale is the vertical one over the aspect, and a shader that mixed them up would put every star but the ones on the middle column in the wrong place.
+  std::uint32_t const width = 2 * starSide;
+  SceneStage stage(world, assets, StageOptions{.width = width, .height = starSide});
+  stage.useStars(world);
+  Camera const camera = lookingAt(0.0, 0.0, 60.0f);
+  double const omega = stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), starSide);
+  std::vector<StarSpec> const specs{{{20.5, 10.5}, 0.0f, 0.65f}, {{75.5, 36.5}, 0.0f, 0.65f}, {{48.0, 24.0}, 0.0f, 0.65f}};
+  double const scale = sunScaleFor(specs[0], omega);
+  double const peak = std::max({starIlluminance(specs[0], scale).x, starIlluminance(specs[0], scale).y, starIlluminance(specs[0], scale).z}) * gaussianPeak() / omega;
+  StarRun const run = drawStars(stage, starFrameOf(camera, scale), specs, exposureForPeak(peak));
+  REQUIRE(stage.starStats.drawn == 3);
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    CHECK(relative(run.measures[i].flux.y, starIlluminance(specs[i], scale).y) < 0.04);
+    CHECK(std::abs(run.measures[i].centroid.x - specs[i].pixel.x) < 0.08);
+    CHECK(std::abs(run.measures[i].centroid.y - specs[i].pixel.y) < 0.08);
+  }
+
+  // Stars behind the camera: one exactly behind it (every product with the screen's axes is zero, so a division by the depth alone would put it at the middle of the picture), one a little off and one far off.
+  // One star in front goes with them, so that a black picture cannot be a pass that draws nothing.
+  stars::Catalogue catalogue;
+  auto const add = [&](glm::vec3 const &direction, float magnitude) {
+    stars::Star star;
+    star.direction = glm::normalize(direction);
+    star.magnitude = magnitude;
+    star.colourIndex = 0.65f;
+    catalogue.stars.push_back(star);
+  };
+  add(glm::vec3(0.0f, 0.0f, 1.0f), -1.0f);
+  add(glm::vec3(0.02f, 0.01f, 1.0f), -1.0f);
+  add(glm::vec3(-0.3f, 0.2f, 0.9f), -1.0f);
+  glm::dvec2 const frontPixel(30.5, 24.5);
+  add(starDirection(camera, 2.0, frontPixel.x / width * 2.0 - 1.0, frontPixel.y / starSide * 2.0 - 1.0), 0.0f);
+  stars::sortCatalogue(catalogue);
+  REQUIRE(stage.starPass->setCatalogue(catalogue));
+  stage.starFrame = starFrameOf(camera, scale);
+  Shot const shot = stage.settle(camera, {}, straightOn(), static_cast<float>(exposureForPeak(peak)));
+  REQUIRE(shot.presented);
+  CHECK(stage.starStats.drawn == 4);
+  int lit = 0;
+  int litAway = 0;
+  for (std::uint32_t y = 0; y < starSide; ++y) {
+    for (std::uint32_t x = 0; x < width; ++x) {
+      if (near(stage.pixel(shot, x, y), Pixel{0, 0, 0, 255}, 1)) {
+        continue;
+      }
+      ++lit;
+      if (std::abs(static_cast<double>(x) + 0.5 - frontPixel.x) > starWindow || std::abs(static_cast<double>(y) + 0.5 - frontPixel.y) > starWindow) {
+        ++litAway;
+      }
+    }
+  }
+  CHECK(lit > 0);
+  CHECK(litAway == 0);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_planet_under_the_camera_hides_the_stars_below_its_horizon_and_with_no_planet_they_are_all_there") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = starSide, .height = starSide});
+  stage.useStars(world);
+
+  // The camera looks at the horizon (+Y is up) with a field of 60 degrees: a star 20 degrees above it and one 20 degrees below it are both in the picture.
+  Camera const camera = lookingAt(0.0, 0.0, 60.0f);
+  double const omega = stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), starSide);
+  auto const place = [&](double elevationDegrees) {
+    double const e = glm::radians(elevationDegrees);
+    return pixelOfDirection(camera, 1.0, glm::dvec3(0.0, std::sin(e), -std::cos(e)), starSide, starSide);
+  };
+  std::vector<StarSpec> const specs{{place(20.0), 0.0f, 0.65f}, {place(-20.0), 0.0f, 0.65f}};
+  double const scale = sunScaleFor(specs[0], omega);
+  double const peak = starIlluminance(specs[0], scale).y * gaussianPeak() / omega;
+
+  stars::StarFrame ground = starFrameOf(camera, scale);
+  ground.planetRadius = 6371000.0;
+  ground.cameraHeight = 2.0;
+  ground.up = glm::dvec3(0.0, 1.0, 0.0);
+  StarRun const hidden = drawStars(stage, ground, specs, exposureForPeak(peak));
+  glm::dvec3 const expected = starIlluminance(specs[0], scale);
+  CHECK(relative(hidden.measures[0].flux.y, expected.y) < 0.04);
+  CHECK(hidden.measures[1].flux == glm::dvec3(0.0));
+  CHECK(hidden.measures[1].centroid == glm::dvec2(-1.0));
+
+  // The same stars with no planet: both are there, with the same light.
+  StarRun const open = drawStars(stage, starFrameOf(camera, scale), specs, exposureForPeak(peak));
+  CHECK(relative(open.measures[0].flux.y, expected.y) < 0.04);
+  CHECK(relative(open.measures[1].flux.y, expected.y) < 0.04);
+
+  // From 400 km up the horizon is 20 degrees below the horizontal: the star 20 degrees under the horizontal is above it now... and one 40 degrees under is not.
+  std::vector<StarSpec> const orbit{{place(-10.0), 0.0f, 0.65f}, {place(-28.0), 0.0f, 0.65f}};
+  stars::StarFrame high = starFrameOf(camera, scale);
+  high.planetRadius = 6371000.0;
+  high.cameraHeight = 400000.0;
+  high.up = glm::dvec3(0.0, 1.0, 0.0);
+  // The horizon is acos(R / (R + h)) = 20.4 degrees below the horizontal.
+  StarRun const above = drawStars(stage, high, orbit, exposureForPeak(peak));
+  CHECK(relative(above.measures[0].flux.y, expected.y) < 0.04);
+  CHECK(above.measures[1].flux == glm::dvec3(0.0));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("through_the_atmosphere_a_star_has_the_light_of_the_reference_times_the_air_between_and_a_low_one_is_redder") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  REQUIRE(airShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = starSide, .height = starSide});
+  stage.useStars(world);
+  stage.useAtmosphere(world);
+
+  struct Row {
+    double elevation;
+    glm::dvec3 transmittance;
+    glm::dvec3 flux;
+  };
+  std::vector<Row> rows;
+  for (double const elevation : {85.0, 20.0, 5.0}) {
+    // Night: the sun 40 degrees below the horizon, so that no air is lit (the shadow of the planet reaches past the atmosphere's top) and the picture holds the star alone.
+    AirView view;
+    view.height = 2.0;
+    view.camera = lookingAt(0.0, elevation, 40.0f);
+    view.sun = sunAt(0.0, -40.0, glm::vec3(1.0f));
+    stage.atmosphereFrame = frameOf(view);
+
+    double const omega = stars::pixelSolidAngle(static_cast<double>(view.camera.verticalFov), starSide);
+    StarSpec const spec{{24.0, 24.0}, 0.0f, 0.65f};
+    double const scale = sunScaleFor(spec, omega);
+    atmosphere::Shell const shell = atmosphere::shellOf(view.desc, airPlanetRadius);
+    atmosphere::SkyQuery query;
+    query.height = view.height;
+    query.view = glm::normalize(glm::dvec3(starDirection(view.camera, 1.0, 0.0, 0.0)));
+    query.sun = glm::normalize(glm::dvec3(view.sun.direction));
+    query.steps = 96;
+    query.multipleScattering = false;
+    glm::dvec3 const transmittance = atmosphere::skyReference(view.desc, shell, query).transmittance;
+    glm::dvec3 const expected = starIlluminance(spec, scale) * transmittance;
+    double const peak = std::max({expected.x, expected.y, expected.z}) * gaussianPeak() / omega;
+
+    stars::StarFrame frame = starFrameOf(view.camera, scale);
+    frame.planetRadius = airPlanetRadius;
+    frame.cameraHeight = view.height;
+    frame.up = glm::dvec3(0.0, 1.0, 0.0);
+    StarRun const run = drawStars(stage, frame, {spec}, exposureForPeak(peak));
+    REQUIRE(stage.atmosphereStats.pipelinesReady);
+    glm::dvec3 const flux = run.measures[0].flux;
+    MESSAGE("elevation ", elevation, ": transmittance ", transmittance.x, " ", transmittance.y, " ", transmittance.z, ", flux over the expected ", flux.x / expected.x, " ", flux.y / expected.y,
+            " ", flux.z / expected.z);
+    for (int c = 0; c < 3; ++c) {
+      CHECK(relative(flux[c], expected[c]) < 0.08);
+    }
+    // The sky around it is black: nothing is lit, so the air adds no light of its own.
+    CHECK(near(stage.pixel(run.shot, 4, 4), Pixel{0, 0, 0, 255}, 1));
+    rows.push_back({elevation, transmittance, flux});
+  }
+  // The lower the star, the more air in the way: less light, and blue goes first.
+  CHECK(rows[0].flux.y > rows[1].flux.y);
+  CHECK(rows[1].flux.y > rows[2].flux.y);
+  CHECK(rows[2].flux.x / rows[2].flux.z > rows[0].flux.x / rows[0].flux.z);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_stars_shader_reads_the_structure_the_c_plus_plus_side_writes_in_the_same_order") {
+  std::string const source = readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/stars.slang");
+  REQUIRE(!source.empty());
+  // The members of StarConstants, in the order of the C++ structure (whose offsets the constants' tests pin).
+  std::size_t const start = source.find("struct StarConstants {");
+  REQUIRE(start != std::string::npos);
+  std::size_t const end = source.find("};", start);
+  REQUIRE(end != std::string::npos);
+  std::string const body = source.substr(start, end - start);
+  std::size_t at = 0;
+  for (std::string const member : {"viewX", "viewY", "viewZ", "light", "shape", "up", "pixel"}) {
+    std::size_t const found = body.find("float4 " + member + ";", at);
+    REQUIRE_MESSAGE(found != std::string::npos, "the shader's StarConstants lacks `" << member << "` after the one before it");
+    at = found;
+  }
+  // The star as the shader reads it is 32 bytes: a direction and a light, both float4.
+  std::size_t const star = source.find("struct Star {");
+  REQUIRE(star != std::string::npos);
+  std::string const starBody = source.substr(star, source.find("};", star) - star);
+  CHECK(starBody.find("float4 direction;") < starBody.find("float4 light;"));
+  CHECK(starBody.find("float4 light;") != std::string::npos);
+  // The push constants are the two addresses the pass pushes.
+  CHECK(source.find("uint64_t constants;") < source.find("uint64_t stars;"));
 }

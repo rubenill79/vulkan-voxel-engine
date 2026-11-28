@@ -18,6 +18,9 @@
 #include "RHI/MeshPool.hpp"
 #include "Resources/ResourceCache.hpp"
 #include "Scene/ScenePass.hpp"
+#include "Exposure/Exposure.hpp"
+#include "Stars/CatalogueFile.hpp"
+#include "Stars/StarPass.hpp"
 #include "PlanetView.hpp"
 #include "SceneData.hpp"
 #include "SceneState.hpp"
@@ -68,6 +71,10 @@ private:
   void applyEdits();
   /** Make the scene of `file` (the last good one stays if it is not usable) and hold the models it names. */
   bool rebuild(SceneFile const &file);
+  /** Make the sky the scene's `stars` entry names (ADR 021): the made sky goes to the star pass at once and a catalogue asset when it is ready (`updateStars`). */
+  void configureStars();
+  /** Put a catalogue asset on the GPU when it has been read or has been read again. */
+  void updateStars();
 
   frame::Viewer &viewer_;
   std::string scenePath_;
@@ -76,6 +83,7 @@ private:
   assets::AssetResources<models::ModelBinary> modelResources_;
   assets::AssetResources<SceneFile> sceneResources_;
   assets::AssetResources<textures::TextureBinary> textureResources_;
+  assets::AssetResources<stars::Catalogue> starResources_;
   rhi::MeshPool pool_;
   std::unique_ptr<models::GpuModels> gpuModels_;
   /** The terrain tile's ramp (a picture that is not part of a model). */
@@ -83,7 +91,13 @@ private:
   std::unique_ptr<scene::ScenePass> pass_;
   /** The atmosphere's three passes (ADR 020): added between the scene and the present passes while the camera is within reach of a planet that has air. */
   std::unique_ptr<atmosphere::AtmospherePass> airPass_;
+  /** The star pass (ADR 021), added between the scene and the atmosphere while the scene has a `stars` entry. */
+  std::unique_ptr<stars::StarPass> starPass_;
   resources::Ref<SceneFile> sceneRef_;
+  /** The catalogue asset the entry names, held while it does. */
+  resources::Ref<stars::Catalogue> starRef_;
+  /** Measures the light the camera stands in on a job (a query is 10 ms: not for a frame). */
+  std::unique_ptr<exposure::LightMeter> lightMeter_;
   /** The working copy of the scene file and the editor that shows it (the workspace is declared after the document, so it is destroyed first). */
   std::unique_ptr<edit::Document> document_;
   std::unique_ptr<editor::Workspace> workspace_;
@@ -112,6 +126,24 @@ private:
   bool airDisabled_ = false;
   bool presented_ = false;
   float exposure_ = 1.0f;
+
+  /** @name The stars and the exposure that follows the light (ADR 021). @{ */
+  /** The made sky on the GPU now, the catalogue path asked for and the version of it that is on the GPU. */
+  std::optional<stars::ProceduralSky> appliedSky_;
+  std::string starCatalogue_;
+  std::optional<std::uint32_t> starVersion_;
+  std::string starError_;
+  /** Whether the scene has a `stars` entry and the player has not turned the stars off with the checkbox. */
+  bool starsOn_ = false;
+  bool starsDisabled_ = false;
+  stars::StarConstants starConstants_{};
+  stars::StarStats starStats_;
+  /** The exposure the light of the scene has now (the eye's, after its adaptation), the one it is going to, and the light's ratio to the noon's; `autoExposureKnown_` is false until the first frame. */
+  double autoExposure_ = 1.0;
+  double exposureTarget_ = 1.0;
+  double lightRatio_ = 1.0;
+  bool autoExposureKnown_ = false;
+  /** @} */
 
   // The camera's, the clock's and the places' actions.
   input::ActionId left_, right_, forward_, back_, up_, down_, boost_, warpFaster_, warpSlower_;

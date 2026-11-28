@@ -48,12 +48,15 @@ if(ENGINE_PROCESSOR MATCHES "^(amd64|x86_64|x86|i[3-6]86)$")
     # The evaluator's tests too (Tests/Gen/EvaluateTests.cpp, with the generation graph's own sources: its ops are deterministic code that calls
     # the noise headers, which are compiled by whoever includes them), under the same condition: the very same pinned values.
     file(GLOB FMA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Math/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Universe/*.cpp"
-         "${CMAKE_CURRENT_SOURCE_DIR}/Gen/Evaluate*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Planet/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Fma/*.cpp")
+         "${CMAKE_CURRENT_SOURCE_DIR}/Gen/Evaluate*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Planet/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/Fma/*.cpp"
+         "${CMAKE_CURRENT_SOURCE_DIR}/Stars/ProceduralTests.cpp")
     # The planet's mapping, sampler, mesh and selection (Docs/adr/015-far-terrain-on-a-sphere.md) are deterministic code too, and the same sources and tests are built here.
+    # So is the made sky of the stars (Docs/adr/021-stars-and-the-night-sky.md, Procedural.cpp): the same pinned hash with the compiler allowed to fuse.
     file(GLOB FMA_PLANET_SOURCES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/Core/Src/Planet/*.cpp")
     # (The copy of Frames.cpp in this program comes before Core's in the link, so Core's is not used here; the same for the generation graph's.)
     add_executable(FmaTests ${FMA_SOURCES} ${FMA_PLANET_SOURCES} "${PROJECT_SOURCE_DIR}/Core/Src/Universe/Frames.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Universe/FrameData.cpp"
-                   "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Ops.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Program.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Evaluate.cpp")
+                   "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Ops.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Program.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Gen/Evaluate.cpp"
+                   "${PROJECT_SOURCE_DIR}/Core/Src/Stars/Procedural.cpp" "${PROJECT_SOURCE_DIR}/Core/Src/Stars/Catalogue.cpp")
     target_link_libraries(FmaTests PRIVATE Core EngineWarnings doctest::doctest)
     target_include_directories(FmaTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     # The planet's agreement test (Tests/Planet/VoxelAgreementTests.cpp) reads the scene's generator document from the repository.

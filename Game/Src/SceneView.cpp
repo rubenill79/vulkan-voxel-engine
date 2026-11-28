@@ -11,7 +11,9 @@
 
 #include "Assert/Assert.hpp"
 #include "Logging/Log.hpp"
+#include "Exposure/Exposure.hpp"
 #include "SceneAtmosphere.hpp"
+#include "SceneStars.hpp"
 
 namespace game {
 
@@ -46,6 +48,7 @@ SceneView::SceneView(frame::Viewer &viewer, std::string scenePath)
       modelResources_(viewer.application().assets(), viewer.application().bus(), models::modelDecoder()),
       sceneResources_(viewer.application().assets(), viewer.application().bus(), assets::typedJsonDecoder<SceneFile>()),
       textureResources_(viewer.application().assets(), viewer.application().bus(), textures::textureDecoder()),
+      starResources_(viewer.application().assets(), viewer.application().bus(), stars::catalogueDecoder()),
       pool_(viewer.device(), rhi::MeshPoolOptions{.vertexBytesPerPage = vk::DeviceSize{16} << 20, .indexBytesPerPage = vk::DeviceSize{4} << 20}) {}
 
 SceneView::~SceneView() {
@@ -111,6 +114,13 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
     return std::unexpected(std::format("cannot make the atmosphere pass: {}", air.error()));
   }
   view->airPass_ = std::move(*air);
+  std::expected<std::unique_ptr<stars::StarPass>, std::string> starPass =
+      stars::StarPass::create(viewer.device(), viewer.bindless(), viewer.pipelines(), viewer.frames().framesInFlight(), stars::StarPass::Options{});
+  if (!starPass) {
+    return std::unexpected(std::format("cannot make the star pass: {}", starPass.error()));
+  }
+  view->starPass_ = std::move(*starPass);
+  view->lightMeter_ = std::make_unique<exposure::LightMeter>(viewer.application().jobs());
 
   view->sceneRef_ = view->sceneResources_.acquire(view->scenePath_);
   if (!view->sceneRef_.isReady()) {
@@ -144,6 +154,7 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
   // The planet's generator is the workspace's next document.
   view->planet_ = std::make_unique<PlanetView>(viewer.application(), viewer.device(), viewer.uploader(), *view->gpuTextures_, *view->workspace_);
   view->planet_->configure(view->state_.world().planet);
+  view->configureStars();
 
   logging::info(channel, "scene {}: {} frames, {} objects, {} places, {} models", view->scenePath_, view->state_.tree().size(),
                 view->state_.world().objects.size(), view->state_.world().places.size(), view->state_.world().models.size());
@@ -168,7 +179,65 @@ bool SceneView::rebuild(SceneFile const &file) {
   if (planet_ != nullptr) {
     planet_->configure(state_.world().planet);
   }
+  configureStars();
   return true;
+}
+
+void SceneView::configureStars() {
+  std::optional<ResolvedStars> const &wanted = state_.world().stars;
+  starsOn_ = wanted.has_value();
+  if (!wanted) {
+    starRef_.reset();
+    starCatalogue_.clear();
+    starVersion_.reset();
+    starError_.clear();
+    appliedSky_.reset();
+    return;
+  }
+  if (!wanted->catalogue.empty()) {
+    // A catalogue asset: asked for here and put on the GPU by `updateStars` when it has been read (and again when the file changes).
+    appliedSky_.reset();
+    if (wanted->catalogue != starCatalogue_) {
+      starCatalogue_ = wanted->catalogue;
+      starRef_ = starResources_.acquire(starCatalogue_);
+      starVersion_.reset();
+      starError_.clear();
+    }
+    return;
+  }
+  starRef_.reset();
+  starCatalogue_.clear();
+  starVersion_.reset();
+  starError_.clear();
+  if (!appliedSky_ || !(*appliedSky_ == wanted->procedural)) {
+    stars::Catalogue const sky = stars::generateSky(wanted->procedural);
+    if (starPass_->setCatalogue(sky)) {
+      appliedSky_ = wanted->procedural;
+      logging::info(channel, "the made sky: {} stars from seed {}", sky.stars.size(), wanted->procedural.seed);
+    }
+  }
+}
+
+void SceneView::updateStars() {
+  if (!starsOn_ || starCatalogue_.empty()) {
+    return;
+  }
+  if (!starRef_.isReady()) {
+    // Not read yet (or it failed: said once).
+    if (starRef_.state() == resources::ResourceState::Failed && starError_ != starRef_.error()) {
+      starError_ = starRef_.error();
+      logging::error(channel, "the star catalogue {} is not usable: {}", starCatalogue_, starError_);
+    }
+    return;
+  }
+  if (starVersion_ && *starVersion_ == starRef_.version()) {
+    return;
+  }
+  if (starPass_->setCatalogue(*starRef_)) {
+    starVersion_ = starRef_.version();
+    starError_.clear();
+    logging::info(channel, "the star catalogue {}: {} stars", starCatalogue_, starRef_->stars.size());
+  }
 }
 
 void SceneView::applyEdits() {
@@ -203,6 +272,7 @@ void SceneView::beforeFrame(frame::Viewer &viewer, frame::LoopState &) {
   gpuTextures_->update(std::uint64_t{4} << 20);
   terrain_->beforeFrame();
   planet_->beforeFrame();
+  updateStars();
 }
 
 Controls SceneView::controlsFrom(input::InputState const &input) const {
@@ -257,8 +327,30 @@ void SceneView::draw(frame::FrameInput const &input) {
 
   scene::Sun sun;
   sun.direction = state_.sunDirection();
-  sun.color = glm::vec3(3.0f, 2.85f, 2.6f);
-  sun.ambient = glm::vec3(0.04f, 0.045f, 0.06f);
+  glm::vec3 const daySun(3.0f, 2.85f, 2.6f);
+  glm::vec3 const dayAmbient(0.04f, 0.045f, 0.06f);
+  // The light the camera stands in (ADR 021): a scene with a `stars` entry has an exposure that follows it, applied as a pre-exposure of the sun, the ambient term and so the air's light
+  // (the present pass's exposure stays the player's). It falls fast when the view gets brighter and rises slowly when it gets darker, as the eye's does. With no entry it is 1, as before.
+  SkyPlace const place = makeSkyPlace(state_.world().planet, state_.tree(), state_.locals(), state_.camera(), sun.direction);
+  double ambientScale = 1.0;
+  if (starsOn_) {
+    std::optional<atmosphere::AtmosphereDesc> const skyAir = !airDisabled_ && state_.world().planet ? state_.world().planet->atmosphere : std::nullopt;
+    // The light the camera stands in is measured on a job (10 ms), and the latest finished measurement is the ratio: 1 where the planet is out of reach.
+    std::optional<exposure::LightQuery> const query = lightQueryOf(place, skyAir);
+    lightRatio_ = query ? lightMeter_->update(*query) : 1.0;
+    double const target = exposure::exposureFor(lightRatio_, state_.world().stars->maxExposure);
+    exposureTarget_ = target;
+    autoExposure_ = autoExposureKnown_ ? exposure::adaptExposure(autoExposure_, target, std::min(input.deltaSeconds, longestStep), exposureFallSeconds, exposureRiseSeconds) : target;
+    autoExposureKnown_ = true;
+    ambientScale = lightRatio_ * autoExposure_;
+  } else {
+    autoExposure_ = exposureTarget_ = lightRatio_ = 1.0;
+    autoExposureKnown_ = false;
+  }
+  sun.color = daySun * static_cast<float>(autoExposure_);
+  sun.ambient = dayAmbient * static_cast<float>(ambientScale);
+  // The sun's colour before the air takes its share: what a star's light is measured against.
+  glm::vec3 const preExposedSun = sun.color;
   // The air (ADR 020): the frame is made in `double` from the camera and the planet, and the light on a surface is the sun's colour through the air above the ground under the camera.
   std::optional<atmosphere::AtmosphereFrame> air;
   if (!airDisabled_ && state_.world().planet) {
@@ -274,6 +366,12 @@ void SceneView::draw(frame::FrameInput const &input) {
 
   rhi::graph::ImageId depth;
   rhi::graph::ImageId shown = pass_->addScene(input.graph, input.uploads, input.extent, constants_, list_, &stats_, &depth);
+  if (starsOn_ && !starsDisabled_) {
+    // The stars (ADR 021) are added into the scene's image before the air reads it, so that the air's extinction is theirs.
+    ResolvedStars const &sky = *state_.world().stars;
+    starConstants_ = stars::makeStarConstants(makeStarFrame(place, sky, state_.camera(), aspect, input.extent, preExposedSun));
+    starPass_->addStars(input.graph, shown, depth, starConstants_, starPass_->countBrighterThan(sky.limitingMagnitude), &starStats_);
+  }
   if (air) {
     airConstants_ = atmosphere::makeAtmosphereConstants(*air);
     shown = airPass_->addAtmosphere(input.graph, shown, depth, input.extent, airConstants_, &airStats_);
@@ -325,6 +423,11 @@ void SceneView::widgets() {
   planet_->widgets();
   ImGui::Separator();
   ImGui::SliderFloat("exposure", &exposure_, 0.05f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+  if (world.stars) {
+    ImGui::Checkbox("stars off", &starsDisabled_);
+    ImGui::Text("Sky: light %.3g of the noon's, exposure x%.1f (going to x%.1f), %u of %u stars%s", lightRatio_, autoExposure_, exposureTarget_, starStats_.drawn, starPass_->starCount(),
+                starStats_.pipelineReady || starsDisabled_ ? "" : ", pipeline building");
+  }
   if (world.planet && world.planet->atmosphere) {
     ImGui::Checkbox("atmosphere off", &airDisabled_);
     if (airOn_) {

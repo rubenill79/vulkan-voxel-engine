@@ -31,6 +31,7 @@
 #include "SceneView.hpp"
 #include "RHI/RenderCvars.hpp"
 #include "Shaders/SlangImporter.hpp"
+#include "Stars/CatalogueFile.hpp"
 #include "Textures/TextureImporter.hpp"
 
 namespace {
@@ -256,6 +257,7 @@ int main(int argc, char **argv) {
   application.assets().addImporter(std::make_unique<textures::TextureImporter>());
   application.assets().addImporter(std::make_unique<textures::TextureArrayImporter>());
   application.assets().addImporter(std::make_unique<models::GltfImporter>());
+  application.assets().addImporter(std::make_unique<stars::StarCsvImporter>());
   application.assets().addImporter(std::make_unique<assets::TypedJsonImporter<game::SceneFile>>("json:scene", std::vector<std::string>{".scene.json"}));
   application.assets().addImporter(std::make_unique<assets::TypedJsonImporter<gen::GraphFile>>("json:generator", std::vector<std::string>{".generator.json"}));
   application.assets().scan();

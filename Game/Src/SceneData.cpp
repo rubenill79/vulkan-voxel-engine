@@ -213,6 +213,29 @@ std::expected<World, std::string> buildWorld(SceneFile const &file) {
     }
     world.planet = std::move(resolved);
   }
+
+  if (file.stars) {
+    SceneStars const &sky = *file.stars;
+    auto const fail = [&](std::string_view field, std::string const &what) { return std::unexpected(std::format("$.stars.{} {}", field, what)); };
+    if (!sky.catalogue.empty() && !sky.catalogue.ends_with(".stars.csv")) {
+      return fail("catalogue", std::format("is \"{}\", which is not a .stars.csv file (leave it empty for the made sky)", sky.catalogue));
+    }
+    if (!std::isfinite(sky.limitingMagnitude) || sky.limitingMagnitude < stars::minMagnitude || sky.limitingMagnitude > stars::maxMagnitude) {
+      return fail("limitingMagnitude", std::format("is {}, not from {} to {}", sky.limitingMagnitude, stars::minMagnitude, stars::maxMagnitude));
+    }
+    if (!std::isfinite(sky.psfSigma) || sky.psfSigma < 0.3f || sky.psfSigma > 3.0f) {
+      return fail("psfSigma", std::format("is {}, not from 0.3 to 3 pixels", sky.psfSigma));
+    }
+    if (!std::isfinite(sky.maxExposure) || sky.maxExposure < 1.0f || sky.maxExposure > 1.0e6f) {
+      return fail("maxExposure", std::format("is {}, not from 1 to 1000000", sky.maxExposure));
+    }
+    if (sky.catalogue.empty()) {
+      if (std::optional<std::string> const problem = stars::checkProceduralSky(sky.procedural)) {
+        return fail("procedural", std::format("is not a sky: {}", *problem));
+      }
+    }
+    world.stars = ResolvedStars{sky.catalogue, sky.procedural, sky.limitingMagnitude, sky.psfSigma, static_cast<double>(sky.maxExposure)};
+  }
   return world;
 }
 

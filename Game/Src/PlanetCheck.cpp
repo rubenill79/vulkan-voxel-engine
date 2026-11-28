@@ -20,10 +20,12 @@
 #include "Atmosphere/Atmosphere.hpp"
 #include "Edit/Document.hpp"
 #include "Edit/Walk.hpp"
+#include "Exposure/Exposure.hpp"
 #include "Gen/Evaluate.hpp"
 #include "Gen/Graph.hpp"
 #include "Gen/Program.hpp"
 #include "Jobs/Budget.hpp"
+#include "Jobs/JobSystem.hpp"
 #include "Logging/Log.hpp"
 #include "Math/Integer.hpp"
 #include "Math/Random.hpp"
@@ -45,8 +47,10 @@
 #include "SceneCheck.hpp"
 #include "SceneData.hpp"
 #include "SceneState.hpp"
+#include "SceneStars.hpp"
 #include "Serialization/Access.hpp"
 #include "Serialization/Value.hpp"
+#include "Stars/Procedural.hpp"
 #include "Textures/TextureBinary.hpp"
 
 /**
@@ -314,6 +318,147 @@ void checkAir(Checker &check, SceneState const &state) {
           std::format("at 3 degrees it is much dimmer and much redder: the blue to red ratio is {:.3f} against {:.3f} at 30", low.z / low.x, high.z / high.x));
     check(night == glm::vec3(0.0f), "with the sun under the horizon the ground gets none of it");
   }
+}
+
+/**
+ * What the scene gives the stars and the exposure (ADR 021, section E): the entry is the defaults of its type, each field is refused by its whole path (`$.stars.limitingMagnitude`),
+ * `null` is a scene with no stars, ticking `stars` in the Inspector gives the scene's own; and at the places the camera's vertical, height, frame turn and the sun's height over its
+ * horizon come out of the frame tree in `double`, so that the light the exposure follows is the day's on the colony's ground, a small part of it on the far side of the planet
+ * and the reference's (an exposure of 1) with the planet a dot.
+ */
+void checkStars(Checker &check, SceneFile const &file) {
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+  check(file.stars.has_value() && *file.stars == SceneStars{}, "the scene's stars entry is the entry's defaults, field by field");
+
+  auto const refusesStars = [&](std::string_view field, auto const &change) {
+    SceneFile copy = file;
+    change(*copy.stars);
+    SceneState state;
+    std::expected<void, std::string> const applied = state.apply(copy);
+    std::string const path = std::format("$.stars.{}", field);
+    check(!applied && contains(applied.error(), path), std::format("a stars entry with a bad {} is refused and the sentence names {}{}", field, path, applied ? "" : ": " + applied.error()));
+  };
+  refusesStars("catalogue", [](SceneStars &s) { s.catalogue = "stars/hyg.csv"; });
+  refusesStars("limitingMagnitude", [](SceneStars &s) { s.limitingMagnitude = 40.0f; });
+  refusesStars("limitingMagnitude", [](SceneStars &s) { s.limitingMagnitude = static_cast<float>(nan); });
+  refusesStars("psfSigma", [](SceneStars &s) { s.psfSigma = 0.0f; });
+  refusesStars("psfSigma", [](SceneStars &s) { s.psfSigma = 9.0f; });
+  refusesStars("maxExposure", [](SceneStars &s) { s.maxExposure = 0.5f; });
+  refusesStars("maxExposure", [](SceneStars &s) { s.maxExposure = static_cast<float>(nan); });
+  refusesStars("procedural", [](SceneStars &s) { s.procedural.slope = 5.0f; });
+  refusesStars("procedural", [](SceneStars &s) { s.procedural.count = 2000000000u; });
+  {
+    SceneFile copy = file;
+    copy.stars->catalogue = "stars/hyg.stars.csv";
+    copy.stars->procedural.slope = 5.0f; // not looked at: a catalogue replaces the made sky
+    SceneState state;
+    check(state.apply(copy).has_value() && state.world().stars && state.world().stars->catalogue == "stars/hyg.stars.csv",
+          "a catalogue path ending in .stars.csv is a scene, and the made sky's numbers are not looked at then");
+  }
+  {
+    SceneFile copy = file;
+    copy.stars.reset();
+    SceneState state;
+    check(state.apply(copy).has_value() && !state.world().stars.has_value(), "a scene with `stars` null has no stars");
+  }
+  {
+    std::unique_ptr<edit::Document> document = edit::Document::make<SceneFile>("planet.scene.json", file, "scenes/planet.scene.json", 1);
+    edit::SetOutcome const off = document->set(pathOf("$.stars"), serialization::Value(), "stars");
+    check(off.applied && !document->get<SceneFile>().stars.has_value(), "unticking stars in the Inspector gives a scene with none");
+    edit::SetOutcome const on = document->set(pathOf("$.stars"), edit::defaultValue(serialization::typeOf<SceneStars>()), "stars");
+    SceneState with;
+    std::expected<void, std::string> const applied = with.apply(document->get<SceneFile>());
+    check(on.applied && applied.has_value() && document->get<SceneFile>().stars == file.stars, std::format("and ticking it again gives the scene's own stars{}", applied ? "" : ": " + applied.error()));
+  }
+
+  SceneState state;
+  if (!state.apply(file).has_value() || !state.world().stars || !state.world().planet) {
+    check(false, "the planet scene has stars and a planet to hold the sky against");
+    return;
+  }
+  World const &world = state.world();
+  ResolvedPlanet const &config = *world.planet;
+  ResolvedStars const &sky = *world.stars;
+  check(sky.catalogue.empty() && sky.procedural == stars::ProceduralSky{} && sky.limitingMagnitude == 6.5f && sky.psfSigma == 0.75f && sky.maxExposure == 8000.0,
+        "the resolved entry has the made sky and the entry's numbers");
+  check(!stars::checkProceduralSky(sky.procedural).has_value(), "and the made sky is one");
+
+  auto const placeAt = [&](std::string const &name) {
+    auto const found = std::ranges::find(world.places, name, &ResolvedPlace::name);
+    ENGINE_CHECK(found != world.places.end(), "a place of the planet scene is missing");
+    state.goTo(static_cast<std::size_t>(found - world.places.begin()));
+    return makeSkyPlace(world.planet, state.tree(), state.locals(), state.camera(), state.sunDirection());
+  };
+  SkyPlace const ground = placeAt("On the ground");
+  glm::dvec3 const pole = ground.frameToRoot * glm::dvec3(0.0, 0.0, 1.0);
+  double const tilt = 50.0 * 0.017453292519943295;
+  check(ground.hasPlanet && ground.inReach && std::abs(glm::length(ground.up) - 1.0) < 1e-12 && std::abs(glm::length(ground.sun) - 1.0) < 1e-12 &&
+            std::abs(glm::length(ground.frameToRoot) - 1.0) < 1e-12,
+        "on the ground there is a planet in reach, and the vertical, the sun and the frame's turn are unit lengths");
+  check(std::abs(pole.x + std::sin(tilt)) < 1e-9 && std::abs(pole.y) < 1e-9 && std::abs(pole.z - std::cos(tilt)) < 1e-9,
+        std::format("the body's pole is the root's, tilted 50 degrees: ({:.4f}, {:.4f}, {:.4f})", pole.x, pole.y, pole.z));
+  check(ground.height > 500.0 && ground.height < 3000.0 && std::abs(ground.planetRadius - config.shape.radius) < 1e-9,
+        std::format("the camera on the ground is {:.1f} m over the sphere (the colony stands 1,665 m up)", ground.height));
+  double const dayElevation = glm::dot(ground.sun, ground.up);
+  check(dayElevation > 0.7 && dayElevation < 0.9, std::format("the Sun is {:.1f} degrees up at the colony when the clock starts", std::asin(dayElevation) * 57.29577951308232));
+
+  SkyPlace const night = placeAt("Night, 30 km up");
+  double const nightElevation = glm::dot(night.sun, night.up);
+  check(night.hasPlanet && night.inReach && night.height > 29900.0 && night.height < 30100.0, std::format("the night place is {:.1f} m up", night.height));
+  check(nightElevation < -0.7 && nightElevation > -0.9,
+        std::format("and the Sun is {:.1f} degrees under its horizon (the colony's, turned over)", std::asin(nightElevation) * 57.29577951308232));
+  check(glm::dot(night.up, ground.up) < -0.99, "the night place is on the far side of the planet from the colony");
+
+  SkyPlace const far = placeAt("1 AU out");
+  check(far.hasPlanet && !far.inReach, "1 AU out the planet is a dot: no atmosphere, no vertical that means anything");
+  SkyPlace const moon = placeAt("The moon");
+  check(moon.hasPlanet && moon.inReach && moon.height > 8.0e6 && moon.height < 5.0e8, "at the Moon the planet is in reach, far above it");
+
+  std::optional<atmosphere::AtmosphereDesc> const air = config.atmosphere;
+  SkyLight const day = skyLight(ground, air, sky.maxExposure);
+  SkyLight const deep = skyLight(night, air, sky.maxExposure);
+  SkyLight const dot = skyLight(far, air, sky.maxExposure);
+  SkyLight const bare = skyLight(night, std::nullopt, sky.maxExposure);
+  logging::info(channel, "light: ground {:.4g} (x{:.4g}), night {:.4g} (x{:.4g}), 1 AU {:.4g} (x{:.4g}), night with no air {:.4g} (x{:.4g})", day.ratio, day.exposure, deep.ratio, deep.exposure,
+                dot.ratio, dot.exposure, bare.ratio, bare.exposure);
+  check(day.ratio > 0.1 && day.ratio < 2.0 && day.exposure >= 1.0 && day.exposure <= 10.0,
+        std::format("the colony's noon has a light of {:.3g} of the reference and an exposure of {:.2f}", day.ratio, day.exposure));
+  check(deep.ratio < 1.0e-3 * day.ratio && deep.exposure > 100.0 * day.exposure && deep.exposure <= sky.maxExposure,
+        std::format("the far side at night has a light of {:.3g} and an exposure of {:.0f}, over a hundred times the day's and never over the entry's cap", deep.ratio, deep.exposure));
+  check(dot.ratio == 1.0 && dot.exposure == 1.0, "1 AU out the light is the reference's and the exposure 1");
+  check(bare.exposure == sky.maxExposure, "a night with no air at all is the cap: the exposure goes as high as the entry lets it");
+  check(skyLight(SkyPlace{}, air, 100.0).ratio == 1.0 && skyLight(SkyPlace{}, air, 100.0).exposure == 1.0, "a scene with no planet has the reference light and an exposure of 1");
+  {
+    // What a frame asks is the meter, which measures on a job: on a pool with no workers the measurement is run by the wait, and the answer is `skyLight`'s, to the bit.
+    jobs::JobSystem pool(0);
+    exposure::LightMeter meter(pool);
+    std::optional<exposure::LightQuery> const dayQuery = lightQueryOf(ground, air);
+    std::optional<exposure::LightQuery> const nightQuery = lightQueryOf(night, air);
+    check(dayQuery.has_value() && nightQuery.has_value() && !lightQueryOf(far, air).has_value() && !lightQueryOf(SkyPlace{}, air).has_value(),
+          "the meter is asked at the places on the planet, and nothing where it is out of reach or there is none");
+    if (dayQuery && nightQuery) {
+      check(dayQuery->steps == lightMeterSteps, std::format("a frame's measurement is {} steps", lightMeterSteps));
+      check(meter.update(*dayQuery) == 1.0 && meter.measuring(), "the first frame at the colony answers 1 and has a measurement on its way");
+      meter.waitIdle();
+      check(meter.ratio() == day.ratio, std::format("the colony's measurement is skyLight's, to the bit ({:.6g})", meter.ratio()));
+      check(meter.update(*dayQuery) == day.ratio && !meter.measuring() && meter.stats().started == 1, "asked again from the same place it measures nothing");
+      meter.update(*nightQuery);
+      meter.waitIdle();
+      check(meter.ratio() == deep.ratio && exposure::exposureFor(meter.ratio(), sky.maxExposure) == deep.exposure,
+            std::format("the far side's measurement is skyLight's, to the bit ({:.4g}), and its exposure the cap's or under it", meter.ratio()));
+      check(meter.stats().started == 2 && meter.stats().references == 1, "two places on one planet are two measurements and one noon");
+    }
+  }
+
+  // The star pass's frame: the horizon the planet hides the stars under, from the camera's height.
+  vk::Extent2D const extent{1280, 720};
+  stars::StarFrame const frame = makeStarFrame(night, sky, state.camera(), 16.0f / 9.0f, extent, glm::vec3(3.0f));
+  stars::StarConstants const constants = stars::makeStarConstants(frame);
+  check(constants.shape.z < -0.08f && constants.shape.z > -0.12f,
+        std::format("at 30 km the horizon is {:.4f} from the vertical's cosine (-sqrt(h (2R + h)) / (R + h) = -0.097)", constants.shape.z));
+  stars::StarFrame const none = makeStarFrame(SkyPlace{}, sky, state.camera(), 16.0f / 9.0f, extent, glm::vec3(3.0f));
+  check(stars::makeStarConstants(none).shape.z == -2.0f, "with no planet nothing is under a horizon");
+  check(constants.shape.x == sky.psfSigma, "the entry's width of a star is the shader's sigma");
 }
 
 /** Ticking `planet` in the Inspector gives the scene's own planet (the same reason as the terrain's: an entry that is only defaults has to work). */
@@ -1074,6 +1219,7 @@ int runPlanetCheck(app::Application &application, std::string const &scenePath) 
   checkTicked(check, *file);
   checkRefusals(check, *file);
   checkAir(check, state);
+  checkStars(check, *file);
 
   // The generator document and the picture of the colours go through the importers.
   assets::AssetResources<gen::GraphFile> graphs(application.assets(), application.bus(), assets::typedJsonDecoder<gen::GraphFile>());

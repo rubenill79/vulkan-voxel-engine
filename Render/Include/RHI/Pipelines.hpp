@@ -46,6 +46,11 @@ struct GraphicsPipelineDesc {
   vk::PrimitiveTopology topology = vk::PrimitiveTopology::eTriangleList;
   /** Source-over blending on the colour attachment. */
   bool alphaBlend = false;
+  /**
+   * Additive blending on the colour attachment: the fragment's colour is added to what is there (`src + dst`, in colour and in alpha), so that two draws that overlap add their light
+   * (ADR 021: stars). It wins over `alphaBlend` when both are set. **It is part of the key only when it is on**, so that every key made before it existed is what it was.
+   */
+  bool additive = false;
 
   bool operator==(GraphicsPipelineDesc const &) const = default;
 };

@@ -38,6 +38,7 @@ TEST_CASE("every_field_of_a_description_changes_its_key") {
       [](GraphicsPipelineDesc &d) { d.frontFace = vk::FrontFace::eClockwise; },
       [](GraphicsPipelineDesc &d) { d.topology = vk::PrimitiveTopology::eLineList; },
       [](GraphicsPipelineDesc &d) { d.alphaBlend = true; },
+      [](GraphicsPipelineDesc &d) { d.additive = true; },
   };
   GraphicsPipelineDesc const original = base();
   std::set<std::uint64_t> seen{descriptionKey(original)};
@@ -72,6 +73,29 @@ TEST_CASE("a_new_version_of_the_shader_is_a_new_key_and_the_same_version_is_the_
   GraphicsPipelineDesc other = desc;
   other.alphaBlend = true;
   CHECK(pipelineKey(desc, 1) != pipelineKey(other, 1));
+}
+
+TEST_CASE("additive_blending_is_part_of_the_key_only_when_it_is_on_and_is_not_alpha_blending") {
+  // ADR 021: a description that does not use it has the key it had before the field existed (the pinned key below is from before it).
+  GraphicsPipelineDesc plain = base();
+  GraphicsPipelineDesc off = base();
+  off.additive = false;
+  CHECK(descriptionKey(plain) == descriptionKey(off));
+  CHECK(descriptionKey(plain) == 0xbd8c488aa8a8227aull);
+  GraphicsPipelineDesc on = base();
+  on.additive = true;
+  CHECK(descriptionKey(on) != descriptionKey(plain));
+  // Alpha blending and additive blending are two things, and both together is a third.
+  GraphicsPipelineDesc alpha = base();
+  alpha.alphaBlend = true;
+  GraphicsPipelineDesc both = base();
+  both.alphaBlend = true;
+  both.additive = true;
+  CHECK(descriptionKey(on) != descriptionKey(alpha));
+  CHECK(descriptionKey(both) != descriptionKey(on));
+  CHECK(descriptionKey(both) != descriptionKey(alpha));
+  // On, the key is pinned too.
+  CHECK(descriptionKey(on) == 0xf8c2946ea334fa21ull);
 }
 
 TEST_CASE("the_key_of_a_description_is_pinned") {

@@ -37,6 +37,10 @@ std::uint64_t descriptionKey(GraphicsPipelineDesc const &desc) noexcept {
   hasher.add(static_cast<std::int32_t>(desc.frontFace));
   hasher.add(static_cast<std::int32_t>(desc.topology));
   hasher.add(static_cast<std::uint8_t>(desc.alphaBlend ? 1 : 0));
+  if (desc.additive) {
+    // After everything that was always there, and only when on: a description that does not use it has the key it had before the field existed.
+    hasher.add(static_cast<std::uint8_t>(1));
+  }
   return hasher.digest();
 }
 
@@ -120,7 +124,15 @@ std::expected<vk::raii::Pipeline, std::string> buildPipeline(Device &device, vk:
   };
   vk::PipelineColorBlendAttachmentState attachment{.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                                                                        vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
-  if (desc.alphaBlend) {
+  if (desc.additive) {
+    attachment.blendEnable = vk::True;
+    attachment.srcColorBlendFactor = vk::BlendFactor::eOne;
+    attachment.dstColorBlendFactor = vk::BlendFactor::eOne;
+    attachment.colorBlendOp = vk::BlendOp::eAdd;
+    attachment.srcAlphaBlendFactor = vk::BlendFactor::eOne;
+    attachment.dstAlphaBlendFactor = vk::BlendFactor::eOne;
+    attachment.alphaBlendOp = vk::BlendOp::eAdd;
+  } else if (desc.alphaBlend) {
     attachment.blendEnable = vk::True;
     attachment.srcColorBlendFactor = vk::BlendFactor::eSrcAlpha;
     attachment.dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
