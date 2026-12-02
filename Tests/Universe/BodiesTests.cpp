@@ -139,7 +139,7 @@ SystemFile tiny() {
   planet.kind = BodyKind::Planet;
   planet.radius = 6.0e6;
   planet.gm = 4.0e14;
-  planet.orbit = BodyOrbit{.semiMajorAxis = 1.5e11, .eccentricity = 0.1, .inclination = 2.0, .longitudeOfAscendingNode = 30.0, .argumentOfPeriapsis = 40.0, .meanAnomalyAtEpoch = 50.0, .periodSeconds = 0.0};
+  planet.orbit = BodyOrbit{.semiMajorAxis = 1.5e11, .eccentricity = 0.1, .inclination = 2.0, .longitudeOfAscendingNode = 30.0, .argumentOfPeriapsis = 40.0, .meanAnomalyAtEpoch = 50.0, .periodSeconds = 0.0, .rates = {}};
   planet.rotation = BodyRotation{.poleRightAscension = 10.0, .poleDeclination = 70.0, .primeMeridianAtEpoch = 20.0, .periodSeconds = 80'000.0};
   file.bodies.push_back(planet);
 
@@ -149,7 +149,7 @@ SystemFile tiny() {
   moon.kind = BodyKind::Moon;
   moon.radius = 1.5e6;
   moon.gm = 5.0e12;
-  moon.orbit = BodyOrbit{.semiMajorAxis = 4.0e8, .eccentricity = 0.05, .inclination = 5.0, .longitudeOfAscendingNode = 60.0, .argumentOfPeriapsis = 70.0, .meanAnomalyAtEpoch = 80.0, .periodSeconds = 0.0};
+  moon.orbit = BodyOrbit{.semiMajorAxis = 4.0e8, .eccentricity = 0.05, .inclination = 5.0, .longitudeOfAscendingNode = 60.0, .argumentOfPeriapsis = 70.0, .meanAnomalyAtEpoch = 80.0, .periodSeconds = 0.0, .rates = {}};
   file.bodies.push_back(moon);
   return file;
 }
@@ -603,8 +603,78 @@ TEST_CASE("sol_the_argument_of_periapsis_and_the_mean_anomaly_are_the_tables_lon
     CHECK(o.longitudeOfAscendingNode == row.node);
     CHECK(std::abs(wrap180(o.argumentOfPeriapsis - (row.perihelion - row.node))) < 1e-8);
     CHECK(std::abs(wrap180(o.meanAnomalyAtEpoch - (row.meanLongitude - row.perihelion))) < 1e-8);
-    CHECK(o.periodSeconds == 0.0); // derived from the gravitational parameters
   }
+}
+
+TEST_CASE("sol_the_rates_and_the_period_are_the_tables_rates_with_the_longitudes_subtracted_and_the_anomalistic_period") {
+  // Standish's Table 1, the rates under each row, per Julian century: a (au), e, I (degrees), L, the longitude of the perihelion and the longitude of the node (degrees).
+  // A file's rate of the argument of periapsis is `perihelion - node` and its period is that of the mean anomaly, 360 degrees over `L - perihelion` (ADR 023).
+  struct Rates {
+    char const *name;
+    double a;
+    double e;
+    double inclination;
+    double meanLongitude;
+    double perihelion;
+    double node;
+  };
+  std::array<Rates, 8> const table = {{
+      {"mercury", 0.00000037, 0.00001906, -0.00594749, 149472.67411175, 0.16047689, -0.12534081},
+      {"venus", 0.00000390, -0.00004107, -0.00078890, 58517.81538729, 0.00268329, -0.27769418},
+      {"earth", 0.00000562, -0.00004392, -0.01294668, 35999.37244981, 0.32327364, 0.0},
+      {"mars", 0.00001847, 0.00007882, -0.00813131, 19140.30268499, 0.44441088, -0.29257343},
+      {"jupiter", -0.00011607, -0.00013253, -0.00183714, 3034.74612775, 0.21252668, 0.20469106},
+      {"saturn", -0.00125060, -0.00050991, 0.00193609, 1222.49362201, -0.41897216, -0.28867794},
+      {"uranus", -0.00196176, -0.00004397, -0.00242939, 428.48202785, 0.40805281, 0.04240589},
+      {"neptune", 0.00026291, 0.00005105, 0.00035372, 218.45945325, -0.32241464, -0.00508664},
+  }};
+  Loaded const sol = load("Game/Resources/systems/sol.system.json");
+  for (Rates const &row : table) {
+    CAPTURE(row.name);
+    BodyEntry const *entry = nullptr;
+    for (BodyEntry const &body : sol.file.bodies) {
+      if (body.name == row.name) {
+        entry = &body;
+      }
+    }
+    REQUIRE(entry != nullptr);
+    REQUIRE(entry->orbit.has_value());
+    universe::OrbitRatesData const &r = entry->orbit->rates;
+    CHECK(r.semiMajorAxis == doctest::Approx(row.a * universe::astronomicalUnit).epsilon(1e-9));
+    CHECK(r.eccentricity == row.e);
+    CHECK(r.inclination == row.inclination);
+    CHECK(r.longitudeOfAscendingNode == row.node);
+    CHECK(r.argumentOfPeriapsis == doctest::Approx(row.perihelion - row.node).epsilon(1e-9));
+    double const anomalisticSeconds = 360.0 / (row.meanLongitude - row.perihelion) * 36'525.0 * 86'400.0;
+    CHECK(entry->orbit->periodSeconds == doctest::Approx(anomalisticSeconds).epsilon(1e-12));
+    // It is the sidereal period lengthened by the perihelion's advance: within 0.4% of Kepler's third law for the table's axis (Neptune's is the worst, a fit that is 0.15% off).
+    CHECK(sol.system.find(row.name)->orbitalPeriod == doctest::Approx(sol.system.find(row.name)->derivedPeriod).epsilon(4e-3));
+  }
+}
+
+TEST_CASE("sol_the_moons_rates_are_meeuss_with_the_node_and_the_precession_taken_into_the_j2000_ecliptic") {
+  // Meeus, chapter 47: the mean elements are referred to the equinox of date; the file's plane is the J2000 ecliptic, so the precession in longitude (1.3969713 degrees a century) is taken off
+  // the node's regression (-1934.1362891) and the perigee's advance (L' - M': 481267.88123421 - 477198.8675055), and the argument of periapsis, their difference, does not have it.
+  Loaded const sol = load("Game/Resources/systems/sol.system.json");
+  BodyEntry const *moon = nullptr;
+  for (BodyEntry const &body : sol.file.bodies) {
+    if (body.name == "moon") {
+      moon = &body;
+    }
+  }
+  REQUIRE(moon != nullptr);
+  REQUIRE(moon->orbit.has_value());
+  universe::OrbitRatesData const &r = moon->orbit->rates;
+  CHECK(r.longitudeOfAscendingNode == doctest::Approx(-1934.1362891 - 1.3969713).epsilon(1e-9));
+  CHECK(r.argumentOfPeriapsis == doctest::Approx((481267.88123421 - 477198.8675055) + 1934.1362891).epsilon(1e-9));
+  CHECK(r.semiMajorAxis == 0.0);
+  CHECK(r.eccentricity == 0.0);
+  CHECK(r.inclination == 0.0);
+  // The period is the anomalistic month, 27.554550 days, and the sidereal one (the longitude's) is what the sum of the node's, the periapsis's and the anomaly's rates gives.
+  double const anomalisticDays = moon->orbit->periodSeconds / day;
+  CHECK(anomalisticDays == doctest::Approx(27.554550).epsilon(1e-7));
+  double const siderealRate = 360.0 / anomalisticDays + (r.longitudeOfAscendingNode + r.argumentOfPeriapsis) / 36'525.0; // degrees a day
+  CHECK(360.0 / siderealRate == doctest::Approx(27.321662).epsilon(1e-6));
 }
 
 TEST_CASE("sol_kepler_gives_each_planets_sidereal_period_to_seven_parts_in_ten_thousand") {
@@ -617,11 +687,11 @@ TEST_CASE("sol_kepler_gives_each_planets_sidereal_period_to_seven_parts_in_ten_t
   for (Row const row : {Row{"mercury", 87.969}, Row{"venus", 224.701}, Row{"earth", 365.256}, Row{"mars", 686.980}, Row{"jupiter", 4332.589}, Row{"saturn", 10759.22}, Row{"uranus", 30685.4},
                         Row{"neptune", 60189.0}}) {
     CAPTURE(row.name);
-    double const derived = sol.system.find(row.name)->orbitalPeriod / day;
+    double const derived = sol.system.find(row.name)->derivedPeriod / day; // the period the file gives is the anomalistic one since ADR 023, and is checked in its own case
     CHECK(derived == doctest::Approx(row.days).epsilon(7e-4));
   }
-  // The Moon's is given, the sidereal month, and is within a hundredth of Kepler's for its mean distance (the warning bar): Kepler's is 0.14% short.
-  CHECK(sol.system.find("moon")->orbitalPeriod / day == doctest::Approx(27.321661547).epsilon(1e-9));
+  // The Moon's is given, the anomalistic month, and is within a hundredth of Kepler's for its mean distance (the warning bar: 0.99%): Kepler's is 0.14% short of the sidereal month.
+  CHECK(sol.system.find("moon")->orbitalPeriod / day == doctest::Approx(27.554550).epsilon(1e-7));
   CHECK(sol.system.find("moon")->derivedPeriod / day == doctest::Approx(27.2845).epsilon(1e-4));
 }
 
@@ -791,7 +861,9 @@ std::uint64_t systemHash(Loaded const &loaded) {
 }
 
 // This code's own output on the machine it was written on (every value behind it is checked against the sources above): it says that Windows, Linux and a compiler allowed to fuse give the same bits.
-constexpr std::uint64_t golden = 0x893bffcf4990da1eull;
+// Changed from 0x893bffcf4990da1e on 2026-11-29 for a stated reason (ADR 023): `sol.system.json` now has secular rates and the anomalistic periods, so every planet and the Moon are
+// elsewhere at the sampled moments. Aurelia has no rates and its half of the hash is the old one.
+constexpr std::uint64_t golden = 0x8fa332a6deb5867bull;
 
 } // namespace
 
@@ -958,10 +1030,10 @@ TEST_CASE("the_system_table_has_a_header_a_row_for_each_body_and_a_line_for_each
     CHECK(lines[1 + i].size() == lines[0].size());
   }
   CHECK(wordsOf(lines[1]) == Words{"sol", "star", "695700.0", "274.20", "-", "-", "-", "-"});
-  CHECK(wordsOf(lines[4]) == Words{"earth", "planet", "6371.0", "9.82", "365.2578", "1.0000", "AU", "1", "254"});
+  CHECK(wordsOf(lines[4]) == Words{"earth", "planet", "6371.0", "9.82", "365.2596", "1.0000", "AU", "1", "254"}); // the anomalistic year, since ADR 023
   // A moon's distance is in kilometres from its planet, and its light is its planet's.
-  CHECK(wordsOf(lines[5]) == Words{"moon", "moon", "1737.4", "1.62", "27.3217", "384399", "km", "1", "270"});
-  CHECK(wordsOf(lines[7]) == Words{"jupiter", "planet", "69911.0", "25.93", "4332.6917", "5.2029", "AU", "0.03695", "102"});
+  CHECK(wordsOf(lines[5]) == Words{"moon", "moon", "1737.4", "1.62", "27.5545", "384399", "km", "1", "270"});
+  CHECK(wordsOf(lines[7]) == Words{"jupiter", "planet", "69911.0", "25.93", "4333.1206", "5.2029", "AU", "0.03695", "102"});
   CHECK(wordsOf(lines[10]).front() == "neptune");
 
   // A warning of the build is a line of its own after the rows.
@@ -981,7 +1053,7 @@ TEST_CASE("the_text_of_a_body_says_what_it_is_and_what_follows_from_it") {
   CHECK(hasPart(earth[1], "surface gravity 9.820 m/s^2"));
   CHECK(hasPart(earth[1], "escape speed 11.186 km/s"));
   CHECK(hasPart(earth[2], "bond albedo 0.306, colour 0.20 0.35 0.70, with an atmosphere"));
-  CHECK(hasPart(earth[3], "orbit: a 1.495983e+11 m, e 0.01671, period 365.25778 d"));
+  CHECK(hasPart(earth[3], "orbit: a 1.495983e+11 m, e 0.01671, period 365.25965 d"));
   CHECK(hasPart(earth[4], "the star's light here 1361.16 W/m^2 (1 of the Earth's, at 1.495983e+11 m), equilibrium temperature 254.0 K"));
   CHECK(earth[5] == "  frames: \"earth\" and \"earth.body\"");
 
@@ -993,11 +1065,11 @@ TEST_CASE("the_text_of_a_body_says_what_it_is_and_what_follows_from_it") {
   CHECK(!hasPart(universe::formatBody(*sol.system.find("sol")), "orbit:"));
   CHECK(!hasPart(universe::formatBody(*sol.system.find("sol")), "albedo"));
 
-  // A moon: its planet, no air, and Kepler's third law beside the period the file gives (the month is 0.14% longer than the law with the mean distance says).
+  // A moon: its planet, no air, and Kepler's third law beside the period the file gives (the anomalistic month is 1% longer than the law with the mean distance says).
   std::string const moon = universe::formatBody(*sol.system.find("moon"));
   CHECK(hasPart(moon, "moon (moon of earth)"));
   CHECK(hasPart(moon, "no atmosphere"));
-  CHECK(hasPart(moon, "period 27.32166 d (Kepler's third law: 27.28450 d)"));
+  CHECK(hasPart(moon, "period 27.55455 d (Kepler's third law: 27.28450 d)"));
 
   // A body with no rotation has one frame, and one with a rotation two.
   auto const built = universe::buildSystem(tiny());

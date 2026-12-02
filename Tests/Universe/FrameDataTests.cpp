@@ -58,7 +58,7 @@ std::vector<FrameEntry> solar() {
                  .longitudeOfAscendingNode = 0.0,
                  .argumentOfPeriapsis = 102.9,
                  .meanAnomalyAtEpoch = 100.46,
-                 .periodSeconds = 31'558'149.8};
+                 .periodSeconds = 31'558'149.8, .rates = {}};
   frames.push_back(earth);
   FrameEntry body = entry("earth.body", "earth");
   body.motion = FrameMotion::Spin;
@@ -75,7 +75,7 @@ std::vector<FrameEntry> solar() {
                 .longitudeOfAscendingNode = 125.08,
                 .argumentOfPeriapsis = 318.15,
                 .meanAnomalyAtEpoch = 135.27,
-                .periodSeconds = 2'360'591.5};
+                .periodSeconds = 2'360'591.5, .rates = {}};
   frames.push_back(moon);
   return frames;
 }
@@ -367,6 +367,14 @@ TEST_CASE("an_orbit_is_checked_field_by_field_with_the_edges_of_the_frame_tree")
   CHECK(contains(refused(orbitWith([](universe::OrbitData &o) { o.longitudeOfAscendingNode = infinity; })), "orbit.longitudeOfAscendingNode is not finite"));
   CHECK(contains(refused(orbitWith([](universe::OrbitData &o) { o.argumentOfPeriapsis = -infinity; })), "orbit.argumentOfPeriapsis is not finite"));
   CHECK(contains(refused(orbitWith([](universe::OrbitData &o) { o.meanAnomalyAtEpoch = notANumber; })), "orbit.meanAnomalyAtEpoch is not finite"));
+
+  // The rates (ADR 023): each is checked where it is, and none is a refusal for being large or negative.
+  CHECK(universe::buildFrames(orbitWith([](universe::OrbitData &o) { o.rates = {-1.0e6, -0.5, -100.0, 1.0e5, -1.0e5}; })).has_value());
+  CHECK(contains(refused(orbitWith([](universe::OrbitData &o) { o.rates.semiMajorAxis = notANumber; })), "$.frames[1] (\"body\").orbit.rates.semiMajorAxis is not finite"));
+  CHECK(contains(refused(orbitWith([](universe::OrbitData &o) { o.rates.eccentricity = infinity; })), "orbit.rates.eccentricity is not finite"));
+  CHECK(contains(refused(orbitWith([](universe::OrbitData &o) { o.rates.inclination = -infinity; })), "orbit.rates.inclination is not finite"));
+  CHECK(contains(refused(orbitWith([](universe::OrbitData &o) { o.rates.longitudeOfAscendingNode = notANumber; })), "orbit.rates.longitudeOfAscendingNode is not finite"));
+  CHECK(contains(refused(orbitWith([](universe::OrbitData &o) { o.rates.argumentOfPeriapsis = infinity; })), "orbit.rates.argumentOfPeriapsis is not finite"));
   CHECK(failures == 0);
 }
 

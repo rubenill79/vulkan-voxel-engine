@@ -27,6 +27,18 @@ namespace universe {
 enum class FrameMotion : std::uint8_t { Fixed, Orbit, Spin };
 ENGINE_ENUM(FrameMotion, "universe.FrameMotion", ENGINE_ENUMERATOR(Fixed), ENGINE_ENUMERATOR(Orbit), ENGINE_ENUMERATOR(Spin))
 
+/** @brief The change of an orbit's elements per Julian century (36,525 days of 86,400 s): metres and degrees (ADR 023). All zero is a fixed orbit. */
+struct OrbitRatesData {
+  double semiMajorAxis = 0.0;
+  double eccentricity = 0.0;
+  double inclination = 0.0;
+  double longitudeOfAscendingNode = 0.0;
+  double argumentOfPeriapsis = 0.0;
+};
+ENGINE_TYPE(OrbitRatesData, "universe.OrbitRates", 1, ENGINE_FIELD(semiMajorAxis).unit("m/century"), ENGINE_FIELD(eccentricity).unit("1/century"),
+            ENGINE_FIELD(inclination).unit("deg/century"), ENGINE_FIELD(longitudeOfAscendingNode).unit("deg/century"),
+            ENGINE_FIELD(argumentOfPeriapsis).unit("deg/century"))
+
 /** @brief Kepler elements as a file gives them: metres, degrees and seconds. */
 struct OrbitData {
   double semiMajorAxis = 1.0e9;
@@ -36,12 +48,15 @@ struct OrbitData {
   double longitudeOfAscendingNode = 0.0;
   double argumentOfPeriapsis = 0.0;
   double meanAnomalyAtEpoch = 0.0;
-  /** One revolution, at least one tick of the clock (about a microsecond). */
+  /** One revolution, at least one tick of the clock (about a microsecond): the anomalistic period when `rates` has a rate for the argument of periapsis. */
   double periodSeconds = 86'400.0;
+  /** The elements above are for the clock's zero; these move them (linear, per century). */
+  OrbitRatesData rates;
 };
 ENGINE_TYPE(OrbitData, "universe.OrbitData", 1, ENGINE_FIELD(semiMajorAxis).unit("m"), ENGINE_FIELD(eccentricity).range(0, 0.99),
             ENGINE_FIELD(inclination).unit("deg"), ENGINE_FIELD(longitudeOfAscendingNode).unit("deg"),
-            ENGINE_FIELD(argumentOfPeriapsis).unit("deg"), ENGINE_FIELD(meanAnomalyAtEpoch).unit("deg"), ENGINE_FIELD(periodSeconds).unit("s"))
+            ENGINE_FIELD(argumentOfPeriapsis).unit("deg"), ENGINE_FIELD(meanAnomalyAtEpoch).unit("deg"), ENGINE_FIELD(periodSeconds).unit("s"),
+            ENGINE_FIELD(rates))
 
 /** @brief A body's turn about its own axis, as a file gives it. The axis is in the frame's own axes (after its orientation) and is made a unit vector. */
 struct SpinData {

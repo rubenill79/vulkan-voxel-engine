@@ -4,6 +4,7 @@
 
 #include <glm/glm.hpp>
 
+#include "Math/Scalar.hpp"
 #include "Math/TrigDouble.hpp"
 #include "Universe/Clock.hpp"
 
@@ -16,6 +17,25 @@ namespace universe {
  * machine and takes the same time for every orbit.
  */
 
+/**
+ * @brief The slow change of an orbit's elements: **per Julian century** (36,525 days of 86,400 s of the clock), linear in the time since the clock's zero, in meters and radians
+ * (Docs/adr/023-sol-against-the-ephemeris.md). The planets' nodes and perihelia turn and their axes and eccentricities drift; the Moon's node regresses in 18.6 years. The mean
+ * anomaly's rate is the orbit's `period`, which is the *anomalistic* period when there is a rate on the argument of periapsis. All zero is a fixed orbit.
+ */
+struct OrbitRates {
+  double semiMajorAxis = 0.0;
+  double eccentricity = 0.0;
+  double inclination = 0.0;
+  double longitudeOfAscendingNode = 0.0;
+  double argumentOfPeriapsis = 0.0;
+};
+
+/** @brief Whether any element changes with the clock (a `-0.0` is no rate). */
+inline bool hasRates(OrbitRates const &rates) noexcept {
+  return rates.semiMajorAxis != 0.0 || rates.eccentricity != 0.0 || rates.inclination != 0.0 || rates.longitudeOfAscendingNode != 0.0 ||
+         rates.argumentOfPeriapsis != 0.0;
+}
+
 /** @brief The elements of an elliptic orbit (the angles in radians, the lengths in meters). */
 struct OrbitElements {
   double semiMajorAxis = 1.0e9;         // a > 0
@@ -25,13 +45,37 @@ struct OrbitElements {
   double argumentOfPeriapsis = 0.0;
   double meanAnomalyAtEpoch = 0.0;      // at the start of the clock
   Duration period{86'400 * ticksPerSecond}; // of one revolution, in ticks: the phase is `ticks mod period`, in integers
+  OrbitRates rates;                         // the elements above are for the clock's zero; these move them
 };
+
+/** @brief Ticks in a Julian century (36,525 days of 86,400 s). */
+inline constexpr double ticksPerJulianCentury = static_cast<double>(ticksPerSecond) * 86'400.0 * 36'525.0;
 
 /** @brief The unit vectors toward the periapsis and a quarter turn ahead of it in the orbit's plane, in the parent's axes. */
 struct OrbitBasis {
   glm::dvec3 periapsis{1.0, 0.0, 0.0};
   glm::dvec3 ahead{0.0, 1.0, 0.0};
 };
+
+/**
+ * @brief The elements at `time`: **the very elements given when there are no rates** (so an orbit with none gives the bits it always gave), else each moved by its rate
+ * times the centuries since the clock's zero. A clock far from the interval a fit was made over gives a fit extrapolated linearly, not a refusal: the eccentricity is held
+ * between 0 and 0.99 (the solver's limit) and the axis above a thousandth of its value at the zero, so what comes out can always be evaluated.
+ */
+inline OrbitElements elementsAt(OrbitElements const &elements, Time time) noexcept {
+  if (!hasRates(elements.rates)) {
+    return elements;
+  }
+  OrbitRates const &rates = elements.rates;
+  double const centuries = static_cast<double>(time.ticks) / ticksPerJulianCentury;
+  OrbitElements moved = elements;
+  moved.semiMajorAxis = math::max(elements.semiMajorAxis + rates.semiMajorAxis * centuries, elements.semiMajorAxis * 1.0e-3);
+  moved.eccentricity = math::clamp(elements.eccentricity + rates.eccentricity * centuries, 0.0, 0.99);
+  moved.inclination = elements.inclination + rates.inclination * centuries;
+  moved.longitudeOfAscendingNode = elements.longitudeOfAscendingNode + rates.longitudeOfAscendingNode * centuries;
+  moved.argumentOfPeriapsis = elements.argumentOfPeriapsis + rates.argumentOfPeriapsis * centuries;
+  return moved;
+}
 
 /**
  * @brief The number of Newton steps of `solveKepler`. Measured against a double-double solution over 4,000 values of M at each

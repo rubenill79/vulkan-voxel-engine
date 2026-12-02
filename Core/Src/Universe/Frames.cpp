@@ -33,8 +33,10 @@ FrameId FrameTree::add(FrameDesc const &desc) {
     OrbitElements const &o = desc.orbit;
     bool const valid = o.semiMajorAxis > 0.0 && std::isfinite(o.semiMajorAxis) && o.eccentricity >= 0.0 && o.eccentricity <= 0.99 &&
                        o.period.ticks > 0 && std::isfinite(o.inclination) && std::isfinite(o.longitudeOfAscendingNode) &&
-                       std::isfinite(o.argumentOfPeriapsis) && std::isfinite(o.meanAnomalyAtEpoch);
-    ENGINE_CHECK(valid, "an orbit needs a positive finite axis, an eccentricity from 0 to 0.99, finite angles and a positive period");
+                       std::isfinite(o.argumentOfPeriapsis) && std::isfinite(o.meanAnomalyAtEpoch) && std::isfinite(o.rates.semiMajorAxis) &&
+                       std::isfinite(o.rates.eccentricity) && std::isfinite(o.rates.inclination) && std::isfinite(o.rates.longitudeOfAscendingNode) &&
+                       std::isfinite(o.rates.argumentOfPeriapsis);
+    ENGINE_CHECK(valid, "an orbit needs a positive finite axis, an eccentricity from 0 to 0.99, finite angles and rates, and a positive period");
     if (!valid) {
       return noFrame;
     }
@@ -53,6 +55,7 @@ FrameId FrameTree::add(FrameDesc const &desc) {
   node.depth = nodes_.empty() ? 0u : nodes_[desc.parent].depth + 1;
   if (desc.motion == Motion::Orbit) {
     node.basis = orbitBasis(desc.orbit);
+    node.movingOrbit = hasRates(desc.orbit.rates);
   }
   nodes_.push_back(node);
   return static_cast<FrameId>(nodes_.size() - 1);
@@ -87,6 +90,10 @@ Pose FrameTree::localPose(FrameId frame, Time time) const {
   Node const &node = nodes_[frame];
   switch (node.desc.motion) {
   case Motion::Orbit:
+    if (node.movingOrbit) {
+      OrbitElements const moved = elementsAt(node.desc.orbit, time);
+      return {orbitPosition(moved, orbitBasis(moved), time), node.desc.fixed.orientation};
+    }
     return {orbitPosition(node.desc.orbit, node.basis, time), node.desc.fixed.orientation};
   case Motion::Spin: {
     SpinElements const &spin = node.desc.spin;

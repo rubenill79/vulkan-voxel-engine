@@ -180,7 +180,8 @@ void checkSol(Checker &check, SceneFile const &file, universe::SystemFile const 
   universe::FrameId const earthBody = *world.frames.find("earth.body");
   universe::FrameId const root = *world.frames.find("sol");
   glm::dvec3 const earthInRoot = tree.transform(state.locals(), glm::dvec3(0.0), earthBody, root);
-  glm::dvec3 const poleInRoot = tree.transform(state.locals(), glm::dvec3(0.0, 0.0, 1.0), earthBody, root) - tree.transform(state.locals(), glm::dvec3(0.0), earthBody, root);
+  // (The turn of the frame in the root, applied to +z: not the difference of two transformed points, which at 1.5e11 m is rounded to 1e-5 m, a few ULPs of the Earth's place, and was within 1e-12 only by luck.)
+  glm::dvec3 const poleInRoot = universe::rotate(tree.relativePose(state.locals(), earthBody, root).orientation, glm::dvec3(0.0, 0.0, 1.0));
   check(std::abs(poleInRoot.z - 1.0) < 1e-12 && lengthOf(poleInRoot) > 1.0 - 1e-12, "sol: the Earth's pole is the root frame's +z, the celestial pole (the IAU's alpha0 0, delta0 90)");
   double const declination = std::asin(-earthInRoot.z / lengthOf(earthInRoot)) / degrees;
   check(std::abs(declination - 22.94) < 0.4, std::format("sol: the Sun's declination at the start is {:.2f} degrees (22.9: the Earth's tilt, its orbit and the date, none of them said in the file)", declination));

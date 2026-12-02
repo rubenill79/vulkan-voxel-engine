@@ -230,6 +230,22 @@ std::expected<BuiltSystem, std::string> buildSystem(SystemFile const &file) {
       if (!std::isfinite(orbit.meanAnomalyAtEpoch)) {
         return fail("orbit.meanAnomalyAtEpoch", "is not finite");
       }
+      OrbitRatesData const &rates = orbit.rates;
+      if (!std::isfinite(rates.semiMajorAxis)) {
+        return fail("orbit.rates.semiMajorAxis", "is not finite");
+      }
+      if (!std::isfinite(rates.eccentricity)) {
+        return fail("orbit.rates.eccentricity", "is not finite");
+      }
+      if (!std::isfinite(rates.inclination)) {
+        return fail("orbit.rates.inclination", "is not finite");
+      }
+      if (!std::isfinite(rates.longitudeOfAscendingNode)) {
+        return fail("orbit.rates.longitudeOfAscendingNode", "is not finite");
+      }
+      if (!std::isfinite(rates.argumentOfPeriapsis)) {
+        return fail("orbit.rates.argumentOfPeriapsis", "is not finite");
+      }
       if (!(std::isfinite(orbit.periodSeconds) && (orbit.periodSeconds == 0.0 || isUsablePeriod(orbit.periodSeconds)))) {
         return fail("orbit.periodSeconds", std::format("is {}, not 0 (derive it) or a number of seconds of at least a tick of the clock", orbit.periodSeconds));
       }
@@ -245,6 +261,11 @@ std::expected<BuiltSystem, std::string> buildSystem(SystemFile const &file) {
       if (orbit.periodSeconds != 0.0 && std::abs(orbit.periodSeconds - derived) > periodTolerance * derived) {
         built.warnings.push_back(std::format("{} is {} s, not the {} s that Kepler's third law gives for its semi-major axis and the gravitational parameters (more than {}% apart)",
                                              where(index, body, "orbit.periodSeconds"), orbit.periodSeconds, derived, periodTolerance * 100.0));
+      }
+
+      if (orbit.periodSeconds == 0.0 && orbit.rates.argumentOfPeriapsis != 0.0) {
+        built.warnings.push_back(std::format("{} is derived from Kepler's third law while the argument of periapsis has a rate: the period of the mean anomaly is then the anomalistic one, "
+                                             "which that law does not give (give `periodSeconds`)", where(index, body, "orbit.periodSeconds")));
       }
 
       info.semiMajorAxis = orbit.semiMajorAxis;
@@ -310,6 +331,7 @@ std::expected<BuiltSystem, std::string> buildSystem(SystemFile const &file) {
     frame.orbit.argumentOfPeriapsis = orbit.argumentOfPeriapsis;
     frame.orbit.meanAnomalyAtEpoch = orbit.meanAnomalyAtEpoch;
     frame.orbit.periodSeconds = built.bodies[index].orbitalPeriod;
+    frame.orbit.rates = orbit.rates;
     built.frames.push_back(frame);
     if (body.rotation) {
       BodyRotation const &rotation = *body.rotation;

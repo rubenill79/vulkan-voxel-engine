@@ -42,11 +42,15 @@ struct BodyOrbit {
   double meanAnomalyAtEpoch = 0.0;
   /** One revolution; **0 derives it** from Kepler's third law with the parent's gravitational parameter and the body's own. A given period that differs from the derived by more than 1% is a warning. */
   double periodSeconds = 0.0;
-
+  /**
+   * How the elements above change with the clock, per Julian century and linear (ADR 023): all zero is a fixed orbit. With a rate for the argument of periapsis, `periodSeconds`
+   * is the **anomalistic** period (the one of the mean anomaly), which Kepler's third law does not give: a derived period with such a rate is a warning.
+   */
+  OrbitRatesData rates;
 };
 ENGINE_TYPE(BodyOrbit, "universe.BodyOrbit", 1, ENGINE_FIELD(semiMajorAxis).unit("m"), ENGINE_FIELD(eccentricity).range(0, 0.99), ENGINE_FIELD(inclination).unit("deg"),
             ENGINE_FIELD(longitudeOfAscendingNode).unit("deg"), ENGINE_FIELD(argumentOfPeriapsis).unit("deg"), ENGINE_FIELD(meanAnomalyAtEpoch).unit("deg"),
-            ENGINE_FIELD(periodSeconds).unit("s"))
+            ENGINE_FIELD(periodSeconds).unit("s"), ENGINE_FIELD(rates))
 
 /**
  * @brief A body's turn as the IAU's working group publishes it: the north pole's right ascension and declination in the ICRF, the angle `W0` from the ascending node of the body's equator

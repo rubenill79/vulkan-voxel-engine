@@ -124,6 +124,23 @@ std::expected<BuiltFrames, std::string> buildFrames(std::span<FrameEntry const> 
       if (!period) {
         return std::unexpected(period.error());
       }
+      OrbitRatesData const &r = o.rates;
+      if (!std::isfinite(r.semiMajorAxis)) {
+        return fail("orbit.rates.semiMajorAxis", "is not finite");
+      }
+      if (!std::isfinite(r.eccentricity)) {
+        return fail("orbit.rates.eccentricity", "is not finite");
+      }
+      if (!std::isfinite(r.inclination)) {
+        return fail("orbit.rates.inclination", "is not finite");
+      }
+      if (!std::isfinite(r.longitudeOfAscendingNode)) {
+        return fail("orbit.rates.longitudeOfAscendingNode", "is not finite");
+      }
+      if (!std::isfinite(r.argumentOfPeriapsis)) {
+        return fail("orbit.rates.argumentOfPeriapsis", "is not finite");
+      }
+      desc.orbit.rates = {r.semiMajorAxis, r.eccentricity, r.inclination * degrees, r.longitudeOfAscendingNode * degrees, r.argumentOfPeriapsis * degrees};
       desc.orbit.semiMajorAxis = o.semiMajorAxis;
       desc.orbit.eccentricity = o.eccentricity;
       desc.orbit.inclination = o.inclination * degrees;

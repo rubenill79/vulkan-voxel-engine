@@ -98,7 +98,8 @@ public:
 private:
   struct Node {
     FrameDesc desc;
-    OrbitBasis basis;
+    OrbitBasis basis;          // made when the frame is added, for an orbit with no rates
+    bool movingOrbit = false;  // an orbit with rates: its elements and basis are made at each evaluation
     std::uint32_t depth = 0;
   };
 
