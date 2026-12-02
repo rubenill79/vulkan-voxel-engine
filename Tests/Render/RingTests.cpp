@@ -233,7 +233,9 @@ TEST_CASE("eight_threads_taking_and_giving_back_ranges_never_hold_the_same_byte_
     thread.join();
   }
   CHECK(overlaps.load() == 0);
-  CHECK(taken.load() > 10000);
+  // That the ring gave out ranges often enough for the threads to have met in it, not a measure of speed: 300 runs on an idle machine took 21,500 to 76,288 ranges (median 44,309) and a run
+  // with the machine busy 9,830, which failed the floor this had (10,000) once in a few hundred runs, found 2026-11-29. Five times under the busy run's number still fails a ring that refuses.
+  CHECK(taken.load() > 2000);
   CHECK(ring.held() == 0);
   CHECK(ring.used() == 0);
 }
