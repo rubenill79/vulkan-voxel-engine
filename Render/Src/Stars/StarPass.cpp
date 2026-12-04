@@ -14,6 +14,10 @@ namespace {
 
 logging::Channel const starChannel{"render.stars"};
 
+/** Where the points of a slot's buffer begin: after the constants, on a boundary of 16 bytes (`GpuStar`'s). */
+constexpr vk::DeviceSize pointsOffset = sizeof(StarConstants);
+static_assert(pointsOffset % 16 == 0);
+
 } // namespace
 
 std::expected<std::unique_ptr<StarPass>, std::string> StarPass::create(rhi::Device &device, rhi::BindlessSet &bindless, rhi::PipelineLibrary &pipelines, std::uint32_t framesInFlight,
@@ -30,6 +34,14 @@ std::expected<std::unique_ptr<StarPass>, std::string> StarPass::create(rhi::Devi
       return std::unexpected("cannot make the frame's star constants buffer: " + buffer.error());
     }
     pass->frameBuffers_.push_back(std::move(*buffer));
+    auto points = rhi::Buffer::create(device, rhi::BufferInfo{.size = pointsOffset + maxPoints * sizeof(GpuStar),
+                                                              .usage = vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eStorageBuffer,
+                                                              .use = rhi::MemoryUse::Upload});
+    if (!points) {
+      return std::unexpected("cannot make the frame's points buffer: " + points.error());
+    }
+    pass->pointBuffers_.push_back(std::move(*points));
+    pass->pointFrames_.push_back(0);
   }
   return pass;
 }
@@ -121,6 +133,58 @@ void StarPass::addStars(graph::Graph &graph, graph::ImageId sceneHdr, graph::Ima
       commands.pushConstants<StarPush>(bindless_.pipelineLayout(), rhi::BindlessSet::stages, 0, push);
       // Two triangles for each star.
       commands.draw(6, drawn, 0, 0);
+    });
+  });
+}
+
+void StarPass::addPoints(graph::Graph &graph, graph::ImageId sceneHdr, graph::ImageId sceneDepth, StarConstants const &constants, std::span<GpuStar const> points, StarStats *stats) {
+  vk::Pipeline const pipeline = pipelines_.get(pipelineDesc());
+  std::size_t const given = points.size();
+  std::uint32_t const drawn = static_cast<std::uint32_t>(std::min<std::size_t>(given, maxPoints));
+  if (stats != nullptr) {
+    stats->pipelineReady = pipeline != vk::Pipeline{};
+    stats->drawn = 0;
+    stats->catalogues = catalogues_;
+  }
+  if (given > maxPoints && !saidTooManyPoints_) {
+    saidTooManyPoints_ = true;
+    logging::warning(starChannel, "{} points were asked for and {} are drawn", given, maxPoints);
+  }
+  if (pipeline == vk::Pipeline{} || drawn == 0) {
+    return;
+  }
+  if (stats != nullptr) {
+    stats->drawn = drawn;
+  }
+  graph.addPass("stars.points", graph::PassKind::Raster, [&](graph::PassBuilder &builder) {
+    builder.colorOutput(sceneHdr, graph::AttachmentOp::keep());
+    builder.depthTest(sceneDepth);
+    return graph::RecordFunction([this, constants, kept = std::vector<GpuStar>(points.begin(), points.begin() + drawn), pipeline](graph::PassContext &context) {
+      rhi::Frame const &frame = context.frame();
+      ENGINE_CHECK(frame.slot < pointBuffers_.size(), "a frame slot past the star pass's buffers");
+      if (frame.slot >= pointBuffers_.size()) {
+        return;
+      }
+      bool const first = pointFrames_[frame.slot] != frame.number;
+      ENGINE_CHECK(first, "the star pass draws one list of points a frame: the slot's buffer holds one");
+      if (!first) {
+        return;
+      }
+      pointFrames_[frame.slot] = frame.number;
+      rhi::Buffer &buffer = pointBuffers_[frame.slot];
+      auto *const mapped = static_cast<std::byte *>(buffer.mapped());
+      std::memcpy(mapped, &constants, sizeof(constants));
+      std::memcpy(mapped + pointsOffset, kept.data(), kept.size() * sizeof(GpuStar));
+      buffer.flush();
+      StarPush push;
+      push.constants = buffer.address();
+      push.stars = buffer.address() + pointsOffset;
+
+      vk::raii::CommandBuffer &commands = context.commands();
+      bindless_.bind(commands);
+      commands.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+      commands.pushConstants<StarPush>(bindless_.pipelineLayout(), rhi::BindlessSet::stages, 0, push);
+      commands.draw(6, static_cast<std::uint32_t>(kept.size()), 0, 0);
     });
   });
 }

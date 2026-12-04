@@ -37,6 +37,9 @@ struct Push {
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
 static const float pi = 3.14159265358979;
+// The most radiance a fragment adds: the HDR image is a half float, whose largest number is 65504, and the Sun seen as a point from past a few astronomical units would be over it
+// (the atmosphere composite clamps the sun's disk to the same number).
+static const float maxStarRadiance = 60000.0;
 
 struct StarOutput {
   float4 position : SV_Position;
@@ -84,5 +87,5 @@ float4 starFragment(StarOutput input) : SV_Target {
   float g = exp(-dot(input.offset, input.offset) / (2.0 * variance)) / (2.0 * pi * variance);
   // Radiance = illuminance * g / (the pixel's solid angle).
   float3 radiance = input.light * c->light.xyz * (g * c->light.w);
-  return float4(radiance, 0.0);
+  return float4(min(radiance, maxStarRadiance), 0.0);
 }

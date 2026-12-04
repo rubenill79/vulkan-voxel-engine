@@ -214,6 +214,8 @@ struct ResolvedObject {
   glm::vec4 tint{1.0f};
   /** The model is a sphere of diameter `scale` and not a box: a body's proxy (ADR 022). The distance to it is the sphere's. */
   bool round = false;
+  /** The body of the system the object is the proxy of: a body too small for it is drawn as a point of light instead (ADR 024). */
+  std::optional<std::size_t> body;
 };
 
 struct ResolvedPlace {
@@ -245,6 +247,8 @@ struct ResolvedVoxels {
 
 /** @brief The planet entry with its frame resolved and its shape checked: what the tiles are made from, and the frame the camera is taken into to choose them. */
 struct ResolvedPlanet {
+  /** The body of the system whose tiles these are, when the entry names one. */
+  std::optional<std::size_t> body;
   std::string graph;
   std::string output;
   std::string ramp;

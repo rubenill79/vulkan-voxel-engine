@@ -215,6 +215,7 @@ std::expected<World, std::string> buildWorld(SceneFile const &file, universe::Sy
     std::string frameName = planet.frame;
     double radius = planet.radius;
     std::optional<atmosphere::AtmosphereDesc> air = planet.atmosphere;
+    std::optional<std::size_t> drawnBody;
     if (!planet.body.empty()) {
       if (!world.system) {
         return fail("body", std::format("is \"{}\", but the scene has no `system` to take a body from", planet.body));
@@ -229,6 +230,7 @@ std::expected<World, std::string> buildWorld(SceneFile const &file, universe::Sy
       if (body->bodyFrame.empty()) {
         return fail("body", std::format("is \"{}\", which has no `rotation` and so no body frame for the tiles to turn with", planet.body));
       }
+      drawnBody = static_cast<std::size_t>(body - world.system->bodies.data());
       frameName = body->bodyFrame;
       radius = body->radius;
       air = body->atmosphere;
@@ -263,6 +265,7 @@ std::expected<World, std::string> buildWorld(SceneFile const &file, universe::Sy
     resolved.pixelsPerCell = planet.pixelsPerCell;
     resolved.tileBudgetBytes = std::uint64_t{planet.tileMemoryMb} << 20;
     resolved.tint = glm::vec4(planet.tint, 1.0f);
+    resolved.body = drawnBody;
     if (std::optional<std::string> const problem = planet::checkShape(resolved.shape)) {
       return fail("radius", std::format("and the numbers beside it are not a planet: {}", *problem));
     }
@@ -336,7 +339,8 @@ std::expected<World, std::string> buildWorld(SceneFile const &file, universe::Sy
     tree.evaluateLocal(universe::Time{universe::durationFromSeconds(file.startSeconds).ticks}, locals);
     universe::FrameId const root = *world.frames.find(world.system->bodies.front().orbitFrame);
     constexpr char const *sphere = "models/sphere.gltf";
-    for (universe::BodyInfo const &body : world.system->bodies) {
+    for (std::size_t index = 0; index < world.system->bodies.size(); ++index) {
+      universe::BodyInfo const &body = world.system->bodies[index];
       universe::FrameId const frame = *world.frames.find(body.orbitFrame);
       if (body.name != drawn) {
         ResolvedObject proxy;
@@ -346,6 +350,7 @@ std::expected<World, std::string> buildWorld(SceneFile const &file, universe::Sy
         proxy.placement = scene::Placement{frame, glm::dvec3(0.0), glm::dquat{1.0, 0.0, 0.0, 0.0}, 2.0 * body.radius};
         proxy.tint = glm::vec4(body.colour, 1.0f);
         proxy.round = true;
+        proxy.body = index;
         world.objects.push_back(std::move(proxy));
       }
       world.places.push_back(placeForBody(tree, locals, root, frame, body));

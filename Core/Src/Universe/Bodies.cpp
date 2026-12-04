@@ -55,6 +55,77 @@ FrameEntry bodyFrameOf(BodyEntry const &body, std::string parent, glm::dquat con
   return frame;
 }
 
+/** The first thing wrong with a body's photometry: the field (from `photometry`) and why; none when it is usable. */
+std::optional<std::pair<std::string, std::string>> checkPhotometry(BodyEntry const &body) {
+  BodyPhotometry const &photometry = *body.photometry;
+  auto const wrong = [](std::string field, std::string what) { return std::optional(std::pair(std::move(field), std::move(what))); };
+  if (body.kind == BodyKind::Star) {
+    return wrong("photometry", "is set: a star's light is its luminosity");
+  }
+  if (photometry.segments.empty() || photometry.segments.size() > maxPhaseSegments) {
+    return wrong("photometry.segments", std::format("has {} segments, not from 1 to {} (leave `photometry` out for a Lambert sphere)", photometry.segments.size(), maxPhaseSegments));
+  }
+  double before = 0.0;
+  for (std::size_t i = 0; i < photometry.segments.size(); ++i) {
+    PhaseSegment const &segment = photometry.segments[i];
+    std::string const at = std::format("photometry.segments[{}]", i);
+    if (!(segment.upTo > before && segment.upTo <= 180.0)) {
+      return wrong(at + ".upTo", std::format("is {}, not above {} (where the segment starts) and at most 180 degrees", segment.upTo, before));
+    }
+    before = segment.upTo;
+    if (!std::isfinite(segment.magnitude)) {
+      return wrong(at + ".magnitude", "is not finite");
+    }
+    auto const terms = [&](char const *name, std::vector<double> const &polynomial) -> std::optional<std::pair<std::string, std::string>> {
+      if (polynomial.size() > maxPhaseTerms) {
+        return wrong(std::format("{}.{}", at, name), std::format("has {} terms, over {}", polynomial.size(), maxPhaseTerms));
+      }
+      for (std::size_t term = 0; term < polynomial.size(); ++term) {
+        if (!std::isfinite(polynomial[term])) {
+          return wrong(std::format("{}.{}[{}]", at, name, term), "is not finite");
+        }
+      }
+      return std::nullopt;
+    };
+    if (auto const problem = terms("coefficients", segment.coefficients)) {
+      return problem;
+    }
+    if (auto const problem = terms("flux", segment.flux)) {
+      return problem;
+    }
+    if (segment.rings) {
+      RingLight const &rings = *segment.rings;
+      if (!std::isfinite(rings.perSineTilt) || !std::isfinite(rings.surge)) {
+        return wrong(at + ".rings", "has a magnitude that is not finite");
+      }
+      if (!(std::isfinite(rings.surgeRate) && rings.surgeRate >= 0.0)) {
+        return wrong(at + ".rings.surgeRate", std::format("is {}, not a rate of 0 or more for each degree", rings.surgeRate));
+      }
+      if (!body.rotation) {
+        return wrong(at + ".rings", "needs a `rotation`: the rings' tilt is measured from the pole");
+      }
+    }
+  }
+  if (!std::isfinite(photometry.perDegreeOfSubLatitude)) {
+    return wrong("photometry.perDegreeOfSubLatitude", "is not finite");
+  }
+  if (photometry.perDegreeOfSubLatitude != 0.0 && !body.rotation) {
+    return wrong("photometry.perDegreeOfSubLatitude", "needs a `rotation`: the latitudes are measured from the pole");
+  }
+  return std::nullopt;
+}
+
+/** The pole of an IAU right ascension and declination (degrees) as a unit vector in the ICRF. */
+glm::dvec3 poleVector(double rightAscensionDegrees, double declinationDegrees) noexcept {
+  double sineA = 0.0;
+  double cosineA = 0.0;
+  double sineD = 0.0;
+  double cosineD = 0.0;
+  math::sincos(rightAscensionDegrees * degreesToRadians, sineA, cosineA);
+  math::sincos(declinationDegrees * degreesToRadians, sineD, cosineD);
+  return {cosineD * cosineA, cosineD * sineA, sineD};
+}
+
 } // namespace
 
 BodyInfo const *BuiltSystem::find(std::string_view name) const noexcept {
@@ -166,6 +237,11 @@ std::expected<BuiltSystem, std::string> buildSystem(SystemFile const &file) {
     if (std::optional<std::string> const problem = body.atmosphere ? atmosphere::checkAtmosphere(*body.atmosphere, body.radius) : std::nullopt) {
       return fail("atmosphere", std::format("is not usable: {}", *problem));
     }
+    if (body.photometry) {
+      if (std::optional<std::pair<std::string, std::string>> const problem = checkPhotometry(body)) {
+        return fail(problem->first, problem->second);
+      }
+    }
 
     BodyInfo info;
     info.name = body.name;
@@ -179,6 +255,10 @@ std::expected<BuiltSystem, std::string> buildSystem(SystemFile const &file) {
     info.colour = body.colour;
     info.luminosity = body.luminosity;
     info.atmosphere = body.atmosphere;
+    info.photometry = body.photometry;
+    if (body.rotation) {
+      info.pole = poleVector(body.rotation->poleRightAscension, body.rotation->poleDeclination);
+    }
     info.surfaceGravity = surfaceGravity(body.gm, body.radius);
     info.escapeSpeed = escapeSpeed(body.gm, body.radius);
 
@@ -387,6 +467,15 @@ std::string formatBody(BodyInfo const &body) {
                         body.derivedPeriod / secondsPerDay, body.hillRadius);
     text += std::format("  the star's light here {:.2f} W/m^2 ({:.4g} of the Earth's, at {:.6e} m), equilibrium temperature {:.1f} K\n", body.solarFlux, body.solarFlux / earthLight, body.distanceFromStar,
                         body.equilibriumTemperature);
+  }
+  if (body.photometry && !body.photometry->segments.empty()) {
+    BodyPhotometry const &photometry = *body.photometry;
+    bool rings = false;
+    for (PhaseSegment const &segment : photometry.segments) {
+      rings = rings || segment.rings.has_value();
+    }
+    text += std::format("  brightness (V): V(1,0) {:.3f}, phase segments {} to {:.1f} degrees{}{}\n", photometry.segments.front().magnitude, photometry.segments.size(),
+                        photometry.segments.back().upTo, rings ? ", rings" : "", photometry.perDegreeOfSubLatitude != 0.0 ? ", sub-latitude term" : "");
   }
   text += std::format("  frames: \"{}\"{}\n", body.orbitFrame, body.bodyFrame.empty() ? "" : std::format(" and \"{}\"", body.bodyFrame));
   return text;

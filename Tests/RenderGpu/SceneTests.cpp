@@ -328,6 +328,18 @@ struct SceneStage {
       starConstants = stars::makeStarConstants(*starFrame);
       starPass->addStars(frameGraph, hdr, depth, starConstants, starPass->countBrighterThan(starLimit), &starStats);
     }
+    // Points given for this frame (ADR 024), added after the stars. The pass copies what it is given, so what is given here is overwritten before the frame is recorded.
+    if (starPass && pointFrame) {
+      pointFrame->aspect = static_cast<float>(pixelWidth) / static_cast<float>(pixelHeight);
+      pointFrame->extent = {pixelWidth, pixelHeight};
+      stars::StarConstants constantsGiven = stars::makeStarConstants(*pointFrame);
+      std::vector<stars::GpuStar> given = points;
+      for (int i = 0; i < pointCalls; ++i) {
+        starPass->addPoints(frameGraph, hdr, depth, constantsGiven, given, &pointStats);
+      }
+      constantsGiven = {};
+      std::fill(given.begin(), given.end(), stars::GpuStar{});
+    }
     // The atmosphere (ADR 020), when a test asks for it, sits between the scene and the present pass: the present pass reads what the composite wrote.
     graph::ImageId toPresent = hdr;
     if (atmospherePass && atmosphereFrame) {
@@ -377,7 +389,7 @@ struct SceneStage {
     for (int i = 0; i < limit; ++i) {
       shot = shoot(camera, items, sun, exposure, encodeSrgb);
       bool const airReady = !atmospherePass || !atmosphereFrame || atmosphereStats.pipelinesReady;
-      bool const starsReady = !starPass || !starFrame || starStats.pipelineReady;
+      bool const starsReady = (!starPass || !starFrame || starStats.pipelineReady) && (!starPass || !pointFrame || pointStats.pipelineReady);
       if (shot.found == items.size() && shot.stats.pipelineReady && shot.presented && airReady && starsReady) {
         break;
       }
@@ -419,6 +431,12 @@ struct SceneStage {
   std::optional<stars::StarFrame> starFrame;
   stars::StarConstants starConstants{};
   stars::StarStats starStats;
+  /** The points of the frames that follow (ADR 024), drawn with `pointFrame` after the stars; a frame with no `pointFrame` has none. */
+  std::vector<stars::GpuStar> points;
+  std::optional<stars::StarFrame> pointFrame;
+  stars::StarStats pointStats;
+  /** How many times a frame asks for the points (twice is a mistake that a check catches). */
+  int pointCalls = 1;
   /** The faintest magnitude drawn: the pass takes the catalogue's prefix this allows. */
   float starLimit = 30.0f;
   atmosphere::AtmosphereConstants atmosphereConstants{};
@@ -3208,6 +3226,42 @@ double sunScaleFor(StarSpec const &spec, double omega) {
 /** The exposure that puts a peak radiance at half of what the picture can show. */
 double exposureForPeak(double peakRadiance) { return 1.0 / std::max(peakRadiance, 1e-12); }
 
+/** What the picture holds in a window around each of `specs`: the light that came there, its centre and its largest pixel. */
+std::vector<StarMeasure> measureWindows(SceneStage &stage, Shot const &shot, double verticalFov, std::vector<StarSpec> const &specs, double exposure) {
+  std::vector<StarMeasure> measures;
+  double const omega = stars::pixelSolidAngle(verticalFov, stage.pixelHeight);
+  int const width = static_cast<int>(stage.pixelWidth);
+  int const height = static_cast<int>(stage.pixelHeight);
+  for (StarSpec const &spec : specs) {
+    StarMeasure measure;
+    double weight = 0.0;
+    glm::dvec2 sum(0.0);
+    int const cx = static_cast<int>(std::floor(spec.pixel.x));
+    int const cy = static_cast<int>(std::floor(spec.pixel.y));
+    for (int dy = -starWindow; dy <= starWindow; ++dy) {
+      for (int dx = -starWindow; dx <= starWindow; ++dx) {
+        int const x = cx + dx;
+        int const y = cy + dy;
+        if (x < 0 || y < 0 || x >= width || y >= height) {
+          continue;
+        }
+        Pixel const shown = stage.pixel(shot, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+        glm::dvec3 const radiance(decodeShown(shown.r, exposure), decodeShown(shown.g, exposure), decodeShown(shown.b, exposure));
+        measure.flux += radiance * omega;
+        measure.peak = std::max(measure.peak, radiance.y);
+        double const light = radiance.x + radiance.y + radiance.z;
+        weight += light;
+        sum += glm::dvec2(static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5) * light;
+      }
+    }
+    if (weight > 0.0) {
+      measure.centroid = sum / weight;
+    }
+    measures.push_back(measure);
+  }
+  return measures;
+}
+
 /**
  * Draw `specs` as stars with the frame the caller made (the camera, the planet, the sun's colour) and measure what the picture holds in a window around each. The stars are what the
  * stage's catalogue holds afterwards, in the catalogue's order, which is not the specs'.
@@ -3229,36 +3283,7 @@ StarRun drawStars(SceneStage &stage, stars::StarFrame frame, std::vector<StarSpe
   StarRun run;
   run.shot = stage.settle(frame.camera, items, straightOn(), static_cast<float>(exposure));
   REQUIRE(run.shot.presented);
-  double const omega = stars::pixelSolidAngle(static_cast<double>(frame.camera.verticalFov), stage.pixelHeight);
-  int const width = static_cast<int>(stage.pixelWidth);
-  int const height = static_cast<int>(stage.pixelHeight);
-  for (StarSpec const &spec : specs) {
-    StarMeasure measure;
-    double weight = 0.0;
-    glm::dvec2 sum(0.0);
-    int const cx = static_cast<int>(std::floor(spec.pixel.x));
-    int const cy = static_cast<int>(std::floor(spec.pixel.y));
-    for (int dy = -starWindow; dy <= starWindow; ++dy) {
-      for (int dx = -starWindow; dx <= starWindow; ++dx) {
-        int const x = cx + dx;
-        int const y = cy + dy;
-        if (x < 0 || y < 0 || x >= width || y >= height) {
-          continue;
-        }
-        Pixel const shown = stage.pixel(run.shot, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
-        glm::dvec3 const radiance(decodeShown(shown.r, exposure), decodeShown(shown.g, exposure), decodeShown(shown.b, exposure));
-        measure.flux += radiance * omega;
-        measure.peak = std::max(measure.peak, radiance.y);
-        double const light = radiance.x + radiance.y + radiance.z;
-        weight += light;
-        sum += glm::dvec2(static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5) * light;
-      }
-    }
-    if (weight > 0.0) {
-      measure.centroid = sum / weight;
-    }
-    run.measures.push_back(measure);
-  }
+  run.measures = measureWindows(stage, run.shot, static_cast<double>(frame.camera.verticalFov), specs, exposure);
   return run;
 }
 
@@ -3676,4 +3701,245 @@ TEST_CASE("the_stars_shader_reads_the_structure_the_c_plus_plus_side_writes_in_t
   CHECK(starBody.find("float4 light;") != std::string::npos);
   // The push constants are the two addresses the pass pushes.
   CHECK(source.find("uint64_t constants;") < source.find("uint64_t stars;"));
+  // The most a fragment adds is the number the header says.
+  CHECK(source.find("static const float maxStarRadiance = 60000.0;") != std::string::npos);
+  CHECK(stars::maxStarRadiance == 60000.0f);
+}
+
+// ---- Points given for a frame (ADR 024) ----
+//
+// The bodies too small for a sphere are drawn by `addPoints`, with the stars' own shader: a list for each frame, copied when the pass is added, into a buffer of the frame's slot.
+
+namespace {
+
+/** A point as the pass is given it: the direction of a place of the picture, a magnitude and the light of it (white of the sun's own colour). */
+stars::GpuStar pointAt(SceneStage const &stage, Camera const &camera, StarSpec const &spec) {
+  double const aspect = static_cast<double>(stage.pixelWidth) / static_cast<double>(stage.pixelHeight);
+  glm::dvec2 const ndc = glm::dvec2(spec.pixel.x / static_cast<double>(stage.pixelWidth), spec.pixel.y / static_cast<double>(stage.pixelHeight)) * 2.0 - 1.0;
+  stars::GpuStar point;
+  point.direction = glm::vec4(starDirection(camera, aspect, ndc.x, ndc.y), spec.magnitude);
+  point.light = glm::vec4(glm::vec3(glm::dvec3(stars::colourOfIndex(spec.colourIndex)) * stars::irradianceRatio(static_cast<double>(spec.magnitude))), 0.0f);
+  return point;
+}
+
+bool hasPass(SceneStage const &stage, std::string_view name) {
+  for (graph::PlannedPass const &planned : stage.frameGraph.plan().passes) {
+    if (planned.name == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+int failedPointChecks = 0;
+void countPointFailure(assertion::Failure const &) { ++failedPointChecks; }
+
+} // namespace
+
+TEST_CASE("points_given_for_a_frame_are_drawn_as_stars_are_move_with_each_frame_and_nothing_of_the_callers_is_kept") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = starSide, .height = starSide});
+  stage.useStars(world);
+  Camera const camera = lookingAt(0.0, 0.0, 60.0f);
+  double const omega = stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), starSide);
+
+  std::vector<StarSpec> const specs{{{10.5, 10.5}, 0.0f, 0.65f}, {{30.35, 34.7}, 1.0f, 1.4f}, {{36.0, 11.0}, 2.5f, -0.2f}};
+  double const scale = sunScaleFor(specs[0], omega);
+  double const peak = std::max({starIlluminance(specs[0], scale).x, starIlluminance(specs[0], scale).y, starIlluminance(specs[0], scale).z}) * gaussianPeak() / omega;
+  for (StarSpec const &spec : specs) {
+    stage.points.push_back(pointAt(stage, camera, spec));
+  }
+  stage.pointFrame = starFrameOf(camera, scale);
+  Shot const shot = stage.settle(camera, {}, straightOn(), static_cast<float>(exposureForPeak(peak)));
+  REQUIRE(shot.presented);
+  CHECK(stage.pointStats.pipelineReady);
+  CHECK(stage.pointStats.drawn == 3);
+  CHECK(hasPass(stage, "stars.points"));
+  CHECK_FALSE(hasPass(stage, "stars.draw"));
+  std::vector<StarMeasure> const measured = measureWindows(stage, shot, static_cast<double>(camera.verticalFov), specs, exposureForPeak(peak));
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    glm::dvec3 const expected = starIlluminance(specs[i], scale);
+    for (int c = 0; c < 3; ++c) {
+      CHECK(relative(measured[i].flux[c], expected[c]) < 0.08);
+    }
+    CHECK(std::abs(measured[i].centroid.x - specs[i].pixel.x) < 0.1);
+    CHECK(std::abs(measured[i].centroid.y - specs[i].pixel.y) < 0.1);
+  }
+
+  // One point at a new place each frame, over both slots twice: each picture has it where this frame put it and nowhere the frames before did.
+  std::vector<StarSpec> const path{{{12.5, 12.5}, 0.0f, 0.65f}, {{36.5, 12.5}, 0.0f, 0.65f}, {{12.5, 36.5}, 0.0f, 0.65f}, {{36.5, 36.5}, 0.0f, 0.65f}, {{24.5, 24.5}, 0.0f, 0.65f}};
+  for (std::size_t frame = 0; frame < path.size(); ++frame) {
+    stage.points = {pointAt(stage, camera, path[frame])};
+    Shot const moved = stage.shoot(camera, {}, straightOn(), static_cast<float>(exposureForPeak(peak)));
+    std::vector<StarMeasure> const at = measureWindows(stage, moved, static_cast<double>(camera.verticalFov), path, exposureForPeak(peak));
+    for (std::size_t other = 0; other < path.size(); ++other) {
+      if (other == frame) {
+        CHECK(relative(at[other].flux.y, starIlluminance(path[other], scale).y) < 0.05);
+      } else {
+        CHECK(at[other].flux == glm::dvec3(0.0));
+      }
+    }
+  }
+
+  // No points: no pass.
+  stage.points.clear();
+  Shot const none = stage.shoot(camera, {}, straightOn(), static_cast<float>(exposureForPeak(peak)));
+  CHECK(none.presented);
+  CHECK(stage.pointStats.pipelineReady);
+  CHECK(stage.pointStats.drawn == 0);
+  CHECK_FALSE(hasPass(stage, "stars.points"));
+
+  // A star of the catalogue and a point at one place add up, each pass with its own constants.
+  stars::Catalogue catalogue;
+  stars::Star star;
+  star.direction = glm::vec3(pointAt(stage, camera, specs[0]).direction);
+  star.magnitude = 0.0f;
+  star.colourIndex = 0.65f;
+  catalogue.stars.push_back(star);
+  REQUIRE(stage.starPass->setCatalogue(catalogue));
+  stage.starFrame = starFrameOf(camera, scale);
+  stage.points = {pointAt(stage, camera, specs[0])};
+  Shot const both = stage.settle(camera, {}, straightOn(), static_cast<float>(exposureForPeak(2.0 * peak)));
+  CHECK(hasPass(stage, "stars.draw"));
+  CHECK(hasPass(stage, "stars.points"));
+  std::vector<StarMeasure> const twice = measureWindows(stage, both, static_cast<double>(camera.verticalFov), {specs[0]}, exposureForPeak(2.0 * peak));
+  CHECK(relative(twice[0].flux.y, 2.0 * starIlluminance(specs[0], scale).y) < 0.05);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_surface_in_front_of_a_point_hides_it_by_the_depth_test_and_the_point_beside_it_is_there") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("quad", "[1,1,1,1]", fourColorPng());
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  SceneStage stage(world, assets);
+  stage.useStars(world);
+  std::vector<Item> const items{{"models/quad.gltf", {}, glm::vec4(1.0f)}};
+  Camera const camera = frontCamera();
+  double const omega = stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), side);
+  std::vector<StarSpec> const specs{{{16.0, 16.0}, 0.0f, 0.65f}, {{28.8, 16.0}, 0.0f, 0.65f}};
+  double const scale = sunScaleFor(specs[0], omega);
+  stage.pointFrame = starFrameOf(camera, scale);
+  stage.points = {pointAt(stage, camera, specs[0]), pointAt(stage, camera, specs[1])};
+  Shot const with = stage.settle(camera, items, straightOn(), 1.0f);
+  REQUIRE(with.presented);
+  REQUIRE(stage.pointStats.drawn == 2);
+  stage.points.clear();
+  Shot const without = stage.settle(camera, items, straightOn(), 1.0f);
+  REQUIRE(without.presented);
+  auto largestChange = [&](std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1) {
+    int largest = 0;
+    for (std::uint32_t y = y0; y <= y1; ++y) {
+      for (std::uint32_t x = x0; x <= x1; ++x) {
+        Pixel const a = stage.pixel(with, x, y);
+        Pixel const b = stage.pixel(without, x, y);
+        largest = std::max({largest, std::abs(int(a.r) - int(b.r)), std::abs(int(a.g) - int(b.g)), std::abs(int(a.b) - int(b.b))});
+      }
+    }
+    return largest;
+  };
+  CHECK(largestChange(9, 9, 22, 22) == 0);
+  CHECK(largestChange(26, 12, 31, 20) > 60);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_point_brighter_than_a_half_float_holds_adds_the_most_the_shader_lets_through_and_nothing_overflows") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = starSide, .height = starSide});
+  stage.useStars(world);
+  Camera const camera = lookingAt(0.0, 0.0, 60.0f);
+  double const omega = stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), starSide);
+  // A peak of 300,000: 4.6 times what a half float holds, as the Sun seen as a point from a few astronomical units is.
+  double const wanted = 3.0e5;
+  StarSpec const spec{{24.5, 24.5}, 0.0f, 0.65f};
+  stars::GpuStar point = pointAt(stage, camera, spec);
+  point.light = glm::vec4(glm::vec3(static_cast<float>(wanted * omega / (std::numbers::pi * gaussianPeak()))), 0.0f);
+  stage.points = {point};
+  stage.pointFrame = starFrameOf(camera, 1.0);
+  double const exposure = 1.0 / static_cast<double>(stars::maxStarRadiance);
+  Shot const shot = stage.settle(camera, {}, straightOn(), static_cast<float>(exposure));
+  REQUIRE(shot.presented);
+  auto const radianceAt = [&](std::uint32_t x, std::uint32_t y) { return decodeShown(stage.pixel(shot, x, y).g, exposure); };
+  // The middle and the pixel beside it are over the most (300,000 and 123,000) and come out as it; two pixels away the Gaussian is under it and as it is.
+  CHECK(relative(radianceAt(24, 24), stars::maxStarRadiance) < 0.03);
+  CHECK(relative(radianceAt(25, 24), stars::maxStarRadiance) < 0.03);
+  double const twoAway = wanted * std::exp(-4.0 / (2.0 * starPsf * starPsf));
+  CHECK(relative(radianceAt(26, 24), twoAway) < 0.05);
+  CHECK(near(stage.pixel(shot, 4, 4), Pixel{0, 0, 0, 255}, 1));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("points_past_the_most_a_frame_draws_are_left_out_and_said_once_and_a_second_list_in_a_frame_is_refused") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = starSide, .height = starSide});
+  stage.useStars(world);
+  Camera const camera = lookingAt(0.0, 0.0, 60.0f);
+  double const omega = stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), starSide);
+  StarSpec const last{{12.5, 24.5}, 0.0f, 0.65f};
+  StarSpec const past{{36.5, 24.5}, 0.0f, 0.65f};
+  double const scale = sunScaleFor(last, omega);
+  double const peak = starIlluminance(last, scale).y * gaussianPeak() / omega;
+  // All the points but the last give no light: the one at the most is drawn and the one after it is not.
+  stars::GpuStar dark = pointAt(stage, camera, last);
+  dark.light = glm::vec4(0.0f);
+  stage.points.assign(stars::maxPoints - 1, dark);
+  stage.points.push_back(pointAt(stage, camera, last));
+  stage.pointFrame = starFrameOf(camera, scale);
+  auto const sink = std::make_shared<logging::MemorySink>();
+  logging::ScopedSink const scoped(sink);
+  auto const said = [&] {
+    int count = 0;
+    for (logging::MemorySink::Entry const &entry : sink->entries()) {
+      count += entry.message.find("points were asked for") != std::string::npos ? 1 : 0;
+    }
+    return count;
+  };
+  // Exactly the most is drawn whole and nothing is said.
+  Shot const full = stage.settle(camera, {}, straightOn(), static_cast<float>(exposureForPeak(peak)));
+  REQUIRE(full.presented);
+  CHECK(stage.pointStats.drawn == stars::maxPoints);
+  CHECK(said() == 0);
+  // One more is left out, and that is said once however many frames ask.
+  stage.points.push_back(pointAt(stage, camera, past));
+  Shot const shot = stage.shoot(camera, {}, straightOn(), static_cast<float>(exposureForPeak(peak)));
+  REQUIRE(shot.presented);
+  CHECK(stage.pointStats.drawn == stars::maxPoints);
+  std::vector<StarMeasure> const measured = measureWindows(stage, shot, static_cast<double>(camera.verticalFov), {last, past}, exposureForPeak(peak));
+  CHECK(relative(measured[0].flux.y, starIlluminance(last, scale).y) < 0.05);
+  CHECK(measured[1].flux == glm::dvec3(0.0));
+  stage.shoot(camera, {}, straightOn(), static_cast<float>(exposureForPeak(peak)));
+  CHECK(said() == 1);
+
+  // A second list in one frame is refused by a check, and the picture holds the first list's light once.
+  stage.points = {pointAt(stage, camera, last)};
+  stage.pointCalls = 2;
+  assertion::ScopedHandler const handler(&countPointFailure);
+  failedPointChecks = 0;
+  Shot const twice = stage.shoot(camera, {}, straightOn(), static_cast<float>(exposureForPeak(peak)));
+  CHECK(failedPointChecks == 1);
+  std::vector<StarMeasure> const once = measureWindows(stage, twice, static_cast<double>(camera.verticalFov), {last}, exposureForPeak(peak));
+  CHECK(relative(once[0].flux.y, starIlluminance(last, scale).y) < 0.05);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

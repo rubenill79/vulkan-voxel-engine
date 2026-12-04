@@ -65,6 +65,48 @@ struct BodyRotation {
 ENGINE_TYPE(BodyRotation, "universe.BodyRotation", 1, ENGINE_FIELD(poleRightAscension).unit("deg"), ENGINE_FIELD(poleDeclination).range(-90, 90).unit("deg"),
             ENGINE_FIELD(primeMeridianAtEpoch).unit("deg"), ENGINE_FIELD(periodSeconds).unit("s"))
 
+/**
+ * @brief Saturn's rings in a phase segment (ADR 024): `(perSineTilt + surge * exp(-surgeRate * a)) * sin(beta)` magnitudes are added, with `a` the phase angle in degrees and `beta` the
+ * rings' effective tilt: the square root of the product of the sub-observer's and the sub-star's latitudes when they have the same sign, 0 when they have not.
+ */
+struct RingLight {
+  double perSineTilt = 0.0;
+  double surge = 0.0;
+  double surgeRate = 0.0;
+};
+ENGINE_TYPE(RingLight, "universe.RingLight", 1, ENGINE_FIELD(perSineTilt).unit("mag"), ENGINE_FIELD(surge).unit("mag"), ENGINE_FIELD(surgeRate).unit("1/deg"))
+
+/**
+ * @brief The brightness of a body over a range of phase angles, as an almanac's formula gives it (ADR 024): `V(1,0) = magnitude + c1 a + c2 a^2 + ...` with `a` in degrees, plus
+ * `-2.5 log10(f0 + f1 x + ...)` with `x = a / 180` when there is a flux polynomial (Jupiter beyond 12 degrees is published so), plus the ring terms.
+ */
+struct PhaseSegment {
+  /** The phase angle the segment goes up to, degrees; the segments are in order, each above the one before. */
+  double upTo = 180.0;
+  /** The magnitude at 1 AU from the star and from the observer at phase 0, as the segment's formula has it. */
+  double magnitude = 0.0;
+  /** Of `a`, `a^2`, ... in magnitudes for each degree to that power. */
+  std::vector<double> coefficients;
+  /** Empty for none: of `1`, `x`, `x^2`, ... of a share of the light, `x = a / 180`. */
+  std::vector<double> flux;
+  std::optional<RingLight> rings;
+};
+ENGINE_TYPE(PhaseSegment, "universe.PhaseSegment", 1, ENGINE_FIELD(upTo).range(0, 180).unit("deg"), ENGINE_FIELD(magnitude).unit("mag"), ENGINE_FIELD(coefficients), ENGINE_FIELD(flux),
+            ENGINE_FIELD(rings))
+
+/** @brief How bright a body is by its phase (ADR 024); a body without it is a Lambert sphere of two thirds of its Bond albedo. */
+struct BodyPhotometry {
+  /** By increasing phase angle; beyond the last one's `upTo` the light falls off as a Lambert sphere's does from the segment's value there. */
+  std::vector<PhaseSegment> segments;
+  /** Magnitudes for each degree of the mean of the sizes of the sub-observer's and the sub-star's latitudes (Uranus's pole is brighter: a negative number). */
+  double perDegreeOfSubLatitude = 0.0;
+};
+ENGINE_TYPE(BodyPhotometry, "universe.Photometry", 1, ENGINE_FIELD(segments), ENGINE_FIELD(perDegreeOfSubLatitude).unit("mag/deg"))
+
+/** @brief The most phase segments of a photometry, and the most terms of a segment's polynomials. */
+inline constexpr std::size_t maxPhaseSegments = 8;
+inline constexpr std::size_t maxPhaseTerms = 12;
+
 /** @brief One body of a system. */
 struct BodyEntry {
   std::string name;
@@ -87,9 +129,12 @@ struct BodyEntry {
   std::optional<BodyRotation> rotation;
   /** None: no air. */
   std::optional<atmosphere::AtmosphereDesc> atmosphere;
+  /** None: a Lambert sphere (what a body drawn as a point of light is as bright as). Never for a star: its light is its luminosity. */
+  std::optional<BodyPhotometry> photometry;
 };
 ENGINE_TYPE(BodyEntry, "universe.Body", 1, ENGINE_FIELD(name), ENGINE_FIELD(parent), ENGINE_FIELD(kind), ENGINE_FIELD(radius).unit("m"), ENGINE_FIELD(gm).unit("m3/s2"),
-            ENGINE_FIELD(bondAlbedo).range(0, 1), ENGINE_FIELD(colour).color(), ENGINE_FIELD(luminosity).unit("W"), ENGINE_FIELD(orbit), ENGINE_FIELD(rotation), ENGINE_FIELD(atmosphere))
+            ENGINE_FIELD(bondAlbedo).range(0, 1), ENGINE_FIELD(colour).color(), ENGINE_FIELD(luminosity).unit("W"), ENGINE_FIELD(orbit), ENGINE_FIELD(rotation), ENGINE_FIELD(atmosphere),
+            ENGINE_FIELD(photometry))
 
 /** @brief The plane the orbits are in, as its north pole in the ICRF (the ecliptic's, at J2000, is 270 and 66.5607). */
 struct ReferencePlane {
@@ -124,6 +169,9 @@ struct BodyInfo {
   glm::vec3 colour{0.0f};
   double luminosity = 0.0;
   std::optional<atmosphere::AtmosphereDesc> atmosphere;
+  std::optional<BodyPhotometry> photometry;
+  /** The north pole as a unit vector in the root frame's (the ICRF's) axes; none without a `rotation`. */
+  std::optional<glm::dvec3> pole;
   /** Zero for the root: the orbit's semi-major axis and eccentricity. */
   double semiMajorAxis = 0.0;
   double eccentricity = 0.0;
@@ -171,7 +219,9 @@ AxisAngleDegrees axisAngleOf(glm::dquat const &q) noexcept;
  * a star; names are not empty, at most `maxBodyNameBytes` long, and no frame name made from them (`<name>`, `<name>.body`, `<root>.plane`) is used twice; radius and gravitational parameter
  * are finite and above zero; an albedo is from 0 to 1; a colour is finite and not negative; only a star has a luminosity and a star must have one; an orbit has a positive semi-major
  * axis, an eccentricity from 0 to 0.99, finite angles, a period that is 0 or at least a tick, and a periapsis outside the parent's radius plus the body's own; a rotation has finite
- * angles, a declination from -90 to 90 and a period that is not zero and at least a tick (in its magnitude); an air is `atmosphere::checkAtmosphere`'s to accept for the body's radius.
+ * angles, a declination from -90 to 90 and a period that is not zero and at least a tick (in its magnitude); an air is `atmosphere::checkAtmosphere`'s to accept for the body's radius;
+ * a photometry is not a star's, has from one to `maxPhaseSegments` segments whose `upTo` rise from above 0 to at most 180, finite magnitudes and at most `maxPhaseTerms` finite terms in
+ * each polynomial, finite ring terms with a rate that is not negative, and needs a `rotation` for rings or a latitude slope.
  * The frames are `<root>`, `<root>.body` if the root turns, `<root>.plane`, then for each other body `<name>` and, if it turns, `<name>.body`.
  */
 std::expected<BuiltSystem, std::string> buildSystem(SystemFile const &file);

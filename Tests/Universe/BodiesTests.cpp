@@ -1047,7 +1047,7 @@ TEST_CASE("the_system_table_has_a_header_a_row_for_each_body_and_a_line_for_each
 TEST_CASE("the_text_of_a_body_says_what_it_is_and_what_follows_from_it") {
   Loaded const sol = load("Game/Resources/systems/sol.system.json");
   std::vector<std::string> const earth = linesOf(universe::formatBody(*sol.system.find("earth")));
-  REQUIRE(earth.size() == 6);
+  REQUIRE(earth.size() == 7);
   CHECK(earth[0] == "earth (planet of sol)");
   CHECK(hasPart(earth[1], "radius 6371.000 km"));
   CHECK(hasPart(earth[1], "surface gravity 9.820 m/s^2"));
@@ -1055,7 +1055,10 @@ TEST_CASE("the_text_of_a_body_says_what_it_is_and_what_follows_from_it") {
   CHECK(hasPart(earth[2], "bond albedo 0.306, colour 0.20 0.35 0.70, with an atmosphere"));
   CHECK(hasPart(earth[3], "orbit: a 1.495983e+11 m, e 0.01671, period 365.25965 d"));
   CHECK(hasPart(earth[4], "the star's light here 1361.16 W/m^2 (1 of the Earth's, at 1.495983e+11 m), equilibrium temperature 254.0 K"));
-  CHECK(earth[5] == "  frames: \"earth\" and \"earth.body\"");
+  CHECK(earth[5] == "  brightness (V): V(1,0) -3.990, phase segments 1 to 180.0 degrees");
+  CHECK(earth[6] == "  frames: \"earth\" and \"earth.body\"");
+  CHECK(linesOf(universe::formatBody(*sol.system.find("saturn")))[5] == "  brightness (V): V(1,0) -8.914, phase segments 2 to 150.0 degrees, rings");
+  CHECK(linesOf(universe::formatBody(*sol.system.find("uranus")))[5] == "  brightness (V): V(1,0) -7.110, phase segments 2 to 154.0 degrees, sub-latitude term");
 
   // A star has a luminosity and no orbit, no albedo and no parent.
   std::vector<std::string> const star = linesOf(universe::formatBody(*sol.system.find("sol")));
@@ -1075,7 +1078,155 @@ TEST_CASE("the_text_of_a_body_says_what_it_is_and_what_follows_from_it") {
   auto const built = universe::buildSystem(tiny());
   REQUIRE(built.has_value());
   CHECK(linesOf(universe::formatBody(*built->find("m"))).back() == "  frames: \"m\"");
+  CHECK(!hasPart(universe::formatBody(*built->find("p")), "brightness"));
   CHECK(linesOf(universe::formatBody(*built->find("p"))).back() == "  frames: \"p\" and \"p.body\"");
+}
+
+// ---- Brightness (ADR 024) ----
+
+namespace {
+
+/** `p` of the small system with a photometry of two segments, rings in the first and a latitude slope (it has a rotation). */
+universe::BodyPhotometry twoSegments() {
+  universe::BodyPhotometry photometry;
+  universe::PhaseSegment first;
+  first.upTo = 30.0;
+  first.magnitude = -1.0;
+  first.coefficients = {0.01};
+  first.rings = universe::RingLight{-1.0, -0.5, 2.0};
+  universe::PhaseSegment second;
+  second.upTo = 120.0;
+  second.magnitude = -0.5;
+  second.flux = {1.0, -0.5};
+  photometry.segments = {first, second};
+  photometry.perDegreeOfSubLatitude = -0.001;
+  return photometry;
+}
+
+SystemFile bright() {
+  SystemFile file = tiny();
+  file.bodies[1].photometry = twoSegments();
+  return file;
+}
+
+} // namespace
+
+TEST_CASE("a_photometry_is_carried_to_the_body_and_the_pole_beside_it") {
+  auto const built = universe::buildSystem(bright());
+  REQUIRE(built.has_value());
+  universe::BodyInfo const &p = *built->find("p");
+  REQUIRE(p.photometry.has_value());
+  REQUIRE(p.photometry->segments.size() == 2);
+  CHECK(p.photometry->segments[1].flux == std::vector<double>{1.0, -0.5});
+  CHECK(p.photometry->perDegreeOfSubLatitude == -0.001);
+  REQUIRE(p.pole.has_value());
+  CHECK(p.pole->x == Near{std::cos(70.0 * toRadians) * std::cos(10.0 * toRadians), 1e-14});
+  CHECK(p.pole->y == Near{std::cos(70.0 * toRadians) * std::sin(10.0 * toRadians), 1e-14});
+  CHECK(p.pole->z == Near{std::sin(70.0 * toRadians), 1e-14});
+  CHECK(!built->find("m")->photometry.has_value());
+  CHECK(!built->find("m")->pole.has_value());
+  CHECK(!built->find("sun")->pole.has_value());
+}
+
+TEST_CASE("a_bodys_pole_is_the_z_axis_of_its_body_frame_in_the_roots_axes") {
+  Loaded const sol = load("Game/Resources/systems/sol.system.json");
+  int turning = 0;
+  for (universe::BodyInfo const &body : sol.system.bodies) {
+    REQUIRE(body.pole.has_value());
+    glm::dvec3 const axis = sol.axisOf(body.bodyFrame, {0.0, 0.0, 1.0}, 0.0);
+    // A retrograde body's frame turns about -z, but its +z is still the north pole the file gives.
+    CAPTURE(body.name);
+    CHECK(angleBetweenDegrees(axis, *body.pole) < 1e-9);
+    ++turning;
+  }
+  CHECK(turning == 10);
+}
+
+TEST_CASE("a_system_with_a_photometry_writes_and_reads_back_to_the_same_text") {
+  SystemFile const file = bright();
+  auto const text = serialization::dumpJson(file);
+  REQUIRE(text.has_value());
+  CHECK(contains(*text, "\"photometry\""));
+  CHECK(contains(*text, "\"surgeRate\": 2.0"));
+  SystemFile read;
+  auto const report = serialization::loadJson(*text, read);
+  REQUIRE(report.has_value());
+  CHECK(report->warnings == 0);
+  auto const again = serialization::dumpJson(read);
+  REQUIRE(again.has_value());
+  CHECK(*again == *text);
+}
+
+TEST_CASE("a_photometry_is_refused_for_each_thing_that_cannot_be_one") {
+  struct Case {
+    std::string what;
+    void (*mutate)(SystemFile &);
+    std::string expected;
+  };
+  std::vector<Case> const cases = {
+      {"a star's", [](SystemFile &f) { f.bodies[0].photometry = twoSegments(); }, "$.bodies[0] (\"sun\").photometry is set: a star's light is its luminosity"},
+      {"no segment", [](SystemFile &f) { f.bodies[1].photometry->segments.clear(); }, "$.bodies[1] (\"p\").photometry.segments has 0 segments, not from 1 to 8"},
+      {"nine segments", [](SystemFile &f) {
+         f.bodies[1].photometry->segments.clear();
+         for (int i = 1; i <= 9; ++i) {
+           universe::PhaseSegment segment;
+           segment.upTo = 10.0 * i;
+           f.bodies[1].photometry->segments.push_back(segment);
+         }
+       }, "photometry.segments has 9 segments, not from 1 to 8"},
+      {"up to zero", [](SystemFile &f) { f.bodies[1].photometry->segments[0].upTo = 0.0; }, "photometry.segments[0].upTo is 0, not above 0 (where the segment starts) and at most 180 degrees"},
+      {"not above the one before", [](SystemFile &f) { f.bodies[1].photometry->segments[1].upTo = 30.0; }, "photometry.segments[1].upTo is 30, not above 30 (where the segment starts)"},
+      {"over 180", [](SystemFile &f) { f.bodies[1].photometry->segments[1].upTo = 180.5; }, "segments[1].upTo is 180.5"},
+      {"up to nan", [](SystemFile &f) { f.bodies[1].photometry->segments[0].upTo = notANumber; }, "segments[0].upTo is nan"},
+      {"magnitude", [](SystemFile &f) { f.bodies[1].photometry->segments[1].magnitude = notANumber; }, "photometry.segments[1].magnitude is not finite"},
+      {"thirteen coefficients", [](SystemFile &f) { f.bodies[1].photometry->segments[0].coefficients.assign(13, 0.0); }, "photometry.segments[0].coefficients has 13 terms, over 12"},
+      {"coefficient", [](SystemFile &f) { f.bodies[1].photometry->segments[0].coefficients = {0.0, infinity}; }, "photometry.segments[0].coefficients[1] is not finite"},
+      {"thirteen flux terms", [](SystemFile &f) { f.bodies[1].photometry->segments[1].flux.assign(13, 1.0); }, "photometry.segments[1].flux has 13 terms, over 12"},
+      {"flux term", [](SystemFile &f) { f.bodies[1].photometry->segments[1].flux = {notANumber}; }, "photometry.segments[1].flux[0] is not finite"},
+      {"rings' tilt", [](SystemFile &f) { f.bodies[1].photometry->segments[0].rings->perSineTilt = infinity; }, "photometry.segments[0].rings has a magnitude that is not finite"},
+      {"rings' surge", [](SystemFile &f) { f.bodies[1].photometry->segments[0].rings->surge = notANumber; }, "photometry.segments[0].rings has a magnitude that is not finite"},
+      {"surge rate negative", [](SystemFile &f) { f.bodies[1].photometry->segments[0].rings->surgeRate = -1.0; }, "photometry.segments[0].rings.surgeRate is -1, not a rate of 0 or more"},
+      {"surge rate infinite", [](SystemFile &f) { f.bodies[1].photometry->segments[0].rings->surgeRate = infinity; }, "rings.surgeRate is inf"},
+      {"latitude slope", [](SystemFile &f) { f.bodies[1].photometry->perDegreeOfSubLatitude = notANumber; }, "photometry.perDegreeOfSubLatitude is not finite"},
+      {"rings without a rotation", [](SystemFile &f) {
+         f.bodies[2].photometry = twoSegments();
+         f.bodies[2].photometry->perDegreeOfSubLatitude = 0.0;
+       }, "$.bodies[2] (\"m\").photometry.segments[0].rings needs a `rotation`: the rings' tilt is measured from the pole"},
+      {"a latitude slope without a rotation", [](SystemFile &f) {
+         f.bodies[2].photometry = twoSegments();
+         f.bodies[2].photometry->segments[0].rings.reset();
+       }, "$.bodies[2] (\"m\").photometry.perDegreeOfSubLatitude needs a `rotation`: the latitudes are measured from the pole"},
+  };
+  for (Case const &c : cases) {
+    INFO("case: ", c.what);
+    SystemFile file = bright();
+    c.mutate(file);
+    std::string const message = refusal(file);
+    CHECK_MESSAGE(contains(message, c.expected), "got: ", message);
+  }
+}
+
+TEST_CASE("a_photometry_on_the_edge_of_its_ranges_is_accepted") {
+  SystemFile file = bright();
+  universe::BodyPhotometry &photometry = *file.bodies[1].photometry;
+  photometry.segments.clear();
+  for (int i = 1; i <= 8; ++i) {
+    universe::PhaseSegment segment;
+    segment.upTo = i == 8 ? 180.0 : 1e-3 * i;
+    segment.coefficients.assign(12, 0.0);
+    segment.flux.assign(12, 1.0);
+    segment.rings = universe::RingLight{0.0, 0.0, 0.0};
+    photometry.segments.push_back(segment);
+  }
+  auto const built = universe::buildSystem(file);
+  CHECK(built.has_value());
+  // A body with no rotation may have segments with neither rings nor a latitude slope.
+  universe::BodyPhotometry plain;
+  universe::PhaseSegment segment;
+  segment.upTo = 90.0;
+  plain.segments = {segment};
+  file.bodies[2].photometry = plain;
+  CHECK(universe::buildSystem(file).has_value());
 }
 
 TEST_CASE("the_golden_hash_of_the_two_systems_is_the_same_on_every_machine") {

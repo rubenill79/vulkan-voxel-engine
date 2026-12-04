@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -24,15 +25,24 @@
  *
  * The pass owns the stars' buffer (the catalogue in the GPU's form, in memory the CPU wrote once before any frame read it; a new catalogue is a new buffer, and the old one retires
  * itself when the frames that may read it have completed) and a buffer of constants for each frame slot.
+ *
+ * **Points that move** (Docs/adr/024-bodies-as-points-of-light.md, section D: the bodies too small for a sphere) are drawn the same way by `addPoints`, from a buffer of their own
+ * for each frame slot that holds the frame's constants and the points, written when the pass records.
  */
 namespace stars {
 
 namespace graph = rhi::graph;
 
+/** @brief The most points `addPoints` draws in a frame; the rest are left out and said so once on the log. */
+inline constexpr std::uint32_t maxPoints = 1024;
+
+/** @brief The most radiance a fragment of a star or a point adds, so that the half float of the HDR image holds it (`stars.slang`, as the atmosphere clamps the sun's disk). */
+inline constexpr float maxStarRadiance = 60000.0f;
+
 struct StarStats {
   /** False when the pipeline was not built yet: no pass was added. */
   bool pipelineReady = false;
-  /** The stars drawn this frame (the prefix that the limit allows, capped to what the buffer holds). */
+  /** The stars drawn this frame (the prefix that the limit allows, capped to what the buffer holds), or the points `addPoints` drew. */
   std::uint32_t drawn = 0;
   /** How many catalogues the pass has made buffers for. */
   std::uint32_t catalogues = 0;
@@ -67,6 +77,14 @@ public:
    */
   void addStars(graph::Graph &graph, graph::ImageId sceneHdr, graph::ImageId sceneDepth, StarConstants const &constants, std::uint32_t count, StarStats *stats = nullptr);
 
+  /**
+   * @brief The same for points given anew each frame: at most `maxPoints` of them, added into `sceneHdr` where `sceneDepth` is still the cleared 0, drawn with `constants`
+   * (`makeStarConstants`; a caller whose points hide behind a planet by its own reckoning gives no planet, so that the shader hides none). The constants and the points are copied
+   * when the pass is added, so neither has to live longer than this call. Nothing is added when there are no points or the pipeline is not built yet (`stats` as for the stars).
+   * **Once for each frame**: the frame slot's buffer holds one list, so a second call in a frame is refused by a check and draws nothing.
+   */
+  void addPoints(graph::Graph &graph, graph::ImageId sceneHdr, graph::ImageId sceneDepth, StarConstants const &constants, std::span<GpuStar const> points, StarStats *stats = nullptr);
+
   /** @brief The description of the pipeline: additive blending into an image of `colourFormat`, tested against the scene's depth with `GreaterOrEqual` and not written. */
   rhi::GraphicsPipelineDesc pipelineDesc() const;
 
@@ -79,6 +97,11 @@ private:
   rhi::PipelineLibrary &pipelines_;
   Options options_;
   std::vector<rhi::Buffer> frameBuffers_;
+  /** For each frame slot: the constants of `addPoints` and after them room for `maxPoints` points. */
+  std::vector<rhi::Buffer> pointBuffers_;
+  /** The frame each slot's points buffer was last written for (frames are numbered from 1). */
+  std::vector<std::uint64_t> pointFrames_;
+  bool saidTooManyPoints_ = false;
   rhi::Buffer starBuffer_;
   /** The magnitudes of the buffer's stars in its order, for the prefix. */
   std::vector<float> magnitudes_;

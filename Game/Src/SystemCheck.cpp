@@ -22,9 +22,11 @@
 #include "Memory/Arena.hpp"
 #include "Models/ModelBinary.hpp"
 #include "Planet/Planet.hpp"
+#include "SceneBodies.hpp"
 #include "SceneCheck.hpp"
 #include "SceneData.hpp"
 #include "SceneState.hpp"
+#include "Stars/BodyLight.hpp"
 #include "Universe/Bodies.hpp"
 #include "Universe/Clock.hpp"
 #include "Universe/Pose.hpp"
@@ -220,6 +222,213 @@ void checkSol(Checker &check, SceneFile const &file, universe::SystemFile const 
   check(state.world().planet && state.world().planet->shape.radius == 6.5e6, "sol: and the last good scene is the one that stays");
 }
 
+/** The two pure halves of the points (ADR 024) with numbers that can be done by hand: what a sphere hides, which views are drawn, and the frame they are drawn with. */
+void checkPointArithmetic(Checker &check) {
+  // A sphere of radius 1 two radii away straight down: the ray to it meets it after 1, and its limb is 30 degrees off the way to its centre.
+  glm::dvec3 const below(0.0, -2.0, 0.0);
+  glm::dvec3 const down(0.0, -1.0, 0.0);
+  check(game::hiddenBySphere(below, 1.0, down, 10.0) && game::hiddenBySphere(below, 1.0, down, 1.01), "occlusion: what is behind the sphere, or inside it, is hidden");
+  check(!game::hiddenBySphere(below, 1.0, down, 0.5) && !game::hiddenBySphere(below, 1.0, down, 1.0), "occlusion: what is in front of it, or just on it, is not");
+  auto const off = [](double degreesFromDown) { return glm::dvec3(std::sin(degreesFromDown * degrees), -std::cos(degreesFromDown * degrees), 0.0); };
+  check(game::hiddenBySphere(below, 1.0, off(29.0), 10.0) && !game::hiddenBySphere(below, 1.0, off(31.0), 10.0), "occlusion: the limb is 30 degrees from the way to the centre");
+  // Along a ray 20 degrees from the centre the sphere begins 2 cos 20 - sqrt(1 - 4 sin^2 20) = 1.150 away.
+  double const first = 2.0 * std::cos(20.0 * degrees) - std::sqrt(1.0 - 4.0 * std::sin(20.0 * degrees) * std::sin(20.0 * degrees));
+  check(!game::hiddenBySphere(below, 1.0, off(20.0), first - 0.001) && game::hiddenBySphere(below, 1.0, off(20.0), first + 0.001), std::format("occlusion: off the middle too, past {:.3f} and not before", first));
+  // A quarter of a radius over it the horizon is at a cosine of -0.6 to the vertical: a ray just over it passes, the one that touches it too.
+  glm::dvec3 const under(0.0, -1.25, 0.0);
+  check(!game::hiddenBySphere(under, 1.0, glm::dvec3(std::sqrt(1.0 - 0.56 * 0.56), -0.56, 0.0), 10.0) && game::hiddenBySphere(under, 1.0, glm::dvec3(0.6, -0.8, 0.0), 10.0),
+        "occlusion: a quarter of a radius up a ray 34 degrees under the horizontal passes and one 53 degrees under does not");
+  check(!game::hiddenBySphere(under, 1.0, glm::dvec3(0.8, -0.6, 0.0), 10.0), "occlusion: the ray that just touches the horizon is not hidden");
+  // On it and under it the horizon is the horizontal.
+  for (double const r : {1.0, 0.9}) {
+    glm::dvec3 const at(0.0, -r, 0.0);
+    check(game::hiddenBySphere(at, 1.0, glm::dvec3(std::sqrt(1.0 - 0.01 * 0.01), -0.01, 0.0), 10.0) && !game::hiddenBySphere(at, 1.0, glm::dvec3(std::sqrt(1.0 - 0.01 * 0.01), 0.01, 0.0), 10.0),
+          std::format("occlusion: {} radii from the centre, what is under the horizontal is hidden and what is over it is not", r));
+  }
+
+  // The views that are drawn are the points that are not hidden, that give light and are somewhere.
+  universe::BuiltSystem system;
+  universe::BodyInfo body;
+  body.kind = universe::BodyKind::Planet;
+  body.colour = glm::vec3(1.0f);
+  system.bodies.assign(6, body);
+  BodyView good;
+  good.offset = {0.0, 0.0, -2.0};
+  good.distance = 2.0;
+  good.point = true;
+  good.ratio = 0.5;
+  good.magnitude = 1.0;
+  std::vector<BodyView> views(6, good);
+  for (std::size_t i = 0; i < views.size(); ++i) {
+    views[i].body = i;
+  }
+  views[1].point = false;
+  views[2].hidden = true;
+  views[3].ratio = 0.0;
+  views[4].distance = 0.0;
+  views[5].body = 6;
+  std::vector<stars::GpuStar> const drawn = bodyPoints(system, views);
+  check(drawn.size() == 1 && drawn[0].direction == glm::vec4(0.0f, 0.0f, -1.0f, 1.0f) && drawn[0].light == glm::vec4(0.5f, 0.5f, 0.5f, 0.0f),
+        std::format("points: a sphere, a hidden one, one with no light, one at the camera and one past the system's bodies are not drawn ({} of 6 are)", drawn.size()));
+
+  // The frame the points are drawn with holds what it was given and no planet.
+  SkyPlace place;
+  place.frameToRoot = universe::axisAngle(glm::dvec3(0.0, 1.0, 0.0), 0.5);
+  place.hasPlanet = true;
+  place.planetRadius = 6.0e6;
+  place.height = 100.0;
+  scene::Camera camera;
+  camera.position = {1.0, 2.0, 3.0};
+  camera.verticalFov = 0.7f;
+  camera.orientation = universe::axisAngle(glm::dvec3(1.0, 0.0, 0.0), 0.25);
+  stars::StarFrame const frame = makeBodyFrame(place, 1.5f, camera, 2.0f, vk::Extent2D{800, 400}, glm::vec3(1.0f, 2.0f, 3.0f));
+  check(frame.camera.position == camera.position && frame.camera.verticalFov == camera.verticalFov && frame.camera.orientation == camera.orientation && frame.frameToRoot == place.frameToRoot &&
+            frame.aspect == 2.0f && frame.extent == vk::Extent2D{800, 400} && frame.psfSigma == 1.5f && frame.sunColor == glm::vec3(1.0f, 2.0f, 3.0f) && frame.planetRadius == 0.0,
+        "points: their frame has the camera, the turn among the stars, the picture, the width and the sun's colour, and no planet");
+}
+
+/** The bodies as points of light (ADR 024): what is a point from the colony and from far away, what the planet hides, and how bright each is. */
+void checkBodyPoints(Checker &check, SceneFile const &file, universe::SystemFile const &system) {
+  SceneState state;
+  if (std::expected<void, std::string> const applied = applyWith(state, file, system); !applied) {
+    check(false, "points: the scene applies: " + applied.error());
+    return;
+  }
+  World const &world = state.world();
+  universe::BuiltSystem const &built = *world.system;
+  auto const indexOf = [&](std::string_view name) { return static_cast<std::size_t>(built.find(name) - built.bodies.data()); };
+  bool proxies = true;
+  for (ResolvedObject const &object : world.objects) {
+    proxies = proxies && (object.round ? object.body && built.bodies[*object.body].name == object.name : !object.body);
+  }
+  check(proxies && world.planet && world.planet->body == indexOf("earth"), "points: each proxy knows its body, and the planet entry knows the Earth is its own");
+
+  constexpr std::uint32_t height = 1440;
+  state.goTo(placeIndex(world, "On the ground"));
+  std::vector<BodyView> const views = viewBodies(world, state.tree(), state.locals(), state.camera(), height);
+  check(views.size() == built.bodies.size(), std::format("points: a view of each of the {} bodies", built.bodies.size()));
+  if (views.size() != built.bodies.size()) {
+    return;
+  }
+  BodyView const &sun = views[indexOf("sol")];
+  BodyView const &moon = views[indexOf("moon")];
+  BodyView const &earth = views[indexOf("earth")];
+  check(!sun.point && sun.pixels > 10.0 && sun.pixels < 13.0 && !moon.point && moon.pixels > 9.0 && moon.pixels < 13.0 && !earth.point && earth.pixels > 3000.0,
+        std::format("points: from the colony the Sun ({:.1f} px of {} high), the Moon ({:.1f} px) and the Earth under the camera ({:.0f} px) are spheres", sun.pixels, height, moon.pixels, earth.pixels));
+  bool planetsArePoints = true;
+  double widest = 0.0;
+  for (char const *name : {"mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune"}) {
+    BodyView const &view = views[indexOf(name)];
+    planetsArePoints = planetsArePoints && view.point;
+    widest = std::max(widest, view.pixels);
+  }
+  check(planetsArePoints, std::format("points: and every other planet is a point (the widest {:.2f} px)", widest));
+
+  // How bright they are on 3 July 2000, which nobody put in the file: Venus just past superior conjunction, Mars at conjunction beyond the Sun, Mercury near inferior conjunction.
+  struct Expected {
+    char const *name;
+    double from;
+    double to;
+  };
+  for (Expected const &expected : {Expected{"sol", -26.75, -26.69}, Expected{"mercury", 2.0, 6.0}, Expected{"venus", -4.0, -3.8}, Expected{"mars", 1.4, 1.9}, Expected{"jupiter", -2.2, -1.9},
+                                   Expected{"saturn", -0.1, 0.5}, Expected{"uranus", 5.6, 5.9}, Expected{"neptune", 7.7, 7.9}}) {
+    BodyView const &view = views[indexOf(expected.name)];
+    check(view.magnitude > expected.from && view.magnitude < expected.to, std::format("points: {} is of magnitude {:.2f} from the colony (from {} to {})", expected.name, view.magnitude, expected.from, expected.to));
+  }
+  // The same numbers made from the Earth's centre by way of the root (the colony is 6,371 km from it: under a thousandth of a magnitude at a planet's distance).
+  double worst = 0.0;
+  universe::FrameTree const &tree = state.tree();
+  universe::FrameId const root = *world.frames.find("sol");
+  auto const inRoot = [&](std::string_view name) { return tree.transform(state.locals(), glm::dvec3(0.0), *world.frames.find(name), root); };
+  for (char const *name : {"mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune"}) {
+    universe::BodyInfo const &body = *built.find(name);
+    glm::dvec3 const here = inRoot(name);
+    stars::BodyGeometry const geometry = stars::bodyGeometry(inRoot("sol") - here, inRoot("earth") - here, body.pole);
+    worst = std::max(worst, std::abs(stars::bodyMagnitude(body, built.bodies.front().luminosity, geometry) - views[indexOf(name)].magnitude));
+  }
+  check(worst < 0.001, std::format("points: and the same as from the Earth's centre by way of the root, within {:.1e} magnitudes", worst));
+
+  // The planet under the camera hides what is under its horizon (the camera here stands a few metres over the ground, so the horizon is the plane), and never itself.
+  auto const elevation = [&](SceneState const &at, BodyView const &view) {
+    glm::dquat const frameToRoot = tree.relativePose(at.locals(), at.camera().frame, root).orientation;
+    glm::dvec3 const up = universe::rotate(frameToRoot, at.camera().position / lengthOf(at.camera().position));
+    glm::dvec3 const toward = view.offset / view.distance;
+    return std::asin(std::clamp(up.x * toward.x + up.y * toward.y + up.z * toward.z, -1.0, 1.0)) / degrees;
+  };
+  auto const horizonHides = [&](std::string_view place) {
+    state.goTo(placeIndex(world, place));
+    std::vector<BodyView> const here = viewBodies(world, state.tree(), state.locals(), state.camera(), height);
+    double const r = world.planet->shape.radius;
+    double const dip = std::acos(std::min(r / lengthOf(state.camera().position), 1.0)) / degrees;
+    bool right = !here[indexOf("earth")].hidden;
+    std::size_t hidden = 0;
+    for (BodyView const &view : here) {
+      if (view.body == indexOf("earth")) {
+        continue;
+      }
+      right = right && view.hidden == (elevation(state, view) < -dip);
+      hidden += view.hidden ? 1 : 0;
+    }
+    check(right && hidden > 0 && hidden < here.size() - 1,
+          std::format("points: at \"{}\" the {} of {} bodies more than {:.2f} degrees under the horizontal are hidden by the Earth, and no other", place, hidden, here.size() - 1, dip));
+  };
+  horizonHides("On the ground");
+  horizonHides("Night, 30 km up");
+
+  // At the planet's very centre there is no vertical, and nothing is hidden (a camera under the ground is taken to be on it, and the centre is under it every way).
+  state.goTo(placeIndex(world, "On the ground"));
+  scene::Camera centre = state.camera();
+  centre.frame = world.planet->frame;
+  centre.position = glm::dvec3(0.0);
+  std::vector<BodyView> const inside = viewBodies(world, state.tree(), state.locals(), centre, height);
+  check(inside.size() == built.bodies.size() && std::ranges::none_of(inside, [](BodyView const &view) { return view.hidden; }), "points: from the planet's very centre nothing is hidden");
+
+  // The points are the bodies that are points, not hidden and lit: their direction, magnitude and colour.
+  state.goTo(placeIndex(world, "On the ground"));
+  std::vector<stars::GpuStar> const points = bodyPoints(built, views);
+  std::size_t wanted = 0;
+  for (BodyView const &view : views) {
+    wanted += view.point && !view.hidden && view.ratio > 0.0 ? 1 : 0;
+  }
+  check(wanted > 0 && points.size() == wanted, std::format("points: {} are drawn from the colony", points.size()));
+  bool shaped = true;
+  std::size_t next = 0;
+  for (BodyView const &view : views) {
+    if (!(view.point && !view.hidden && view.ratio > 0.0) || next >= points.size()) {
+      continue;
+    }
+    stars::GpuStar const &point = points[next++];
+    glm::dvec3 const colour = bodyPointColour(built.bodies[view.body]);
+    double const luminance = 0.2126 * colour.r + 0.7152 * colour.g + 0.0722 * colour.b;
+    shaped = shaped && std::abs(glm::length(glm::vec3(point.direction)) - 1.0f) < 1e-6f && std::abs(point.direction.w - static_cast<float>(view.magnitude)) < 1e-5f &&
+             std::abs(luminance - 1.0) < 1e-6 && lengthOf(glm::dvec3(point.light) - colour * view.ratio) < 1e-6 * view.ratio &&
+             lengthOf(glm::dvec3(point.direction) - view.offset / view.distance) < 1e-6;
+  }
+  check(shaped && next == points.size(), "points: each a unit direction in the root's axes, its magnitude, and its colour (a luminance of 1) times its light");
+  universe::BodyInfo black = *built.find("mars");
+  black.colour = glm::vec3(0.0f);
+  check(bodyPointColour(*built.find("sol")) == glm::dvec3(1.0) && bodyPointColour(black) == glm::dvec3(1.0) && bodyPointColour(*built.find("mars")).r > 1.0,
+        "points: a star's is white, a black body's too, and Mars's is red");
+  SkyPlace const place = makeSkyPlace(world.planet, state.tree(), state.locals(), state.camera(), state.sunDirection());
+  stars::StarConstants const constants = stars::makeStarConstants(makeBodyFrame(place, bodyPointSigma, state.camera(), 16.0f / 9.0f, vk::Extent2D{2560, height}, glm::vec3(3.0f)));
+  check(constants.shape.z == -2.0f && constants.shape.x == bodyPointSigma && std::abs(constants.light.x - 3.0f * static_cast<float>(pi)) < 1e-5f,
+        "points: their constants hide nothing behind a horizon (the views do that) and light them with the sun's illuminance");
+
+  // A lower view makes the Moon a point, and one from Jupiter makes the Earth one: the tiles of the planet entry are then not drawn.
+  std::vector<BodyView> const low = viewBodies(world, state.tree(), state.locals(), state.camera(), 200);
+  check(low[indexOf("moon")].point && !low[indexOf("earth")].point, std::format("points: on a view 200 pixels high the Moon is a point ({:.2f} px)", low[indexOf("moon")].pixels));
+  state.goTo(placeIndex(world, "jupiter"));
+  state.step(Controls{}, 0.0);
+  std::vector<BodyView> const away = viewBodies(world, state.tree(), state.locals(), state.camera(), height);
+  check(away[indexOf("earth")].point && drawnAsPoint(away, indexOf("earth")) && !away[indexOf("jupiter")].point && !away[indexOf("sol")].point,
+        std::format("points: from Jupiter the Earth is a point ({:.3f} px), Jupiter a sphere and the Sun still one ({:.2f} px)", away[indexOf("earth")].pixels, away[indexOf("sol")].pixels));
+  state.goTo(placeIndex(world, "saturn"));
+  state.step(Controls{}, 0.0);
+  std::vector<BodyView> const farther = viewBodies(world, state.tree(), state.locals(), state.camera(), height);
+  check(farther[indexOf("sol")].point && !farther[indexOf("sol")].hidden, std::format("points: and from Saturn the Sun is a point ({:.2f} px, magnitude {:.2f})", farther[indexOf("sol")].pixels, farther[indexOf("sol")].magnitude));
+  check(!drawnAsPoint(farther, built.bodies.size()), "points: an index past the bodies is no point");
+}
+
 void checkRefusals(Checker &check, SceneFile const &file, universe::SystemFile const &system) {
   auto const refusedWith = [&](SceneFile const &edited, universe::SystemFile const *document, std::string_view part, std::string const &what) {
     std::expected<World, std::string> const built = buildWorld(edited, document);
@@ -316,6 +525,15 @@ void checkAurelia(Checker &check, app::Application &application, SceneFile const
   checkScene(check, file, system, state, "aurelia");
   World const &world = state.world();
   check(world.system && world.system->bodies.size() == 3, "aurelia: three bodies, Tyr, Aurelia and Cinder");
+  if (world.system) {
+    // No body of Aurelia has a photometry: each is as bright as its Lambert sphere, and lit.
+    std::vector<BodyView> const views = viewBodies(world, state.tree(), state.locals(), state.camera(), 1440);
+    bool lit = views.size() == 3 && std::ranges::none_of(world.system->bodies, [](universe::BodyInfo const &body) { return body.photometry.has_value(); });
+    for (BodyView const &view : views) {
+      lit = lit && view.ratio > 0.0;
+    }
+    check(lit, "aurelia: no body has a photometry and each gives its Lambert sphere's light");
+  }
   check(world.planet && world.planet->atmosphere && !(*world.planet->atmosphere == atmosphere::earthAtmosphere()), "aurelia: the air is Aurelia's own and not the Earth's default");
 
   // The ground of this generator at this radius and seed, from the document the scene names.
@@ -428,7 +646,9 @@ int runSystemCheck(app::Application &application, std::string const &solScene, s
   }
   if (sol && solSystem) {
     checkRefusals(check, *sol, *solSystem);
+    checkBodyPoints(check, *sol, *solSystem);
   }
+  checkPointArithmetic(check);
   logging::info(channel, "{}", check.problems == 0 ? "all system checks passed" : std::format("{} system checks failed", check.problems));
   return check.problems == 0 ? 0 : 1;
 }

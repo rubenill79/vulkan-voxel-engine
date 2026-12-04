@@ -403,14 +403,23 @@ void SceneView::draw(frame::FrameInput const &input) {
   // The planet chooses its tiles for the camera where it now is, and puts the finished ones on the GPU before the frame's uploads are recorded.
   planet_->update(state_.tree(), state_.locals(), state_.camera(), aspect, input.extent.height);
 
+  // The system's bodies as the camera sees them (ADR 024): a body under two pixels across is a point of light, drawn after the stars, and not its sphere or its tiles.
+  bodies_ = viewBodies(state_.world(), state_.tree(), state_.locals(), state_.camera(), input.extent.height);
+
   list_.clear();
   for (ResolvedObject const &object : state_.world().objects) {
+    if (object.body && drawnAsPoint(bodies_, *object.body)) {
+      continue;
+    }
     if (std::shared_ptr<models::GpuModel const> const model = gpuModels_->find(object.model)) {
       list_.add(state_.tree(), state_.locals(), state_.camera(), object.placement, *model, object.tint);
     }
   }
   terrain_->draw(list_, state_.tree(), state_.locals(), state_.camera());
-  planet_->draw(list_, state_.tree(), state_.locals(), state_.camera());
+  std::optional<ResolvedPlanet> const &planet = state_.world().planet;
+  if (!(planet && planet->body && drawnAsPoint(bodies_, *planet->body))) {
+    planet_->draw(list_, state_.tree(), state_.locals(), state_.camera());
+  }
 
   scene::Sun sun;
   sun.direction = state_.sunDirection();
@@ -458,6 +467,15 @@ void SceneView::draw(frame::FrameInput const &input) {
     ResolvedStars const &sky = *state_.world().stars;
     starConstants_ = stars::makeStarConstants(makeStarFrame(place, sky, state_.camera(), aspect, input.extent, preExposedSun));
     starPass_->addStars(input.graph, shown, depth, starConstants_, starPass_->countBrighterThan(sky.limitingMagnitude), &starStats_);
+  }
+  pointStats_ = {};
+  if (state_.world().system) {
+    // The bodies that are points (ADR 024), added the way the stars are and before the air, with the light of the sun as the lit geometry has it before the air.
+    std::vector<stars::GpuStar> const points = bodyPoints(*state_.world().system, bodies_);
+    if (!points.empty()) {
+      float const sigma = state_.world().stars ? state_.world().stars->psfSigma : bodyPointSigma;
+      starPass_->addPoints(input.graph, shown, depth, stars::makeStarConstants(makeBodyFrame(place, sigma, state_.camera(), aspect, input.extent, preExposedSun)), points, &pointStats_);
+    }
   }
   if (air) {
     airConstants_ = atmosphere::makeAtmosphereConstants(*air);
@@ -518,6 +536,11 @@ void SceneView::widgets() {
         ImGui::Text("radius %.0f km, %.3g W", body.radius / 1000.0, body.luminosity);
       } else {
         ImGui::Text("radius %.0f km, g %.2f m/s2, year %.2f d, %.0f K", body.radius / 1000.0, body.surfaceGravity, body.orbitalPeriod / 86400.0, body.equilibriumTemperature);
+      }
+      // A magnitude says nothing of a world one stands near, so it is shown from two of its radii out.
+      if (i < bodies_.size() && bodies_[i].ratio > 0.0 && bodies_[i].distance > 2.0 * body.radius) {
+        ImGui::SameLine();
+        ImGui::Text("| V %.2f%s%s", bodies_[i].magnitude, bodies_[i].point ? ", a point" : "", bodies_[i].hidden ? ", behind the planet" : "");
       }
     }
   }
