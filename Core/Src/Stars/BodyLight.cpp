@@ -22,8 +22,11 @@ double angleBetween(glm::dvec3 const &a, glm::dvec3 const &b) noexcept { return 
 /** The latitude of `to` over the equator of the unit `pole`, 0 when `to` is zero. */
 double latitudeOf(glm::dvec3 const &pole, glm::dvec3 const &to) noexcept { return std::atan2(glm::dot(pole, to), lengthOf(glm::cross(pole, to))); }
 
+/** Whether a formula's rings are part of the light: they are of a body's point, and not of its globe. */
+enum class Rings { Counted, Left };
+
 /** `V1` of a segment's formula at a phase angle in degrees; infinity when its flux polynomial is not above zero. */
-double segmentMagnitude(universe::PhaseSegment const &segment, double degrees, universe::BodyPhotometry const &photometry, BodyGeometry const &geometry) noexcept {
+double segmentMagnitude(universe::PhaseSegment const &segment, double degrees, universe::BodyPhotometry const &photometry, BodyGeometry const &geometry, Rings rings) noexcept {
   double magnitude = segment.magnitude;
   double power = 1.0;
   for (double const coefficient : segment.coefficients) {
@@ -41,7 +44,7 @@ double segmentMagnitude(universe::PhaseSegment const &segment, double degrees, u
     }
     magnitude -= 2.5 * std::log10(share);
   }
-  if (segment.rings) {
+  if (segment.rings && rings == Rings::Counted) {
     // The rings are lit on one side and seen from the other when the latitudes have contrary signs: no tilt then.
     double const product = geometry.starLatitude * geometry.observerLatitude;
     double const tilt = product > 0.0 ? std::sqrt(product) : 0.0;
@@ -51,27 +54,8 @@ double segmentMagnitude(universe::PhaseSegment const &segment, double degrees, u
   return magnitude;
 }
 
-} // namespace
-
-BodyGeometry bodyGeometry(glm::dvec3 const &toStar, glm::dvec3 const &toObserver, std::optional<glm::dvec3> const &pole) noexcept {
-  BodyGeometry geometry;
-  geometry.starDistance = lengthOf(toStar);
-  geometry.observerDistance = lengthOf(toObserver);
-  geometry.phaseAngle = angleBetween(toStar, toObserver);
-  if (pole) {
-    geometry.starLatitude = latitudeOf(*pole, toStar);
-    geometry.observerLatitude = latitudeOf(*pole, toObserver);
-  }
-  return geometry;
-}
-
-double lambertPhase(double phaseAngle) noexcept {
-  double const a = std::clamp(phaseAngle, 0.0, pi);
-  // Rounding can leave a hair under zero at pi.
-  return std::max((std::sin(a) + (pi - a) * std::cos(a)) / pi, 0.0);
-}
-
-double bodyIrradianceRatio(universe::BodyInfo const &body, double starLuminosity, BodyGeometry const &geometry) noexcept {
+/** `bodyIrradianceRatio`, with or without the rings. */
+double irradianceOf(universe::BodyInfo const &body, double starLuminosity, BodyGeometry const &geometry, Rings rings) noexcept {
   double const d = geometry.observerDistance / universe::astronomicalUnit;
   if (!(d > 0.0)) {
     return 0.0;
@@ -100,8 +84,32 @@ double bodyIrradianceRatio(universe::BodyInfo const &body, double starLuminosity
     double const atEnd = lambertPhase(degrees / radiansToDegrees);
     share = atEnd > 0.0 ? lambertPhase(phase) / atEnd : 0.0;
   }
-  double const magnitude = segmentMagnitude(*segment, degrees, photometry, geometry) + 5.0 * std::log10(r * d);
+  double const magnitude = segmentMagnitude(*segment, degrees, photometry, geometry, rings) + 5.0 * std::log10(r * d);
   return light * share * irradianceRatio(magnitude);
+}
+
+} // namespace
+
+BodyGeometry bodyGeometry(glm::dvec3 const &toStar, glm::dvec3 const &toObserver, std::optional<glm::dvec3> const &pole) noexcept {
+  BodyGeometry geometry;
+  geometry.starDistance = lengthOf(toStar);
+  geometry.observerDistance = lengthOf(toObserver);
+  geometry.phaseAngle = angleBetween(toStar, toObserver);
+  if (pole) {
+    geometry.starLatitude = latitudeOf(*pole, toStar);
+    geometry.observerLatitude = latitudeOf(*pole, toObserver);
+  }
+  return geometry;
+}
+
+double lambertPhase(double phaseAngle) noexcept {
+  double const a = std::clamp(phaseAngle, 0.0, pi);
+  // Rounding can leave a hair under zero at pi.
+  return std::max((std::sin(a) + (pi - a) * std::cos(a)) / pi, 0.0);
+}
+
+double bodyIrradianceRatio(universe::BodyInfo const &body, double starLuminosity, BodyGeometry const &geometry) noexcept {
+  return irradianceOf(body, starLuminosity, geometry, Rings::Counted);
 }
 
 double bodyMagnitude(universe::BodyInfo const &body, double starLuminosity, BodyGeometry const &geometry) noexcept {
@@ -127,5 +135,23 @@ double geometricAlbedo(universe::BodyInfo const &body) noexcept {
 }
 
 double lambertReflectance(universe::BodyInfo const &body) noexcept { return 1.5 * geometricAlbedo(body); }
+
+double phaseFactor(universe::BodyInfo const &body, BodyGeometry const &geometry) noexcept {
+  if (body.kind == universe::BodyKind::Star || !body.photometry || body.photometry->segments.empty()) {
+    return 1.0;
+  }
+  // The globe and the Lambert sphere both 1 AU from a Sun and seen from 1 AU: the distances are the same for the two.
+  BodyGeometry standard = geometry;
+  standard.starDistance = universe::astronomicalUnit;
+  standard.observerDistance = universe::astronomicalUnit;
+  double const globe = irradianceOf(body, solarLuminosity, standard, Rings::Left);
+  if (!(globe > 0.0)) {
+    return 0.0;
+  }
+  double const size = body.radius / universe::astronomicalUnit;
+  double const sphere = geometricAlbedo(body) * lambertPhase(geometry.phaseAngle) * size * size;
+  // Compared before dividing: the sphere's light is nothing at new phase.
+  return globe < maxPhaseFactor * sphere ? globe / sphere : maxPhaseFactor;
+}
 
 } // namespace stars

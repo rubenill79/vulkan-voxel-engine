@@ -73,7 +73,7 @@ namespace {
 void setLight(DrawData &draw, DrawLight const &light) noexcept {
   draw.light = glm::vec4(light.toStar, light.scale);
   draw.ownSun = light.sunColor ? glm::vec4(*light.sunColor, 1.0f) : glm::vec4(0.0f);
-  draw.emission = glm::vec4(light.emission, 0.0f);
+  draw.emission = glm::vec4(light.emission, light.ambient);
 }
 
 } // namespace

@@ -351,7 +351,9 @@ void checkBodyLight(Checker &check, SceneFile const &file, universe::SystemFile 
 
   // The draws' lights.
   glm::vec3 const sun(3.0f, 2.85f, 2.6f);
-  auto const same = [](scene::DrawLight const &a, scene::DrawLight const &b) { return a.toStar == b.toStar && a.scale == b.scale && a.sunColor == b.sunColor && a.emission == b.emission; };
+  auto const same = [](scene::DrawLight const &a, scene::DrawLight const &b) {
+    return a.toStar == b.toStar && a.scale == b.scale && a.ambient == b.ambient && a.sunColor == b.sunColor && a.emission == b.emission;
+  };
   bool picked = true;
   std::size_t proxies = 0;
   for (ResolvedObject const &object : world.objects) {
@@ -371,11 +373,12 @@ void checkBodyLight(Checker &check, SceneFile const &file, universe::SystemFile 
   auto const aProxy = std::ranges::find_if(world.objects, [](ResolvedObject const &object) { return object.body.has_value(); });
   check(aProxy != world.objects.end() && same(objectLight(world, {}, *aProxy, atCamera, sun), {}), "light: and a proxy with no views of the bodies takes the frame's");
   scene::DrawLight const distant = bodyProxyLight(built, jupiter, atCamera, sun);
-  check(distant.toStar == jupiter.toStar && distant.scale == static_cast<float>(jupiter.sunlight / atCamera) && distant.sunColor == std::optional<glm::vec3>(sun) && distant.emission == glm::vec3(0.0f),
-        "light: a planet's proxy is lit from its own direction, by the sun before the air, times its sunlight over the camera's");
+  check(distant.toStar == jupiter.toStar && distant.scale == static_cast<float>(jupiter.sunlight / atCamera) &&
+            distant.sunColor == std::optional<glm::vec3>(sun * static_cast<float>(jupiter.phaseFactor)) && distant.ambient == 0.0f && distant.emission == glm::vec3(0.0f),
+        "light: a planet's proxy is lit from its own direction, by the sun before the air times its phase factor, its sunlight over the camera's, and no ambient");
   scene::DrawLight const ground = bodyGroundLight(views[indexOf("earth")], atCamera);
   double const offGround = std::acos(std::clamp(static_cast<double>(glm::dot(ground.toStar, state.sunDirection())), -1.0, 1.0));
-  check(!ground.sunColor && ground.emission == glm::vec3(0.0f) && std::abs(ground.scale - 1.0f) < 2e-4f && offGround < 1e-3,
+  check(!ground.sunColor && ground.ambient == 1.0f && ground.emission == glm::vec3(0.0f) && std::abs(ground.scale - 1.0f) < 2e-4f && offGround < 1e-3,
         std::format("light: the tiles under the camera keep the frame's sun, from {:.1e} radians off, times {:.5f}", offGround, ground.scale));
   scene::DrawLight const glare = bodyProxyLight(built, views[0], atCamera, sun);
   check(glare.scale == 0.0f && !glare.sunColor && glare.emission == glm::vec3(scene::maxSceneRadiance), "light: the Sun's disk gives off more than the picture holds, and reflects nothing");
@@ -409,6 +412,51 @@ void checkBodyLight(Checker &check, SceneFile const &file, universe::SystemFile 
     agree = agree && std::abs(sphere / point - 1.0) < 1e-5;
   }
   check(agree, std::format("light: each proxy at full phase is as bright as its point (the worst {:.1e} apart)", worst));
+
+  // The phase factor of each view (ADR 026), against the angle and the latitudes made from the places by way of the root; and each proxy as it is lit, seen from the colony, as bright as its
+  // point there, rings aside.
+  glm::dvec3 const cameraPlace = state.tree().transform(state.locals(), camera.position, camera.frame, root);
+  bool factored = views[0].phaseFactor == 1.0;
+  bool same_there = true;
+  double worstFactor = 0.0;
+  double worstThere = 0.0;
+  double rings = 0.0;
+  for (std::size_t i = 1; i < built.bodies.size(); ++i) {
+    universe::BodyInfo const &body = built.bodies[i];
+    glm::dvec3 const here = rootPlace(body.orbitFrame);
+    stars::BodyGeometry const geometry = stars::bodyGeometry(sunPlace - here, cameraPlace - here, body.pole);
+    double const factor = stars::phaseFactor(body, geometry);
+    worstFactor = std::max(worstFactor, std::abs(views[i].phaseFactor / factor - 1.0));
+    factored = factored && std::abs(views[i].phaseFactor / factor - 1.0) < 1e-6;
+    auto const proxy = std::ranges::find_if(world.objects, [&](ResolvedObject const &object) { return object.body == i; });
+    if (proxy == world.objects.end()) {
+      continue;
+    }
+    scene::DrawLight const light = objectLight(world, views, *proxy, atCamera, sun);
+    glm::dvec3 const tint(proxy->tint);
+    double const reflectance = 0.2126 * tint.r + 0.7152 * tint.g + 0.0722 * tint.b;
+    double const spread = body.radius / geometry.observerDistance;
+    double const sunShare = light.sunColor ? static_cast<double>(light.sunColor->g) / sun.g * light.scale : 0.0;
+    double const fromSphere = (2.0 / 3.0) * reflectance * spread * spread * stars::lambertPhase(geometry.phaseAngle) * sunShare;
+    universe::BodyInfo globe = body;
+    if (globe.photometry) {
+      for (universe::PhaseSegment &segment : globe.photometry->segments) {
+        segment.rings.reset();
+      }
+    }
+    double const point = stars::bodyIrradianceRatio(globe, built.bodies.front().luminosity, geometry) / atCamera;
+    worstThere = std::max(worstThere, std::abs(fromSphere / point - 1.0));
+    same_there = same_there && std::abs(fromSphere / point - 1.0) < 1e-5;
+    if (body.name == "saturn") {
+      rings = views[i].ratio / stars::bodyIrradianceRatio(globe, built.bodies.front().luminosity, geometry);
+    }
+    logging::info(channel, "light: from the colony {} is {:.1f} degrees from full, with a phase factor of {:.3f}", body.name, geometry.phaseAngle / degrees, views[i].phaseFactor);
+  }
+  check(factored, std::format("light: each body's view has the phase factor of the angle it is seen at (the worst {:.1e} out)", worstFactor));
+  check(same_there, std::format("light: and each proxy, lit as it is, is as bright there as its point (the worst {:.1e} apart)", worstThere));
+  check(rings > 1.0 && rings < 2.6, std::format("light: but for Saturn's rings, which only its point has ({:.3f} times its globe from the colony)", rings));
+  BodyView const &moon = views[indexOf("moon")];
+  check(std::abs(moon.phaseFactor - 1.0) > 0.05, std::format("light: the Moon's sphere, seen from the colony, has a factor of {:.3f}", moon.phaseFactor));
 
   // What the photometry says each reflects, against the geometric albedos of NASA's planetary fact sheets (read 2026-12-04; Mercury and Neptune: see BodyLightTests).
   struct Albedo {

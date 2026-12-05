@@ -36,6 +36,8 @@ struct BodyView {
   glm::vec3 toStar{0.0f};
   /** The star's light at the body's centre, as a fraction of the Sun's at 1 AU (ADR 025); 0 for the star itself. */
   double sunlight = 0.0;
+  /** The factor on the sunlight of the body's proxy that gives its disk the light of its point as seen from here (ADR 026, `stars::phaseFactor`); 1 for the star. */
+  double phaseFactor = 1.0;
   double distance = 0.0;
   /** The body's apparent diameter in pixels at the middle of the view; infinite with the camera inside it. */
   double pixels = std::numeric_limits<double>::infinity();
@@ -61,9 +63,9 @@ std::vector<BodyView> viewBodies(World const &world, universe::FrameTree const &
 double sunlightAtCamera(World const &world, universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera);
 
 /**
- * @brief How a body's proxy is lit (ADR 025). A planet's or a moon's: from its own direction to the star, by `sunBeforeAir` (the frame's pre-exposed sun before the camera's air, which its
- * sunlight has not crossed) and the frame's ambient, both times its sunlight over the camera's (`cameraSunlight`). A star's: by nothing but itself, the radiance of its surface
- * `sunBeforeAir (L / L_sun) (AU / R)^2 / cameraSunlight`, held to what the HDR image takes (`scene::maxSceneRadiance`).
+ * @brief How a body's proxy is lit (ADR 025 and 026). A planet's or a moon's: from its own direction to the star, by `sunBeforeAir` (the frame's pre-exposed sun before the camera's air,
+ * which its sunlight has not crossed) times the body's phase factor as seen from the camera, times its sunlight over the camera's (`cameraSunlight`), and by no ambient light. A star's:
+ * by nothing but itself, the radiance of its surface `sunBeforeAir (L / L_sun) (AU / R)^2 / cameraSunlight`, held to what the HDR image takes (`scene::maxSceneRadiance`).
  */
 scene::DrawLight bodyProxyLight(universe::BuiltSystem const &system, BodyView const &view, double cameraSunlight, glm::vec3 const &sunBeforeAir);
 

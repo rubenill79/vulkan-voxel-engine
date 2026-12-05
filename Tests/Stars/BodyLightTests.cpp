@@ -485,6 +485,131 @@ TEST_CASE("sol_reaches_the_extremes_the_almanacs_paper_names") {
   }
 }
 
+TEST_CASE("a_bodys_phase_factor_is_its_globes_light_over_a_lambert_spheres_at_the_same_angle") {
+  // A formula of 0.01 magnitudes a degree: the globe falls as 10^(-0.004 a), the Lambert sphere of the same full light as its phase function.
+  universe::BodyInfo const body = photometryBody({.segments = {segmentOf(180.0, -5.0, {0.01})}});
+  for (double const degreesAway : {0.0, 10.0, 60.0, 90.0, 120.0}) {
+    double const expected = std::pow(10.0, -0.004 * degreesAway) / stars::lambertPhase(degreesAway * degrees);
+    CAPTURE(degreesAway);
+    CHECK(stars::phaseFactor(body, at(degreesAway)) == doctest::Approx(expected).epsilon(1e-12));
+  }
+  CHECK(stars::phaseFactor(body, at(0.0)) == doctest::Approx(1.0).epsilon(1e-12));
+  // The distances are not read, even ones that give the body no light.
+  CHECK(stars::phaseFactor(body, at(60.0, 30.0, 1.0e-4)) == stars::phaseFactor(body, at(60.0)));
+  CHECK(stars::phaseFactor(body, at(60.0, 0.0, 0.0)) == stars::phaseFactor(body, at(60.0)));
+  // The sphere with its factor is the point, wherever both are.
+  for (double const degreesAway : {30.0, 100.0, 150.0}) {
+    stars::BodyGeometry const geometry = at(degreesAway, 5.2, 4.2);
+    double const size = body.radius / au;
+    double const sphere = stars::geometricAlbedo(body) * stars::phaseFactor(body, geometry) * stars::lambertPhase(geometry.phaseAngle) * size * size / (5.2 * 5.2 * 4.2 * 4.2);
+    CHECK(sphere == doctest::Approx(stars::bodyIrradianceRatio(body, stars::solarLuminosity, geometry)).epsilon(1e-12));
+  }
+}
+
+TEST_CASE("a_lambert_body_and_a_star_have_a_factor_of_exactly_one") {
+  universe::BodyInfo const plain = lambertBody(2.0e6, 0.4);
+  universe::BodyInfo const noFormula = photometryBody({});
+  universe::BodyInfo star = lambertBody(7.0e8, 0.0);
+  star.kind = universe::BodyKind::Star;
+  star.luminosity = stars::solarLuminosity;
+  star.photometry = universe::BodyPhotometry{.segments = {segmentOf(180.0, -5.0, {0.01})}};
+  for (double const degreesAway : {0.0, 45.0, 90.0, 179.0, 180.0}) {
+    CAPTURE(degreesAway);
+    CHECK(stars::phaseFactor(plain, at(degreesAway)) == 1.0);
+    CHECK(stars::phaseFactor(noFormula, at(degreesAway)) == 1.0);
+    CHECK(stars::phaseFactor(star, at(degreesAway)) == 1.0);
+  }
+}
+
+TEST_CASE("a_spheres_factor_is_held_to_the_bound_and_is_nothing_where_the_formula_gives_no_light") {
+  // A body as bright at every angle: its factor is one over the Lambert sphere's phase, which passes the bound near new.
+  universe::BodyInfo const constant = photometryBody({.segments = {segmentOf(180.0, -5.0)}});
+  auto const angleWhereLambertIs = [](double value) {
+    double low = 0.0;
+    double high = pi;
+    for (int step = 0; step < 100; ++step) {
+      double const mid = 0.5 * (low + high);
+      (stars::lambertPhase(mid) > value ? low : high) = mid;
+    }
+    return low / degrees;
+  };
+  double const under = angleWhereLambertIs(1.0 / 99.0);
+  double const over = angleWhereLambertIs(1.0 / 101.0);
+  CHECK(stars::phaseFactor(constant, at(under)) == doctest::Approx(99.0).epsilon(1e-6));
+  CHECK(stars::phaseFactor(constant, at(over)) == stars::maxPhaseFactor);
+  CHECK(stars::phaseFactor(constant, at(180.0)) == stars::maxPhaseFactor);
+  CHECK(stars::maxPhaseFactor == 100.0);
+  // A flux polynomial that reaches nothing at a quarter: before it the factor is its share over the phase, after it nothing, at new too.
+  universe::PhaseSegment fading = segmentOf(180.0, -5.0);
+  fading.flux = {1.0, -2.0};
+  universe::BodyInfo const dark = photometryBody({.segments = {fading}});
+  CHECK(stars::phaseFactor(dark, at(45.0)) == doctest::Approx(0.5 / stars::lambertPhase(45.0 * degrees)).epsilon(1e-12));
+  CHECK(stars::phaseFactor(dark, at(135.0)) == 0.0);
+  CHECK(stars::phaseFactor(dark, at(180.0)) == 0.0);
+  // And a formula that gives no light when full leaves a sphere of no albedo, whose factor where it gives none is nothing.
+  universe::PhaseSegment rising = segmentOf(180.0, -5.0);
+  rising.flux = {0.0, 1.0};
+  CHECK(stars::phaseFactor(photometryBody({.segments = {rising}}), at(0.0)) == 0.0);
+}
+
+TEST_CASE("a_spheres_factor_leaves_the_rings_out_and_keeps_the_slope_over_the_latitudes") {
+  universe::PhaseSegment ringed = segmentOf(180.0, -8.9, {0.026});
+  ringed.rings = universe::RingLight{.perSineTilt = -1.825, .surge = -0.378, .surgeRate = 2.25};
+  universe::BodyInfo const body = photometryBody({.segments = {ringed}, .perDegreeOfSubLatitude = -0.001});
+  universe::BodyInfo globe = body;
+  globe.photometry->segments.front().rings.reset();
+  stars::BodyGeometry open = at(4.0);
+  open.starLatitude = 20.0 * degrees;
+  open.observerLatitude = 30.0 * degrees;
+  stars::BodyGeometry const edge = at(4.0);
+  // The rings count in the point and not in the sphere.
+  CHECK(stars::bodyIrradianceRatio(body, stars::solarLuminosity, open) > 1.5 * stars::bodyIrradianceRatio(globe, stars::solarLuminosity, open));
+  CHECK(stars::phaseFactor(body, open) == stars::phaseFactor(globe, open));
+  // The slope over the latitudes is the globe's own: 0.001 magnitudes brighter a degree of their mean, 25 degrees.
+  CHECK(stars::phaseFactor(body, open) / stars::phaseFactor(body, edge) == doctest::Approx(std::pow(10.0, 0.4 * 0.001 * 25.0)).epsilon(1e-12));
+}
+
+TEST_CASE("sols_spheres_with_their_factors_are_their_points_up_to_the_angles_where_the_bound_holds") {
+  Sol const sol = loadSol();
+  // The first angle (degrees) at which each factor reaches the bound; 0 for one that never does below 180. Measured 2026-12-05.
+  struct Bound {
+    char const *name;
+    double from;
+  };
+  for (Bound const &bound : {Bound{"mercury", 179.07}, Bound{"venus", 171.76}, Bound{"earth", 176.10}, Bound{"moon", 178.18}, Bound{"mars", 0.0}, Bound{"jupiter", 0.0},
+                             Bound{"saturn", 0.0}, Bound{"uranus", 0.0}, Bound{"neptune", 0.0}}) {
+    universe::BodyInfo const &body = sol.body(bound.name);
+    CAPTURE(bound.name);
+    double const size = body.radius / au;
+    double const albedo = stars::geometricAlbedo(body);
+    double worst = 0.0;
+    double least = 1.0e9;
+    double most = 0.0;
+    for (int step = 0; step < 18000; ++step) {
+      double const degreesAway = 0.01 * step;
+      stars::BodyGeometry const geometry = at(degreesAway, 1.5, 0.7);
+      double const factor = stars::phaseFactor(body, geometry);
+      least = std::min(least, factor);
+      most = std::max(most, factor);
+      if (factor < stars::maxPhaseFactor) {
+        double const sphere = albedo * factor * stars::lambertPhase(geometry.phaseAngle) * size * size / (1.5 * 1.5 * 0.7 * 0.7);
+        worst = std::max(worst, std::abs(sphere / stars::bodyIrradianceRatio(body, stars::solarLuminosity, geometry) - 1.0));
+      }
+    }
+    CHECK(worst < 1e-9);
+    CHECK(least > 0.15);
+    if (bound.from > 0.0) {
+      CHECK(stars::phaseFactor(body, at(bound.from - 0.05)) < stars::maxPhaseFactor);
+      CHECK(stars::phaseFactor(body, at(bound.from + 0.05)) == stars::maxPhaseFactor);
+    } else {
+      CHECK(most < 5.0);
+    }
+    MESSAGE(bound.name, ": the factor from ", least, " to ", most, ", the sphere within ", worst, " of the point under the bound");
+  }
+  // The Moon at a quarter: its sphere would be three and a half times as bright without it.
+  CHECK(stars::phaseFactor(sol.body("moon"), at(90.0)) == doctest::Approx(0.286).epsilon(0.01));
+}
+
 TEST_CASE("the_albedos_sols_photometry_gives_are_the_published_ones") {
   // Geometric albedos as NASA's planetary fact sheets list them (nssdc.gsfc.nasa.gov, read 2026-12-04); the bars are the measured differences with a margin. Two are further off for a reason the
   // sheets show: Mercury's own V(1,0) there, -0.613, which is the file's, gives 0.133 with its radius and not its 0.142; Neptune's V(1,0) there is -6.94, and the file has the -7.00 of after 2000.

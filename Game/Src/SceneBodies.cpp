@@ -70,6 +70,7 @@ std::vector<BodyView> viewBodies(World const &world, universe::FrameTree const &
       view.hidden = hiddenBySphere(planetCentre, world.planet->shape.radius, offset / view.distance, view.distance);
     }
     stars::BodyGeometry const geometry = stars::bodyGeometry(universe::rotate(frameToRoot, starOffset - offset), -view.offset, body.pole);
+    view.phaseFactor = stars::phaseFactor(body, geometry);
     view.ratio = stars::bodyIrradianceRatio(body, star.luminosity, geometry);
     view.magnitude = stars::bodyMagnitude(body, star.luminosity, geometry);
     views.push_back(view);
@@ -99,7 +100,9 @@ scene::DrawLight bodyProxyLight(universe::BuiltSystem const &system, BodyView co
     return light;
   }
   light = bodyGroundLight(view, cameraSunlight);
-  light.sunColor = sunBeforeAir;
+  // The sphere is as bright over its disk as the body's own formula says at this angle, and the fill of the camera's surroundings does not reach it (ADR 026).
+  light.sunColor = sunBeforeAir * static_cast<float>(view.phaseFactor);
+  light.ambient = 0.0f;
   return light;
 }
 

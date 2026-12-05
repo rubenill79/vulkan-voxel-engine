@@ -125,7 +125,7 @@ float4 sceneFragment(SceneVertexOutput input) : SV_Target {
   float3 toStar = any(draw.light.xyz != 0.0) ? draw.light.xyz : frame->sunDirection.xyz;
   float diffuse = max(dot(normal, toStar), 0.0);
   float3 sun = draw.ownSun.w > 0.0 ? draw.ownSun.xyz : frame->sunColor.rgb;
-  float3 light = (frame->ambientColor.rgb + sun * diffuse) * draw.light.w;
+  float3 light = (frame->ambientColor.rgb * draw.emission.w + sun * diffuse) * draw.light.w;
   return float4(min(color.rgb * light + draw.emission.rgb, maxSceneRadiance), color.a);
 }
 

@@ -49,6 +49,7 @@
 #include "RHI/Pipelines.hpp"
 #include "RHI/Upload.hpp"
 #include "Scene/ScenePass.hpp"
+#include "Stars/BodyLight.hpp"
 #include "Stars/Photometry.hpp"
 #include "Stars/StarPass.hpp"
 #include "Support/AssetFixtures.hpp"
@@ -624,6 +625,20 @@ TEST_CASE("a_draws_own_light_its_direction_its_share_its_own_sun_and_what_it_giv
   CHECK(near(shownWith(source, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)), shownColor(0.2, 0.4, 0.1), 2));
   source.scale = 1.0f;
   CHECK(near(shownWith(source), shownColor(0.75, 0.95, 0.65), 2));
+  // Its own factor on the frame's ambient (ADR 026): with none the sun is all there is and the side away from it is black; the factor multiplies the ambient tenth and not the sun, and the
+  // share scales what it leaves.
+  scene::DrawLight bare;
+  bare.ambient = 0.0f;
+  CHECK(near(shownWith(bare), shownColor(0.5, 0.5, 0.5), 2));
+  bare.toStar = {0.0f, 0.0f, -1.0f};
+  CHECK(near(shownWith(bare), shownColor(0.0, 0.0, 0.0), 2));
+  bare.ambient = 3.0f;
+  CHECK(near(shownWith(bare), shownColor(0.15, 0.15, 0.15), 2));
+  bare.scale = 0.5f;
+  CHECK(near(shownWith(bare), shownColor(0.075, 0.075, 0.075), 2));
+  bare = {};
+  bare.ambient = 3.0f;
+  CHECK(near(shownWith(bare), shownColor(0.65, 0.65, 0.65), 2));
 
   // Each draw has its own: two quads of the model and a mesh drawn by itself, in one frame.
   Item left{"models/grey.gltf", {}, glm::vec4(1.0f), share};
@@ -637,14 +652,16 @@ TEST_CASE("a_draws_own_light_its_direction_its_share_its_own_sun_and_what_it_giv
       Placement above;
       above.scale = 0.4;
       above.position = {0.0, 0.6, 0.0};
-      list.addMesh(stage.tree, stage.locals, camera, above, model->primitives[0].mesh, glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), models::noTexture, 0, {}, own);
+      scene::DrawLight lifted = own;
+      lifted.ambient = 2.0f;
+      list.addMesh(stage.tree, stage.locals, camera, above, model->primitives[0].mesh, glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), models::noTexture, 0, {}, lifted);
     }
   };
   Shot const three = stage.settle(frontCamera(), {left, right}, sun);
   REQUIRE(three.stats.drawn == 3);
   CHECK(near(stage.pixel(three, 11, 16), shownColor(0.275, 0.275, 0.275), 2));
   CHECK(near(stage.pixel(three, 21, 16), shownColor(0.2625, 0.1375, 0.0125), 2));
-  CHECK(near(stage.pixel(three, 16, 11), shownColor(0.05, 0.05, 0.05), 2));
+  CHECK(near(stage.pixel(three, 16, 11), shownColor(0.1, 0.1, 0.1), 2));
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
@@ -4093,5 +4110,22 @@ TEST_CASE("a_sphere_lit_from_behind_the_camera_gives_the_light_of_a_lambert_sphe
   double const dotted = fluxOf(dot, exposureForPeak(peak));
   CHECK_MESSAGE(relative(dotted, sphere) < 0.05, "the point gives " << dotted / sphere << " of the sphere");
   MESSAGE("the sphere gives ", sphere / (std::numbers::pi * ratio), " of a Lambert sphere, and the point ", dotted / sphere, " of the sphere");
+  // Lit from the side, by a sun of its own two and a half times as bright and with the frame's ambient off (ADR 026: what a body's proxy is given, its phase factor in its sun): the light
+  // is that factor times a Lambert sphere's phase at the angle, of what it gave when full. The frame's ambient is on, so a draw that took it would be far over.
+  Sun filled = straightOn();
+  filled.ambient = {0.3f, 0.3f, 0.3f};
+  stage.points.clear();
+  for (double const away : {60.0, 90.0, 135.0}) {
+    double const phase = away * std::numbers::pi / 180.0;
+    scene::DrawLight sideways;
+    sideways.toStar = glm::vec3(static_cast<float>(std::sin(phase)), 0.0f, static_cast<float>(std::cos(phase)));
+    sideways.sunColor = glm::vec3(2.5f);
+    sideways.ambient = 0.0f;
+    Shot const lit = stage.settle(camera, {{"models/sphere.gltf", {}, glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), sideways}}, filled);
+    double const got = fluxOf(lit, 1.0) / (sphere * 2.5 * stars::lambertPhase(phase));
+    MESSAGE("at ", away, " degrees the sphere gives ", got, " of a Lambert sphere's phase");
+    CAPTURE(away);
+    CHECK(std::abs(got - 1.0) < 0.04);
+  }
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

@@ -61,7 +61,7 @@ struct DrawData {
   glm::vec4 light;
   /** `DrawLight::sunColor`: `xyz` the sun colour of the draw, used instead of the frame's when `w` is 1. */
   glm::vec4 ownSun;
-  /** `xyz`: the radiance the draw gives off by itself (`DrawLight::emission`), added to what it reflects. `w` unused. */
+  /** `xyz`: the radiance the draw gives off by itself (`DrawLight::emission`), added to what it reflects. `w`: the factor on the frame's ambient term (`DrawLight::ambient`). */
   glm::vec4 emission;
   /** The address of the vertex of the mesh that the indices start from. */
   std::uint64_t vertexAddress;
@@ -85,6 +85,8 @@ struct DrawLight {
   glm::vec3 toStar{0.0f};
   /** The factor on the sun and ambient colours: the draw's sunlight over the camera's. 0 for a draw that no star lights. */
   float scale = 1.0f;
+  /** The factor on the frame's ambient term, under `scale`: 0 for a thing that the fill of the camera's surroundings does not reach (a body's sphere, Docs/adr/026-a-spheres-phase-curve.md). */
+  float ambient = 1.0f;
   /** The sun colour of this draw instead of the frame's: for a thing outside the camera's air, whose sunlight that air has not dimmed. */
   std::optional<glm::vec3> sunColor;
   /** The radiance the surface gives off by itself, added to what it reflects and not multiplied by the draw's colour. */

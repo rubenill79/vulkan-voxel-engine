@@ -65,4 +65,14 @@ double geometricAlbedo(universe::BodyInfo const &body) noexcept;
 /** @brief The reflectance of a Lambert sphere with that geometric albedo, `1.5 p`: what a body's proxy reflects, so that it and its point are one brightness at full phase. */
 double lambertReflectance(universe::BodyInfo const &body) noexcept;
 
+/** @brief The most `phaseFactor` is: a Lambert sphere's light goes to nothing at new phase while some formulas do not. */
+inline constexpr double maxPhaseFactor = 100.0;
+
+/**
+ * @brief The factor on the sunlight of a body's proxy that gives its whole disk the light of the body's point away from full phase (Docs/adr/026-a-spheres-phase-curve.md): the light of
+ * the body's **globe** (no rings) by its own formula, at the geometry's phase angle and latitudes, over the light of a Lambert sphere of its geometric albedo at that angle. The distances
+ * of the geometry are not read. At most `maxPhaseFactor`; 0 where the formula gives no light; 1 for a star and for a body with no photometry, which is a Lambert sphere.
+ */
+double phaseFactor(universe::BodyInfo const &body, BodyGeometry const &geometry) noexcept;
+
 } // namespace stars
