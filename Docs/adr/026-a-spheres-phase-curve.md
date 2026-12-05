@@ -85,7 +85,7 @@ The code: `stars::phaseFactor` and `maxPhaseFactor` (`BodyLight`, where the poin
 
 ### Verified (2026-12-05)
 
-The whole suite without the GPU label is 2,340 entries in Release and 2,342 in Debug under `-Werror`, all green except the ten `RenderTests` BMP cases that fail against the `stb` submodule as it is checked out (ADR 019's verification); `RenderGpuTests` in Release, 179 cases, the validation layer silent (Debug not run); `--scene-check` 582 checks in both builds; the 6 changed `.cpp` syntax-checked for x86_64 Linux.
+The whole suite without the GPU label is 2,340 entries in Release and 2,342 in Debug under `-Werror`, all green except the ten `RenderTests` BMP cases that fail against the `stb` submodule as it is checked out (ADR 019's verification; fixed in the commit after, see ADR 010's amendment); `RenderGpuTests` in Release, 179 cases, the validation layer silent (Debug not run); `--scene-check` 582 checks in both builds; the 6 changed `.cpp` syntax-checked for x86_64 Linux.
 
 ### Where the code differs from the record
 

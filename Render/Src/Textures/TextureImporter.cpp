@@ -1,7 +1,9 @@
 #include "Textures/TextureImporter.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
+#include <vector>
 
 #include "Logging/Log.hpp"
 #include "Serialization/Binary.hpp"
@@ -44,11 +46,56 @@ std::expected<void, std::string> readSettings(assets::ImportContext const &conte
   return {};
 }
 
+std::uint32_t readLe32(std::span<std::byte const> bytes, std::size_t at) noexcept {
+  std::uint32_t value = 0;
+  for (std::size_t i = 0; i < 4; ++i) {
+    value |= std::to_integer<std::uint32_t>(bytes[at + i]) << (8 * i);
+  }
+  return value;
+}
+
+/**
+ * @brief A copy of a top-down BMP that says its rows run from the bottom up; empty for every other file.
+ *
+ * stb_image 2.33 and 2.34 compare a BMP's height without its sign and so refuse every top-down one (fixed on stb's `dev` branch, not on `master` on 2026-12-05).
+ * The same rows read as bottom-up come out in reverse order, which `reverseRows` puts back: the same pixels with any version. A height past the limit is
+ * left as it is, to be refused.
+ */
+std::vector<std::byte> asBottomUp(std::span<std::byte const> bytes) {
+  // "BM", and at 14 the size of the header: from 40 bytes on, the height at 22 is a signed 32-bit number.
+  if (bytes.size() < 26 || bytes[0] != std::byte{'B'} || bytes[1] != std::byte{'M'} || readLe32(bytes, 14) < 40) {
+    return {};
+  }
+  auto const height = static_cast<std::int32_t>(readLe32(bytes, 22));
+  if (height >= 0 || height < -static_cast<std::int32_t>(maxDimension)) {
+    return {};
+  }
+  std::vector<std::byte> copy(bytes.begin(), bytes.end());
+  auto const rows = static_cast<std::uint32_t>(-height);
+  for (std::size_t i = 0; i < 4; ++i) {
+    copy[22 + i] = static_cast<std::byte>(rows >> (8 * i));
+  }
+  return copy;
+}
+
+/** The rows of `image` in the opposite order. */
+void reverseRows(Rgba8 &image) noexcept {
+  std::size_t const row = std::size_t{image.width} * 4;
+  std::span<std::uint8_t> const pixels(image.pixels);
+  for (std::size_t y = 0; y < image.height / 2; ++y) {
+    std::ranges::swap_ranges(pixels.subspan(y * row, row), pixels.subspan((image.height - 1 - y) * row, row));
+  }
+}
+
 } // namespace
 
 std::expected<Rgba8, std::string> decodeImage(std::span<std::byte const> bytes, std::string_view name, CookShape shape) {
   if (bytes.size() > static_cast<std::size_t>(INT32_MAX)) {
     return std::unexpected(std::format("{}: the file is too large to be a picture", name));
+  }
+  std::vector<std::byte> const bottomUp = asBottomUp(bytes);
+  if (!bottomUp.empty()) {
+    bytes = bottomUp;
   }
   auto const *const data = reinterpret_cast<stbi_uc const *>(bytes.data());
   int const length = static_cast<int>(bytes.size());
@@ -58,7 +105,7 @@ std::expected<Rgba8, std::string> decodeImage(std::span<std::byte const> bytes, 
   if (!stbi_info_from_memory(data, length, &width, &height, &channels)) {
     return std::unexpected(std::format("{}: not a PNG, JPEG, TGA or BMP picture that can be read ({})", name, stbi_failure_reason()));
   }
-  // A top-down BMP says its height as a negative number, and `stbi_info` passes that on.
+  // A top-down BMP past the limit still says its height as a negative number, and `stbi_info` passes that on.
   std::int64_t const rows = height < 0 ? -std::int64_t{height} : std::int64_t{height};
   if (width <= 0 || rows <= 0 || width > static_cast<std::int64_t>(maxDimension) || rows > static_cast<std::int64_t>(maxDimension)) {
     return std::unexpected(std::format("{}: {} x {} pixels, over the limit of {} on a side", name, width, rows, maxDimension));
@@ -78,6 +125,9 @@ std::expected<Rgba8, std::string> decodeImage(std::span<std::byte const> bytes, 
   image.height = static_cast<std::uint32_t>(height);
   image.pixels.assign(pixels, pixels + std::size_t{image.width} * image.height * 4);
   stbi_image_free(pixels);
+  if (!bottomUp.empty()) {
+    reverseRows(image);
+  }
   return image;
 }
 

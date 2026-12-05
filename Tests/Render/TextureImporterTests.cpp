@@ -244,6 +244,54 @@ TEST_CASE("pictures_one_pixel_wide_or_high_are_decoded") {
   }
 }
 
+TEST_CASE("a_bmp_gives_the_same_picture_whether_its_rows_are_stored_from_the_top_or_the_bottom") {
+  // Every pixel different, and heights odd and even: a row that is not where it belongs shows.
+  auto const pixel = [](std::uint32_t x, std::uint32_t y) {
+    return std::array<std::uint8_t, 3>{static_cast<std::uint8_t>(x * 70), static_cast<std::uint8_t>(y * 40), static_cast<std::uint8_t>(x + y * 3)};
+  };
+  for (std::uint32_t const height : {1u, 2u, 3u, 4u, 5u}) {
+    // `bmp24` stores the rows from the top (a negative height). The usual kind has a positive height and the picture's last row first.
+    std::vector<std::uint8_t> bottomUp = support::bmp24(3, height, [&](std::uint32_t x, std::uint32_t row) { return pixel(x, height - 1 - row); });
+    for (std::size_t i = 0; i < 4; ++i) {
+      bottomUp[22 + i] = static_cast<std::uint8_t>(height >> (8 * i));
+    }
+    for (std::vector<std::uint8_t> const &file : {support::bmp24(3, height, pixel), bottomUp}) {
+      std::vector<std::uint8_t> const before = file;
+      auto const image = decodeImage(std::as_bytes(std::span(file.data(), file.size())), "tex/order.bmp");
+      REQUIRE(image.has_value());
+      CHECK(file == before);
+      CHECK(image->width == 3);
+      CHECK(image->height == height);
+      REQUIRE(image->pixels.size() == std::size_t{3} * height * 4);
+      for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x < 3; ++x) {
+          auto const expected = pixel(x, y);
+          CHECK(image->pixels[(y * 3 + x) * 4 + 0] == expected[0]);
+          CHECK(image->pixels[(y * 3 + x) * 4 + 1] == expected[1]);
+          CHECK(image->pixels[(y * 3 + x) * 4 + 2] == expected[2]);
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("a_top_down_bmp_of_the_most_rows_is_decoded_and_one_row_more_is_refused") {
+  auto const pixel = [](std::uint32_t, std::uint32_t y) { return std::array<std::uint8_t, 3>{static_cast<std::uint8_t>(y), static_cast<std::uint8_t>(y >> 8), 7}; };
+  std::vector<std::uint8_t> const most = support::bmp24(1, maxDimension, pixel);
+  auto const image = decodeImage(std::as_bytes(std::span(most.data(), most.size())), "tex/tall.bmp");
+  REQUIRE(image.has_value());
+  REQUIRE(image->height == maxDimension);
+  CHECK(image->pixels[0] == 0);
+  CHECK(image->pixels[std::size_t{maxDimension - 1} * 4 + 0] == 255);
+  CHECK(image->pixels[std::size_t{maxDimension - 1} * 4 + 1] == 63);
+
+  std::vector<std::uint8_t> const over = support::bmp24(1, maxDimension + 1, pixel);
+  auto const refused = decodeImage(std::as_bytes(std::span(over.data(), over.size())), "tex/over.bmp");
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(contains(refused.error(), "tex/over.bmp"));
+  CHECK(contains(refused.error(), "16385"));
+}
+
 TEST_CASE("every_problem_of_a_sidecar_or_an_array_file_is_reported_one_to_a_line_and_the_warnings_of_an_array_are_logged") {
   auto const sink = std::make_shared<logging::MemorySink>();
   logging::ScopedSink const scoped(sink);
