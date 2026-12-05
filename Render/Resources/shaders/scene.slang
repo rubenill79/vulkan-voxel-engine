@@ -29,6 +29,11 @@ struct DrawData {
   // chunks are whole, z the distance from which they are gone, w the drop of a tile inside y; `down` is the unit vector toward the planet's centre.
   float4 handOver;
   float4 down;
+  // How the draw is lit (ADR 025): `light` xyz the unit vector from it to its star (zero for the frame's own sun), w the factor on the sun and ambient light; `ownSun` its own sun colour,
+  // used when w is 1; and what it gives off itself.
+  float4 light;
+  float4 ownSun;
+  float4 emission;
   uint64_t vertexAddress;
   uint baseColorTexture;
   uint baseColorSampler;
@@ -45,6 +50,8 @@ struct Push {
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
 static const uint noTexture = 0xFFFFFFFF;
+// The most radiance the scene pass writes: the HDR image is a half float, whose largest number is 65504, and a star's surface is far over it.
+static const float maxSceneRadiance = 60000.0;
 
 // ---- The scene pass ----
 
@@ -115,9 +122,11 @@ float4 sceneFragment(SceneVertexOutput input) : SV_Target {
     color *= textures[NonUniformResourceIndex(draw.baseColorTexture)].Sample(samplers[NonUniformResourceIndex(draw.baseColorSampler)], input.uv);
   }
   float3 normal = normalize(input.normal);
-  float diffuse = max(dot(normal, frame->sunDirection.xyz), 0.0);
-  float3 light = frame->ambientColor.rgb + frame->sunColor.rgb * diffuse;
-  return float4(color.rgb * light, color.a);
+  float3 toStar = any(draw.light.xyz != 0.0) ? draw.light.xyz : frame->sunDirection.xyz;
+  float diffuse = max(dot(normal, toStar), 0.0);
+  float3 sun = draw.ownSun.w > 0.0 ? draw.ownSun.xyz : frame->sunColor.rgb;
+  float3 light = (frame->ambientColor.rgb + sun * diffuse) * draw.light.w;
+  return float4(min(color.rgb * light + draw.emission.rgb, maxSceneRadiance), color.a);
 }
 
 // ---- The present pass ----

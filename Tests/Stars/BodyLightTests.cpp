@@ -236,6 +236,55 @@ TEST_CASE("the_sub_latitude_slope_takes_the_mean_of_the_sizes_of_the_latitudes_i
   CHECK(magnitudeAt(body, at(0.0)) == doctest::Approx(5.0).epsilon(1e-12));
 }
 
+TEST_CASE("a_stars_light_at_a_distance_is_its_luminosity_over_the_square_of_the_distance") {
+  CHECK(stars::sunlightAt(stars::solarLuminosity, au) == doctest::Approx(1.0).epsilon(1e-15));
+  CHECK(stars::sunlightAt(stars::solarLuminosity, 2.0 * au) == doctest::Approx(0.25).epsilon(1e-15));
+  CHECK(stars::sunlightAt(3.0 * stars::solarLuminosity, 0.5 * au) == doctest::Approx(12.0).epsilon(1e-15));
+  CHECK(stars::sunlightAt(stars::solarLuminosity, 30.0 * au) == doctest::Approx(1.0 / 900.0).epsilon(1e-15));
+  CHECK(stars::sunlightAt(0.0, au) == 0.0);
+  CHECK(stars::sunlightAt(stars::solarLuminosity, 0.0) == 0.0);
+  CHECK(stars::sunlightAt(stars::solarLuminosity, -au) == 0.0);
+}
+
+TEST_CASE("the_geometric_albedo_is_the_full_phases_light_over_a_white_disks_and_a_proxy_reflects_one_and_a_half_of_it") {
+  // With no photometry: two thirds of the Bond albedo, so the proxy reflects the Bond albedo.
+  universe::BodyInfo const plain = lambertBody(2.0e6, 0.3);
+  CHECK(stars::geometricAlbedo(plain) == doctest::Approx(0.2).epsilon(1e-14));
+  CHECK(stars::lambertReflectance(plain) == doctest::Approx(0.3).epsilon(1e-14));
+  // With photometry: the magnitude at full phase against the size, whatever the Bond albedo and the coefficients say.
+  universe::BodyPhotometry photometry;
+  photometry.segments.push_back(segmentOf(180.0, 1.5, {0.04, 0.001}));
+  universe::BodyInfo const measured = photometryBody(photometry);
+  double const size = measured.radius / au;
+  double const expected = stars::irradianceRatio(1.5) / (size * size);
+  CHECK(stars::geometricAlbedo(measured) == doctest::Approx(expected).epsilon(1e-13));
+  CHECK(stars::lambertReflectance(measured) == doctest::Approx(1.5 * expected).epsilon(1e-13));
+  universe::BodyInfo twice = measured;
+  twice.radius *= 2.0;
+  CHECK(stars::geometricAlbedo(twice) == doctest::Approx(expected / 4.0).epsilon(1e-13));
+  // The flux polynomial counts at its value at full phase; the rings and the sub-latitude do not count, since the standard view sees the equator edge on.
+  universe::BodyPhotometry extra = photometry;
+  extra.segments.front().flux = {0.5, 1.0};
+  universe::RingLight rings;
+  rings.perSineTilt = -1.8;
+  rings.surge = 0.5;
+  rings.surgeRate = 0.1;
+  extra.segments.front().rings = rings;
+  extra.perDegreeOfSubLatitude = -0.01;
+  universe::BodyInfo ringed = photometryBody(extra);
+  ringed.pole = glm::dvec3(0.3, 0.4, std::sqrt(0.75));
+  CHECK(stars::geometricAlbedo(ringed) == doctest::Approx(expected / 2.0).epsilon(1e-13));
+  // A star reflects nothing, and nor does a body with no size.
+  universe::BodyInfo star = plain;
+  star.kind = universe::BodyKind::Star;
+  star.luminosity = stars::solarLuminosity;
+  CHECK(stars::geometricAlbedo(star) == 0.0);
+  CHECK(stars::lambertReflectance(star) == 0.0);
+  universe::BodyInfo none = measured;
+  none.radius = 0.0;
+  CHECK(stars::geometricAlbedo(none) == 0.0);
+}
+
 TEST_CASE("no_distance_is_no_light") {
   universe::BodyInfo const body = lambertBody(1.0e6, 0.5);
   stars::BodyGeometry geometry = at(0.0);
@@ -433,5 +482,24 @@ TEST_CASE("sol_reaches_the_extremes_the_almanacs_paper_names") {
     MESSAGE(name, " at ", extreme.julianDate, ": ", magnitude, " (the paper ", extreme.magnitude, ")");
     CAPTURE(name);
     CHECK(std::abs(magnitude - extreme.magnitude) <= extreme.bar);
+  }
+}
+
+TEST_CASE("the_albedos_sols_photometry_gives_are_the_published_ones") {
+  // Geometric albedos as NASA's planetary fact sheets list them (nssdc.gsfc.nasa.gov, read 2026-12-04); the bars are the measured differences with a margin. Two are further off for a reason the
+  // sheets show: Mercury's own V(1,0) there, -0.613, which is the file's, gives 0.133 with its radius and not its 0.142; Neptune's V(1,0) there is -6.94, and the file has the -7.00 of after 2000.
+  Sol const sol = loadSol();
+  struct Albedo {
+    char const *name;
+    double published;
+    double bar;
+  };
+  for (Albedo const &albedo : {Albedo{"mercury", 0.142, 0.07}, Albedo{"venus", 0.689, 0.017}, Albedo{"earth", 0.434, 0.012}, Albedo{"moon", 0.12, 0.012}, Albedo{"mars", 0.170, 0.01},
+                               Albedo{"jupiter", 0.538, 0.022}, Albedo{"saturn", 0.499, 0.023}, Albedo{"uranus", 0.488, 0.006}, Albedo{"neptune", 0.442, 0.065}}) {
+    double const got = stars::geometricAlbedo(sol.body(albedo.name));
+    double const off = std::abs(got / albedo.published - 1.0);
+    MESSAGE(albedo.name, ": ", got, " against ", albedo.published, ", off ", off);
+    CAPTURE(albedo.name);
+    CHECK(off <= albedo.bar);
   }
 }

@@ -52,4 +52,17 @@ double bodyIrradianceRatio(universe::BodyInfo const &body, double starLuminosity
 /** @brief The apparent visual magnitude of the same, `magnitudeOfRatio`; infinity when the body gives no light. */
 double bodyMagnitude(universe::BodyInfo const &body, double starLuminosity, BodyGeometry const &geometry) noexcept;
 
+/** @brief The light a star of `luminosity` watts gives at `distance` metres from its centre, as a fraction of the Sun's at 1 AU: `(L / L_sun) (AU / d)^2`; 0 for a distance that is not above zero. */
+double sunlightAt(double luminosity, double distance) noexcept;
+
+/**
+ * @brief The geometric albedo of a planet or a moon (Docs/adr/025-bodies-lit-as-they-are.md, section D): its brightness at full phase, with its equator edge on to the star and the observer
+ * (so no tilt of rings and no latitude), over that of a white disk of its size, read from its photometry as `bodyIrradianceRatio` reads it; two thirds of the Bond albedo for a body with
+ * none. 0 for a star and for a body with no size.
+ */
+double geometricAlbedo(universe::BodyInfo const &body) noexcept;
+
+/** @brief The reflectance of a Lambert sphere with that geometric albedo, `1.5 p`: what a body's proxy reflects, so that it and its point are one brightness at full phase. */
+double lambertReflectance(universe::BodyInfo const &body) noexcept;
+
 } // namespace stars

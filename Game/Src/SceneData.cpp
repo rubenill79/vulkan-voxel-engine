@@ -6,6 +6,8 @@
 #include <span>
 #include <string_view>
 
+#include "SceneBodies.hpp"
+#include "Stars/BodyLight.hpp"
 #include "Universe/Clock.hpp"
 #include "Universe/Pose.hpp"
 
@@ -348,7 +350,8 @@ std::expected<World, std::string> buildWorld(SceneFile const &file, universe::Sy
         proxy.frame = frame;
         proxy.model = sphere;
         proxy.placement = scene::Placement{frame, glm::dvec3(0.0), glm::dquat{1.0, 0.0, 0.0, 0.0}, 2.0 * body.radius};
-        proxy.tint = glm::vec4(body.colour, 1.0f);
+        // A planet's or a moon's proxy reflects what its photometry says at full phase, in the hue of its colour (ADR 025); a star's gives off its own light and reflects nothing.
+        proxy.tint = body.kind == universe::BodyKind::Star ? glm::vec4(body.colour, 1.0f) : glm::vec4(glm::vec3(bodyPointColour(body) * stars::lambertReflectance(body)), 1.0f);
         proxy.round = true;
         proxy.body = index;
         world.objects.push_back(std::move(proxy));

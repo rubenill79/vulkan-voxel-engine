@@ -86,7 +86,7 @@ public:
   void update(universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera, float aspect, std::uint32_t viewportHeight);
 
   /** @brief Add the tiles that are on show to the frame's draws. */
-  void draw(scene::SceneList &list, universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera) const;
+  void draw(scene::SceneList &list, universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera, scene::DrawLight const &light = {}) const;
 
   /** @brief A section of the Scene window: the selection, the streaming, the memory, how long the selection took, and the compiler's complaint if there is one. */
   void widgets() const;

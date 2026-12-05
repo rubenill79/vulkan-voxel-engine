@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -56,15 +57,39 @@ struct DrawData {
   glm::vec4 handOver;
   /** `xyz`: the unit vector from a tile toward the planet's centre in the axes of the camera's frame, made in `double` and cast last like the offset. Zero unless the mode is 1. `w` unused. */
   glm::vec4 down;
+  /** `DrawLight`: `xyz` the unit vector from the draw to its star in the axes of the camera's frame (zero for the frame's own sun), `w` the factor on the sun and ambient colours. */
+  glm::vec4 light;
+  /** `DrawLight::sunColor`: `xyz` the sun colour of the draw, used instead of the frame's when `w` is 1. */
+  glm::vec4 ownSun;
+  /** `xyz`: the radiance the draw gives off by itself (`DrawLight::emission`), added to what it reflects. `w` unused. */
+  glm::vec4 emission;
   /** The address of the vertex of the mesh that the indices start from. */
   std::uint64_t vertexAddress;
   /** A bindless slot, or `models::noTexture`. */
   std::uint32_t baseColorTexture;
   std::uint32_t baseColorSampler;
 };
-static_assert(sizeof(DrawData) == 128);
+static_assert(sizeof(DrawData) == 176);
 static_assert(offsetof(DrawData, offset) == 48 && offsetof(DrawData, baseColor) == 64 && offsetof(DrawData, handOver) == 80 && offsetof(DrawData, down) == 96 &&
-              offsetof(DrawData, vertexAddress) == 112 && offsetof(DrawData, baseColorTexture) == 120 && offsetof(DrawData, baseColorSampler) == 124);
+              offsetof(DrawData, light) == 112 && offsetof(DrawData, ownSun) == 128 && offsetof(DrawData, emission) == 144 && offsetof(DrawData, vertexAddress) == 160 &&
+              offsetof(DrawData, baseColorTexture) == 168 && offsetof(DrawData, baseColorSampler) == 172);
+
+/** @brief The most radiance the scene pass writes: the HDR image is a half float, whose largest number is 65504 (`scene.slang`; the stars and the atmosphere's disk are held to the same). */
+inline constexpr float maxSceneRadiance = 60000.0f;
+
+/**
+ * @brief How a draw is lit (Docs/adr/025-bodies-lit-as-they-are.md): by the frame's own sun and ambient light unless it says otherwise, which is the default.
+ */
+struct DrawLight {
+  /** The unit vector from the draw to its star, in the axes of the camera's frame; zero for the frame's own sun direction. */
+  glm::vec3 toStar{0.0f};
+  /** The factor on the sun and ambient colours: the draw's sunlight over the camera's. 0 for a draw that no star lights. */
+  float scale = 1.0f;
+  /** The sun colour of this draw instead of the frame's: for a thing outside the camera's air, whose sunlight that air has not dimmed. */
+  std::optional<glm::vec3> sunColor;
+  /** The radiance the surface gives off by itself, added to what it reflects and not multiplied by the draw's colour. */
+  glm::vec3 emission{0.0f};
+};
 
 /** @brief What a draw is for the hand-over between voxel chunks and the far tiles under them: the value of `DrawData::handOver.x`. */
 enum class HandOverMode : std::uint32_t { None = 0, Tile = 1, Chunk = 2 };
@@ -173,10 +198,11 @@ public:
   /**
    * @brief One draw for each primitive of every node of `model` that has a mesh. A model that is not `ready()` adds nothing.
    * @param tint Multiplied into the material's base colour.
+   * @param light How the draws are lit: the frame's own sun unless the caller says.
    * @return The number of draws added.
    */
   std::uint32_t add(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, Placement const &placement,
-                    models::GpuModel const &model, glm::vec4 const &tint = glm::vec4(1.0f));
+                    models::GpuModel const &model, glm::vec4 const &tint = glm::vec4(1.0f), DrawLight const &light = {});
 
   /**
    * @brief One draw of a single mesh that is not part of a model: a tile of terrain, a generated shape. Placed like a model with one node of no turn, scaled
@@ -185,11 +211,12 @@ public:
    * @param baseColorTexture A bindless slot, or `models::noTexture`.
    * @param baseColorSampler `rhi::SamplerKind` as a number.
    * @param handOver What the draw is for the hand-over between chunks and tiles (ADR 017): nothing unless the caller says.
+   * @param light How the draw is lit: the frame's own sun unless the caller says.
    * @return The number of draws added (0 or 1).
    */
   std::uint32_t addMesh(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, Placement const &placement,
                         rhi::Mesh const &mesh, glm::vec4 const &baseColor, std::uint32_t baseColorTexture = models::noTexture,
-                        std::uint32_t baseColorSampler = 0, HandOverDraw const &handOver = {});
+                        std::uint32_t baseColorSampler = 0, HandOverDraw const &handOver = {}, DrawLight const &light = {});
 
   std::span<DrawData const> data() const noexcept { return data_; }
   std::span<DrawCall const> calls() const noexcept { return calls_; }

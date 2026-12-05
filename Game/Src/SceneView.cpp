@@ -405,21 +405,8 @@ void SceneView::draw(frame::FrameInput const &input) {
 
   // The system's bodies as the camera sees them (ADR 024): a body under two pixels across is a point of light, drawn after the stars, and not its sphere or its tiles.
   bodies_ = viewBodies(state_.world(), state_.tree(), state_.locals(), state_.camera(), input.extent.height);
-
-  list_.clear();
-  for (ResolvedObject const &object : state_.world().objects) {
-    if (object.body && drawnAsPoint(bodies_, *object.body)) {
-      continue;
-    }
-    if (std::shared_ptr<models::GpuModel const> const model = gpuModels_->find(object.model)) {
-      list_.add(state_.tree(), state_.locals(), state_.camera(), object.placement, *model, object.tint);
-    }
-  }
-  terrain_->draw(list_, state_.tree(), state_.locals(), state_.camera());
-  std::optional<ResolvedPlanet> const &planet = state_.world().planet;
-  if (!(planet && planet->body && drawnAsPoint(bodies_, *planet->body))) {
-    planet_->draw(list_, state_.tree(), state_.locals(), state_.camera());
-  }
+  // The star's light at the camera (ADR 025): the frame's sun is the light of the camera's surroundings, so the lights that are absolute (the stars, the points, other bodies') divide by it.
+  double const cameraSunlight = sunlightAtCamera(state_.world(), state_.tree(), state_.locals(), state_.camera());
 
   scene::Sun sun;
   sun.direction = state_.sunDirection();
@@ -445,8 +432,25 @@ void SceneView::draw(frame::FrameInput const &input) {
   }
   sun.color = daySun * static_cast<float>(autoExposure_);
   sun.ambient = dayAmbient * static_cast<float>(ambientScale);
-  // The sun's colour before the air takes its share: what a star's light is measured against.
+  // The sun's colour before the air takes its share: what a star's light is measured against, once divided by the camera's sunlight.
   glm::vec3 const preExposedSun = sun.color;
+  glm::vec3 const absoluteSun = preExposedSun / static_cast<float>(cameraSunlight);
+
+  list_.clear();
+  for (ResolvedObject const &object : state_.world().objects) {
+    if (object.body && drawnAsPoint(bodies_, *object.body)) {
+      continue;
+    }
+    if (std::shared_ptr<models::GpuModel const> const model = gpuModels_->find(object.model)) {
+      // A body's proxy is lit from its own place, by the sun before the camera's air (ADR 025).
+      list_.add(state_.tree(), state_.locals(), state_.camera(), object.placement, *model, object.tint, objectLight(state_.world(), bodies_, object, cameraSunlight, preExposedSun));
+    }
+  }
+  terrain_->draw(list_, state_.tree(), state_.locals(), state_.camera());
+  std::optional<ResolvedPlanet> const &planet = state_.world().planet;
+  if (!(planet && planet->body && drawnAsPoint(bodies_, *planet->body))) {
+    planet_->draw(list_, state_.tree(), state_.locals(), state_.camera(), planetLight(state_.world(), bodies_, cameraSunlight));
+  }
   // The air (ADR 020): the frame is made in `double` from the camera and the planet, and the light on a surface is the sun's colour through the air above the ground under the camera.
   std::optional<atmosphere::AtmosphereFrame> air;
   if (!airDisabled_ && state_.world().planet) {
@@ -465,16 +469,16 @@ void SceneView::draw(frame::FrameInput const &input) {
   if (starsOn_ && !starsDisabled_) {
     // The stars (ADR 021) are added into the scene's image before the air reads it, so that the air's extinction is theirs.
     ResolvedStars const &sky = *state_.world().stars;
-    starConstants_ = stars::makeStarConstants(makeStarFrame(place, sky, state_.camera(), aspect, input.extent, preExposedSun));
+    starConstants_ = stars::makeStarConstants(makeStarFrame(place, sky, state_.camera(), aspect, input.extent, absoluteSun));
     starPass_->addStars(input.graph, shown, depth, starConstants_, starPass_->countBrighterThan(sky.limitingMagnitude), &starStats_);
   }
   pointStats_ = {};
   if (state_.world().system) {
-    // The bodies that are points (ADR 024), added the way the stars are and before the air, with the light of the sun as the lit geometry has it before the air.
+    // The bodies that are points (ADR 024), added the way the stars are and before the air, with the sun before the air over the camera's sunlight.
     std::vector<stars::GpuStar> const points = bodyPoints(*state_.world().system, bodies_);
     if (!points.empty()) {
       float const sigma = state_.world().stars ? state_.world().stars->psfSigma : bodyPointSigma;
-      starPass_->addPoints(input.graph, shown, depth, stars::makeStarConstants(makeBodyFrame(place, sigma, state_.camera(), aspect, input.extent, preExposedSun)), points, &pointStats_);
+      starPass_->addPoints(input.graph, shown, depth, stars::makeStarConstants(makeBodyFrame(place, sigma, state_.camera(), aspect, input.extent, absoluteSun)), points, &pointStats_);
     }
   }
   if (air) {

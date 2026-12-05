@@ -109,4 +109,23 @@ double bodyMagnitude(universe::BodyInfo const &body, double starLuminosity, Body
   return ratio > 0.0 ? magnitudeOfRatio(ratio) : std::numeric_limits<double>::infinity();
 }
 
+double sunlightAt(double luminosity, double distance) noexcept {
+  double const d = distance / universe::astronomicalUnit;
+  return d > 0.0 ? luminosity / solarLuminosity / (d * d) : 0.0;
+}
+
+double geometricAlbedo(universe::BodyInfo const &body) noexcept {
+  if (body.kind == universe::BodyKind::Star || !(body.radius > 0.0)) {
+    return 0.0;
+  }
+  // The body 1 AU from a Sun and seen from 1 AU, full, with its equator edge on to both.
+  BodyGeometry standard;
+  standard.starDistance = universe::astronomicalUnit;
+  standard.observerDistance = universe::astronomicalUnit;
+  double const size = body.radius / universe::astronomicalUnit;
+  return bodyIrradianceRatio(body, solarLuminosity, standard) / (size * size);
+}
+
+double lambertReflectance(universe::BodyInfo const &body) noexcept { return 1.5 * geometricAlbedo(body); }
+
 } // namespace stars

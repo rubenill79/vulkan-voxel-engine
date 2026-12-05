@@ -28,6 +28,7 @@
 #include "SceneState.hpp"
 #include "Stars/BodyLight.hpp"
 #include "Universe/Bodies.hpp"
+#include "Universe/BodyPhysics.hpp"
 #include "Universe/Clock.hpp"
 #include "Universe/Pose.hpp"
 
@@ -123,10 +124,11 @@ void checkScene(Checker &check, SceneFile const &file, universe::SystemFile cons
       continue;
     }
     sizes = sizes && proxy->placement.scale == 2.0 * body.radius && proxy->model == "models/sphere.gltf" && world.frames.names[proxy->frame] == body.orbitFrame;
-    tints = tints && proxy->tint == glm::vec4(body.colour, 1.0f);
+    glm::vec3 const expected = body.kind == universe::BodyKind::Star ? body.colour : glm::vec3(bodyPointColour(body) * stars::lambertReflectance(body));
+    tints = tints && proxy->tint == glm::vec4(expected, 1.0f);
   }
   check(sizes, std::format("{}: each proxy is a sphere of the body's diameter in the body's orbit frame", label));
-  check(tints, std::format("{}: tinted by the body's colour (a star's is above 1)", label));
+  check(tints, std::format("{}: a planet's or moon's in the hue of its colour with its reflectance, a star's its colour", label));
   check(std::ranges::find(world.models, std::string("models/sphere.gltf")) != world.models.end(), std::format("{}: the scene holds the sphere model", label));
   check(world.places.size() == file.places.size() + built.bodies.size() && world.filePlaces == file.places.size(),
         std::format("{}: the file's {} places, then a place for each of the {} bodies", label, file.places.size(), built.bodies.size()));
@@ -285,6 +287,144 @@ void checkPointArithmetic(Checker &check) {
   check(frame.camera.position == camera.position && frame.camera.verticalFov == camera.verticalFov && frame.camera.orientation == camera.orientation && frame.frameToRoot == place.frameToRoot &&
             frame.aspect == 2.0f && frame.extent == vk::Extent2D{800, 400} && frame.psfSigma == 1.5f && frame.sunColor == glm::vec3(1.0f, 2.0f, 3.0f) && frame.planetRadius == 0.0,
         "points: their frame has the camera, the turn among the stars, the picture, the width and the sun's colour, and no planet");
+}
+
+/** The bodies' own light (ADR 025): sunlight by distance and from their own direction, a star that shines, and proxies as bright as their points at full phase. */
+void checkBodyLight(Checker &check, SceneFile const &file, universe::SystemFile const &system) {
+  SceneState state;
+  if (std::expected<void, std::string> const applied = applyWith(state, file, system); !applied) {
+    check(false, "light: the scene applies: " + applied.error());
+    return;
+  }
+  World const &world = state.world();
+  universe::BuiltSystem const &built = *world.system;
+  auto const indexOf = [&](std::string_view name) { return static_cast<std::size_t>(built.find(name) - built.bodies.data()); };
+  state.goTo(placeIndex(world, "On the ground"));
+  scene::Camera const camera = state.camera();
+  std::vector<BodyView> const views = viewBodies(world, state.tree(), state.locals(), camera, 1440);
+  double const atCamera = sunlightAtCamera(world, state.tree(), state.locals(), camera);
+  universe::FrameId const root = *world.frames.find(built.bodies.front().orbitFrame);
+  auto const rootPlace = [&](std::string_view frame) { return state.tree().transform(state.locals(), glm::dvec3(0.0), *world.frames.find(frame), root); };
+  glm::dvec3 const sunPlace = rootPlace(built.bodies.front().orbitFrame);
+
+  // The Earth is 1.0167 AU from the Sun at the start (ADR 022), and so is the colony on it.
+  check(std::abs(atCamera - 1.0 / (1.0167 * 1.0167)) < 2e-4, std::format("light: at the colony the Sun is {:.4f} of what it is at 1 AU", atCamera));
+  scene::Camera inside = camera;
+  inside.frame = *world.frames.find(built.bodies.front().orbitFrame);
+  inside.position = glm::dvec3(0.0);
+  double const within = sunlightAtCamera(world, state.tree(), state.locals(), inside);
+  double const surface = universe::astronomicalUnit / built.bodies.front().radius;
+  check(std::abs(within / (surface * surface) - 1.0) < 1e-12, std::format("light: a camera at the Sun's centre counts as on its surface ({:.0f} times 1 AU's)", within));
+  check(sunlightAtCamera(World{}, state.tree(), state.locals(), camera) == 1.0, "light: a world with no system has the light of 1 AU");
+  // Halfway from the Earth's centre to the Sun, said as a place in the Earth's frame: four times the Earth's light.
+  scene::Camera halfway = camera;
+  halfway.frame = *world.frames.find("earth");
+  halfway.position = state.tree().transform(state.locals(), glm::dvec3(0.0), root, halfway.frame) * 0.5;
+  double const half = universe::astronomicalUnit / (0.5 * std::sqrt(glm::dot(sunPlace - rootPlace("earth"), sunPlace - rootPlace("earth"))));
+  double const there = sunlightAtCamera(world, state.tree(), state.locals(), halfway);
+  check(std::abs(there / (half * half) - 1.0) < 1e-9, std::format("light: halfway to the Sun from the Earth it is {:.4f} of what it is at 1 AU", there));
+
+  // Each body's light and direction, against the places by way of the root.
+  bool lit = true;
+  bool aimed = true;
+  double worstAim = 0.0;
+  universe::Pose const cameraInRoot = state.tree().relativePose(state.locals(), camera.frame, root);
+  for (std::size_t i = 1; i < built.bodies.size(); ++i) {
+    glm::dvec3 const toSun = sunPlace - rootPlace(built.bodies[i].orbitFrame);
+    double const away = std::sqrt(glm::dot(toSun, toSun));
+    double const expected = (universe::astronomicalUnit / away) * (universe::astronomicalUnit / away);
+    lit = lit && std::abs(views[i].sunlight / expected - 1.0) < 1e-6;
+    glm::dvec3 const turned = universe::rotate(cameraInRoot.orientation, glm::dvec3(views[i].toStar));
+    double const miss = std::sqrt(glm::dot(turned - toSun / away, turned - toSun / away));
+    worstAim = std::max(worstAim, miss);
+    aimed = aimed && miss < 1e-5;
+  }
+  check(lit && views[0].sunlight == 0.0 && views[0].toStar == glm::vec3(0.0f), "light: each body has the Sun's light at its own distance, and the Sun none of its own");
+  check(aimed, std::format("light: and the direction from itself to the Sun (the worst {:.1e} out)", worstAim));
+  BodyView const &jupiter = views[indexOf("jupiter")];
+  BodyView const &neptune = views[indexOf("neptune")];
+  BodyView const &mercury = views[indexOf("mercury")];
+  double const apart = std::acos(std::clamp(static_cast<double>(glm::dot(jupiter.toStar, state.sunDirection())), -1.0, 1.0)) / degrees;
+  check(apart > 1.0, std::format("light: Jupiter is lit from {:.1f} degrees off the camera's sun", apart));
+  check(neptune.sunlight / atCamera > 0.0008 && neptune.sunlight / atCamera < 0.0015 && mercury.sunlight / atCamera > 4.0 && mercury.sunlight / atCamera < 11.0,
+        std::format("light: Neptune has {:.5f} of the camera's sunlight and Mercury {:.2f} times it", neptune.sunlight / atCamera, mercury.sunlight / atCamera));
+
+  // The draws' lights.
+  glm::vec3 const sun(3.0f, 2.85f, 2.6f);
+  auto const same = [](scene::DrawLight const &a, scene::DrawLight const &b) { return a.toStar == b.toStar && a.scale == b.scale && a.sunColor == b.sunColor && a.emission == b.emission; };
+  bool picked = true;
+  std::size_t proxies = 0;
+  for (ResolvedObject const &object : world.objects) {
+    scene::DrawLight const light = objectLight(world, views, object, atCamera, sun);
+    proxies += object.body ? 1 : 0;
+    picked = picked && same(light, object.body ? bodyProxyLight(built, views[*object.body], atCamera, sun) : scene::DrawLight{});
+  }
+  check(picked && proxies == built.bodies.size() - 1 && same(objectLight(world, views, ResolvedObject{}, atCamera, sun), {}),
+        std::format("light: each of the {} proxies takes its body's light, and an object that is no body's the frame's", proxies));
+  check(same(planetLight(world, views, atCamera), bodyGroundLight(views[indexOf("earth")], atCamera)), "light: the planet entry's tiles take its body's, the Earth's");
+  World bare;
+  bare.planet = world.planet;
+  bare.planet->body.reset();
+  std::span<BodyView const> const shorter = std::span<BodyView const>(views).first(indexOf("earth"));
+  check(same(planetLight(bare, views, atCamera), {}) && same(planetLight(World{}, views, atCamera), {}) && same(planetLight(world, {}, atCamera), {}) && same(planetLight(world, shorter, atCamera), {}),
+        "light: tiles of an entry that names no body, and of a world with none, take the frame's");
+  auto const aProxy = std::ranges::find_if(world.objects, [](ResolvedObject const &object) { return object.body.has_value(); });
+  check(aProxy != world.objects.end() && same(objectLight(world, {}, *aProxy, atCamera, sun), {}), "light: and a proxy with no views of the bodies takes the frame's");
+  scene::DrawLight const distant = bodyProxyLight(built, jupiter, atCamera, sun);
+  check(distant.toStar == jupiter.toStar && distant.scale == static_cast<float>(jupiter.sunlight / atCamera) && distant.sunColor == std::optional<glm::vec3>(sun) && distant.emission == glm::vec3(0.0f),
+        "light: a planet's proxy is lit from its own direction, by the sun before the air, times its sunlight over the camera's");
+  scene::DrawLight const ground = bodyGroundLight(views[indexOf("earth")], atCamera);
+  double const offGround = std::acos(std::clamp(static_cast<double>(glm::dot(ground.toStar, state.sunDirection())), -1.0, 1.0));
+  check(!ground.sunColor && ground.emission == glm::vec3(0.0f) && std::abs(ground.scale - 1.0f) < 2e-4f && offGround < 1e-3,
+        std::format("light: the tiles under the camera keep the frame's sun, from {:.1e} radians off, times {:.5f}", offGround, ground.scale));
+  scene::DrawLight const glare = bodyProxyLight(built, views[0], atCamera, sun);
+  check(glare.scale == 0.0f && !glare.sunColor && glare.emission == glm::vec3(scene::maxSceneRadiance), "light: the Sun's disk gives off more than the picture holds, and reflects nothing");
+  // With a pre-exposure small enough to fit: the disk's radiance over its solid angle is the light of the Sun's point there.
+  glm::vec3 const faint = sun * 1.0e-3f;
+  scene::DrawLight const disk = bodyProxyLight(built, views[0], atCamera, faint);
+  double const size = built.bodies.front().radius / views[0].distance;
+  double const fromDisk = disk.emission.g * size * size;
+  double const fromPoint = faint.g / atCamera * views[0].ratio;
+  check(disk.emission.g < scene::maxSceneRadiance && std::abs(fromDisk / fromPoint - 1.0) < 1e-5,
+        std::format("light: the Sun's disk ({:.1f}) and its point give the same light ({:.6e} and {:.6e})", disk.emission.g, fromDisk, fromPoint));
+
+  // Each proxy, lit, is as bright as its point at full phase: a Lambert sphere of its tint at a distance, its sunlight over the camera's.
+  bool agree = true;
+  double worst = 0.0;
+  for (std::size_t i = 1; i < built.bodies.size(); ++i) {
+    universe::BodyInfo const &body = built.bodies[i];
+    auto const proxy = std::ranges::find_if(world.objects, [&](ResolvedObject const &object) { return object.body == i; });
+    if (proxy == world.objects.end()) {
+      continue;
+    }
+    glm::dvec3 const tint(proxy->tint);
+    double const reflectance = 0.2126 * tint.r + 0.7152 * tint.g + 0.0722 * tint.b;
+    double const distance = 400.0 * body.radius;
+    stars::BodyGeometry full;
+    full.starDistance = universe::astronomicalUnit * std::sqrt(1.0 / views[i].sunlight);
+    full.observerDistance = distance;
+    double const sphere = (2.0 / 3.0) * reflectance * (body.radius / distance) * (body.radius / distance) * (views[i].sunlight / atCamera);
+    double const point = stars::bodyIrradianceRatio(body, built.bodies.front().luminosity, full) / atCamera;
+    worst = std::max(worst, std::abs(sphere / point - 1.0));
+    agree = agree && std::abs(sphere / point - 1.0) < 1e-5;
+  }
+  check(agree, std::format("light: each proxy at full phase is as bright as its point (the worst {:.1e} apart)", worst));
+
+  // What the photometry says each reflects, against the geometric albedos of NASA's planetary fact sheets (read 2026-12-04; Mercury and Neptune: see BodyLightTests).
+  struct Albedo {
+    char const *name;
+    double value;
+  };
+  bool published = true;
+  double furthest = 0.0;
+  for (Albedo const &albedo : {Albedo{"mercury", 0.142}, Albedo{"venus", 0.689}, Albedo{"earth", 0.434}, Albedo{"moon", 0.12}, Albedo{"mars", 0.170}, Albedo{"jupiter", 0.538},
+                               Albedo{"saturn", 0.499}, Albedo{"uranus", 0.488}, Albedo{"neptune", 0.442}}) {
+    double const got = stars::geometricAlbedo(built.bodies[indexOf(albedo.name)]);
+    furthest = std::max(furthest, std::abs(got / albedo.value - 1.0));
+    logging::info(channel, "light: the geometric albedo of {} from its photometry is {:.3f} (published {:.3f})", albedo.name, got, albedo.value);
+    published = published && std::abs(got / albedo.value - 1.0) < 0.1;
+  }
+  check(published, std::format("light: the albedos the photometry gives are the published ones to {:.1f}%", 100.0 * furthest));
 }
 
 /** The bodies as points of light (ADR 024): what is a point from the colony and from far away, what the planet hides, and how bright each is. */
@@ -647,6 +787,7 @@ int runSystemCheck(app::Application &application, std::string const &solScene, s
   if (sol && solSystem) {
     checkRefusals(check, *sol, *solSystem);
     checkBodyPoints(check, *sol, *solSystem);
+    checkBodyLight(check, *sol, *solSystem);
   }
   checkPointArithmetic(check);
   logging::info(channel, "{}", check.problems == 0 ? "all system checks passed" : std::format("{} system checks failed", check.problems));

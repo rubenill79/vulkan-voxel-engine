@@ -640,7 +640,7 @@ void PlanetView::update(universe::FrameTree const &tree, std::span<universe::Pos
   updateChunks(position);
 }
 
-void PlanetView::draw(scene::SceneList &list, universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera) const {
+void PlanetView::draw(scene::SceneList &list, universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera, scene::DrawLight const &light) const {
   if (!config_) {
     return;
   }
@@ -662,7 +662,7 @@ void PlanetView::draw(scene::SceneList &list, universe::FrameTree const &tree, s
       handOver.drop = static_cast<float>(ring.drop) + held.sink; // a tile that the edits reach sinks further, so that a crater's floor is not hidden by the smoothed tile
       handOver.down = scene::directionInCameraFrame(tree, locals, camera, config_->frame, -glm::normalize(held.centre));
     }
-    list.addMesh(tree, locals, camera, placement, held.mesh, config_->tint, rampSlot_, static_cast<std::uint32_t>(rhi::SamplerKind::LinearClamp), handOver);
+    list.addMesh(tree, locals, camera, placement, held.mesh, config_->tint, rampSlot_, static_cast<std::uint32_t>(rhi::SamplerKind::LinearClamp), handOver, light);
   }
   chunksDrawn_ = 0;
   if (!withChunks) {
@@ -683,7 +683,7 @@ void PlanetView::draw(scene::SceneList &list, universe::FrameTree const &tree, s
     handOver.inner = static_cast<float>(ring.inner);
     handOver.outer = static_cast<float>(ring.outer);
     handOver.drop = static_cast<float>(ring.drop);
-    chunksDrawn_ += list.addMesh(tree, locals, camera, placement, held.mesh, config_->tint, rampSlot_, static_cast<std::uint32_t>(rhi::SamplerKind::LinearClamp), handOver);
+    chunksDrawn_ += list.addMesh(tree, locals, camera, placement, held.mesh, config_->tint, rampSlot_, static_cast<std::uint32_t>(rhi::SamplerKind::LinearClamp), handOver, light);
   }
 }
 

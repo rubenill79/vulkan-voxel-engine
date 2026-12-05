@@ -8,6 +8,7 @@
 
 #include <glm/glm.hpp>
 
+#include "Scene/SceneTypes.hpp"
 #include "SceneData.hpp"
 #include "SceneStars.hpp"
 #include "Stars/StarTypes.hpp"
@@ -31,6 +32,10 @@ struct BodyView {
   std::size_t body = 0;
   /** From the camera to the body's centre, in the root frame's axes, metres. */
   glm::dvec3 offset{0.0};
+  /** The unit vector from the body to the system's star, in the axes of the camera's frame; zero for the star itself. */
+  glm::vec3 toStar{0.0f};
+  /** The star's light at the body's centre, as a fraction of the Sun's at 1 AU (ADR 025); 0 for the star itself. */
+  double sunlight = 0.0;
   double distance = 0.0;
   /** The body's apparent diameter in pixels at the middle of the view; infinite with the camera inside it. */
   double pixels = std::numeric_limits<double>::infinity();
@@ -51,6 +56,25 @@ bool hiddenBySphere(glm::dvec3 const &centre, double radius, glm::dvec3 const &t
 
 /** @brief Every body of the world's system seen from `camera` on a view `viewHeight` pixels high, in the system's order; none for a world with no system. */
 std::vector<BodyView> viewBodies(World const &world, universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera, std::uint32_t viewHeight);
+
+/** @brief The system's star's light at the camera, as a fraction of the Sun's at 1 AU, a camera inside the star counting as on its surface; 1 for a world with no system. */
+double sunlightAtCamera(World const &world, universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera);
+
+/**
+ * @brief How a body's proxy is lit (ADR 025). A planet's or a moon's: from its own direction to the star, by `sunBeforeAir` (the frame's pre-exposed sun before the camera's air, which its
+ * sunlight has not crossed) and the frame's ambient, both times its sunlight over the camera's (`cameraSunlight`). A star's: by nothing but itself, the radiance of its surface
+ * `sunBeforeAir (L / L_sun) (AU / R)^2 / cameraSunlight`, held to what the HDR image takes (`scene::maxSceneRadiance`).
+ */
+scene::DrawLight bodyProxyLight(universe::BuiltSystem const &system, BodyView const &view, double cameraSunlight, glm::vec3 const &sunBeforeAir);
+
+/** @brief How the tiles and chunks of the planet entry's body are lit: the frame's own sun and ambient (it is under the camera, in the same air), from the body's direction, times its sunlight over the camera's. */
+scene::DrawLight bodyGroundLight(BodyView const &view, double cameraSunlight);
+
+/** @brief The light of an object's draws: its body's (`bodyProxyLight`) for a body's proxy, the frame's for everything else. `views` are `viewBodies` of the same world. */
+scene::DrawLight objectLight(World const &world, std::span<BodyView const> views, ResolvedObject const &object, double cameraSunlight, glm::vec3 const &sunBeforeAir);
+
+/** @brief The light of the planet entry's tiles and chunks: its body's (`bodyGroundLight`), the frame's for a world with no planet entry or one that names no body. */
+scene::DrawLight planetLight(World const &world, std::span<BodyView const> views, double cameraSunlight);
 
 /** @brief Whether the body of `index` is drawn as a point in `views` (and so its sphere or tiles are not). */
 bool drawnAsPoint(std::span<BodyView const> views, std::size_t index) noexcept;

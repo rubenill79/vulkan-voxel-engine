@@ -222,6 +222,8 @@ struct Item {
   std::string path;
   Placement placement;
   glm::vec4 tint{1.0f};
+  /** The draws' own light (ADR 025); the default is the frame's. */
+  scene::DrawLight light{};
 };
 
 struct Shot {
@@ -299,7 +301,7 @@ struct SceneStage {
       }
       if (std::shared_ptr<GpuModel const> const model = gpuModels->find(item.path)) {
         ++shot.found;
-        list.add(tree, locals, camera, item.placement, *model, item.tint);
+        list.add(tree, locals, camera, item.placement, *model, item.tint, item.light);
       }
     }
     if (extraDraws) {
@@ -577,6 +579,102 @@ TEST_CASE("a_quad_is_shaded_by_the_angle_to_the_sun_and_the_ambient_light_and_ti
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }
 
+TEST_CASE("a_draws_own_light_its_direction_its_share_its_own_sun_and_what_it_gives_off_are_what_it_shows") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("grey", "[0.5,0.5,0.5,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  Sun sun = straightOn();
+  sun.ambient = {0.1f, 0.1f, 0.1f};
+  auto const shownWith = [&](scene::DrawLight const &light, glm::vec4 const &tint = glm::vec4(1.0f)) {
+    Shot const shot = stage.settle(frontCamera(), {{"models/grey.gltf", {}, tint, light}}, sun);
+    REQUIRE(shot.stats.drawn == 1);
+    return stage.pixel(shot, 16, 16);
+  };
+  // Nothing said: the frame's sun straight on and the ambient tenth.
+  CHECK(near(shownWith({}), shownColor(0.55, 0.55, 0.55), 2));
+  // Its own direction, sixty degrees from the normal: half the sun; and one behind it, the ambient alone, whatever the frame's sun says.
+  scene::DrawLight own;
+  own.toStar = {0.8660254f, 0.0f, 0.5f};
+  CHECK(near(shownWith(own), shownColor(0.3, 0.3, 0.3), 2));
+  own.toStar = {0.0f, 0.0f, -1.0f};
+  CHECK(near(shownWith(own), shownColor(0.05, 0.05, 0.05), 2));
+  // Its share of the light scales the sun and the ambient alike.
+  scene::DrawLight share;
+  share.scale = 0.5f;
+  CHECK(near(shownWith(share), shownColor(0.275, 0.275, 0.275), 2));
+  // Its own sun colour instead of the frame's; the ambient stays the frame's, and the share scales both.
+  scene::DrawLight coloured;
+  coloured.sunColor = glm::vec3(2.0f, 1.0f, 0.0f);
+  CHECK(near(shownWith(coloured), shownColor(1.05, 0.55, 0.05), 2));
+  coloured.scale = 0.25f;
+  CHECK(near(shownWith(coloured), shownColor(0.2625, 0.1375, 0.0125), 2));
+  // A sun of its own that is nothing is not the frame's.
+  scene::DrawLight unlit;
+  unlit.sunColor = glm::vec3(0.0f);
+  CHECK(near(shownWith(unlit), shownColor(0.05, 0.05, 0.05), 2));
+  // What it gives off is added, and neither the tint nor the sun touches it.
+  scene::DrawLight source;
+  source.scale = 0.0f;
+  source.emission = {0.2f, 0.4f, 0.1f};
+  CHECK(near(shownWith(source, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)), shownColor(0.2, 0.4, 0.1), 2));
+  source.scale = 1.0f;
+  CHECK(near(shownWith(source), shownColor(0.75, 0.95, 0.65), 2));
+
+  // Each draw has its own: two quads of the model and a mesh drawn by itself, in one frame.
+  Item left{"models/grey.gltf", {}, glm::vec4(1.0f), share};
+  left.placement.scale = 0.4;
+  left.placement.position = {-0.6, 0.0, 0.0};
+  Item right = left;
+  right.placement.position = {0.6, 0.0, 0.0};
+  right.light = coloured;
+  stage.extraDraws = [&](SceneList &list, Camera const &camera) {
+    if (std::shared_ptr<GpuModel const> const model = stage.gpuModels->find("models/grey.gltf")) {
+      Placement above;
+      above.scale = 0.4;
+      above.position = {0.0, 0.6, 0.0};
+      list.addMesh(stage.tree, stage.locals, camera, above, model->primitives[0].mesh, glm::vec4(0.5f, 0.5f, 0.5f, 1.0f), models::noTexture, 0, {}, own);
+    }
+  };
+  Shot const three = stage.settle(frontCamera(), {left, right}, sun);
+  REQUIRE(three.stats.drawn == 3);
+  CHECK(near(stage.pixel(three, 11, 16), shownColor(0.275, 0.275, 0.275), 2));
+  CHECK(near(stage.pixel(three, 21, 16), shownColor(0.2625, 0.1375, 0.0125), 2));
+  CHECK(near(stage.pixel(three, 16, 11), shownColor(0.05, 0.05, 0.05), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_scene_pass_writes_no_more_than_the_half_float_holds_however_bright_a_draw_is") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets);
+  // What a source gives off past the limit is the limit, and 60000 at an exposure of 1e-5 is 0.6 through the curve.
+  scene::DrawLight source;
+  source.scale = 0.0f;
+  source.emission = glm::vec3(1.0e9f);
+  Shot shot = stage.settle(frontCamera(), {{"models/white.gltf", {}, glm::vec4(1.0f), source}}, straightOn(), 1.0e-5f);
+  REQUIRE(shot.stats.drawn == 1);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.6, 0.6, 0.6), 2));
+  // The same for a lit surface under a sun that bright, and under the limit nothing is held back.
+  Sun glare = straightOn();
+  glare.color = glm::vec3(1.0e9f);
+  shot = stage.settle(frontCamera(), {{"models/white.gltf", {}, glm::vec4(1.0f)}}, glare, 1.0e-5f);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.6, 0.6, 0.6), 2));
+  source.emission = glm::vec3(30000.0f);
+  shot = stage.settle(frontCamera(), {{"models/white.gltf", {}, glm::vec4(1.0f), source}}, straightOn(), 1.0e-5f);
+  CHECK(near(stage.pixel(shot, 16, 16), shownColor(0.3, 0.3, 0.3), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
 TEST_CASE("a_quad_turned_away_from_the_camera_is_culled_and_turned_back_it_is_drawn") {
   GPU_WORLD(world);
   SceneWorld assets;
@@ -817,9 +915,9 @@ TEST_CASE("an_edited_shader_rebuilds_both_pipelines_and_a_broken_one_keeps_the_l
 
   // The scene's fragment shader keeps only the green: a new version of the one module that both pipelines come from.
   std::string source = readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/scene.slang");
-  std::string const from = "return float4(color.rgb * light, color.a);";
+  std::string const from = "return float4(min(color.rgb * light + draw.emission.rgb, maxSceneRadiance), color.a);";
   REQUIRE(source.find(from) != std::string::npos);
-  source.replace(source.find(from), from.size(), "return float4(color.rgb * light * float3(0.0, 1.0, 0.0), color.a);");
+  source.replace(source.find(from), from.size(), "return float4(min(color.rgb * light + draw.emission.rgb, maxSceneRadiance) * float3(0.0, 1.0, 0.0), color.a);");
   assets.putText("shaders/scene.slang", source);
   assets.edit();
   for (int i = 0; i < 40 && stage.pipelines->stats().built < 4; ++i) {
@@ -3941,5 +4039,59 @@ TEST_CASE("points_past_the_most_a_frame_draws_are_left_out_and_said_once_and_a_s
   CHECK(failedPointChecks == 1);
   std::vector<StarMeasure> const once = measureWindows(stage, twice, static_cast<double>(camera.verticalFov), {last}, exposureForPeak(peak));
   CHECK(relative(once[0].flux.y, starIlluminance(last, scale).y) < 0.05);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_sphere_lit_from_behind_the_camera_gives_the_light_of_a_lambert_sphere_which_is_the_light_of_its_point") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putText("models/sphere.gltf", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "../../Game/Resources/models/sphere.gltf"));
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(starsShaderOk(assets));
+  constexpr std::uint32_t across = 128;
+  SceneStage stage(world, assets, StageOptions{.width = across, .height = across});
+  stage.useStars(world);
+  // The game's own sphere, of radius 0.5, 100 away: 73 pixels across a view of one degree, at full phase (the sun behind the camera).
+  double const radius = 0.5;
+  double const distance = 100.0;
+  double const rho = 0.8;
+  Camera camera;
+  camera.position = {0.0, 0.0, distance};
+  camera.verticalFov = glm::radians(1.0f);
+  camera.nearPlane = 1.0f;
+  Shot const shot = stage.settle(camera, {{"models/sphere.gltf", {}, glm::vec4(0.8f, 0.8f, 0.8f, 1.0f)}}, straightOn());
+  REQUIRE(shot.stats.drawn >= 1);
+  // The light of the picture: each pixel's radiance, the curve undone, over the solid angle of the pixel where it is.
+  double const half = std::tan(static_cast<double>(camera.verticalFov) / 2.0);
+  auto const fluxOf = [&](Shot const &picture, double exposure) {
+    double flux = 0.0;
+    for (std::uint32_t y = 0; y < across; ++y) {
+      for (std::uint32_t x = 0; x < across; ++x) {
+        double const tx = ((x + 0.5) / across * 2.0 - 1.0) * half;
+        double const ty = ((y + 0.5) / across * 2.0 - 1.0) * half;
+        double const solid = (2.0 * half / across) * (2.0 * half / across) / std::pow(1.0 + tx * tx + ty * ty, 1.5);
+        flux += decodeShown(stage.pixel(picture, x, y).g, exposure) * solid;
+      }
+    }
+    return flux;
+  };
+  double const sphere = fluxOf(shot, 1.0);
+  // A Lambert sphere at full phase under a sun of radiance 1: pi (2/3) rho (R / d)^2.
+  double const ratio = (2.0 / 3.0) * rho * (radius / distance) * (radius / distance);
+  CHECK_MESSAGE(relative(sphere, std::numbers::pi * ratio) < 0.02, "the sphere gives " << sphere / (std::numbers::pi * ratio) << " of a Lambert sphere");
+  // And a point of that ratio, drawn as the bodies' points are, gives the same light.
+  stars::GpuStar point;
+  point.direction = glm::vec4(0.0f, 0.0f, -1.0f, 0.0f);
+  point.light = glm::vec4(glm::vec3(static_cast<float>(ratio)), 0.0f);
+  stage.points = {point};
+  stage.pointFrame = starFrameOf(camera, 1.0);
+  double const peak = std::numbers::pi * ratio * gaussianPeak() / stars::pixelSolidAngle(static_cast<double>(camera.verticalFov), across);
+  Shot const dot = stage.settle(camera, {}, straightOn(), static_cast<float>(exposureForPeak(peak)));
+  double const dotted = fluxOf(dot, exposureForPeak(peak));
+  CHECK_MESSAGE(relative(dotted, sphere) < 0.05, "the point gives " << dotted / sphere << " of the sphere");
+  MESSAGE("the sphere gives ", sphere / (std::numbers::pi * ratio), " of a Lambert sphere, and the point ", dotted / sphere, " of the sphere");
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

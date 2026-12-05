@@ -68,8 +68,18 @@ glm::vec3 directionInCameraFrame(universe::FrameTree const &tree, std::span<univ
   return glm::vec3(universe::rotate(link.orientation, direction));
 }
 
+namespace {
+
+void setLight(DrawData &draw, DrawLight const &light) noexcept {
+  draw.light = glm::vec4(light.toStar, light.scale);
+  draw.ownSun = light.sunColor ? glm::vec4(*light.sunColor, 1.0f) : glm::vec4(0.0f);
+  draw.emission = glm::vec4(light.emission, 0.0f);
+}
+
+} // namespace
+
 std::uint32_t SceneList::add(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera,
-                             Placement const &placement, models::GpuModel const &model, glm::vec4 const &tint) {
+                             Placement const &placement, models::GpuModel const &model, glm::vec4 const &tint, DrawLight const &light) {
   if (!model.ready()) {
     return 0;
   }
@@ -92,6 +102,7 @@ std::uint32_t SceneList::add(universe::FrameTree const &tree, std::span<universe
       draw.axisZ = glm::vec4(placed[i].axisZ, 0.0f);
       draw.offset = glm::vec4(placed[i].offset, 0.0f);
       draw.baseColor = (material ? material->baseColor : glm::vec4(1.0f)) * tint;
+      setLight(draw, light);
       draw.vertexAddress = primitive.mesh.vertexAddress();
       draw.baseColorTexture = material ? material->baseColorTexture : models::noTexture;
       draw.baseColorSampler = material ? material->baseColorSampler : 0;
@@ -105,7 +116,7 @@ std::uint32_t SceneList::add(universe::FrameTree const &tree, std::span<universe
 
 std::uint32_t SceneList::addMesh(universe::FrameTree const &tree, std::span<universe::Pose const> locals, Camera const &camera, Placement const &placement,
                                  rhi::Mesh const &mesh, glm::vec4 const &baseColor, std::uint32_t baseColorTexture, std::uint32_t baseColorSampler,
-                                 HandOverDraw const &handOver) {
+                                 HandOverDraw const &handOver, DrawLight const &light) {
   if (!mesh || !mesh.ready()) {
     return 0;
   }
@@ -120,6 +131,7 @@ std::uint32_t SceneList::addMesh(universe::FrameTree const &tree, std::span<univ
   draw.baseColor = baseColor;
   draw.handOver = glm::vec4(static_cast<float>(static_cast<std::uint32_t>(handOver.mode)), handOver.inner, handOver.outer, handOver.drop);
   draw.down = glm::vec4(handOver.down, 0.0f);
+  setLight(draw, light);
   draw.vertexAddress = mesh.vertexAddress();
   draw.baseColorTexture = baseColorTexture;
   draw.baseColorSampler = baseColorSampler;

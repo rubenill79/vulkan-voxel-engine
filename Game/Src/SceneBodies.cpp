@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "Stars/BodyLight.hpp"
+#include "Universe/BodyPhysics.hpp"
 #include "Universe/Pose.hpp"
 
 namespace game {
@@ -56,6 +57,10 @@ std::vector<BodyView> viewBodies(World const &world, universe::FrameTree const &
     view.body = index;
     view.offset = universe::rotate(frameToRoot, offset);
     view.distance = lengthOf(offset);
+    if (double const toStar = lengthOf(starOffset - offset); body.kind != universe::BodyKind::Star && toStar > 0.0) {
+      view.toStar = glm::vec3((starOffset - offset) / toStar);
+      view.sunlight = stars::sunlightAt(star.luminosity, toStar);
+    }
     if (view.distance > body.radius) {
       view.pixels = 2.0 * std::asin(body.radius / view.distance) / pixel;
     }
@@ -70,6 +75,53 @@ std::vector<BodyView> viewBodies(World const &world, universe::FrameTree const &
     views.push_back(view);
   }
   return views;
+}
+
+double sunlightAtCamera(World const &world, universe::FrameTree const &tree, std::span<universe::Pose const> locals, scene::Camera const &camera) {
+  if (!world.system) {
+    return 1.0;
+  }
+  universe::BodyInfo const &star = world.system->bodies.front();
+  glm::dvec3 const offset = tree.relativePose(locals, *world.frames.find(star.orbitFrame), camera.frame).position - camera.position;
+  double const light = stars::sunlightAt(star.luminosity, std::max(lengthOf(offset), star.radius));
+  return light > 0.0 ? light : 1.0;
+}
+
+scene::DrawLight bodyProxyLight(universe::BuiltSystem const &system, BodyView const &view, double cameraSunlight, glm::vec3 const &sunBeforeAir) {
+  universe::BodyInfo const &body = system.bodies[view.body];
+  scene::DrawLight light;
+  if (body.kind == universe::BodyKind::Star) {
+    // A surface is as bright from anywhere: its illuminance at 1 AU over the solid angle it has there, and only the exposure changes it.
+    double const size = body.radius / universe::astronomicalUnit;
+    double const radiance = stars::sunlightAt(body.luminosity, universe::astronomicalUnit) / (size * size) / cameraSunlight;
+    light.scale = 0.0f;
+    light.emission = glm::vec3(glm::min(glm::dvec3(sunBeforeAir) * radiance, glm::dvec3(scene::maxSceneRadiance)));
+    return light;
+  }
+  light = bodyGroundLight(view, cameraSunlight);
+  light.sunColor = sunBeforeAir;
+  return light;
+}
+
+scene::DrawLight bodyGroundLight(BodyView const &view, double cameraSunlight) {
+  scene::DrawLight light;
+  light.toStar = view.toStar;
+  light.scale = static_cast<float>(view.sunlight / cameraSunlight);
+  return light;
+}
+
+scene::DrawLight objectLight(World const &world, std::span<BodyView const> views, ResolvedObject const &object, double cameraSunlight, glm::vec3 const &sunBeforeAir) {
+  if (!object.body || *object.body >= views.size()) {
+    return {};
+  }
+  return bodyProxyLight(*world.system, views[*object.body], cameraSunlight, sunBeforeAir);
+}
+
+scene::DrawLight planetLight(World const &world, std::span<BodyView const> views, double cameraSunlight) {
+  if (!world.planet || !world.planet->body || *world.planet->body >= views.size()) {
+    return {};
+  }
+  return bodyGroundLight(views[*world.planet->body], cameraSunlight);
 }
 
 bool drawnAsPoint(std::span<BodyView const> views, std::size_t index) noexcept { return index < views.size() && views[index].point; }
