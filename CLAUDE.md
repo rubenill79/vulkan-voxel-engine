@@ -1640,7 +1640,7 @@ it sets the default of `log.level`); a problem is a
   |---|---|---|---|
   | glfw | `glfw` | 3.5.1 | windowing, input |
   | glm | `glm` | 1.0.3 | math |
-  | Dear ImGui, docking branch | `imgui-docking/imgui` | v1.93.0-docking | editor and debug UI |
+  | Dear ImGui, docking branch | `imgui-docking/imgui` | v1.93.1-docking | editor and debug UI |
   | stb (`nothings/stb`) | `stb/stb` | tip of master (no tagged releases) | only `stb_image.h` is used |
   | tinygltf (`syoyo/tinygltf`) | `tinygltf/tinygltf` | v3.0.1 | glTF model loading |
   | Vulkan Memory Allocator (`GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator`) | `vma` | v3.5.0 | GPU memory (`Render/` only; header-only, implemented in one file, `Render/Src/RHI/VmaImplementation.cpp`) |

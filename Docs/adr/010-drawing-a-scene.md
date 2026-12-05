@@ -673,7 +673,7 @@ the ADR asked for them first, and they were not taken first (the GPU was busy th
 
 ## Amendment (2026-12-05): top-down BMPs
 
-stb_image 2.33 and 2.34 compare a BMP's height without its sign and refuse every top-down file as a bad size. With 2.34 checked out over the recorded 2.32, ten texture cases of `RenderTests` failed (first noted in ADR 019's verification). Upstream had fixed it on stb's `dev` branch ("stb_image: BMP dimension fix again, sigh", 461b3b8) and not on `master`.
+stb_image 2.33 and 2.34 compare a BMP's height without its sign and refuse every top-down file as a bad size. With 2.34 checked out over the recorded 2.32 (2.34 has been the recorded one since later that day), ten texture cases of `RenderTests` failed (first noted in ADR 019's verification). Upstream had fixed it on stb's `dev` branch ("stb_image: BMP dimension fix again, sigh", 461b3b8) and not on `master`.
 
 `textures::decodeImage` hands such a file to stb as a bottom-up one, a copy with the height negated, and reverses the rows of what comes out. That gives the same pixels with either version. A height past the 16,384 limit is left as it is, to be refused. The handling can go once the stb the engine records takes top-down files itself.
 
