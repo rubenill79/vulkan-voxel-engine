@@ -7,7 +7,9 @@
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
+#include "Rings/RingTypes.hpp"
 #include "Scene/SceneTypes.hpp"
 #include "SceneData.hpp"
 #include "SceneStars.hpp"
@@ -83,6 +85,14 @@ bool drawnAsPoint(std::span<BodyView const> views, std::size_t index) noexcept;
 
 /** @brief The colour of a body's light: white for a star, the body's colour scaled to a luminance of 1 for the rest (white if it is black). */
 glm::dvec3 bodyPointColour(universe::BodyInfo const &body) noexcept;
+
+/**
+ * @brief The rings to draw (ADR 027): one for each body of `views` that has rings and is not a point, the farthest first and, past `rings::maxSystems`, only the nearest. A ring is lit as its
+ * body's proxy is (from the body's direction to the star, by `sunBeforeAir` times its sunlight over the camera's), in the hue of the body's colour, times its formula's opposition surge as
+ * seen from the camera (`stars::ringSurge`). `frameToRoot` is the turn of the camera's frame in the root's axes. The bands are the system's: what is returned lasts as long as it does.
+ */
+std::vector<rings::RingFrame> bodyRings(universe::BuiltSystem const &system, std::span<BodyView const> views, double cameraSunlight, glm::vec3 const &sunBeforeAir, glm::dquat const &frameToRoot,
+                                        scene::Camera const &camera, float aspect, vk::Extent2D extent);
 
 /** @brief The points to draw: the bodies that are points, are not hidden and give light, each with its direction in the root's axes, its magnitude and its light. */
 std::vector<stars::GpuStar> bodyPoints(universe::BuiltSystem const &system, std::span<BodyView const> views);

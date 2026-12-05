@@ -115,6 +115,39 @@ std::optional<std::pair<std::string, std::string>> checkPhotometry(BodyEntry con
   return std::nullopt;
 }
 
+/** The first thing wrong with a body's rings: the field (from `rings`) and why; none when they are usable. */
+std::optional<std::pair<std::string, std::string>> checkRings(BodyEntry const &body) {
+  auto const wrong = [](std::string field, std::string what) { return std::optional(std::pair(std::move(field), std::move(what))); };
+  if (body.kind == BodyKind::Star) {
+    return wrong("rings", "are set: a star has none");
+  }
+  if (body.rings.size() > maxRingBands) {
+    return wrong("rings", std::format("has {} bands, over {}", body.rings.size(), maxRingBands));
+  }
+  if (!body.rotation) {
+    return wrong("rings", "needs a `rotation`: the rings lie in the plane of the equator");
+  }
+  double before = body.radius;
+  for (std::size_t i = 0; i < body.rings.size(); ++i) {
+    RingBand const &band = body.rings[i];
+    std::string const at = std::format("rings[{}]", i);
+    if (!(band.inner >= before)) {
+      return wrong(at + ".inner", std::format("is {:.15g} m, not at least {:.15g} m ({})", band.inner, before, i == 0 ? "the body's surface" : "the outer edge of the band before"));
+    }
+    if (!(band.outer > band.inner && std::isfinite(band.outer))) {
+      return wrong(at + ".outer", std::format("is {:.15g} m, not above the inner edge at {:.15g} m", band.outer, band.inner));
+    }
+    before = band.outer;
+    if (!(band.opticalDepth > 0.0 && band.opticalDepth <= maxRingOpticalDepth)) {
+      return wrong(at + ".opticalDepth", std::format("is {}, not above 0 and at most {}", band.opticalDepth, maxRingOpticalDepth));
+    }
+    if (!(band.albedo >= 0.0 && band.albedo <= 1.0)) {
+      return wrong(at + ".albedo", std::format("is {}, not from 0 to 1", band.albedo));
+    }
+  }
+  return std::nullopt;
+}
+
 /** The pole of an IAU right ascension and declination (degrees) as a unit vector in the ICRF. */
 glm::dvec3 poleVector(double rightAscensionDegrees, double declinationDegrees) noexcept {
   double sineA = 0.0;
@@ -242,6 +275,11 @@ std::expected<BuiltSystem, std::string> buildSystem(SystemFile const &file) {
         return fail(problem->first, problem->second);
       }
     }
+    if (!body.rings.empty()) {
+      if (std::optional<std::pair<std::string, std::string>> const problem = checkRings(body)) {
+        return fail(problem->first, problem->second);
+      }
+    }
 
     BodyInfo info;
     info.name = body.name;
@@ -256,6 +294,7 @@ std::expected<BuiltSystem, std::string> buildSystem(SystemFile const &file) {
     info.luminosity = body.luminosity;
     info.atmosphere = body.atmosphere;
     info.photometry = body.photometry;
+    info.rings = body.rings;
     if (body.rotation) {
       info.pole = poleVector(body.rotation->poleRightAscension, body.rotation->poleDeclination);
     }
@@ -476,6 +515,9 @@ std::string formatBody(BodyInfo const &body) {
     }
     text += std::format("  brightness (V): V(1,0) {:.3f}, phase segments {} to {:.1f} degrees{}{}\n", photometry.segments.front().magnitude, photometry.segments.size(),
                         photometry.segments.back().upTo, rings ? ", rings" : "", photometry.perDegreeOfSubLatitude != 0.0 ? ", sub-latitude term" : "");
+  }
+  if (!body.rings.empty()) {
+    text += std::format("  rings: {} bands from {:.0f} to {:.0f} km\n", body.rings.size(), body.rings.front().inner / 1000.0, body.rings.back().outer / 1000.0);
   }
   text += std::format("  frames: \"{}\"{}\n", body.orbitFrame, body.bodyFrame.empty() ? "" : std::format(" and \"{}\"", body.bodyFrame));
   return text;

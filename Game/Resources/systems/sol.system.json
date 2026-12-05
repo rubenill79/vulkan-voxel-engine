@@ -34,6 +34,10 @@
 //    Horizons: 0.001 magnitude at 26 dates). Beyond a formula's range the light falls off as a Lambert sphere's from its value at the end. **Not here:** Mars's sub-longitude and season terms
 //    (tables in the paper: up to 0.09 magnitude against Horizons) and Neptune's brightening between 1980 and 2000 (the paper's Eq. 16: up to 0.11 magnitude before 2000). Held to Horizons by
 //    `Tests/Stars/BodyLightTests.cpp`.
+//  - Rings (`rings`, ADR 027): Saturn's only, from NASA's Saturnian Rings Fact Sheet (nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html, updated 2022-04-19, read on 2026-12-05):
+//    the middle of each range it prints for the optical depth and the albedo of the C ring (0.05 to 0.35, 0.12 to 0.30), the B ring (0.4 to 2.5, 0.4 to 0.6), the Cassini Division (0 to
+//    0.1, 0.2 to 0.4; the sheet gives it no radii, so it is what lies between the B and the A ring) and the A ring (0.4 to 1.0, 0.4 to 0.6). Left out: the D and F rings, the Encke and Keeler
+//    gaps, and the faint rings of the other giants.
 //  - Not here: atmospheres but the Earth's (the model is parametrised for them, the coefficients are not in this file), the moons of the giant planets, Pluto and the small bodies.
 {
   "epoch": "J2000.0 (JD 2451545.0 TT)",
@@ -102,7 +106,12 @@
      "rotation": {"poleRightAscension": 40.589, "poleDeclination": 83.537, "primeMeridianAtEpoch": 38.90, "periodSeconds": 38362.3999982},
      "photometry": {"segments": [
        {"upTo": 6.5, "magnitude": -8.914, "coefficients": [0.026], "rings": {"perSineTilt": -1.825, "surge": -0.378, "surgeRate": 2.25}},
-       {"upTo": 150, "magnitude": -8.94, "coefficients": [2.446e-04, 2.672e-04, -1.505e-06, 4.767e-09]}]}},
+       {"upTo": 150, "magnitude": -8.94, "coefficients": [2.446e-04, 2.672e-04, -1.505e-06, 4.767e-09]}]},
+     "rings": [
+       {"inner": 74658000.0, "outer": 91975000.0, "opticalDepth": 0.2, "albedo": 0.21},
+       {"inner": 91975000.0, "outer": 117507000.0, "opticalDepth": 1.45, "albedo": 0.5},
+       {"inner": 117507000.0, "outer": 122340000.0, "opticalDepth": 0.05, "albedo": 0.3},
+       {"inner": 122340000.0, "outer": 136780000.0, "opticalDepth": 0.7, "albedo": 0.5}]},
 
     {"name": "uranus", "parent": "sol", "kind": "Planet", "radius": 25362000.0, "gm": 5.794548600000008e15, "bondAlbedo": 0.30, "colour": [0.55, 0.75, 0.8],
      "orbit": {"semiMajorAxis": 2870658170660.0, "eccentricity": 0.04725744, "inclination": 0.77263783, "longitudeOfAscendingNode": 74.01692503,

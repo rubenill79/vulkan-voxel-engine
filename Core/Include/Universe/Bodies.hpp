@@ -107,6 +107,22 @@ ENGINE_TYPE(BodyPhotometry, "universe.Photometry", 1, ENGINE_FIELD(segments), EN
 inline constexpr std::size_t maxPhaseSegments = 8;
 inline constexpr std::size_t maxPhaseTerms = 12;
 
+/** @brief A band of a body's rings (Docs/adr/027-rings.md): between two radii, how much light it lets through and how bright it is. */
+struct RingBand {
+  /** The radii of its edges from the body's centre, metres. */
+  double inner = 0.0;
+  double outer = 0.0;
+  /** Seen straight through: `exp(-opticalDepth)` of the light from behind comes through. */
+  double opticalDepth = 0.0;
+  /** The brightness (`I/F`) of an opaque band with the sun and the viewer equally high over the ring plane (`stars::ringReflectance`). */
+  double albedo = 0.0;
+};
+ENGINE_TYPE(RingBand, "universe.RingBand", 1, ENGINE_FIELD(inner).unit("m"), ENGINE_FIELD(outer).unit("m"), ENGINE_FIELD(opticalDepth), ENGINE_FIELD(albedo).range(0, 1))
+
+/** @brief The most bands of a body's rings, and the most a band's optical depth may be. */
+inline constexpr std::size_t maxRingBands = 16;
+inline constexpr double maxRingOpticalDepth = 100.0;
+
 /** @brief One body of a system. */
 struct BodyEntry {
   std::string name;
@@ -131,10 +147,12 @@ struct BodyEntry {
   std::optional<atmosphere::AtmosphereDesc> atmosphere;
   /** None: a Lambert sphere (what a body drawn as a point of light is as bright as). Never for a star: its light is its luminosity. */
   std::optional<BodyPhotometry> photometry;
+  /** The bands of its rings, in the plane of its equator, in order outward; empty for none. A body with rings needs a `rotation`; a star has none. */
+  std::vector<RingBand> rings;
 };
 ENGINE_TYPE(BodyEntry, "universe.Body", 1, ENGINE_FIELD(name), ENGINE_FIELD(parent), ENGINE_FIELD(kind), ENGINE_FIELD(radius).unit("m"), ENGINE_FIELD(gm).unit("m3/s2"),
             ENGINE_FIELD(bondAlbedo).range(0, 1), ENGINE_FIELD(colour).color(), ENGINE_FIELD(luminosity).unit("W"), ENGINE_FIELD(orbit), ENGINE_FIELD(rotation), ENGINE_FIELD(atmosphere),
-            ENGINE_FIELD(photometry))
+            ENGINE_FIELD(photometry), ENGINE_FIELD(rings))
 
 /** @brief The plane the orbits are in, as its north pole in the ICRF (the ecliptic's, at J2000, is 270 and 66.5607). */
 struct ReferencePlane {
@@ -170,6 +188,7 @@ struct BodyInfo {
   double luminosity = 0.0;
   std::optional<atmosphere::AtmosphereDesc> atmosphere;
   std::optional<BodyPhotometry> photometry;
+  std::vector<RingBand> rings;
   /** The north pole as a unit vector in the root frame's (the ICRF's) axes; none without a `rotation`. */
   std::optional<glm::dvec3> pole;
   /** Zero for the root: the orbit's semi-major axis and eccentricity. */

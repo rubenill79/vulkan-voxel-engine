@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "Stars/BodyLight.hpp"
+#include "Stars/Rings.hpp"
 #include "Universe/BodyPhysics.hpp"
 #include "Universe/Pose.hpp"
 
@@ -137,6 +138,40 @@ glm::dvec3 bodyPointColour(universe::BodyInfo const &body) noexcept {
   glm::dvec3 const colour(body.colour);
   double const luminance = 0.2126 * colour.r + 0.7152 * colour.g + 0.0722 * colour.b;
   return luminance > 0.0 ? colour / luminance : white;
+}
+
+std::vector<rings::RingFrame> bodyRings(universe::BuiltSystem const &system, std::span<BodyView const> views, double cameraSunlight, glm::vec3 const &sunBeforeAir, glm::dquat const &frameToRoot,
+                                        scene::Camera const &camera, float aspect, vk::Extent2D extent) {
+  std::vector<BodyView const *> ringed;
+  for (BodyView const &view : views) {
+    if (!view.point && view.body < system.bodies.size() && !system.bodies[view.body].rings.empty() && system.bodies[view.body].pole) {
+      ringed.push_back(&view);
+    }
+  }
+  // The farthest first, so that a nearer body's rings are drawn over a farther one's; of more than the pass takes, the nearest.
+  std::ranges::stable_sort(ringed, [](BodyView const *a, BodyView const *b) { return a->distance > b->distance; });
+  if (ringed.size() > rings::maxSystems) {
+    ringed.erase(ringed.begin(), ringed.end() - static_cast<std::ptrdiff_t>(rings::maxSystems));
+  }
+  std::vector<rings::RingFrame> systems;
+  for (BodyView const *view : ringed) {
+    universe::BodyInfo const &body = system.bodies[view->body];
+    rings::RingFrame ring;
+    ring.camera = camera;
+    ring.frameToRoot = frameToRoot;
+    ring.aspect = aspect;
+    ring.extent = extent;
+    ring.offset = view->offset;
+    ring.radius = body.radius;
+    ring.pole = *body.pole;
+    // The system's first body is its star, and `views` are the system's bodies in order.
+    ring.toStar = views.front().offset - view->offset;
+    double const surge = stars::ringSurge(body, stars::bodyGeometry(ring.toStar, -view->offset, body.pole));
+    ring.light = sunBeforeAir * glm::vec3(bodyPointColour(body) * (view->sunlight / cameraSunlight * surge));
+    ring.bands = body.rings;
+    systems.push_back(ring);
+  }
+  return systems;
 }
 
 std::vector<stars::GpuStar> bodyPoints(universe::BuiltSystem const &system, std::span<BodyView const> views) {

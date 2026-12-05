@@ -27,6 +27,7 @@
 #include "SceneData.hpp"
 #include "SceneState.hpp"
 #include "Stars/BodyLight.hpp"
+#include "Stars/Rings.hpp"
 #include "Universe/Bodies.hpp"
 #include "Universe/BodyPhysics.hpp"
 #include "Universe/Clock.hpp"
@@ -454,7 +455,7 @@ void checkBodyLight(Checker &check, SceneFile const &file, universe::SystemFile 
   }
   check(factored, std::format("light: each body's view has the phase factor of the angle it is seen at (the worst {:.1e} out)", worstFactor));
   check(same_there, std::format("light: and each proxy, lit as it is, is as bright there as its point (the worst {:.1e} apart)", worstThere));
-  check(rings > 1.0 && rings < 2.6, std::format("light: but for Saturn's rings, which only its point has ({:.3f} times its globe from the colony)", rings));
+  check(rings > 1.0 && rings < 2.6, std::format("light: but for Saturn's rings, which its point counts and its ring pass draws ({:.3f} times its globe from the colony)", rings));
   BodyView const &moon = views[indexOf("moon")];
   check(std::abs(moon.phaseFactor - 1.0) > 0.05, std::format("light: the Moon's sphere, seen from the colony, has a factor of {:.3f}", moon.phaseFactor));
 
@@ -615,6 +616,115 @@ void checkBodyPoints(Checker &check, SceneFile const &file, universe::SystemFile
   std::vector<BodyView> const farther = viewBodies(world, state.tree(), state.locals(), state.camera(), height);
   check(farther[indexOf("sol")].point && !farther[indexOf("sol")].hidden, std::format("points: and from Saturn the Sun is a point ({:.2f} px, magnitude {:.2f})", farther[indexOf("sol")].pixels, farther[indexOf("sol")].magnitude));
   check(!drawnAsPoint(farther, built.bodies.size()), "points: an index past the bodies is no point");
+}
+
+/** The rings the pass is given (ADR 027): none from the colony, where Saturn is a point; Saturn's from its place, aimed and lit as its proxy is; and the order and the limit of many. */
+void checkBodyRings(Checker &check, SceneFile const &file, universe::SystemFile const &system) {
+  SceneState state;
+  if (std::expected<void, std::string> const applied = applyWith(state, file, system); !applied) {
+    check(false, "rings: the scene applies: " + applied.error());
+    return;
+  }
+  World const &world = state.world();
+  universe::BuiltSystem const &built = *world.system;
+  auto const indexOf = [&](std::string_view name) { return static_cast<std::size_t>(built.find(name) - built.bodies.data()); };
+  constexpr std::uint32_t height = 1440;
+  vk::Extent2D const extent{2560, height};
+  glm::vec3 const sun(3.0f, 2.85f, 2.6f);
+  auto const ringsOf = [&](universe::BuiltSystem const &of, std::span<BodyView const> views, double atCamera) {
+    SkyPlace const place = makeSkyPlace(world.planet, state.tree(), state.locals(), state.camera(), state.sunDirection());
+    return bodyRings(of, views, atCamera, sun, place.frameToRoot, state.camera(), 16.0f / 9.0f, extent);
+  };
+  state.goTo(placeIndex(world, "On the ground"));
+  std::vector<BodyView> const colony = viewBodies(world, state.tree(), state.locals(), state.camera(), height);
+  check(colony[indexOf("saturn")].point && ringsOf(built, colony, 1.0).empty(), "rings: from the colony Saturn is a point and no ring is drawn");
+
+  state.goTo(placeIndex(world, "saturn"));
+  state.step(Controls{}, 0.0);
+  std::vector<BodyView> const views = viewBodies(world, state.tree(), state.locals(), state.camera(), height);
+  double const atCamera = sunlightAtCamera(world, state.tree(), state.locals(), state.camera());
+  std::vector<rings::RingFrame> const drawn = ringsOf(built, views, atCamera);
+  BodyView const &saturn = views[indexOf("saturn")];
+  universe::BodyInfo const &body = built.bodies[indexOf("saturn")];
+  check(drawn.size() == 1 && !saturn.point, std::format("rings: from Saturn's place its rings are drawn ({:.0f} px across)", saturn.pixels));
+  if (drawn.size() != 1) {
+    return;
+  }
+  rings::RingFrame const &ring = drawn.front();
+  check(ring.offset == saturn.offset && ring.radius == body.radius && body.pole && ring.pole == *body.pole && ring.bands.data() == body.rings.data() && ring.bands.size() == 4,
+        "rings: they are Saturn's: its place, its radius, its pole and its four bands");
+  check(ring.camera.position == state.camera().position && ring.camera.frame == state.camera().frame && ring.aspect == 16.0f / 9.0f && ring.extent == extent,
+        "rings: seen by the camera on the view it is drawn on");
+  // The way to the Sun, and the frame's turn, by way of the root.
+  universe::FrameId const root = *world.frames.find(built.bodies.front().orbitFrame);
+  glm::dvec3 const sunPlace = state.tree().transform(state.locals(), glm::dvec3(0.0), root, root);
+  glm::dvec3 const saturnPlace = state.tree().transform(state.locals(), glm::dvec3(0.0), *world.frames.find(body.orbitFrame), root);
+  glm::dvec3 const cameraPlace = state.tree().transform(state.locals(), state.camera().position, state.camera().frame, root);
+  double const miss = lengthOf(glm::normalize(ring.toStar) - glm::normalize(sunPlace - saturnPlace));
+  check(miss < 1e-9, std::format("rings: lit from the way to the Sun ({:.1e} out)", miss));
+  double const there = lengthOf(ring.offset - (saturnPlace - cameraPlace)) / lengthOf(ring.offset);
+  // The frame's turn on all three axes: the ecliptic's tilt leaves the x axis where it is.
+  universe::Pose const inRoot = state.tree().relativePose(state.locals(), state.camera().frame, root);
+  double worstTurn = 0.0;
+  double most = 0.0;
+  for (glm::dvec3 const &axis : {glm::dvec3(1.0, 0.0, 0.0), glm::dvec3(0.0, 1.0, 0.0), glm::dvec3(0.0, 0.0, 1.0)}) {
+    glm::dvec3 const turned = universe::rotate(inRoot.orientation, axis);
+    worstTurn = std::max(worstTurn, lengthOf(ring.frameToRoot * axis - turned));
+    most = std::max(most, lengthOf(turned - axis));
+  }
+  check(there < 1e-9 && worstTurn < 1e-9 && most > 0.3, std::format("rings: at their place in the root's axes ({:.1e} out), as the camera's frame is turned", there));
+  stars::BodyGeometry const geometry = stars::bodyGeometry(sunPlace - saturnPlace, cameraPlace - saturnPlace, body.pole);
+  double const surge = stars::ringSurge(body, geometry);
+  double const away = lengthOf(sunPlace - saturnPlace) / universe::astronomicalUnit;
+  glm::dvec3 const expected = glm::dvec3(sun) * bodyPointColour(body) * (surge / (away * away) / atCamera);
+  double const off = lengthOf(glm::dvec3(ring.light) - expected) / lengthOf(expected);
+  check(surge == 1.0 && off < 1e-5, std::format("rings: lit by the sun before the air, Saturn's sunlight over the camera's, in its hue ({:.1e} out; {:.1f} degrees from full, past the surge)", off,
+                                                geometry.phaseAngle / degrees));
+  // From four radii out on the line to the Sun, where the formula's opposition surge is at its height.
+  scene::Camera opposite = state.camera();
+  opposite.frame = *world.frames.find(body.orbitFrame);
+  glm::dvec3 const toSunThere = state.tree().transform(state.locals(), sunPlace, root, opposite.frame);
+  opposite.position = glm::normalize(toSunThere) * (4.0 * body.radius);
+  std::vector<BodyView> const front = viewBodies(world, state.tree(), state.locals(), opposite, height);
+  SkyPlace const frontPlace = makeSkyPlace(world.planet, state.tree(), state.locals(), opposite, state.sunDirection());
+  std::vector<rings::RingFrame> const surged = bodyRings(built, front, atCamera, sun, frontPlace.frameToRoot, opposite, 16.0f / 9.0f, extent);
+  bool const one = surged.size() == 1;
+  double const raised = one ? surged.front().light.g / (sun.g * bodyPointColour(body).g / (away * away) / atCamera) : 0.0;
+  check(one && raised > 1.15 && raised < 1.33, std::format("rings: and from the line to the Sun their light is raised by the surge ({:.3f})", raised));
+  rings::RingConstants const constants = rings::makeRingConstants(ring);
+  double const radii = std::sqrt(static_cast<double>(glm::dot(glm::vec3(constants.camera), glm::vec3(constants.camera))));
+  check(constants.light.w == 4.0f && radii > 3.9 && radii < 4.3, std::format("rings: the camera is {:.2f} of Saturn's radii from its centre", radii));
+
+  // Many ringed bodies: the farthest first, and of more than the pass takes the nearest.
+  universe::BuiltSystem many = built;
+  std::vector<BodyView> all = views;
+  std::vector<std::size_t> const ringed{indexOf("mercury"), indexOf("venus"), indexOf("mars"), indexOf("jupiter"), indexOf("saturn"), indexOf("uranus")};
+  for (std::size_t const index : ringed) {
+    many.bodies[index].rings = body.rings;
+    all[index].point = false;
+  }
+  std::vector<double> distances;
+  for (std::size_t const index : ringed) {
+    distances.push_back(all[index].distance);
+  }
+  std::ranges::sort(distances);
+  std::vector<rings::RingFrame> const four = ringsOf(many, all, atCamera);
+  bool ordered = four.size() == rings::maxSystems;
+  for (std::size_t i = 0; ordered && i < four.size(); ++i) {
+    ordered = std::abs(lengthOf(four[i].offset) / distances[rings::maxSystems - 1 - i] - 1.0) < 1e-12;
+  }
+  check(ordered, std::format("rings: of {} ringed bodies the {} nearest are drawn, the farthest of them first", ringed.size(), four.size()));
+  for (std::size_t const index : ringed) {
+    all[index].point = true;
+  }
+  check(ringsOf(many, all, atCamera).empty(), "rings: a body drawn as a point has none drawn");
+  universe::BuiltSystem unturned = built;
+  unturned.bodies[indexOf("saturn")].pole.reset();
+  universe::BuiltSystem shorter = built;
+  shorter.bodies.resize(indexOf("saturn"));
+  check(ringsOf(unturned, views, atCamera).empty() && ringsOf(built, std::span<BodyView const>(views).first(indexOf("saturn")), atCamera).empty() && ringsOf(built, {}, atCamera).empty() &&
+            ringsOf(shorter, views, atCamera).empty(),
+        "rings: none for a body with no pole, for views that stop short of it, for a system that does, or for none");
 }
 
 void checkRefusals(Checker &check, SceneFile const &file, universe::SystemFile const &system) {
@@ -836,6 +946,7 @@ int runSystemCheck(app::Application &application, std::string const &solScene, s
     checkRefusals(check, *sol, *solSystem);
     checkBodyPoints(check, *sol, *solSystem);
     checkBodyLight(check, *sol, *solSystem);
+    checkBodyRings(check, *sol, *solSystem);
   }
   checkPointArithmetic(check);
   logging::info(channel, "{}", check.problems == 0 ? "all system checks passed" : std::format("{} system checks failed", check.problems));

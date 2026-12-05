@@ -48,15 +48,18 @@
 #include "RHI/MeshPool.hpp"
 #include "RHI/Pipelines.hpp"
 #include "RHI/Upload.hpp"
+#include "Rings/RingPass.hpp"
 #include "Scene/ScenePass.hpp"
 #include "Stars/BodyLight.hpp"
 #include "Stars/Photometry.hpp"
+#include "Stars/Rings.hpp"
 #include "Stars/StarPass.hpp"
 #include "Support/AssetFixtures.hpp"
 #include "Support/GltfBuilders.hpp"
 #include "Support/GenFixtures.hpp"
 #include "Support/ImageBuilders.hpp"
 #include "Support/PlanetFixtures.hpp"
+#include "Support/RingReference.hpp"
 #include "Textures/TextureImporter.hpp"
 #include "Universe/Frames.hpp"
 
@@ -142,6 +145,7 @@ struct SceneWorld {
     setup.files.set("shaders/scene.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/scene.slang"));
     setup.files.set("shaders/atmosphere.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/atmosphere.slang"));
     setup.files.set("shaders/stars.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/stars.slang"));
+    setup.files.set("shaders/rings.slang", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/rings.slang"));
     database = std::make_unique<assets::AssetDatabase>(setup.config());
     REQUIRE(database->addImporter(std::make_unique<SlangImporter>()));
     REQUIRE(database->addImporter(std::make_unique<assets::JsonImporter>()));
@@ -343,12 +347,23 @@ struct SceneStage {
       constantsGiven = {};
       std::fill(given.begin(), given.end(), stars::GpuStar{});
     }
-    // The atmosphere (ADR 020), when a test asks for it, sits between the scene and the present pass: the present pass reads what the composite wrote.
     graph::ImageId toPresent = hdr;
+    // Rings (ADR 027), when a test asks for them, after the stars and before the air. The pass copies what it is given.
+    if (ringPass) {
+      std::vector<rings::RingConstants> systems;
+      for (rings::RingFrame system : ringFrames) {
+        system.aspect = static_cast<float>(pixelWidth) / static_cast<float>(pixelHeight);
+        system.extent = {pixelWidth, pixelHeight};
+        systems.push_back(rings::makeRingConstants(system));
+      }
+      toPresent = ringPass->addRings(frameGraph, toPresent, depth, {pixelWidth, pixelHeight}, systems, &ringStats);
+      std::fill(systems.begin(), systems.end(), rings::RingConstants{});
+    }
+    // The atmosphere (ADR 020), when a test asks for it, sits between the scene and the present pass: the present pass reads what the composite wrote.
     if (atmospherePass && atmosphereFrame) {
       atmosphereFrame->aspect = static_cast<float>(pixelWidth) / static_cast<float>(pixelHeight);
       atmosphereConstants = atmosphere::makeAtmosphereConstants(*atmosphereFrame);
-      toPresent = atmospherePass->addAtmosphere(frameGraph, hdr, depth, {pixelWidth, pixelHeight}, atmosphereConstants, &atmosphereStats);
+      toPresent = atmospherePass->addAtmosphere(frameGraph, toPresent, depth, {pixelWidth, pixelHeight}, atmosphereConstants, &atmosphereStats);
     }
     graph::ImageImport import;
     import.desc = graph::ImageDesc{target->format(), target->extent()};
@@ -393,7 +408,8 @@ struct SceneStage {
       shot = shoot(camera, items, sun, exposure, encodeSrgb);
       bool const airReady = !atmospherePass || !atmosphereFrame || atmosphereStats.pipelinesReady;
       bool const starsReady = (!starPass || !starFrame || starStats.pipelineReady) && (!starPass || !pointFrame || pointStats.pipelineReady);
-      if (shot.found == items.size() && shot.stats.pipelineReady && shot.presented && airReady && starsReady) {
+      bool const ringsReady = !ringPass || ringStats.pipelineReady;
+      if (shot.found == items.size() && shot.stats.pipelineReady && shot.presented && airReady && starsReady && ringsReady) {
         break;
       }
       pipelines->waitIdle();
@@ -408,6 +424,13 @@ struct SceneStage {
     auto made = atmosphere::AtmospherePass::create(*world.device, *set, *pipelines, 2, {});
     REQUIRE_MESSAGE(made.has_value(), made.error());
     atmospherePass = std::move(*made);
+  }
+
+  /** The ring pass for the frames that follow (ADR 027); `ringFrames` says what rings there are, the farthest first. */
+  void useRings(gpu::World &world) {
+    auto made = rings::RingPass::create(*world.device, *set, *pipelines, 2, {});
+    REQUIRE_MESSAGE(made.has_value(), made.error());
+    ringPass = std::move(*made);
   }
 
   /** The star pass for the frames that follow (ADR 021); `starFrame` says where the camera is and what the sun's light is, and a frame with none is drawn without the stars. */
@@ -430,6 +453,9 @@ struct SceneStage {
   std::unique_ptr<ScenePass> pass;
   std::unique_ptr<atmosphere::AtmospherePass> atmospherePass;
   std::optional<atmosphere::AtmosphereFrame> atmosphereFrame;
+  std::unique_ptr<rings::RingPass> ringPass;
+  std::vector<rings::RingFrame> ringFrames;
+  rings::RingStats ringStats;
   std::unique_ptr<stars::StarPass> starPass;
   std::optional<stars::StarFrame> starFrame;
   stars::StarConstants starConstants{};
@@ -4128,4 +4154,663 @@ TEST_CASE("a_sphere_lit_from_behind_the_camera_gives_the_light_of_a_lambert_sphe
     CHECK(std::abs(got - 1.0) < 0.04);
   }
   CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+// ---- Rings (ADR 027) ----
+//
+// The ring pass draws a body's rings over the scene's picture. The reference is `support::ringedBrightness`, a ringed globe worked out ray by ray on the CPU, and, where there are surfaces
+// that are not the globe (quads), the same arithmetic written out in the test.
+
+namespace {
+
+constexpr std::uint32_t ringSide = 160;
+constexpr double degreesOf = std::numbers::pi / 180.0;
+
+bool ringsShaderOk(SceneWorld &assets) {
+  auto const shader = assets.shaderResources->acquire("shaders/rings.slang");
+  if (!shader.isReady()) {
+    FAIL_CHECK("the rings shader did not compile: " << shader.error());
+    return false;
+  }
+  return true;
+}
+
+/** Saturn's bands (`sol.system.json`'s, from NASA's sheet) in the globe's radius, for a globe of radius 1. */
+std::vector<universe::RingBand> saturnBands() {
+  constexpr double radius = 58232.0;
+  return {{74658.0 / radius, 91975.0 / radius, 0.2, 0.21}, {91975.0 / radius, 117507.0 / radius, 1.45, 0.5}, {117507.0 / radius, 122340.0 / radius, 0.05, 0.3}, {122340.0 / radius, 136780.0 / radius, 0.7, 0.5}};
+}
+
+/** A camera `distance` from the origin along `toward`, looking at it with +z up, that sees `halfExtent` either side of it. */
+Camera orbitCamera(glm::dvec3 const &toward, double distance, double halfExtent) {
+  glm::dvec3 const forward = -glm::normalize(toward);
+  glm::dvec3 const right = glm::normalize(glm::cross(forward, glm::dvec3(0.0, 0.0, 1.0)));
+  Camera camera;
+  camera.position = -forward * distance;
+  camera.orientation = glm::quat_cast(glm::dmat3(right, glm::cross(right, forward), -forward));
+  camera.verticalFov = static_cast<float>(2.0 * std::atan(halfExtent / distance));
+  camera.nearPlane = 1.0f;
+  return camera;
+}
+
+/** The ray of a place in a square picture, in the camera's frame's axes. */
+glm::dvec3 rayOf(Camera const &camera, double pixelX, double pixelY, std::uint32_t across) {
+  double const tanHalf = std::tan(static_cast<double>(camera.verticalFov) * 0.5);
+  double const ndcX = pixelX / across * 2.0 - 1.0;
+  double const ndcY = pixelY / across * 2.0 - 1.0;
+  return glm::normalize(camera.orientation * glm::dvec3(ndcX * tanHalf, -ndcY * tanHalf, -1.0));
+}
+
+struct RingReferencePicture {
+  /** The radiance of each pixel, the mean of `samples` x `samples` rays, and how far apart the brightest and the darkest of them are. */
+  std::vector<double> value;
+  std::vector<double> spread;
+};
+
+RingReferencePicture referenceOfRings(support::RingedGlobe scene, Camera const &camera, double sun, std::uint32_t across, int samples) {
+  RingReferencePicture picture;
+  for (std::uint32_t y = 0; y < across; ++y) {
+    for (std::uint32_t x = 0; x < across; ++x) {
+      double sum = 0.0;
+      double lowest = 1e30;
+      double highest = 0.0;
+      for (int j = 0; j < samples; ++j) {
+        for (int i = 0; i < samples; ++i) {
+          scene.viewer = -rayOf(camera, x + (i + 0.5) / samples, y + (j + 0.5) / samples, across);
+          double const value = sun * support::ringedBrightness(scene, camera.position);
+          sum += value;
+          lowest = std::min(lowest, value);
+          highest = std::max(highest, value);
+        }
+      }
+      picture.value.push_back(sum / (samples * samples));
+      picture.spread.push_back(highest - lowest);
+    }
+  }
+  return picture;
+}
+
+std::vector<double> greensOf(SceneStage const &stage, Shot const &shot, double exposure) {
+  std::vector<double> values;
+  for (std::uint32_t y = 0; y < stage.pixelHeight; ++y) {
+    for (std::uint32_t x = 0; x < stage.pixelWidth; ++x) {
+      values.push_back(decodeShown(stage.pixel(shot, x, y).g, exposure));
+    }
+  }
+  return values;
+}
+
+/** A dark sky: the frame's sun and ambient light nothing, so that only a draw's own light, or the rings', shows. */
+Sun unlit(float ambient = 0.0f) {
+  Sun sun;
+  sun.direction = {0.0f, 0.0f, 1.0f};
+  sun.color = glm::vec3(0.0f);
+  sun.ambient = glm::vec3(ambient);
+  return sun;
+}
+
+rings::RingFrame ringsAt(Camera const &camera, glm::dvec3 const &centre, double radius, glm::dvec3 const &pole, glm::dvec3 const &toStar, float light, std::vector<universe::RingBand> const &bands) {
+  rings::RingFrame frame;
+  frame.camera = camera;
+  frame.offset = centre - camera.position;
+  frame.radius = radius;
+  frame.pole = pole;
+  frame.toStar = toStar;
+  frame.light = glm::vec3(light);
+  frame.bands = bands;
+  return frame;
+}
+
+} // namespace
+
+TEST_CASE("a_ringed_globe_is_what_the_reference_makes_ray_by_ray_on_both_faces_of_the_rings_with_both_shadows") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putText("models/sphere.gltf", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "../../Game/Resources/models/sphere.gltf"));
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(ringsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = ringSide, .height = ringSide});
+  stage.useRings(world);
+  std::vector<universe::RingBand> const bands = saturnBands();
+  glm::dvec3 const pole = glm::normalize(glm::dvec3(0.25, -0.15, 0.95));
+  glm::dvec3 const first = glm::normalize(glm::cross(glm::dvec3(0.0, 1.0, 0.0), pole));
+  glm::dvec3 const second = glm::cross(pole, first);
+  auto const toward = [&](double elevation, double around) {
+    return std::cos(elevation * degreesOf) * (std::cos(around * degreesOf) * first + std::sin(around * degreesOf) * second) + std::sin(elevation * degreesOf) * pole;
+  };
+  constexpr double sunRadiance = 1.5;
+  constexpr double globe = 0.5;
+  struct View {
+    char const *what;
+    double viewUp;
+    double sunUp;
+    double sunAround;
+    /** The camera's frame turned in the root's axes, in which the rings are given. */
+    bool turned;
+    /** The globe's radius: everything is this much larger, and the picture the same. */
+    double size;
+  };
+  for (View const &view : {View{"the lit face", 25.0, 20.0, 40.0, false, 1.0}, View{"the unlit face", 20.0, -25.0, 30.0, false, 1.0}, View{"a low sun and long shadows", 35.0, 8.0, 75.0, false, 1.0},
+                           View{"from under the plane", -30.0, -18.0, -50.0, false, 1.0}, View{"in a frame turned in the root", 25.0, 20.0, 40.0, true, 1.0},
+                           View{"a globe seven and a half times the size", 35.0, 8.0, 75.0, false, 7.5}}) {
+    CAPTURE(std::string(view.what));
+    Camera const camera = orbitCamera(toward(view.viewUp, 0.0), 60.0, 2.6);
+    glm::dvec3 const sun = toward(view.sunUp, view.sunAround);
+    glm::dquat const frameToRoot = view.turned ? glm::angleAxis(1.1, glm::normalize(glm::dvec3(0.2, 0.9, 0.4))) : glm::dquat(1.0, 0.0, 0.0, 0.0);
+    Camera drawnBy = camera;
+    drawnBy.position *= view.size;
+    std::vector<universe::RingBand> sized = bands;
+    for (universe::RingBand &band : sized) {
+      band.inner *= view.size;
+      band.outer *= view.size;
+    }
+    rings::RingFrame system = ringsAt(drawnBy, glm::dvec3(0.0), view.size, frameToRoot * pole, frameToRoot * sun, static_cast<float>(sunRadiance), sized);
+    system.frameToRoot = frameToRoot;
+    system.offset = frameToRoot * system.offset;
+    stage.ringFrames = {system};
+    scene::DrawLight own;
+    own.toStar = glm::vec3(sun);
+    own.sunColor = glm::vec3(static_cast<float>(sunRadiance));
+    own.ambient = 0.0f;
+    Shot const shot = stage.settle(drawnBy, {{"models/sphere.gltf", Placement{0, glm::dvec3(0.0), glm::dquat(1.0, 0.0, 0.0, 0.0), 2.0 * view.size}, glm::vec4(glm::vec3(static_cast<float>(globe)), 1.0f), own}},
+                                   unlit());
+    REQUIRE(stage.ringStats.drawn == 1);
+    std::vector<double> const got = greensOf(stage, shot, 1.0);
+
+    support::RingedGlobe scene;
+    scene.bands = bands;
+    scene.pole = pole;
+    scene.sun = sun;
+    scene.globeReflectance = globe;
+    RingReferencePicture const expected = referenceOfRings(scene, camera, sunRadiance, ringSide, 4);
+    scene.shadows = false;
+    RingReferencePicture const shadowless = referenceOfRings(scene, camera, sunRadiance, ringSide, 4);
+    double gotSum = 0.0;
+    double expectedSum = 0.0;
+    int flat = 0;
+    int off = 0;
+    int shadowed = 0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+      gotSum += got[i];
+      expectedSum += expected.value[i];
+      if (expected.spread[i] > 0.04) {
+        continue;
+      }
+      ++flat;
+      double const tolerance = 0.015 + 0.02 * expected.value[i];
+      off += std::abs(got[i] - expected.value[i]) > tolerance ? 1 : 0;
+      shadowed += shadowless.spread[i] <= 0.04 && std::abs(shadowless.value[i] - expected.value[i]) > 3.0 * tolerance ? 1 : 0;
+    }
+    MESSAGE(std::string(view.what), ": light ", gotSum / expectedSum, " of the reference's, ", off, " of ", flat, " even pixels off, ", shadowed, " even pixels that a shadow decides");
+    CHECK(std::abs(gotSum / expectedSum - 1.0) < 0.015);
+    CHECK(flat > 20000);
+    CHECK(off * 200 < flat);
+    // The view has shadows in it that the picture would miss by far more than the tolerance.
+    CHECK(shadowed > 150);
+  }
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_ring_narrower_than_a_pixel_keeps_its_light_and_leaves_no_pixel_it_crosses_dark_and_rings_seen_edge_on_keep_theirs") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putText("models/sphere.gltf", readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "../../Game/Resources/models/sphere.gltf"));
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(ringsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = ringSide, .height = ringSide});
+  stage.useRings(world);
+  // A ring a third of a pixel wide, seen from high over its plane (no globe drawn: the picture is the ring alone).
+  std::vector<universe::RingBand> const narrow = {{1.8, 1.81, 3.0, 1.0}};
+  glm::dvec3 const pole(0.0, 0.0, 1.0);
+  glm::dvec3 const high = glm::normalize(glm::dvec3(0.2, 0.1, 1.0));
+  Camera const camera = orbitCamera(high, 60.0, 2.5);
+  stage.ringFrames = {ringsAt(camera, glm::dvec3(0.0), 1.0, pole, high, 3.0f, narrow)};
+  Shot const shot = stage.settle(camera, {}, unlit(), 4.0f);
+  std::vector<double> const got = greensOf(stage, shot, 4.0);
+  support::RingedGlobe scene;
+  scene.bands = narrow;
+  scene.pole = pole;
+  scene.sun = high;
+  RingReferencePicture const expected = referenceOfRings(scene, camera, 3.0, ringSide, 12);
+  double gotSum = 0.0;
+  double expectedSum = 0.0;
+  double peak = 0.0;
+  for (double const value : expected.value) {
+    peak = std::max(peak, value);
+  }
+  int crossed = 0;
+  int dark = 0;
+  for (std::size_t i = 0; i < got.size(); ++i) {
+    gotSum += got[i];
+    expectedSum += expected.value[i];
+    if (expected.value[i] > 0.5 * peak) {
+      ++crossed;
+      dark += got[i] < 0.25 * expected.value[i] ? 1 : 0;
+    }
+  }
+  MESSAGE("a narrow ring: light ", gotSum / expectedSum, " of the reference's, ", dark, " of the ", crossed, " pixels it mostly crosses dark");
+  CHECK(std::abs(gotSum / expectedSum - 1.0) < 0.04);
+  CHECK(crossed > 100);
+  CHECK(dark == 0);
+  // Saturn's rings three degrees from edge on: bands far thinner on the screen than a pixel. The globe is drawn black, to hide the far side of the rings as the reference's does.
+  std::vector<universe::RingBand> const bands = saturnBands();
+  glm::dvec3 const low = glm::normalize(glm::dvec3(1.0, 0.0, std::tan(3.0 * degreesOf)));
+  glm::dvec3 const sun = glm::normalize(glm::dvec3(0.6, 0.5, 0.4));
+  Camera const grazing = orbitCamera(low, 60.0, 2.6);
+  stage.ringFrames = {ringsAt(grazing, glm::dvec3(0.0), 1.0, pole, sun, 3.0f, bands)};
+  Shot const edge = stage.settle(grazing, {{"models/sphere.gltf", Placement{0, glm::dvec3(0.0), glm::dquat(1.0, 0.0, 0.0, 0.0), 2.0}, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)}}, unlit(), 2.0f);
+  std::vector<double> const edgeGot = greensOf(stage, edge, 2.0);
+  scene.bands = bands;
+  scene.sun = sun;
+  RingReferencePicture const edgeExpected = referenceOfRings(scene, grazing, 3.0, ringSide, 12);
+  double edgeSum = 0.0;
+  double edgeReference = 0.0;
+  for (std::size_t i = 0; i < edgeGot.size(); ++i) {
+    edgeSum += edgeGot[i];
+    edgeReference += edgeExpected.value[i];
+  }
+  MESSAGE("rings near edge on: light ", edgeSum / edgeReference, " of the reference's");
+  CHECK(std::abs(edgeSum / edgeReference - 1.0) < 0.04);
+  // A narrow ring five degrees from edge on, whose front and back are far thinner on the screen than a pixel: each pixel is near the reference's, not only their sum. Once with the camera level
+  // and once rolled, so that the plane slants across each of the picture's two directions.
+  std::vector<universe::RingBand> const thread = {{1.8, 1.9, 3.0, 1.0}};
+  glm::dvec3 const flat = glm::normalize(glm::dvec3(1.0, 0.0, std::tan(5.0 * degreesOf)));
+  scene.bands = thread;
+  for (double const roll : {0.0, 60.0}) {
+    CAPTURE(roll);
+    Camera aslant = orbitCamera(flat, 60.0, 2.5);
+    aslant.orientation = glm::angleAxis(roll * degreesOf, flat) * aslant.orientation;
+    stage.ringFrames = {ringsAt(aslant, glm::dvec3(0.0), 1.0, pole, sun, 3.0f, thread)};
+    Shot const threaded = stage.settle(aslant, {{"models/sphere.gltf", Placement{0, glm::dvec3(0.0), glm::dquat(1.0, 0.0, 0.0, 0.0), 2.0}, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)}}, unlit(), 2.0f);
+    std::vector<double> const threadGot = greensOf(stage, threaded, 2.0);
+    RingReferencePicture const threadExpected = referenceOfRings(scene, aslant, 3.0, ringSide, 16);
+    double threadSum = 0.0;
+    double threadReference = 0.0;
+    double threadApart = 0.0;
+    for (std::size_t i = 0; i < threadGot.size(); ++i) {
+      threadSum += threadGot[i];
+      threadReference += threadExpected.value[i];
+      threadApart += std::abs(threadGot[i] - threadExpected.value[i]);
+    }
+    MESSAGE("a thread of a ring five degrees from edge on, rolled ", roll, ": light ", threadSum / threadReference, " of the reference's, the pixels apart by ", threadApart / threadReference,
+            " of it");
+    CHECK(std::abs(threadSum / threadReference - 1.0) < 0.05);
+    CHECK(threadApart / threadReference < 0.2);
+  }
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("rings_stand_in_front_of_what_is_behind_them_let_it_through_by_their_depth_and_throw_their_shadow_on_what_the_sun_reaches_through_them") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(ringsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = ringSide, .height = ringSide});
+  stage.useRings(world);
+  Camera camera;
+  camera.position = {0.0, 0.0, 12.0};
+  camera.verticalFov = glm::radians(45.0f);
+  camera.nearPlane = 0.1f;
+  std::vector<universe::RingBand> const bands = {{2.0, 4.0, 0.8, 0.5}};
+  glm::dvec3 const pole(0.0, 0.0, 1.0);
+  // A large quad 3 behind the ring plane and a small one 3 in front of it, lit by the ambient light alone: each shows 0.5.
+  std::vector<Item> items = {{"models/white.gltf", Placement{0, glm::dvec3(0.0, 0.0, -3.0), glm::dquat(1.0, 0.0, 0.0, 0.0), 12.0}},
+                             {"models/white.gltf", Placement{0, glm::dvec3(1.4, 0.0, 3.0), glm::dquat(1.0, 0.0, 0.0, 0.0), 0.5}}};
+  constexpr double light = 2.0;
+  constexpr double surfaceShows = 0.5;
+  int litRing = 0;
+  int darkRing = 0;
+  int shadedBack = 0;
+  int shadedFront = 0;
+  int frontOverRing = 0;
+  int behindTheBody = 0;
+  struct Setting {
+    glm::dvec3 way;
+    /** The height of the large quad, under the plane. */
+    double behind;
+  };
+  for (Setting const &setting : {Setting{{0.98, 0.0, 0.199}, -3.0}, Setting{{0.6, 0.0, 0.8}, -3.0}, Setting{{0.6, 0.0, -0.8}, -3.0}, Setting{{0.98, 0.0, 0.199}, -1.1}}) {
+    glm::dvec3 const sun = glm::normalize(setting.way);
+    CAPTURE(sun.x);
+    CAPTURE(sun.z);
+    CAPTURE(setting.behind);
+    items.front().placement.position.z = setting.behind;
+    stage.ringFrames = {ringsAt(camera, glm::dvec3(0.0), 1.0, pole, sun, static_cast<float>(light), bands)};
+    Shot const shot = stage.settle(camera, items, unlit(static_cast<float>(surfaceShows)));
+    std::vector<double> const got = greensOf(stage, shot, 1.0);
+    int checked = 0;
+    int off = 0;
+    double worst = 0.0;
+    for (std::uint32_t y = 0; y < ringSide; ++y) {
+      for (std::uint32_t x = 0; x < ringSide; ++x) {
+        glm::dvec3 const ray = rayOf(camera, x + 0.5, y + 0.5, ringSide);
+        // Which surface the pixel shows: the small quad in front, else the large one behind. A pixel near an edge of anything is left out.
+        glm::dvec3 const atFront = camera.position + ray * ((3.0 - 12.0) / ray.z);
+        double const intoFront = std::min(0.5 - std::abs(atFront.x - 1.4), 0.5 - std::abs(atFront.y));
+        if (std::abs(intoFront) < 0.1) {
+          continue;
+        }
+        bool const front = intoFront > 0.0;
+        glm::dvec3 const surface = front ? atFront : camera.position + ray * ((setting.behind - 12.0) / ray.z);
+        double shows = surfaceShows;
+        bool shaded = false;
+        double const toPlane = -surface.z / sun.z;
+        if (toPlane > 0.0) {
+          double const along = glm::dot(surface, sun);
+          double const miss = glm::dot(surface, surface) - along * along;
+          if (along < 0.0 && std::abs(miss - 1.0) < 0.3) {
+            continue;
+          }
+          double const radius = glm::length(surface + toPlane * sun);
+          if (std::abs(radius - 2.0) < 0.3 || std::abs(radius - 4.0) < 0.3) {
+            continue;
+          }
+          if (radius > 2.0 && radius < 4.0) {
+            // A surface the body hides from the star is left as it was: the rings' shadow is on what the star would otherwise reach.
+            if (along < 0.0 && miss < 1.0) {
+              ++behindTheBody;
+            } else {
+              shows *= std::exp(-0.8 / std::abs(sun.z));
+              shaded = true;
+            }
+          }
+        }
+        double expected = shows;
+        glm::dvec3 const onPlane = camera.position + ray * (-12.0 / ray.z);
+        double const radius = glm::length(onPlane);
+        if (std::abs(radius - 2.0) < 0.12 || std::abs(radius - 4.0) < 0.12) {
+          continue;
+        }
+        bool const band = radius > 2.0 && radius < 4.0;
+        bool lit = false;
+        bool inBodyShadow = false;
+        if (band && !front) {
+          double const mu = std::abs(ray.z);
+          double own = light * stars::ringReflectance(0.5, 0.8, mu, std::abs(sun.z), sun.z > 0.0);
+          double const along = glm::dot(onPlane, sun);
+          double const miss = radius * radius - along * along;
+          if (along < 0.0 && std::abs(miss - 1.0) < 0.2) {
+            continue;
+          }
+          inBodyShadow = along < 0.0 && miss < 1.0;
+          if (inBodyShadow) {
+            own = 0.0;
+          }
+          lit = !inBodyShadow;
+          expected = own + std::exp(-0.8 / mu) * shows;
+        }
+        std::size_t const i = y * ringSide + x;
+        ++checked;
+        double const error = std::abs(got[i] - expected) - (0.012 + 0.02 * expected);
+        off += error > 0.0 ? 1 : 0;
+        worst = std::max(worst, std::abs(got[i] - expected));
+        litRing += lit ? 1 : 0;
+        darkRing += inBodyShadow ? 1 : 0;
+        shadedBack += shaded && !front ? 1 : 0;
+        shadedFront += shaded && front ? 1 : 0;
+        frontOverRing += front && band ? 1 : 0;
+      }
+    }
+    MESSAGE("sun ", sun.x, " ", sun.z, ": ", off, " of ", checked, " pixels off, the worst by ", worst);
+    CHECK(checked > 12000);
+    CHECK(off == 0);
+  }
+  // Every case the pass has was in one picture or another.
+  CHECK(litRing > 2000);
+  CHECK(darkRing > 100);
+  CHECK(shadedBack > 500);
+  CHECK(shadedFront > 50);
+  CHECK(frontOverRing > 50);
+  CHECK(behindTheBody > 50);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("a_ring_looked_along_with_a_wide_lens_is_drawn_ahead_only_and_by_each_rays_own_slant") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(ringsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = ringSide, .height = ringSide});
+  stage.useRings(world);
+  // A camera among the rings, just over their plane, looking along it with a lens of 100 degrees: the upper half looks away from the plane, and the corners' rays are twice a unit long.
+  Camera camera;
+  camera.position = {-4.5, 0.0, 0.45};
+  camera.orientation = glm::quat_cast(glm::dmat3(glm::dvec3(0.0, -1.0, 0.0), glm::dvec3(0.0, 0.0, 1.0), glm::dvec3(-1.0, 0.0, 0.0)));
+  camera.verticalFov = glm::radians(100.0f);
+  camera.nearPlane = 0.05f;
+  std::vector<universe::RingBand> const bands = {{1.5, 6.0, 0.8, 0.5}};
+  glm::dvec3 const pole(0.0, 0.0, 1.0);
+  glm::dvec3 const sun = glm::normalize(glm::dvec3(0.3, 0.5, 0.6));
+  constexpr double light = 2.0;
+  stage.ringFrames = {ringsAt(camera, glm::dvec3(0.0), 1.0, pole, sun, static_cast<float>(light), bands)};
+  Shot const shot = stage.settle(camera, {}, unlit());
+  std::vector<double> const got = greensOf(stage, shot, 1.0);
+  auto const radiusAt = [&](double x, double y) {
+    glm::dvec3 const ray = rayOf(camera, x, y, ringSide);
+    return ray.z < -1e-6 ? glm::length(camera.position - ray * (camera.position.z / ray.z)) : 1e30;
+  };
+  int away = 0;
+  int lit = 0;
+  int off = 0;
+  int farFromTheMiddle = 0;
+  for (std::uint32_t y = 0; y < ringSide; ++y) {
+    for (std::uint32_t x = 0; x < ringSide; ++x) {
+      glm::dvec3 const ray = rayOf(camera, x + 0.5, y + 0.5, ringSide);
+      std::size_t const i = y * ringSide + x;
+      if (ray.z > 0.02) {
+        ++away;
+        off += got[i] != 0.0 ? 1 : 0;
+        continue;
+      }
+      if (ray.z > -0.02) {
+        continue;
+      }
+      double const radius = radiusAt(x + 0.5, y + 0.5);
+      bool const band = radius > 1.5 && radius < 6.0;
+      bool edge = false;
+      for (double const corner : {radiusAt(x - 0.5, y - 0.5), radiusAt(x + 1.5, y - 0.5), radiusAt(x - 0.5, y + 1.5), radiusAt(x + 1.5, y + 1.5)}) {
+        edge = edge || (corner > 1.5 && corner < 6.0) != band;
+      }
+      glm::dvec3 const hit = camera.position - ray * (camera.position.z / ray.z);
+      double const along = glm::dot(hit, sun);
+      double const miss = radius * radius - along * along;
+      if (edge || (along < 0.0 && std::abs(miss - 1.0) < 0.2)) {
+        continue;
+      }
+      double const expected = band && !(along < 0.0 && miss < 1.0) ? light * stars::ringReflectance(0.5, 0.8, -ray.z, sun.z, true) : 0.0;
+      off += std::abs(got[i] - expected) > 0.012 + 0.02 * expected ? 1 : 0;
+      lit += expected > 0.0 ? 1 : 0;
+      farFromTheMiddle += expected > 0.0 && std::abs(ray.y) > 0.5 ? 1 : 0;
+    }
+  }
+  MESSAGE("a wide lens: ", off, " pixels off; ", away, " look away from the plane, ", lit, " on the ring, ", farFromTheMiddle, " of those well to a side");
+  CHECK(off == 0);
+  CHECK(away > 10000);
+  CHECK(lit > 4000);
+  CHECK(farFromTheMiddle > 500);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_shadow_of_a_narrow_ring_is_spread_over_the_pixels_of_a_surface_that_it_slants_across") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(ringsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = ringSide, .height = ringSide});
+  stage.useRings(world);
+  // A surface 5 under a narrow ring along a sun 8 degrees over the plane, facing the sun, seen from 10 further along the same line: a pixel of it spans seven times its width on the plane.
+  glm::dvec3 const sun(std::cos(8.0 * degreesOf), 0.0, std::sin(8.0 * degreesOf));
+  glm::dvec3 const onSurface = glm::dvec3(20.05, 0.0, 0.0) - 5.0 * sun;
+  glm::dvec3 const right(0.0, -1.0, 0.0);
+  Camera camera;
+  camera.position = onSurface - 10.0 * sun;
+  camera.orientation = glm::quat_cast(glm::dmat3(right, glm::cross(right, sun), -sun));
+  camera.verticalFov = glm::radians(45.0f);
+  camera.nearPlane = 0.1f;
+  glm::dvec3 const facing = -sun;
+  glm::dquat const turn = glm::angleAxis(std::acos(facing.z), glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), facing)));
+  std::vector<universe::RingBand> const bands = {{20.0, 20.1, 4.0, 0.5}};
+  std::vector<Item> const surface = {{"models/white.gltf", Placement{0, onSurface, turn, 6.0}}};
+  stage.settle(camera, surface, unlit(0.5f));
+  // The surface as it is with no ring: the shadow is measured against this, byte for byte.
+  std::vector<double> const without = greensOf(stage, stage.settle(camera, surface, unlit(0.5f)), 1.0);
+  stage.ringFrames = {ringsAt(camera, glm::dvec3(0.0), 1.0, glm::dvec3(0.0, 0.0, 1.0), sun, 0.0f, bands)};
+  Shot const shot = stage.settle(camera, surface, unlit(0.5f));
+  std::vector<double> const got = greensOf(stage, shot, 1.0);
+  double const through = std::exp(-4.0 / sun.z);
+  double apart = 0.0;
+  double lost = 0.0;
+  double lostByTheShader = 0.0;
+  constexpr int samples = 12;
+  for (std::uint32_t y = 0; y < ringSide; ++y) {
+    for (std::uint32_t x = 0; x < ringSide; ++x) {
+      double sum = 0.0;
+      for (int j = 0; j < samples; ++j) {
+        for (int i = 0; i < samples; ++i) {
+          glm::dvec3 const ray = rayOf(camera, x + (i + 0.5) / samples, y + (j + 0.5) / samples, ringSide);
+          glm::dvec3 const p = camera.position + ray * (10.0 / glm::dot(ray, sun));
+          double const radius = glm::length(p - sun * (p.z / sun.z));
+          sum += radius > 20.0 && radius < 20.1 ? 0.5 * through : 0.5;
+        }
+      }
+      // The share of the surface's light that is gone, by the reference's samples and in the picture.
+      std::size_t const at = y * ringSide + x;
+      double const expected = 1.0 - sum / (samples * samples) / 0.5;
+      double const gone = 1.0 - got[at] / without[at];
+      apart += std::abs(gone - expected);
+      lost += expected;
+      lostByTheShader += gone;
+    }
+  }
+  MESSAGE("a narrow ring's shadow: ", lostByTheShader / lost, " of the light lost, the pixels apart by ", apart / lost, " of it");
+  CHECK(without[ringSide * ringSide / 2] > 0.45);
+  CHECK(lost > 20.0);
+  CHECK(std::abs(lostByTheShader / lost - 1.0) < 0.05);
+  CHECK(apart / lost < 0.35);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("ringed_bodies_are_drawn_in_the_order_given_each_over_the_ones_before_and_no_more_than_four") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(ringsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = ringSide, .height = ringSide});
+  stage.useRings(world);
+  Camera camera;
+  camera.position = {0.0, 0.0, 12.0};
+  camera.verticalFov = glm::radians(45.0f);
+  camera.nearPlane = 0.1f;
+  glm::dvec3 const pole(0.0, 0.0, 1.0);
+  std::vector<universe::RingBand> const farBands = {{1.0, 8.0, 1.5, 0.2}};
+  std::vector<universe::RingBand> const nearBands = {{0.8, 8.0, 0.3, 0.9}};
+  rings::RingFrame const behind = ringsAt(camera, glm::dvec3(0.0, 0.0, -3.0), 0.4, pole, pole, 2.0f, farBands);
+  rings::RingFrame const before = ringsAt(camera, glm::dvec3(0.0), 0.4, pole, pole, 2.0f, nearBands);
+  std::uint32_t const x = ringSide / 2 + 24;
+  std::uint32_t const y = ringSide / 2;
+  double const mu = std::abs(rayOf(camera, x + 0.5, y + 0.5, ringSide).z);
+  auto const own = [&](double albedo, double depth) { return 2.0 * stars::ringReflectance(albedo, depth, mu, 1.0, true); };
+  double const farLight = own(0.2, 1.5);
+  double const nearLight = own(0.9, 0.3);
+  stage.ringFrames = {behind, before};
+  Shot const shot = stage.settle(camera, {}, unlit());
+  CHECK(stage.ringStats.drawn == 2);
+  double const both = decodeShown(stage.pixel(shot, x, y).g, 1.0);
+  // (A step of the picture's byte is about 0.028 of radiance at 1.1.)
+  CHECK(std::abs(both - (nearLight + std::exp(-0.3 / mu) * farLight)) < 0.018);
+  // The other way round is another picture: the order is the caller's.
+  CHECK(std::abs(both - (farLight + std::exp(-1.5 / mu) * nearLight)) > 0.1);
+  stage.ringFrames = {behind, behind, behind, behind, before};
+  Shot const many = stage.settle(camera, {}, unlit());
+  CHECK(stage.ringStats.drawn == 4);
+  double const through = std::exp(-1.5 / mu);
+  CHECK(std::abs(decodeShown(stage.pixel(many, x, y).g, 1.0) - farLight * (1.0 + through * (1.0 + through * (1.0 + through)))) < 0.012);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_ring_pass_adds_nothing_until_its_pipeline_is_built_or_with_no_rings_leaves_other_pixels_to_the_bit_and_holds_to_the_half_float") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(ringsShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = 64, .height = 64});
+  Camera camera;
+  camera.position = {0.0, 0.0, 12.0};
+  camera.verticalFov = glm::radians(45.0f);
+  camera.nearPlane = 0.1f;
+  glm::dvec3 const pole(0.0, 0.0, 1.0);
+  std::vector<universe::RingBand> const bands = {{2.0, 4.0, 0.8, 0.5}};
+  std::vector<Item> const items = {{"models/white.gltf", Placement{0, glm::dvec3(0.0, 0.0, -3.0), glm::dquat(1.0, 0.0, 0.0, 0.0), 3.0}}};
+  Shot const plain = stage.settle(camera, items, unlit(0.5f));
+  stage.useRings(world);
+  stage.ringFrames = {ringsAt(camera, glm::dvec3(0.0), 1.0, pole, pole, 2.0f, bands)};
+  Shot const first = stage.shoot(camera, items, unlit(0.5f));
+  CHECK(!stage.ringStats.pipelineReady);
+  CHECK(stage.ringStats.drawn == 0);
+  CHECK(first.pixels == plain.pixels);
+  Shot const ringed = stage.settle(camera, items, unlit(0.5f));
+  CHECK(stage.ringStats.pipelineReady);
+  CHECK(stage.ringStats.drawn == 1);
+  CHECK(ringed.pixels != plain.pixels);
+  stage.ringFrames.clear();
+  Shot const none = stage.settle(camera, items, unlit(0.5f));
+  CHECK(stage.ringStats.pipelineReady);
+  CHECK(stage.ringStats.drawn == 0);
+  CHECK(none.pixels == plain.pixels);
+  // A ringed body far to the side: its pass runs and no pixel's ray or sun ray meets a band.
+  stage.ringFrames = {ringsAt(camera, glm::dvec3(5000.0, 0.0, 0.0), 1.0, pole, pole, 2.0f, bands)};
+  Shot const aside = stage.settle(camera, items, unlit(0.5f));
+  CHECK(stage.ringStats.drawn == 1);
+  CHECK(aside.pixels == plain.pixels);
+  // A light far over what a half float holds adds the most the shader lets through and nothing overflows into the picture.
+  stage.ringFrames = {ringsAt(camera, glm::dvec3(0.0), 1.0, pole, pole, 1.0e8f, bands)};
+  double const exposure = 1.0 / static_cast<double>(scene::maxSceneRadiance);
+  Shot const bright = stage.settle(camera, items, unlit(0.5f), static_cast<float>(exposure));
+  Pixel const onRing = stage.pixel(bright, 32 + 14, 32);
+  CHECK(relative(decodeShown(onRing.g, exposure), scene::maxSceneRadiance) < 0.03);
+  CHECK(onRing.r == onRing.g);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_rings_shader_reads_the_structure_the_c_plus_plus_side_writes_in_the_same_order") {
+  std::string const source = readText(std::filesystem::path(ENGINE_RENDER_RESOURCES_DIR) / "shaders/rings.slang");
+  REQUIRE(!source.empty());
+  std::size_t const start = source.find("struct RingConstants {");
+  REQUIRE(start != std::string::npos);
+  std::string const body = source.substr(start, source.find("};", start) - start);
+  std::size_t at = 0;
+  for (std::string const member : {"float4 rayX;", "float4 rayY;", "float4 rayZ;", "float4 camera;", "float4 normal;", "float4 sun;", "float4 light;", "float4 pixel;", "float4 bands[16];"}) {
+    std::size_t const found = body.find(member, at);
+    REQUIRE_MESSAGE(found != std::string::npos, "the shader's RingConstants lacks `" << member << "` after the one before it");
+    at = found;
+  }
+  CHECK(rings::maxBands == 16);
+  CHECK(source.find("uint64_t constants;") < source.find("uint scene;"));
+  CHECK(source.find("uint scene;") < source.find("uint depth;"));
+  CHECK(source.find("static const float maxRadiance = 60000.0;") != std::string::npos);
+  CHECK(scene::maxSceneRadiance == 60000.0f);
 }

@@ -1238,3 +1238,111 @@ TEST_CASE("the_golden_hash_of_the_two_systems_is_the_same_on_every_machine") {
   MESSAGE("golden hash: ", std::format("{:#018x}", both.digest()));
   CHECK(both.digest() == golden);
 }
+
+// ---- Rings (ADR 027) ----
+
+namespace {
+
+/** `p` of the small system (radius 6,000 km, with a rotation) with two rings: one from its surface out, and one after a gap. */
+SystemFile ringed() {
+  SystemFile file = tiny();
+  file.bodies[1].rings = {universe::RingBand{6.0e6, 9.0e6, 0.5, 0.25}, universe::RingBand{1.0e7, 1.4e7, 2.0, 0.5}};
+  return file;
+}
+
+} // namespace
+
+TEST_CASE("rings_are_carried_to_the_body_and_printed_with_it") {
+  auto const built = universe::buildSystem(ringed());
+  REQUIRE(built.has_value());
+  universe::BodyInfo const &p = *built->find("p");
+  REQUIRE(p.rings.size() == 2);
+  CHECK(p.rings[0].inner == 6.0e6);
+  CHECK(p.rings[0].outer == 9.0e6);
+  CHECK(p.rings[0].opticalDepth == 0.5);
+  CHECK(p.rings[0].albedo == 0.25);
+  CHECK(p.rings[1].inner == 1.0e7);
+  CHECK(built->find("m")->rings.empty());
+  CHECK(built->find("sun")->rings.empty());
+  CHECK(contains(universe::formatBody(p), "  rings: 2 bands from 6000 to 14000 km\n"));
+  CHECK(!contains(universe::formatBody(*built->find("m")), "rings:"));
+}
+
+TEST_CASE("saturn_of_the_solar_system_has_its_four_ring_bands_and_nothing_else_has_rings") {
+  Loaded const sol = load("Game/Resources/systems/sol.system.json");
+  for (universe::BodyInfo const &body : sol.system.bodies) {
+    CAPTURE(body.name);
+    CHECK(body.rings.size() == (body.name == "saturn" ? 4u : 0u));
+  }
+  universe::BodyInfo const &saturn = *sol.system.find("saturn");
+  // NASA's ring sheet: the C ring begins at 74,658 km and the A ring ends at 136,780 km, the B ring is the opaque one and the Cassini Division the thin one.
+  CHECK(saturn.rings.front().inner == 74658000.0);
+  CHECK(saturn.rings.back().outer == 136780000.0);
+  CHECK(saturn.rings[1].opticalDepth > 3.0 * saturn.rings[0].opticalDepth);
+  CHECK(saturn.rings[2].opticalDepth < 0.1);
+  for (std::size_t i = 1; i < saturn.rings.size(); ++i) {
+    CHECK(saturn.rings[i].inner == saturn.rings[i - 1].outer);
+  }
+}
+
+TEST_CASE("a_system_with_rings_writes_and_reads_back_to_the_same_text") {
+  auto const text = serialization::dumpJson(ringed());
+  REQUIRE(text.has_value());
+  CHECK(contains(*text, "\"opticalDepth\": 2.0"));
+  SystemFile read;
+  auto const report = serialization::loadJson(*text, read);
+  REQUIRE(report.has_value());
+  CHECK(report->warnings == 0);
+  auto const again = serialization::dumpJson(read);
+  REQUIRE(again.has_value());
+  CHECK(*again == *text);
+}
+
+TEST_CASE("rings_are_refused_for_each_thing_that_cannot_be_them") {
+  struct Case {
+    std::string what;
+    void (*mutate)(SystemFile &);
+    std::string expected;
+  };
+  std::vector<Case> const cases = {
+      {"a star's", [](SystemFile &f) { f.bodies[0].rings = f.bodies[1].rings; }, "$.bodies[0] (\"sun\").rings are set: a star has none"},
+      {"seventeen bands", [](SystemFile &f) {
+         f.bodies[1].rings.clear();
+         for (int i = 0; i < 17; ++i) {
+           f.bodies[1].rings.push_back(universe::RingBand{7.0e6 + i * 1.0e6, 7.5e6 + i * 1.0e6, 1.0, 0.5});
+         }
+       }, "$.bodies[1] (\"p\").rings has 17 bands, over 16"},
+      {"without a rotation", [](SystemFile &f) { f.bodies[2].rings = {universe::RingBand{2.0e6, 3.0e6, 1.0, 0.5}}; },
+       "$.bodies[2] (\"m\").rings needs a `rotation`: the rings lie in the plane of the equator"},
+      {"inside the body", [](SystemFile &f) { f.bodies[1].rings[0].inner = 5.9e6; }, "$.bodies[1] (\"p\").rings[0].inner is 5900000 m, not at least 6000000 m (the body's surface)"},
+      {"over the band before", [](SystemFile &f) { f.bodies[1].rings[1].inner = 8.9e6; }, "rings[1].inner is 8900000 m, not at least 9000000 m (the outer edge of the band before)"},
+      {"inner nan", [](SystemFile &f) { f.bodies[1].rings[0].inner = notANumber; }, "rings[0].inner is nan"},
+      {"no width", [](SystemFile &f) { f.bodies[1].rings[0].outer = 6.0e6; }, "rings[0].outer is 6000000 m, not above the inner edge at 6000000 m"},
+      {"outer infinite", [](SystemFile &f) { f.bodies[1].rings[1].outer = infinity; }, "rings[1].outer is inf m, not above the inner edge"},
+      {"outer nan", [](SystemFile &f) { f.bodies[1].rings[1].outer = notANumber; }, "rings[1].outer is nan"},
+      {"no depth", [](SystemFile &f) { f.bodies[1].rings[1].opticalDepth = 0.0; }, "rings[1].opticalDepth is 0, not above 0 and at most 100"},
+      {"too deep", [](SystemFile &f) { f.bodies[1].rings[0].opticalDepth = 100.5; }, "rings[0].opticalDepth is 100.5"},
+      {"depth nan", [](SystemFile &f) { f.bodies[1].rings[0].opticalDepth = notANumber; }, "rings[0].opticalDepth is nan"},
+      {"albedo under", [](SystemFile &f) { f.bodies[1].rings[0].albedo = -0.1; }, "rings[0].albedo is -0.1, not from 0 to 1"},
+      {"albedo over", [](SystemFile &f) { f.bodies[1].rings[1].albedo = 1.1; }, "rings[1].albedo is 1.1, not from 0 to 1"},
+      {"albedo nan", [](SystemFile &f) { f.bodies[1].rings[1].albedo = notANumber; }, "rings[1].albedo is nan"},
+  };
+  for (Case const &c : cases) {
+    INFO("case: ", c.what);
+    SystemFile file = ringed();
+    c.mutate(file);
+    std::string const message = refusal(file);
+    CHECK_MESSAGE(contains(message, c.expected), "got: ", message);
+  }
+}
+
+TEST_CASE("rings_on_the_edge_of_their_ranges_are_accepted") {
+  SystemFile file = ringed();
+  file.bodies[1].rings.clear();
+  for (int i = 0; i < 16; ++i) {
+    // Each from where the one before ends, the first from the surface itself.
+    file.bodies[1].rings.push_back(universe::RingBand{6.0e6 + i * 1.0e5, 6.0e6 + (i + 1) * 1.0e5, i % 2 == 0 ? 100.0 : 1e-12, i % 2 == 0 ? 0.0 : 1.0});
+  }
+  auto const built = universe::buildSystem(file);
+  CHECK_MESSAGE(built.has_value(), "refused with: ", built ? std::string() : built.error());
+}

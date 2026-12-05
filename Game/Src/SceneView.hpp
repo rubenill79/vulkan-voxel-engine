@@ -19,6 +19,7 @@
 #include "Models/ModelBinary.hpp"
 #include "RHI/MeshPool.hpp"
 #include "Resources/ResourceCache.hpp"
+#include "Rings/RingPass.hpp"
 #include "Scene/ScenePass.hpp"
 #include "Exposure/Exposure.hpp"
 #include "Stars/CatalogueFile.hpp"
@@ -108,6 +109,8 @@ private:
   std::unique_ptr<atmosphere::AtmospherePass> airPass_;
   /** The star pass (ADR 021), added between the scene and the atmosphere while the scene has a `stars` entry. */
   std::unique_ptr<stars::StarPass> starPass_;
+  std::unique_ptr<rings::RingPass> ringPass_;
+  rings::RingStats ringStats_;
   resources::Ref<SceneFile> sceneRef_;
   /** The catalogue asset the entry names, held while it does. */
   resources::Ref<stars::Catalogue> starRef_;

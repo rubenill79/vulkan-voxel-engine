@@ -179,6 +179,12 @@ std::expected<std::unique_ptr<SceneView>, std::string> SceneView::create(frame::
     return std::unexpected(std::format("cannot make the star pass: {}", starPass.error()));
   }
   view->starPass_ = std::move(*starPass);
+  std::expected<std::unique_ptr<rings::RingPass>, std::string> ringPass =
+      rings::RingPass::create(viewer.device(), viewer.bindless(), viewer.pipelines(), viewer.frames().framesInFlight(), rings::RingPass::Options{});
+  if (!ringPass) {
+    return std::unexpected(std::format("cannot make the ring pass: {}", ringPass.error()));
+  }
+  view->ringPass_ = std::move(*ringPass);
   view->lightMeter_ = std::make_unique<exposure::LightMeter>(viewer.application().jobs());
 
   view->sceneRef_ = view->sceneResources_.acquire(view->scenePath_);
@@ -481,6 +487,14 @@ void SceneView::draw(frame::FrameInput const &input) {
       starPass_->addPoints(input.graph, shown, depth, stars::makeStarConstants(makeBodyFrame(place, sigma, state_.camera(), aspect, input.extent, absoluteSun)), points, &pointStats_);
     }
   }
+  // The rings of the bodies drawn as spheres or tiles (ADR 027), over what is behind them and before the air.
+  std::vector<rings::RingConstants> ringed;
+  if (state_.world().system) {
+    for (rings::RingFrame const &ring : bodyRings(*state_.world().system, bodies_, cameraSunlight, preExposedSun, place.frameToRoot, state_.camera(), aspect, input.extent)) {
+      ringed.push_back(rings::makeRingConstants(ring));
+    }
+  }
+  shown = ringPass_->addRings(input.graph, shown, depth, input.extent, ringed, &ringStats_);
   if (air) {
     airConstants_ = atmosphere::makeAtmosphereConstants(*air);
     shown = airPass_->addAtmosphere(input.graph, shown, depth, input.extent, airConstants_, &airStats_);
@@ -565,6 +579,9 @@ void SceneView::widgets() {
     } else if (!airDisabled_) {
       ImGui::TextUnformatted("Air: too far from the planet for it");
     }
+  }
+  if (ringStats_.drawn > 0) {
+    ImGui::Text("Rings: %u %s drawn", ringStats_.drawn, ringStats_.drawn == 1 ? "body's" : "bodies'");
   }
   models::GpuModelStats const models = gpuModels_->stats();
   ImGui::Text("%u draws, %u building, %llu swapped in, %s", stats_.drawn, models.building, static_cast<unsigned long long>(models.swaps),
