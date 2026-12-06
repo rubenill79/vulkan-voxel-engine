@@ -319,6 +319,9 @@ Sky skyReference(AtmosphereDesc const &desc, Shell const &shell, SkyQuery const 
     if (query.multipleScattering) {
       source += multipleScatteringAt(desc, shell, rp, sunMu) * scattering;
     }
+    if (query.visible) {
+      source *= query.visible(view * (start + (static_cast<double>(i) + 0.5) * dt));
+    }
     radiance += throughput * integrateStep(source, extinction, stepTransmittance, dt);
     throughput *= stepTransmittance;
   }

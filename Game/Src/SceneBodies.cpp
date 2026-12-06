@@ -4,6 +4,8 @@
 #include <cmath>
 
 #include "Stars/BodyLight.hpp"
+#include "Stars/Eclipse.hpp"
+#include "Stars/Photometry.hpp"
 #include "Stars/Rings.hpp"
 #include "Universe/BodyPhysics.hpp"
 #include "Universe/Pose.hpp"
@@ -50,10 +52,16 @@ std::vector<BodyView> viewBodies(World const &world, universe::FrameTree const &
   glm::dvec3 const starOffset = centreInCamera(*world.frames.find(star.orbitFrame));
   glm::dvec3 const planetCentre = world.planet ? centreInCamera(world.planet->frame) : glm::dvec3(0.0);
   double const pixel = 2.0 * std::tan(static_cast<double>(camera.verticalFov) * 0.5) / static_cast<double>(std::max(viewHeight, 1u));
+  std::vector<stars::Ball> balls;
+  balls.reserve(system.bodies.size());
+  for (universe::BodyInfo const &body : system.bodies) {
+    balls.push_back({centreInCamera(*world.frames.find(body.orbitFrame)), body.radius});
+  }
+  std::vector<stars::Ball> between;
   views.reserve(system.bodies.size());
   for (std::size_t index = 0; index < system.bodies.size(); ++index) {
     universe::BodyInfo const &body = system.bodies[index];
-    glm::dvec3 const offset = centreInCamera(*world.frames.find(body.orbitFrame));
+    glm::dvec3 const offset = balls[index].centre;
     BodyView view;
     view.body = index;
     view.offset = universe::rotate(frameToRoot, offset);
@@ -74,6 +82,20 @@ std::vector<BodyView> viewBodies(World const &world, universe::FrameTree const &
     view.phaseFactor = stars::phaseFactor(body, geometry);
     view.ratio = stars::bodyIrradianceRatio(body, star.luminosity, geometry);
     view.magnitude = stars::bodyMagnitude(body, star.luminosity, geometry);
+    // Another body between it and the star (ADR 028): its light is what is visible of the star over the disk that is seen lit. A point is drawn with this; a sphere is shadowed pixel by pixel,
+    // and this is what the list of the bodies says of it.
+    if (index > 0) {
+      between.clear();
+      for (std::size_t other = 1; other < balls.size(); ++other) {
+        if (other != index && stars::mayEclipse(balls[index], balls.front(), balls[other])) {
+          between.push_back(balls[other]);
+        }
+      }
+      if (!between.empty()) {
+        view.ratio *= stars::litDiskVisible(balls[index], glm::dvec3(0.0), balls.front(), between);
+        view.magnitude = view.ratio > 0.0 ? stars::magnitudeOfRatio(view.ratio) : std::numeric_limits<double>::infinity();
+      }
+    }
     views.push_back(view);
   }
   return views;

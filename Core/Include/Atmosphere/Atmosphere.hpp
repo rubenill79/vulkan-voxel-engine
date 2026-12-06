@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -175,6 +176,11 @@ struct SkyQuery {
   std::optional<double> distance;
   std::uint32_t steps = 256;
   bool multipleScattering = true;
+  /**
+   * What is visible of the sun, 0 to 1, from a point of the path given from the observer in the same frame (an eclipse: Docs/adr/028-eclipses.md); it scales the light scattered at the point,
+   * once and many times over. Empty: all of it.
+   */
+  std::function<double(glm::dvec3 const &fromObserver)> visible;
 };
 
 /** @brief What a view ray sees through the air, per unit of sun illuminance: the light scattered into the ray (`inScattered`) and the transmittance of the path (`transmittance`). */

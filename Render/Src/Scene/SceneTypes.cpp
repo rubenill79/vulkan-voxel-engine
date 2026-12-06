@@ -34,6 +34,10 @@ FrameConstants makeFrameConstants(Camera const &camera, float aspect, Sun const 
   constants.sunDirection = glm::vec4(glm::normalize(sun.direction), 0.0f);
   constants.sunColor = glm::vec4(sun.color, 0.0f);
   constants.ambientColor = glm::vec4(sun.ambient, 0.0f);
+  constants.star = sun.eclipse.star;
+  for (std::size_t i = 0; i < maxOccluders; ++i) {
+    constants.occluders[i] = sun.eclipse.occluders[i];
+  }
   return constants;
 }
 
@@ -71,6 +75,8 @@ glm::vec3 directionInCameraFrame(universe::FrameTree const &tree, std::span<univ
 namespace {
 
 void setLight(DrawData &draw, DrawLight const &light) noexcept {
+  // A mask of eight bits is a float exactly.
+  draw.offset.w = static_cast<float>(light.occluders);
   draw.light = glm::vec4(light.toStar, light.scale);
   draw.ownSun = light.sunColor ? glm::vec4(*light.sunColor, 1.0f) : glm::vec4(0.0f);
   draw.emission = glm::vec4(light.emission, light.ambient);

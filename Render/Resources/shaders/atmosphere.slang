@@ -34,6 +34,9 @@ struct AtmosphereConstants {
   float4 rayX;
   float4 rayY;
   float4 rayZ;
+  // The star and the spheres that can shadow the air (ADR 028): xyz the middle from the camera in the same axes, w the radius, metres; the first sphere with no radius ends the list.
+  float4 star;
+  float4 occluders[4];
 };
 
 struct Push {
@@ -289,6 +292,56 @@ float4 multiScatterFragment(FullscreenOutput input) : SV_Target {
   return float4(psi, 1.0);
 }
 
+// ---- Eclipses (ADR 028): what a sphere takes of the star's disk; the twin of `stars::visibleFraction` and of the scene shader's, in single precision ----
+
+// `a - sin a cos a`: a circle's segment of half angle `a` over the radius squared; below 0.3 from its series, where the two terms nearly cancel.
+float circleSegment(float a) {
+  if (a < 0.3) {
+    float a2 = a * a;
+    return a * a2 * (2.0 / 3.0 - a2 * (2.0 / 15.0 - a2 * (4.0 / 315.0)));
+  }
+  return a - sin(a) * cos(a);
+}
+
+// The fraction of a disk of angular radius `r` that one of angular radius `big` covers when their middles are `d` apart.
+float coveredFraction(float r, float big, float d) {
+  if (d >= r + big) {
+    return 0.0;
+  }
+  if (d <= big - r) {
+    return 1.0;
+  }
+  if (d <= r - big) {
+    return (big / r) * (big / r);
+  }
+  float x = ((d - big) * (d + big) + r * r) / (2.0 * d);
+  float y = sqrt(max((r - x) * (r + x), 0.0));
+  float ratio = big / r;
+  return saturate((circleSegment(atan2(y, x)) + ratio * ratio * circleSegment(atan2(y, d - x))) / pi);
+}
+
+// What is visible of the star from `point` (from the camera) past the spheres that can shadow the air.
+float starVisible(AtmosphereConstants *c, float3 point) {
+  float visible = 1.0;
+  [loop]
+  for (uint i = 0; i < 4; ++i) {
+    float4 occluder = c->occluders[i];
+    if (!(occluder.w > 0.0)) {
+      break;
+    }
+    float3 toStar = c->star.xyz - point;
+    float starDistance = length(toStar);
+    float3 to = occluder.xyz - point;
+    float distance = length(to);
+    if (!(distance < starDistance)) {
+      continue;
+    }
+    float apart = 2.0 * asin(saturate(0.5 * length(toStar / starDistance - to / distance)));
+    visible *= 1.0 - coveredFraction(asin(saturate(c->star.w / starDistance)), asin(saturate(occluder.w / distance)), apart);
+  }
+  return visible;
+}
+
 // ---- The composite ----
 
 [shader("fragment")]
@@ -367,6 +420,8 @@ float4 compositeFragment(FullscreenOutput input) : SV_Target {
       float3 psi = textures[NonUniformResourceIndex(push.multiScatter)].SampleLevel(samplers[NonUniformResourceIndex(push.sampler)], multiScatterUv(a, rp, sunMu), 0.0).rgb;
       source += psi * (rayleigh + mie);
     }
+    // What a sphere takes of the star's light at the sample, from the light scattered once and many times over alike (ADR 028 section C).
+    source *= starVisible(c, view * (tc + s));
     radiance += throughput * stepIntegral(source, extinction, stepT, dt);
     throughput *= stepT;
   }
@@ -374,7 +429,7 @@ float4 compositeFragment(FullscreenOutput input) : SV_Target {
   if (depth == 0.0 && !planet) {
     // The sun's disk, over the sky only: the radiance that makes its illuminance over its solid angle, as the air leaves it, held under what a half float holds.
     float radius = c->sun.w;
-    if (viewSun > cos(radius)) {
+    if (radius > 0.0 && viewSun > cos(radius)) {
       float3 disk = c->sunLight.xyz / (pi * radius * radius) * throughput;
       color += min(disk, float3(60000.0, 60000.0, 60000.0));
     }

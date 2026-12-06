@@ -63,6 +63,7 @@ constexpr char const *planetScene = "scenes/planet.scene.json";
 /** The two scenes that name a system (ADR 022), which `--scene-check` also runs: the real one and the invented one. */
 constexpr char const *solScene = "scenes/sol.scene.json";
 constexpr char const *aureliaScene = "scenes/aurelia.scene.json";
+constexpr char const *eclipseScene = "scenes/eclipse.scene.json";
 
 /** Take this program's options out of the arguments and leave the others; the error is a sentence for the user. */
 std::expected<GameArguments, std::string> takeGameArguments(std::vector<std::string> &arguments) {
@@ -228,7 +229,7 @@ int main(int argc, char **argv) {
                  "  --stress              with --window: resize, minimize and change the present mode on a schedule\n"
                  "  --debug-ui            with --window: open the Frame, Render graph and Console windows (F1 shows and hides them)\n"
                  "  --scene               the first scene in a window: a star, a planet, a moon and cubes, with a fly camera (implies --window)\n"
-                 "  --scene-file PATH     with --scene: the scene file, a path in the base game's folder (default scenes/demo.scene.json; scenes/planet.scene.json is a planet, scenes/sol.scene.json the real solar system, scenes/aurelia.scene.json an invented one)\n"
+                 "  --scene-file PATH     with --scene: the scene file, a path in the base game's folder (default scenes/demo.scene.json; scenes/planet.scene.json is a planet, scenes/sol.scene.json the real solar system, scenes/aurelia.scene.json an invented one, scenes/eclipse.scene.json a total eclipse of the Sun)\n"
                  "  --scene-check         the scenes' checks (the first scene's, the planet's and the two systems') with no window or GPU (exit 1 if one fails)\n";
     return 0;
   }
@@ -270,7 +271,7 @@ int main(int argc, char **argv) {
   if (game->sceneCheck) {
     int const demo = game::runSceneCheck(application, defaultScene);
     int const planet = game::runPlanetCheck(application, planetScene);
-    int const systems = game::runSystemCheck(application, solScene, aureliaScene);
+    int const systems = game::runSystemCheck(application, solScene, aureliaScene, eclipseScene);
     return demo == 0 && planet == 0 && systems == 0 ? 0 : 1;
   }
   if (game->scene && game->stress) {

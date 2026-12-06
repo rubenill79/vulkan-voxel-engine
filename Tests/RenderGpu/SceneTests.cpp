@@ -51,6 +51,7 @@
 #include "Rings/RingPass.hpp"
 #include "Scene/ScenePass.hpp"
 #include "Stars/BodyLight.hpp"
+#include "Stars/Eclipse.hpp"
 #include "Stars/Photometry.hpp"
 #include "Stars/Rings.hpp"
 #include "Stars/StarPass.hpp"
@@ -4813,4 +4814,330 @@ TEST_CASE("the_rings_shader_reads_the_structure_the_c_plus_plus_side_writes_in_t
   CHECK(source.find("uint scene;") < source.find("uint depth;"));
   CHECK(source.find("static const float maxRadiance = 60000.0;") != std::string::npos);
   CHECK(scene::maxSceneRadiance == 60000.0f);
+}
+
+// ---- Eclipses (Docs/adr/028-eclipses.md): the scene's and the atmosphere's shaders against `stars::visibleFraction` ----
+
+namespace {
+
+/** Spheres in the world's axes, which are the camera's frame's in these tests (the camera is in the root frame and not turned). */
+struct Spheres {
+  stars::Ball star;
+  std::vector<stars::Ball> occluders;
+};
+
+scene::EclipseSpheres sphereBlock(Spheres const &spheres, glm::dvec3 const &camera) {
+  scene::EclipseSpheres block;
+  block.star = glm::vec4(glm::vec3(spheres.star.centre - camera), static_cast<float>(spheres.star.radius));
+  for (std::size_t i = 0; i < spheres.occluders.size(); ++i) {
+    block.occluders[i] = glm::vec4(glm::vec3(spheres.occluders[i].centre - camera), static_cast<float>(spheres.occluders[i].radius));
+  }
+  return block;
+}
+
+/** A sphere of angular radius `angle` at `distance` from the origin, `toward` (a unit vector). */
+stars::Ball sphereAt(glm::dvec3 const &toward, double distance, double angle) { return {toward * distance, distance * std::sin(angle)}; }
+
+glm::dvec3 turnedFromZ(double alongX, double alongY) { return glm::normalize(glm::dvec3(std::tan(alongX), std::tan(alongY), 1.0)); }
+
+std::vector<stars::Ball> named(Spheres const &spheres, std::uint32_t mask) {
+  std::vector<stars::Ball> list;
+  for (std::size_t i = 0; i < spheres.occluders.size(); ++i) {
+    if ((mask & (1u << i)) != 0) {
+      list.push_back(spheres.occluders[i]);
+    }
+  }
+  return list;
+}
+
+struct Shadowed {
+  /** The pixels of the quad compared, and those whose byte is more than 2 from the model's. */
+  std::uint32_t compared = 0;
+  std::uint32_t off = 0;
+  /** The least and the most visible by the model among them. */
+  double least = 1.0;
+  double most = 0.0;
+  double worst = 0.0;
+};
+
+/**
+ * A white quad of side `2 halfSide` at the origin facing +z, seen from `(0, 0, 2 halfSide)` with a 90 degree field (it covers the middle half of the picture), lit straight on with a sun of 1 and
+ * an ambient of `ambient`: each pixel of it is to show `ambient + visible`, the model's from the point it sees.
+ */
+Shadowed shadowQuad(SceneStage &stage, double halfSide, Spheres const &spheres, std::uint32_t mask, float ambient) {
+  Camera camera = frontCamera();
+  camera.position = {0.0, 0.0, 2.0 * halfSide};
+  Sun sun = straightOn();
+  sun.ambient = glm::vec3(ambient);
+  sun.eclipse = sphereBlock(spheres, camera.position);
+  Item item{"models/white.gltf", {}, glm::vec4(1.0f)};
+  item.placement.scale = halfSide;
+  item.light.occluders = mask;
+  Shot const shot = stage.settle(camera, {item}, sun);
+  REQUIRE(shot.stats.drawn == 1);
+  std::vector<stars::Ball> const list = named(spheres, mask);
+  Shadowed result;
+  for (std::uint32_t y = 0; y < stage.pixelHeight; ++y) {
+    for (std::uint32_t x = 0; x < stage.pixelWidth; ++x) {
+      glm::dvec3 const direction = viewOf(camera, x, y, stage.pixelWidth, stage.pixelHeight);
+      glm::dvec3 const point = camera.position + direction * (-camera.position.z / direction.z);
+      if (std::max(std::abs(point.x), std::abs(point.y)) > 0.97 * halfSide) {
+        continue;
+      }
+      double const visible = stars::visibleFraction(point, spheres.star, list);
+      double const expected = static_cast<double>(ambient) + visible;
+      Pixel const got = stage.pixel(shot, x, y);
+      ++result.compared;
+      result.least = std::min(result.least, visible);
+      result.most = std::max(result.most, visible);
+      result.off += near(got, shownColor(expected, expected, expected), 2) ? 0u : 1u;
+      result.worst = std::max(result.worst, std::abs(decodeShown(got.g, 1.0) - expected));
+    }
+  }
+  return result;
+}
+
+} // namespace
+
+TEST_CASE("a_quad_behind_spheres_shows_from_each_of_its_points_what_the_model_says_is_visible_of_the_star") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets, StageOptions{.width = 64, .height = 64});
+  // A star of 0.02 radians a thousand away, and spheres a hundred away: across the quad of side 2 the angle to them turns by 0.02 radians.
+  stars::Ball const star = sphereAt({0.0, 0.0, 1.0}, 1000.0, 0.02);
+  Spheres const wider{star, {sphereAt(turnedFromZ(0.004, 0.0025), 100.0, 0.025)}};
+  Spheres const narrower{star, {sphereAt(turnedFromZ(-0.004, 0.001), 100.0, 0.012)}};
+  // A sphere sixty times the star's angle, its edge through the middle of the quad.
+  Spheres const edge{star, {sphereAt({std::sin(1.2), 0.0, std::cos(1.2)}, 100.0, 1.2)}};
+  Spheres const two{star, {sphereAt(turnedFromZ(0.012, 0.0), 100.0, 0.018), sphereAt(turnedFromZ(-0.012, 0.004), 80.0, 0.018)}};
+  struct Case {
+    char const *name;
+    Spheres spheres;
+    std::uint32_t mask;
+    float ambient;
+    double least;
+    double most;
+  };
+  Case const cases[] = {
+      {"a wider sphere: an umbra and a penumbra, and the ambient light under them", wider, 1, 0.2f, 0.0, 0.33},
+      {"a narrower sphere: a ring of the star left", narrower, 1, 0.0f, 0.64, 0.76},
+      {"a straight edge", edge, 1, 0.0f, 0.0, 1.0},
+      {"two spheres", two, 3, 0.1f, 0.13, 0.4},
+  };
+  for (Case const &c : cases) {
+    CAPTURE(c.name);
+    Shadowed const seen = shadowQuad(stage, 1.0, c.spheres, c.mask, c.ambient);
+    MESSAGE(c.name, ": ", seen.compared, " pixels, ", seen.off, " off, visible from ", seen.least, " to ", seen.most, ", worst ", seen.worst);
+    CHECK(seen.compared > 900);
+    CHECK(seen.off == 0);
+    CHECK(seen.worst < 0.03);
+    CHECK(seen.least <= c.least + 0.05);
+    CHECK(seen.most >= c.most - 0.05);
+  }
+
+  // The mask says which spheres apply: with none the quad is lit whole, with the second alone it takes the second's shadow, whatever else the frame lists.
+  Spheres const both{star, {wider.occluders[0], narrower.occluders[0]}};
+  Shadowed const none = shadowQuad(stage, 1.0, both, 0, 0.0f);
+  CHECK(none.off == 0);
+  CHECK(none.least == 1.0);
+  Shadowed const second = shadowQuad(stage, 1.0, both, 2, 0.0f);
+  CHECK(second.off == 0);
+  CHECK(second.least > 0.5);
+  CHECK(second.least < 0.8);
+  // A sphere behind the star takes nothing, though it is wide enough to hide it from every point.
+  Spheres const beyond{star, {sphereAt({0.0, 0.0, 1.0}, 3000.0, 0.1)}};
+  Shadowed const unshadowed = shadowQuad(stage, 1.0, beyond, 1, 0.0f);
+  CHECK(unshadowed.off == 0);
+  CHECK(unshadowed.least == 1.0);
+
+  // Each of the eight places of the frame's list is read by its own bit.
+  for (std::size_t slot = 0; slot < scene::maxOccluders; ++slot) {
+    CAPTURE(slot);
+    Spheres listed{star, {}};
+    listed.occluders.assign(scene::maxOccluders, sphereAt({1.0, 0.0, 0.0}, 100.0, 0.01));
+    listed.occluders[slot] = narrower.occluders[0];
+    Shadowed const one = shadowQuad(stage, 1.0, listed, 1u << slot, 0.0f);
+    CHECK(one.off == 0);
+    CHECK(one.least < 0.8);
+  }
+
+  // Each draw has its own mask.
+  Camera const camera = frontCamera();
+  Sun sun = straightOn();
+  sun.eclipse = sphereBlock(Spheres{star, {sphereAt({0.0, 0.0, 1.0}, 100.0, 0.05)}}, camera.position);
+  Item left{"models/white.gltf", {}, glm::vec4(0.5f, 0.5f, 0.5f, 1.0f)};
+  left.placement.scale = 0.4;
+  left.placement.position = {-0.6, 0.0, 0.0};
+  Item right = left;
+  right.placement.position = {0.6, 0.0, 0.0};
+  right.light.occluders = 1;
+  Shot const pair = stage.settle(camera, {left, right}, sun);
+  REQUIRE(pair.stats.drawn == 2);
+  CHECK(near(stage.pixel(pair, 22, 32), shownColor(0.5, 0.5, 0.5), 2));
+  CHECK(near(stage.pixel(pair, 42, 32), shownColor(0.0, 0.0, 0.0), 2));
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+TEST_CASE("the_moons_shadow_on_a_ground_of_planet_size_is_the_models_in_single_precision") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.putQuad("white", "[1,1,1,1]");
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  SceneStage stage(world, assets, StageOptions{.width = 96, .height = 96});
+  // A ground 8,000 km across facing the Sun, 1 AU away; the Moon at perigee and at apogee over a point 1,200 km east of its middle.
+  stars::Ball const sun{{0.0, 0.0, 1.495978707e11}, 6.957e8};
+  struct Case {
+    char const *name;
+    double distance;
+    double least;
+  };
+  for (Case const c : {Case{"the Moon at perigee", 3.633e8, 0.05}, Case{"the Moon at apogee", 4.055e8, 0.2}}) {
+    CAPTURE(c.name);
+    Spheres const spheres{sun, {{{1.2e6, -0.7e6, c.distance}, 1.7374e6}}};
+    Shadowed const seen = shadowQuad(stage, 4.0e6, spheres, 1, 0.0f);
+    MESSAGE(c.name, ": ", seen.compared, " pixels, ", seen.off, " off, visible from ", seen.least, " to ", seen.most, ", worst ", seen.worst);
+    CHECK(seen.compared > 2000);
+    CHECK(seen.off == 0);
+    CHECK(seen.worst < 0.02);
+    CHECK(seen.least < c.least + 0.1);
+    CHECK(seen.most == 1.0);
+  }
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
+}
+
+namespace {
+
+/** The sky of `view` with the spheres `spheres` (the star first among the camera-relative world: positions from the observer, the reference's axes being the camera's frame's) over it. */
+struct EclipsedSky {
+  double worst = 0.0;
+  double peak = 0.0;
+  /** The brightest expected channel with no sphere, over the same pixels. */
+  double open = 0.0;
+};
+
+EclipsedSky compareEclipsedSky(SceneStage &stage, AirView const &view, Spheres const &spheres, std::vector<SkyPixel> const &pixels) {
+  atmosphere::Shell const shell = atmosphere::shellOf(view.desc, airPlanetRadius);
+  glm::dvec3 const illuminance = glm::dvec3(view.sun.color) * std::numbers::pi;
+  EclipsedSky result;
+  std::vector<glm::dvec3> expected;
+  for (SkyPixel const &pixel : pixels) {
+    atmosphere::SkyQuery query;
+    query.height = view.height;
+    query.view = viewOf(view.camera, pixel.x, pixel.y, stage.pixelWidth, stage.pixelHeight);
+    query.sun = glm::normalize(glm::dvec3(view.sun.direction));
+    query.steps = 192;
+    result.open = std::max(result.open, largestOf(illuminance * atmosphere::skyReference(view.desc, shell, query).inScattered));
+    query.visible = [&spheres](glm::dvec3 const &from) { return stars::visibleFraction(from, spheres.star, spheres.occluders); };
+    expected.push_back(illuminance * atmosphere::skyReference(view.desc, shell, query).inScattered);
+    result.peak = std::max(result.peak, largestOf(expected.back()));
+  }
+  stage.atmosphereFrame = frameOf(view);
+  stage.atmosphereFrame->eclipse = sphereBlock(spheres, glm::dvec3(0.0));
+  stage.atmosphereFrame->occluders = (1u << spheres.occluders.size()) - 1u;
+  stage.atmosphereFrame->sunDisk = false;
+  double const exposure = 0.5 / std::max(result.peak, 1e-9);
+  Shot const shot = stage.settle(view.camera, {}, view.sun, static_cast<float>(exposure));
+  REQUIRE(shot.presented);
+  for (std::size_t i = 0; i < pixels.size(); ++i) {
+    Pixel const shown = stage.pixel(shot, pixels[i].x, pixels[i].y);
+    glm::dvec3 const actual(decodeShown(shown.r, exposure), decodeShown(shown.g, exposure), decodeShown(shown.b, exposure));
+    for (int c = 0; c < 3; ++c) {
+      result.worst = std::max(result.worst, std::abs(actual[c] - expected[i][c]) / (expected[i][c] + 0.05 * result.peak));
+    }
+  }
+  return result;
+}
+
+} // namespace
+
+TEST_CASE("the_sky_under_the_moon_is_the_reference_with_what_is_visible_of_the_sun_at_each_point_of_the_path") {
+  GPU_WORLD(world);
+  SceneWorld assets;
+  assets.start();
+  if (noCompiler(assets)) {
+    return;
+  }
+  REQUIRE(airShaderOk(assets));
+  SceneStage stage(world, assets, StageOptions{.width = airSide, .height = airSide});
+  stage.useAtmosphere(world);
+  auto const moonBefore = [](AirView const &view, glm::dvec3 const &under, double distance) {
+    glm::dvec3 const sun = glm::normalize(glm::dvec3(view.sun.direction));
+    return Spheres{{under + sun * 1.495978707e11, 6.957e8}, {{under + sun * distance, 1.7374e6}}};
+  };
+
+  // Total eclipse from the ground, the sun 56 degrees up toward -X: the sky away from it, toward it and along the horizon.
+  AirView day;
+  day.sun = sunAt(90.0, 56.0, glm::vec3(1.0f));
+  day.camera = lookingAt(-90.0, 35.0, 90.0f);
+  Spheres const total = moonBefore(day, glm::dvec3(0.0), 3.633e8);
+  EclipsedSky const away = compareEclipsedSky(stage, day, total, columnOfSky(4, 60, 4));
+  MESSAGE("totality, away from the sun: worst ", away.worst, ", peak ", away.peak, " of ", away.open, " with no moon");
+  CHECK(away.peak < 0.2 * away.open);
+  CHECK(away.peak > 1e-4 * away.open);
+  CHECK(away.worst < 0.05);
+  AirView toward = day;
+  toward.camera = lookingAt(90.0, 20.0, 90.0f);
+  EclipsedSky const into = compareEclipsedSky(stage, toward, total, columnOfSky(4, 60, 4));
+  MESSAGE("totality, toward the sun: worst ", into.worst, ", peak ", into.peak, " of ", into.open);
+  CHECK(into.worst < 0.05);
+
+  // A partial eclipse, the shadow 1,500 km off: the sky dimmed and shaded across.
+  Spheres const partial = moonBefore(day, {1.5e6, 0.0, 0.0}, 3.633e8);
+  EclipsedSky const part = compareEclipsedSky(stage, toward, partial, columnOfSky(4, 60, 4));
+  MESSAGE("partial: worst ", part.worst, ", peak ", part.peak, " of ", part.open);
+  CHECK(part.worst < 0.04);
+  CHECK(part.peak < 0.8 * part.open);
+  CHECK(part.peak > 0.3 * part.open);
+
+  // An annular eclipse: the Moon at apogee is smaller than the Sun, and the ring it leaves lights the air.
+  EclipsedSky const ring = compareEclipsedSky(stage, toward, moonBefore(day, glm::dvec3(0.0), 4.055e8), columnOfSky(4, 60, 4));
+  MESSAGE("annular: worst ", ring.worst, ", peak ", ring.peak, " of ", ring.open);
+  CHECK(ring.worst < 0.05);
+  CHECK(ring.peak > 2.0 * into.peak);
+  CHECK(ring.peak < 0.5 * ring.open);
+
+  // Two spheres each take their share, and one beyond the star takes nothing, though it is wide enough to hide it.
+  glm::dvec3 const sunward = glm::normalize(glm::dvec3(day.sun.direction));
+  Spheres several = partial;
+  several.occluders.push_back({glm::dvec3(-1.5e6, 0.0, 0.0) + sunward * 3.9e8, 1.7374e6});
+  several.occluders.push_back({sunward * 3.0e11, 3.0e9});
+  EclipsedSky const both = compareEclipsedSky(stage, toward, several, columnOfSky(4, 60, 4));
+  MESSAGE("two spheres and one behind: worst ", both.worst, ", peak ", both.peak, " against ", part.peak, " with one");
+  CHECK(both.worst < 0.05);
+  CHECK(both.peak < 0.9 * part.peak);
+  CHECK(both.peak > 0.1 * part.peak);
+
+  // From 2,000 km up, looking down at the shadow on the planet: the air over the umbra is dark.
+  AirView above;
+  above.height = 2.0e6;
+  above.sun = sunAt(90.0, 90.0, glm::vec3(1.0f));
+  above.camera = lookingAt(0.0, -90.0, 70.0f);
+  Spheres const under = moonBefore(above, {0.0, -2.0e6, 0.0}, 3.633e8);
+  std::vector<SkyPixel> row;
+  for (std::uint32_t x = 4; x < airSide; x += 4) {
+    row.push_back({x, airSide / 2, std::nullopt, glm::dvec3(0.0)});
+  }
+  EclipsedSky const spot = compareEclipsedSky(stage, above, under, row);
+  MESSAGE("from above: worst ", spot.worst, ", peak ", spot.peak, " of ", spot.open);
+  CHECK(spot.worst < 0.04);
+  CHECK(spot.peak < 0.9 * spot.open);
+
+  // A pixel aimed exactly at the Sun: with spheres given, the air draws no disk of its own (the star is a body there), and the pixel holds the sky alone.
+  SceneStage odd(world, assets, StageOptions{.width = 65, .height = 65});
+  odd.useAtmosphere(world);
+  AirView straight;
+  straight.sun = sunAt(0.0, 90.0, glm::vec3(1.0f));
+  straight.camera = lookingAt(0.0, 90.0, 40.0f);
+  EclipsedSky const bare = compareEclipsedSky(odd, straight, Spheres{{{0.0, 1.495978707e11, 0.0}, 6.957e8}, {}}, {{32, 32, std::nullopt, glm::dvec3(0.0)}, {20, 20, std::nullopt, glm::dvec3(0.0)}});
+  MESSAGE("straight at the sun: worst ", bare.worst, ", peak ", bare.peak);
+  CHECK(bare.worst < 0.05);
+  CHECK_MESSAGE(world.validationMessages() == 0, world.validationText());
 }

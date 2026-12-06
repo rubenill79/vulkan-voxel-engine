@@ -1,0 +1,49 @@
+// A total eclipse of the Sun over the colony (Docs/adr/028-eclipses.md): `Game --scene --scene-file scenes/eclipse.scene.json`. It is the solar system of `sol.scene.json` with the clock started on
+// 1 August 2008, about a minute before the Moon covers the Sun at the colony: the engine's own model has the eclipse of that day (the real one crossed Siberia; the Moon here is within 1.5 degrees
+// of its place, ADR 023, so the shadow is not where the real one was). The ground and the sky darken, the exposure rises and the brightest stars and planets come out; totality at the colony is a
+// minute long. `,` slows the clock to a stop, `.` speeds it up; the keys 1 to 7 go to the places below.
+{
+  "system": "systems/sol.system.json",
+  // Totality at the colony is from 270,852,501 to 270,852,562 s after J2000.0.
+  "startSeconds": 270852440.0,
+
+  // Positions are in the Earth's body frame, metres from its centre. The Sun is 25 degrees over the colony's horizon, toward (0.6166, 0.7247, 0.3075) in that frame: the first two places look at it.
+  "places": [
+    {"name": "The eclipse from the ground", "frame": "earth.body", "position": [-1818507.7, 2979865.2, 5331447.1], "lookAt": [-1817891.1, 2980589.9, 5331754.6]},
+    {"name": "3 km up", "frame": "earth.body", "position": [-1824485, 2978141, 5333955], "lookAt": [-1818318.6, 2985387.9, 5337030.2]},
+    {"name": "300 km up", "frame": "earth.body", "position": [-2416277, 2807589, 5582428], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "The shadow from 3,000 km", "frame": "earth.body", "position": [-2674589, 4382667, 7841281], "lookAt": [-1818507, 2979864, 5331445]},
+    {"name": "The Earth from the Sun's side", "frame": "earth.body", "position": [18499350, 21740820, 9225570], "lookAt": [0, 0, 0]},
+    {"name": "On the ground", "frame": "earth.body", "position": [-1818507.7, 2979865.2, 5331447.1], "lookAt": [-1818473.0, 2979885.1, 5331445.4]},
+    {"name": "1 AU out", "frame": "sol", "position": [0, -1.5e11, 3.0e10], "lookAt": [0, 0, 0]}
+  ],
+
+  // The far terrain of the Earth, as `sol.scene.json` has it.
+  "planet": {
+    "body": "earth",
+    "graph": "generators/planet.generator.json",
+    "output": "height",
+    "seaLevel": 0.0,
+    "hasSea": true,
+    "lowestHeight": -3000.0,
+    "highestHeight": 7500.0,
+    "steepestSlope": 0.15,
+    "seed": 1337,
+    "cells": 64,
+    "finestLevel": 18,
+    "pixelsPerCell": 4.0,
+    "tileMemoryMb": 512,
+    "ramp": "textures/height-ramp-marked.png",
+    "tint": [1, 1, 1],
+    "voxels": {"home": [-0.285360507, 0.467600896, 0.836611489], "loadRadius": 192.0, "handOverDrop": 2.0, "memoryMb": 512}
+  },
+
+  // The sky of `sol.scene.json`: the exposure follows the light, and under totality the stars come out.
+  "stars": {
+    "catalogue": "",
+    "procedural": {"seed": 1, "count": 30000, "brightest": -1.0, "faintest": 8.0, "slope": 0.5, "band": 0.6, "bandPole": [-0.8676, -0.1984, 0.456], "bandWidth": 12.0, "colourMean": 0.6, "colourSpread": 0.45},
+    "limitingMagnitude": 6.5,
+    "psfSigma": 0.75,
+    "maxExposure": 8000.0
+  }
+}

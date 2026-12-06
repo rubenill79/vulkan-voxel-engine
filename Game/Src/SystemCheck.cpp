@@ -24,9 +24,13 @@
 #include "Planet/Planet.hpp"
 #include "SceneBodies.hpp"
 #include "SceneCheck.hpp"
+#include "SceneAtmosphere.hpp"
 #include "SceneData.hpp"
+#include "SceneEclipses.hpp"
 #include "SceneState.hpp"
 #include "Stars/BodyLight.hpp"
+#include "Stars/Eclipse.hpp"
+#include "Stars/Photometry.hpp"
 #include "Stars/Rings.hpp"
 #include "Universe/Bodies.hpp"
 #include "Universe/BodyPhysics.hpp"
@@ -727,6 +731,339 @@ void checkBodyRings(Checker &check, SceneFile const &file, universe::SystemFile 
         "rings: none for a body with no pole, for views that stop short of it, for a system that does, or for none");
 }
 
+/** The bit of `body`'s sphere in the masks of `shadows`; 0 when it has no place. */
+std::uint32_t bitOf(SceneShadows const &shadows, std::size_t body) {
+  auto const found = std::ranges::find(shadows.slots, body);
+  return found == shadows.slots.end() ? 0u : 1u << static_cast<std::uint32_t>(found - shadows.slots.begin());
+}
+
+/**
+ * Who is given which sphere (ADR 028), in a made system whose bodies stand in two lines from the star at the clock's zero: along one, bodies 2, 3 and 4 at 10, 15 and 30 million km; along the
+ * other, a quarter turn on, body 1 at 20 million km, with body 5 between it and the star and body 6 beyond it. The camera and a box are just behind body 1.
+ */
+void checkShadowOrder(Checker &check) {
+  universe::BodyEntry star;
+  star.name = "star";
+  star.kind = universe::BodyKind::Star;
+  star.radius = 7.0e8;
+  star.gm = 1.3e20;
+  star.bondAlbedo = 0.0;
+  star.luminosity = 3.8e26;
+  auto const planetAt = [](char const *name, double distance, double anomaly, double radius) {
+    universe::BodyEntry body;
+    body.name = name;
+    body.parent = "star";
+    body.radius = radius;
+    body.gm = 1.0e14;
+    universe::BodyOrbit orbit;
+    orbit.semiMajorAxis = distance;
+    orbit.meanAnomalyAtEpoch = anomaly;
+    body.orbit = orbit;
+    return body;
+  };
+  universe::SystemFile made;
+  made.plane = {0.0, 90.0};
+  made.bodies = {star,
+                 planetAt("lone", 2.0e10, 90.0, 5.0e8),
+                 planetAt("near", 1.0e10, 0.0, 5.0e8),
+                 planetAt("mid", 1.5e10, 0.0, 5.0e8),
+                 planetAt("outer", 3.0e10, 0.0, 2.0e8),
+                 planetAt("inner", 1.0e10, 90.0, 3.0e8),
+                 planetAt("beyond", 3.0e10, 90.0, 1.0e8)};
+  SceneFile file;
+  file.system = "systems/made.system.json";
+  std::expected<World, std::string> const bare = buildWorld(file, &made);
+  if (!bare) {
+    check(false, "eclipse: the made system's scene builds: " + bare.error());
+    return;
+  }
+  universe::FrameId const root = *bare->frames.find(bare->system->bodies.front().orbitFrame);
+  std::vector<universe::Pose> locals(bare->frames.tree.size());
+  bare->frames.tree.evaluateLocal(universe::Time{}, locals);
+  glm::dvec3 const lone = bare->frames.tree.transform(locals, glm::dvec3(0.0), *bare->frames.find(bare->system->bodies[1].orbitFrame), root);
+  glm::dvec3 const behind = lone + lone / lengthOf(lone) * 1.0e9;
+
+  SceneObject box;
+  box.name = "box";
+  box.frame = bare->system->bodies.front().orbitFrame;
+  box.position = behind;
+  box.scale = 10.0;
+  file.objects.push_back(box);
+  std::expected<World, std::string> const built = buildWorld(file, &made);
+  if (!built) {
+    check(false, "eclipse: the made system's scene builds with a box: " + built.error());
+    return;
+  }
+  World const &world = *built;
+  universe::FrameTree const &tree = world.frames.tree;
+  scene::Camera camera;
+  camera.frame = root;
+  camera.position = behind;
+  std::vector<BodyView> const views = viewBodies(world, tree, locals, camera, 1440);
+  SceneShadows const shadows = sceneShadows(world, tree, locals, camera, views, std::nullopt);
+  auto const maskOfBody = [&](std::size_t body) {
+    auto const proxy = std::ranges::find_if(world.objects, [body](ResolvedObject const &object) { return object.body == body; });
+    return shadows.maskOf(static_cast<std::size_t>(proxy - world.objects.begin()));
+  };
+  auto const bits = [&](std::initializer_list<std::size_t> bodies) {
+    std::uint32_t mask = 0;
+    for (std::size_t body : bodies) {
+      std::uint32_t const bit = bitOf(shadows, body);
+      if (bit == 0u) {
+        return 0xffffffffu;
+      }
+      mask |= bit;
+    }
+    return mask;
+  };
+  check(views.size() == 7 && std::ranges::none_of(views, [](BodyView const &view) { return view.point; }), "eclipse: in the made system every body is wide enough to be a sphere");
+  check(maskOfBody(1) == bits({5}) && maskOfBody(3) == bits({2}) && maskOfBody(4) == bits({2, 3}) && maskOfBody(6) == bits({1, 5}),
+        std::format("eclipse: each proxy is given the spheres between it and the star and no other: {}, {}, {} and {}", maskOfBody(1), maskOfBody(3), maskOfBody(4), maskOfBody(6)));
+  check(maskOfBody(0) == 0u && maskOfBody(2) == 0u && maskOfBody(5) == 0u, "eclipse: and the star and the two nearest it are given none");
+  std::size_t const placed = static_cast<std::size_t>(std::ranges::find(world.objects, "box", &ResolvedObject::name) - world.objects.begin());
+  check(placed < world.objects.size() && shadows.maskOf(placed) == bits({1, 5}), "eclipse: a box behind the first body is given it and the one between");
+  check(shadows.atCamera == 0.0 && shadows.cameraFactor == 0.0 && shadows.ground == 0u && shadows.air == 0u, "eclipse: and the camera there has no star: the first body covers all of it");
+
+  std::vector<universe::BodyInfo> const &bodies = world.system->bodies;
+  auto const ball = [&](std::size_t body) { return stars::Ball{tree.transform(locals, glm::dvec3(0.0), *world.frames.find(bodies[body].orbitFrame), root), bodies[body].radius}; };
+  auto const formula = [&](std::size_t body) {
+    glm::dvec3 const here = ball(body).centre;
+    return stars::bodyIrradianceRatio(bodies[body], bodies.front().luminosity, stars::bodyGeometry(ball(0).centre - here, behind - here, bodies[body].pole));
+  };
+  auto const keptOf = [&](std::size_t body) { return views[body].ratio / formula(body); };
+  check(std::abs(keptOf(2) - 1.0) < 1e-12 && std::abs(keptOf(5) - 1.0) < 1e-12, std::format("eclipse: a body with nothing between it and the star has its formula's light, itself not counted ({}, {})", keptOf(2), keptOf(5)));
+  stars::Ball const small[] = {ball(5)};
+  double const ofLone = stars::litDiskVisible(ball(1), behind, ball(0), small, 40000);
+  check(ofLone > 0.1 && ofLone < 0.95 && std::abs(keptOf(1) - ofLone) < 0.02, std::format("eclipse: the first body keeps what the one between leaves it ({:.4f}, {:.4f})", keptOf(1), ofLone));
+  check(views[6].ratio == 0.0 && views[4].ratio == 0.0, "eclipse: and those behind a wider one have none");
+}
+
+/**
+ * The shadows of the bodies (ADR 028): the total eclipse of the Sun at the colony in the scene made for it, two eclipses of the Moon that the engine's own model has, and who is given which
+ * sphere, from the ground, from the air, from the Moon's shadow and from far behind the Earth.
+ */
+void checkEclipses(Checker &check, SceneFile const &file, universe::SystemFile const &system, SceneFile const &sol) {
+  SceneState state;
+  if (std::expected<void, std::string> const applied = applyWith(state, file, system); !applied) {
+    check(false, "eclipse: the scene applies: " + applied.error());
+    return;
+  }
+  checkScene(check, file, system, state, "eclipse");
+  World const &world = state.world();
+  if (!world.system || !world.planet || !world.planet->atmosphere) {
+    check(false, "eclipse: the scene has a system, a planet and its air");
+    return;
+  }
+  universe::BuiltSystem const &built = *world.system;
+  auto const indexOf = [&](std::string_view name) { return static_cast<std::size_t>(built.find(name) - built.bodies.data()); };
+  std::size_t const moon = indexOf("moon");
+  std::size_t const earth = indexOf("earth");
+  std::optional<atmosphere::AtmosphereDesc> const air = world.planet->atmosphere;
+  constexpr std::uint32_t height = 1440;
+  auto const viewsOf = [](SceneState const &at, std::uint32_t high) { return viewBodies(at.world(), at.tree(), at.locals(), at.camera(), high); };
+  auto const shadowsOf = [&](SceneState const &at, std::optional<atmosphere::AtmosphereDesc> const &with, std::uint32_t high = height) {
+    return sceneShadows(at.world(), at.tree(), at.locals(), at.camera(), viewsOf(at, high), with);
+  };
+  auto const proxyOf = [](World const &of, std::size_t body) {
+    return static_cast<std::size_t>(std::ranges::find_if(of.objects, [body](ResolvedObject const &object) { return object.body == body; }) - of.objects.begin());
+  };
+
+  // The start: a minute before totality, the camera at the colony looking at what is left of the Sun.
+  SceneShadows const before = shadowsOf(state, air);
+  check(before.atCamera > 0.0 && before.atCamera < 0.1, std::format("eclipse: at the start {:.2f}% of the Sun is to be seen from the colony", 100.0 * before.atCamera));
+  glm::dvec3 const forward = universe::rotate(state.camera().orientation, glm::dvec3(0.0, 0.0, -1.0));
+  double const aim = std::acos(std::clamp(glm::dot(forward, glm::dvec3(glm::normalize(state.sunDirection()))), -1.0, 1.0)) / degrees;
+  double const up = sunElevation(state);
+  check(aim < 0.5 && up > 24.0 && up < 27.0, std::format("eclipse: the first place looks at it ({:.2f} degrees off), {:.1f} degrees over the horizon", aim, up));
+
+  universe::Time const started = state.clock();
+  state.step(Controls{}, 92.0);
+  check(std::abs(universe::toSeconds(state.clock()) - universe::toSeconds(started) - 92.0) < 1e-3, "eclipse: 92 s later");
+  SceneShadows const total = shadowsOf(state, air);
+  check(total.atCamera == 0.0, "eclipse: the Moon covers the whole of the Sun at the colony");
+  check(total.slots == std::vector<std::size_t>{moon} && total.ground == 1u && total.air == 1u, "eclipse: the Moon's sphere is the one given, to the ground and to the air, and the Earth's to neither");
+  check(total.objects.size() == world.objects.size() && std::ranges::all_of(total.objects, [](std::uint32_t mask) { return mask == 0u; }),
+        "eclipse: and to no proxy: not the Moon's own, and nothing else is near a line to the Sun");
+  glm::dvec3 const toStar(total.spheres.star);
+  check(lengthOf(toStar / lengthOf(toStar) - glm::dvec3(glm::normalize(state.sunDirection()))) < 1e-4 && total.spheres.star.w == static_cast<float>(built.bodies.front().radius),
+        "eclipse: the star's sphere is toward the light, from the camera in its frame's axes, with the Sun's radius");
+  double const away = lengthOf(glm::dvec3(total.spheres.occluders[0]));
+  check(total.spheres.occluders[0].w == static_cast<float>(built.bodies[moon].radius) && away > 3.6e8 && away < 3.8e8, std::format("eclipse: and the Moon's is {:.0f} km away, with its radius", away / 1000.0));
+  check(total.cameraFactor > 0.001 && total.cameraFactor < 0.15, std::format("eclipse: the camera's light is held up by its surroundings: {:.2f}% of the day's", 100.0 * total.cameraFactor));
+  SceneShadows const airless = shadowsOf(state, std::nullopt);
+  check(airless.air == 0u && airless.ground == 1u && airless.cameraFactor == 0.0 && airless.atCamera == 0.0, "eclipse: with no air the camera has its own share alone, none, and there is no air to give a sphere");
+
+  float const aspect = 16.0f / 9.0f;
+  std::optional<atmosphere::AtmosphereFrame> frame = makeAtmosphereFrame(*world.planet, state.tree(), state.locals(), state.camera(), state.sunDirection(), glm::vec3(1.0f), aspect);
+  check(frame.has_value() && frame->sunDisk && frame->occluders == 0u, "eclipse: an air's frame has a disk of its own and no sphere until it is given them");
+  if (frame) {
+    shadowAir(*frame, world, total);
+    check(!frame->sunDisk && frame->occluders == total.air && frame->eclipse.star == total.spheres.star && frame->eclipse.occluders[0] == total.spheres.occluders[0],
+          "eclipse: in a world with a system it takes the shadows' spheres and mask and gives up the disk");
+    atmosphere::AtmosphereFrame plain = *frame;
+    plain.sunDisk = true;
+    plain.occluders = 0u;
+    shadowAir(plain, World{}, total);
+    check(plain.sunDisk && plain.occluders == 0u, "eclipse: and in a world with none it is left as it was");
+  }
+  SceneShadows const nothing = sceneShadows(World{}, state.tree(), state.locals(), state.camera(), {}, air);
+  check(nothing.objects.empty() && nothing.slots.empty() && nothing.ground == 0u && nothing.air == 0u && nothing.atCamera == 1.0 && nothing.cameraFactor == 1.0 && nothing.maskOf(0) == 0u,
+        "eclipse: a world with no system has no shadows");
+
+  // The Moon's penumbra reaches the planet's air before its highest ground, and that before the sea: the three moments found from the places alone.
+  auto const localsAt = [&](double seconds) {
+    std::vector<universe::Pose> locals(state.tree().size());
+    universe::Time time;
+    time.ticks = universe::durationFromSeconds(seconds).ticks;
+    state.tree().evaluateLocal(time, locals);
+    return locals;
+  };
+  auto const reaches = [&](double seconds, double radius) {
+    std::vector<universe::Pose> const locals = localsAt(seconds);
+    auto const ball = [&](std::size_t body) {
+      return stars::Ball{state.tree().transform(locals, glm::dvec3(0.0), *world.frames.find(built.bodies[body].orbitFrame), world.planet->frame), built.bodies[body].radius};
+    };
+    return stars::mayEclipse(stars::Ball{glm::dvec3(0.0), radius}, ball(0), ball(moon));
+  };
+  double const clearly = file.startSeconds - 6.0 * 3600.0;
+  auto const firstAt = [&](double radius) {
+    double outside = clearly;
+    double inside = file.startSeconds + 92.0;
+    for (int i = 0; i < 60; ++i) {
+      double const middle = 0.5 * (outside + inside);
+      (reaches(middle, radius) ? inside : outside) = middle;
+    }
+    return inside;
+  };
+  double const radius = world.planet->shape.radius;
+  double const atAir = firstAt(radius + air->height);
+  double const atGround = firstAt(radius + world.planet->shape.highestHeight);
+  double const atSea = firstAt(radius);
+  check(!reaches(clearly, radius + air->height) && atGround - atAir > 5.0 && atSea - atGround > 0.5,
+        std::format("eclipse: the penumbra comes to the air {:.1f} s before the highest ground, and to that {:.1f} s before the sea", atGround - atAir, atSea - atGround));
+  auto const givenAt = [&](double seconds) {
+    std::vector<universe::Pose> const locals = localsAt(seconds);
+    std::vector<BodyView> const views = viewBodies(world, state.tree(), locals, state.camera(), height);
+    return sceneShadows(world, state.tree(), locals, state.camera(), views, air);
+  };
+  SceneShadows const inAir = givenAt(0.5 * (atAir + atGround));
+  SceneShadows const onHeights = givenAt(0.5 * (atGround + atSea));
+  check(inAir.ground == 0u && inAir.air != 0u && inAir.air == bitOf(inAir, moon), "eclipse: between the two the air is given the Moon and the ground nothing");
+  check(onHeights.ground != 0u && onHeights.ground == bitOf(onHeights, moon) && onHeights.air == onHeights.ground, "eclipse: and from the highest ground on, both");
+
+  // Above the air the camera has its own share; from far out the Earth is a point, which gets no mask, and its light is less what the Moon covers of it.
+  state.goTo(placeIndex(world, "300 km up"));
+  SceneShadows const above = shadowsOf(state, air);
+  check(above.cameraFactor == above.atCamera && above.ground == bitOf(above, moon) && above.ground != 0u, std::format("eclipse: 300 km up the camera is over the air and has what it sees ({:.1f}%)", 100.0 * above.atCamera));
+  state.goTo(placeIndex(world, "1 AU out"));
+  std::vector<BodyView> const far = viewsOf(state, height);
+  SceneShadows const distant = shadowsOf(state, air);
+  universe::FrameId const root = *world.frames.find(built.bodies.front().orbitFrame);
+  auto const rootPlace = [&](std::string_view name) { return state.tree().transform(state.locals(), glm::dvec3(0.0), *world.frames.find(name), root); };
+  glm::dvec3 const eye = state.tree().transform(state.locals(), state.camera().position, state.camera().frame, root);
+  auto const formula = [&](std::size_t body) {
+    glm::dvec3 const here = rootPlace(built.bodies[body].orbitFrame);
+    return stars::bodyIrradianceRatio(built.bodies[body], built.bodies.front().luminosity,
+                                      stars::bodyGeometry(rootPlace(built.bodies.front().orbitFrame) - here, eye - here, built.bodies[body].pole));
+  };
+  double const earthKept = far[earth].ratio / formula(earth);
+  // What is visible of the Sun over the disk seen lit, from the places by way of the root and with many more samples than a view takes.
+  auto const ballOf = [&](std::size_t body) { return stars::Ball{rootPlace(built.bodies[body].orbitFrame), built.bodies[body].radius}; };
+  stars::Ball const moonOnly[] = {ballOf(moon)};
+  double const seenOfEarth = stars::litDiskVisible(ballOf(earth), eye, ballOf(0), moonOnly, 40000);
+  check(far[earth].point && distant.ground == 0u && distant.air == 0u, "eclipse: from 1 AU the Earth is a point, and its ground and air are given nothing");
+  check(earthKept > 0.8 && earthKept < 0.95 && std::abs(earthKept - seenOfEarth) < 0.003,
+        std::format("eclipse: and the point is {:.4f} of its formula's, what the Moon's shadow leaves of the Sun on it ({:.4f})", earthKept, seenOfEarth));
+  check(std::abs(far[earth].magnitude - stars::magnitudeOfRatio(far[earth].ratio)) < 1e-12, "eclipse: with the magnitude of what is left");
+
+  // An object that is no body: shadowed by the Moon and not by the planet it stands on.
+  SceneFile rigged = file;
+  SceneObject box;
+  box.name = "box";
+  box.frame = "earth.body";
+  box.position = {-1818507.7, 2979865.2, 5331447.1};
+  box.scale = 10.0;
+  rigged.objects.push_back(box);
+  SceneState with;
+  if (std::expected<void, std::string> const applied = applyWith(with, rigged, system); !applied) {
+    check(false, "eclipse: a scene with a box applies: " + applied.error());
+    return;
+  }
+  with.step(Controls{}, 92.0);
+  std::size_t const placed = static_cast<std::size_t>(std::ranges::find(with.world().objects, "box", &ResolvedObject::name) - with.world().objects.begin());
+  SceneShadows const boxed = shadowsOf(with, air);
+  check(placed < boxed.objects.size() && boxed.maskOf(placed) == bitOf(boxed, moon) && boxed.maskOf(placed) != 0u && boxed.maskOf(boxed.objects.size()) == 0u,
+        "eclipse: a box at the colony is given the Moon's sphere and not the Earth's, and a place past the objects none");
+
+  // Eclipses of the Moon that the model has: one with the whole Moon deep in the umbra (2007 August 28) and one with an edge of it out (2008 August 16).
+  auto const solAt = [&](SceneState &at, double seconds) {
+    SceneFile moved = sol;
+    moved.startSeconds = seconds;
+    std::expected<void, std::string> const applied = applyWith(at, moved, system);
+    if (applied) {
+      at.goTo(placeIndex(at.world(), "On the ground"));
+    }
+    return applied.has_value();
+  };
+  SceneState dark;
+  SceneState dim;
+  if (!solAt(dark, 241578940.0) || !solAt(dim, 272202400.0)) {
+    check(false, "eclipse: the solar system's scene applies at other times");
+    return;
+  }
+  std::vector<BodyView> const gone = viewsOf(dark, height);
+  SceneShadows const inShadow = shadowsOf(dark, air);
+  check(gone[moon].ratio == 0.0 && std::isinf(gone[moon].magnitude), "eclipse: in the middle of the Earth's shadow the Moon gives no light");
+  check(inShadow.maskOf(proxyOf(dark.world(), moon)) == bitOf(inShadow, earth) && bitOf(inShadow, earth) != 0u && inShadow.ground == 0u && inShadow.atCamera == 1.0,
+        "eclipse: its proxy is given the Earth's sphere; the ground, under a Moon that is behind it, nothing");
+  std::vector<BodyView> const small = viewsOf(dark, 100);
+  SceneShadows const unseen = shadowsOf(dark, air, 100);
+  check(small[moon].point && unseen.maskOf(proxyOf(dark.world(), moon)) == 0u, "eclipse: on a view 100 pixels high the Moon is a point and its proxy is given nothing");
+  std::vector<stars::GpuStar> const points = bodyPoints(*dark.world().system, small);
+  std::size_t lit = 0;
+  for (BodyView const &view : small) {
+    lit += view.point && !view.hidden && view.ratio > 0.0 ? 1 : 0;
+  }
+  check(points.size() == lit, "eclipse: and a point with no light is not drawn");
+  std::vector<BodyView> const partly = viewsOf(dim, height);
+  auto const dimPlace = [&](std::string_view name) { return dim.tree().transform(dim.locals(), glm::dvec3(0.0), *dim.world().frames.find(name), root); };
+  glm::dvec3 const dimEye = dim.tree().transform(dim.locals(), dim.camera().position, dim.camera().frame, root);
+  stars::Ball const sunBall{dimPlace(built.bodies.front().orbitFrame), built.bodies.front().radius};
+  stars::Ball const moonBall{dimPlace(built.bodies[moon].orbitFrame), built.bodies[moon].radius};
+  stars::Ball const earthBall[] = {{dimPlace(built.bodies[earth].orbitFrame), built.bodies[earth].radius}};
+  double const left = stars::litDiskVisible(moonBall, dimEye, sunBall, earthBall, 40000);
+  double const unshadowed = stars::bodyIrradianceRatio(built.bodies[moon], built.bodies.front().luminosity,
+                                                       stars::bodyGeometry(sunBall.centre - moonBall.centre, dimEye - moonBall.centre, built.bodies[moon].pole));
+  double const kept = partly[moon].ratio / unshadowed;
+  check(left > 0.001 && left < 0.1 && std::abs(kept / left - 1.0) < 0.06,
+        std::format("eclipse: with an edge out of it the Moon's light is {:.4f} of its formula's, what is visible of the Sun over its lit disk ({:.4f})", kept, left));
+
+  // The camera's own light: the planet counts only past the reach of the light's model, and any other body always.
+  SceneState noon;
+  if (!solAt(noon, sol.startSeconds)) {
+    check(false, "eclipse: the solar system's scene applies at its start");
+    return;
+  }
+  SceneShadows const clear = shadowsOf(noon, air);
+  check(clear.atCamera == 1.0 && clear.cameraFactor == 1.0 && clear.ground == 0u && clear.air == 0u && clear.slots.empty(), "eclipse: at the solar system's start nothing is shadowed");
+  noon.goTo(placeIndex(noon.world(), "Night, 30 km up"));
+  check(shadowsOf(noon, air).atCamera == 1.0, "eclipse: on the night side the planet under the camera is not counted: its night is the light's model's");
+  auto const behind = [&](std::string_view body, double distance, double radiiOfAir) {
+    World const &of = noon.world();
+    scene::Camera camera = noon.camera();
+    camera.frame = *of.frames.find(body);
+    glm::dvec3 const sunThere = noon.tree().transform(noon.locals(), glm::dvec3(0.0), *of.frames.find(built.bodies.front().orbitFrame), camera.frame);
+    camera.position = sunThere * (-distance / lengthOf(sunThere));
+    std::vector<BodyView> const views = viewBodies(of, noon.tree(), noon.locals(), camera, height);
+    return sceneShadows(of, noon.tree(), noon.locals(), camera, views, radiiOfAir > 0.0 ? air : std::nullopt);
+  };
+  SceneShadows const near = behind("earth", 0.9e9, 1.0);
+  SceneShadows const beyond = behind("earth", 1.2e9, 1.0);
+  check(near.atCamera == 1.0 && beyond.atCamera == 0.0 && beyond.cameraFactor == 0.0, "eclipse: 900,000 km behind the Earth it is not counted, 1,200,000 km behind it is, and covers the Sun");
+  SceneShadows const underMoon = behind("moon", 3.0e6, 1.0);
+  check(underMoon.atCamera == 0.0 && underMoon.cameraFactor == 0.0, "eclipse: behind the Moon, out of the air, the camera has no Sun");
+}
+
 void checkRefusals(Checker &check, SceneFile const &file, universe::SystemFile const &system) {
   auto const refusedWith = [&](SceneFile const &edited, universe::SystemFile const *document, std::string_view part, std::string const &what) {
     std::expected<World, std::string> const built = buildWorld(edited, document);
@@ -900,9 +1237,9 @@ void checkAurelia(Checker &check, app::Application &application, SceneFile const
 
 } // namespace
 
-int runSystemCheck(app::Application &application, std::string const &solScene, std::string const &aureliaScene) {
+int runSystemCheck(app::Application &application, std::string const &solScene, std::string const &aureliaScene, std::string const &eclipseScene) {
   Checker check;
-  logging::info(channel, "---- the system scenes {} and {} ----", solScene, aureliaScene);
+  logging::info(channel, "---- the system scenes {}, {} and {} ----", solScene, aureliaScene, eclipseScene);
   assets::AssetResources<SceneFile> scenes(application.assets(), application.bus(), assets::typedJsonDecoder<SceneFile>());
   assets::AssetResources<universe::SystemFile> systems(application.assets(), application.bus(), assets::typedJsonDecoder<universe::SystemFile>());
 
@@ -947,7 +1284,13 @@ int runSystemCheck(app::Application &application, std::string const &solScene, s
     checkBodyPoints(check, *sol, *solSystem);
     checkBodyLight(check, *sol, *solSystem);
     checkBodyRings(check, *sol, *solSystem);
+    resources::Ref<SceneFile> const eclipse = scenes.acquire(eclipseScene);
+    check(eclipse.isReady() && eclipse->system == sol->system, std::format("the scene {} reads and is of the same system{}", eclipseScene, eclipse.isReady() ? "" : ": " + eclipse.error()));
+    if (eclipse.isReady()) {
+      checkEclipses(check, *eclipse, *solSystem, *sol);
+    }
   }
+  checkShadowOrder(check);
   checkPointArithmetic(check);
   logging::info(channel, "{}", check.problems == 0 ? "all system checks passed" : std::format("{} system checks failed", check.problems));
   return check.problems == 0 ? 0 : 1;

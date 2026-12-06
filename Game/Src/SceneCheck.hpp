@@ -26,12 +26,13 @@ int runSceneCheck(app::Application &application, std::string const &scenePath);
 int runPlanetCheck(app::Application &application, std::string const &scenePath);
 
 /**
- * @brief `Game --scene-check`, the bodies' half (Docs/adr/022-bodies-as-data.md, section E): the two scenes that name a system document, with no window and no GPU. The scene, the system
+ * @brief `Game --scene-check`, the bodies' half (Docs/adr/022-bodies-as-data.md, section E): the scenes that name a system document, with no window and no GPU. The scene, the system
  * and the sphere model go through the importers; the scene is built from the system (a proxy for every body but the one drawn as the far terrain, a place for every body, the planet entry's
  * frame, radius and air the body's); the colony is lit at the start and the far side is not; the camera flies to Jupiter and the offset of its centre is exact; an edit of the system builds
- * the scene again and a broken one keeps the last good; and every refusal names its field.
+ * the scene again and a broken one keeps the last good; and every refusal names its field. In the eclipse's scene (ADR 028) the Moon covers the Sun at the colony and each draw is given the
+ * spheres that may shadow it.
  * @return 0 when every check passed, 1 otherwise.
  */
-int runSystemCheck(app::Application &application, std::string const &solScene, std::string const &aureliaScene);
+int runSystemCheck(app::Application &application, std::string const &solScene, std::string const &aureliaScene, std::string const &eclipseScene);
 
 } // namespace game

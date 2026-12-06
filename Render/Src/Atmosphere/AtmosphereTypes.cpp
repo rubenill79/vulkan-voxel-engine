@@ -26,7 +26,7 @@ AtmosphereConstants makeAtmosphereConstants(AtmosphereFrame const &frame) {
   constants.ozone = glm::vec4(glm::vec3(desc.ozoneAbsorption * perMegametre), static_cast<float>(desc.ozoneCenter));
   constants.shape = glm::vec4(static_cast<float>(radius), static_cast<float>(radius + desc.height), static_cast<float>(height), static_cast<float>(desc.ozoneHalfWidth));
   constants.albedo = glm::vec4(desc.groundAlbedo, 0.0f);
-  constants.sun = glm::vec4(glm::normalize(frame.sunDirection), static_cast<float>(desc.sunAngularRadius));
+  constants.sun = glm::vec4(glm::normalize(frame.sunDirection), frame.sunDisk ? static_cast<float>(desc.sunAngularRadius) : 0.0f);
   constants.sunLight = glm::vec4(frame.sunColor * static_cast<float>(std::numbers::pi), frame.multipleScattering ? 1.0f : 0.0f);
   // The ray that just touches the planet makes the angle whose cosine to the vertical is -sqrt(1 - (R / r0)^2) = -sqrt(h (2 R + h)) / r0: made from the height, not from two large
   // radii, so that a camera 2 m up has its horizon to the precision of a float and not of a difference of squares.
@@ -39,6 +39,13 @@ AtmosphereConstants makeAtmosphereConstants(AtmosphereFrame const &frame) {
   // Vulkan's clip space has y down (`scene::projection`): a pixel below the middle looks down.
   constants.rayY = glm::vec4(glm::vec3(axes[1] * -tanHalf), 0.0f);
   constants.rayZ = glm::vec4(glm::vec3(-axes[2]), 0.0f);
+  constants.star = frame.eclipse.star;
+  std::size_t taken = 0;
+  for (std::size_t i = 0; i < scene::maxOccluders && taken < maxAirOccluders; ++i) {
+    if ((frame.occluders & (1u << i)) != 0 && frame.eclipse.occluders[i].w > 0.0f) {
+      constants.occluders[taken++] = frame.eclipse.occluders[i];
+    }
+  }
   return constants;
 }
 

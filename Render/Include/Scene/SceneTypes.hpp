@@ -24,6 +24,15 @@
  */
 namespace scene {
 
+/** @brief The most spheres that a frame lists as able to stand between the star and a surface (Docs/adr/028-eclipses.md). */
+inline constexpr std::size_t maxOccluders = 8;
+
+/** @brief The star and the spheres that may stand in front of it, each `xyz` its middle from the camera in the axes of the camera's frame and `w` its radius, metres. A draw says which apply to it. */
+struct EclipseSpheres {
+  glm::vec4 star{0.0f};
+  glm::vec4 occluders[maxOccluders]{};
+};
+
 /** @brief Read once per frame by both stages, by address. Only `vec4` members: the C++ and the shader's layouts agree with no padding to reason about. */
 struct FrameConstants {
   /** The columns of the camera-relative view-projection matrix (the view has no translation: the camera is the origin). */
@@ -34,9 +43,13 @@ struct FrameConstants {
   glm::vec4 sunColor;
   /** `rgb`: the light that comes from everywhere (linear). */
   glm::vec4 ambientColor;
+  /** `EclipseSpheres` of the frame (ADR 028): the star and the spheres the draws' masks name. */
+  glm::vec4 star;
+  glm::vec4 occluders[maxOccluders];
 };
-static_assert(sizeof(FrameConstants) == 112);
-static_assert(offsetof(FrameConstants, sunDirection) == 64 && offsetof(FrameConstants, sunColor) == 80 && offsetof(FrameConstants, ambientColor) == 96);
+static_assert(sizeof(FrameConstants) == 256);
+static_assert(offsetof(FrameConstants, sunDirection) == 64 && offsetof(FrameConstants, sunColor) == 80 && offsetof(FrameConstants, ambientColor) == 96 &&
+              offsetof(FrameConstants, star) == 112 && offsetof(FrameConstants, occluders) == 128);
 
 /**
  * @brief One draw's data: indexed by the draw's first instance, which the shader reads as `SV_VulkanInstanceID` (Vulkan's `InstanceIndex`; plain
@@ -47,7 +60,7 @@ struct DrawData {
   glm::vec4 axisX;
   glm::vec4 axisY;
   glm::vec4 axisZ;
-  /** `xyz`: where the model's origin is from the camera, in the axes of the camera's frame, made in `double` and cast last. `w` unused. */
+  /** `xyz`: where the model's origin is from the camera, in the axes of the camera's frame, made in `double` and cast last. `w`: `DrawLight::occluders` as a number (ADR 028). */
   glm::vec4 offset;
   glm::vec4 baseColor;
   /**
@@ -91,6 +104,8 @@ struct DrawLight {
   std::optional<glm::vec3> sunColor;
   /** The radiance the surface gives off by itself, added to what it reflects and not multiplied by the draw's colour. */
   glm::vec3 emission{0.0f};
+  /** Which of the frame's occluders may shadow the draw (ADR 028): bit `i` is `Sun::eclipse.occluders[i]`. The sun's part of a pixel's light is multiplied by what is visible of the star from it. */
+  std::uint32_t occluders = 0;
 };
 
 /** @brief What a draw is for the hand-over between voxel chunks and the far tiles under them: the value of `DrawData::handOver.x`. */
@@ -144,6 +159,8 @@ struct Sun {
   glm::vec3 direction{0.0f, 1.0f, 0.0f};
   glm::vec3 color{1.0f};
   glm::vec3 ambient{0.1f};
+  /** The star and the spheres that may shadow a draw (ADR 028); no draw reads them unless its `DrawLight::occluders` names one. */
+  EclipseSpheres eclipse;
 };
 
 /**

@@ -47,7 +47,7 @@ struct BodyView {
   bool point = false;
   /** Behind the planet under the camera (never the planet itself: a body whose centre is inside its sphere): a point there is not drawn. */
   bool hidden = false;
-  /** The illuminance at the camera as a fraction of the Sun's at 1 AU, and the apparent magnitude of it. */
+  /** The illuminance at the camera as a fraction of the Sun's at 1 AU, and the apparent magnitude of it, after what other bodies cover of the star on it (ADR 028). */
   double ratio = 0.0;
   double magnitude = std::numeric_limits<double>::infinity();
 };

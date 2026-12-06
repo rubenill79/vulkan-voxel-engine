@@ -20,6 +20,9 @@ namespace atmosphere {
 /** @brief The format of the two tables and of the composite's output (the scene's HDR format: `scene::hdrFormat`, which the .cpp holds it to). */
 inline constexpr vk::Format colourFormat = vk::Format::eR16G16B16A16Sfloat;
 
+/** @brief The most spheres that can shadow the air in a frame (Docs/adr/028-eclipses.md). */
+inline constexpr std::size_t maxAirOccluders = 4;
+
 /** @brief Read once per frame by the three passes, by address. Only `vec4` members, like `scene::FrameConstants`: the shader's layout and this one agree with no padding to reason about. */
 struct AtmosphereConstants {
   /** `xyz`: Rayleigh's scattering per metre at the surface; `w`: its scale height in metres. */
@@ -34,7 +37,7 @@ struct AtmosphereConstants {
   glm::vec4 shape;
   /** `xyz`: the ground's albedo. */
   glm::vec4 albedo;
-  /** `xyz`: a unit vector toward the sun, in the axes of the camera's frame; `w`: its angular radius. */
+  /** `xyz`: a unit vector toward the sun, in the axes of the camera's frame; `w`: its angular radius, 0 for no disk over the sky. */
   glm::vec4 sun;
   /** `xyz`: the sun's illuminance, pi times the scene's sun colour; `w`: 1 when the multiple scattering is added. */
   glm::vec4 sunLight;
@@ -44,10 +47,13 @@ struct AtmosphereConstants {
   glm::vec4 rayX;
   glm::vec4 rayY;
   glm::vec4 rayZ;
+  /** The star and the spheres that can shadow the air (ADR 028): `xyz` the middle from the camera in the axes of its frame, `w` the radius, metres; the first sphere with no radius ends the list. */
+  glm::vec4 star;
+  glm::vec4 occluders[maxAirOccluders];
 };
-static_assert(sizeof(AtmosphereConstants) == 192);
+static_assert(sizeof(AtmosphereConstants) == 272);
 static_assert(offsetof(AtmosphereConstants, shape) == 64 && offsetof(AtmosphereConstants, sun) == 96 && offsetof(AtmosphereConstants, up) == 128 &&
-              offsetof(AtmosphereConstants, rayZ) == 176);
+              offsetof(AtmosphereConstants, rayZ) == 176 && offsetof(AtmosphereConstants, star) == 192 && offsetof(AtmosphereConstants, occluders) == 208);
 
 /** @brief The push constants of the three passes (32 bytes of the 128 every pipeline layout has): the constants' address and the bindless slots of what the pass reads. */
 struct AtmospherePush {
@@ -78,6 +84,11 @@ struct AtmosphereFrame {
   /** The unit vector from the planet's centre to the camera, made in `double` and cast last. */
   glm::dvec3 up{0.0, 1.0, 0.0};
   bool multipleScattering = true;
+  /** The scene's spheres and which of them can shadow this air: bit `i` is `eclipse.occluders[i]`; only the first `maxAirOccluders` named are taken. */
+  scene::EclipseSpheres eclipse;
+  std::uint32_t occluders = 0;
+  /** Whether the composite draws the sun's disk of the description over the sky: not in a scene where the star is a body of its own. */
+  bool sunDisk = true;
 };
 
 /** @brief The constants of a frame: the coefficients per metre, the camera's axes with the field of view and the y flip applied, the planet's horizon as a cosine made in `double`. */

@@ -135,6 +135,21 @@ TEST_CASE("the_frame_constants_hold_the_matrix_by_columns_and_a_unit_sun") {
   CHECK(constants.sunDirection == glm::vec4(0.0f, 0.6f, 0.8f, 0.0f));
   CHECK(constants.sunColor == glm::vec4(2.0f, 1.5f, 1.0f, 0.0f));
   CHECK(constants.ambientColor == glm::vec4(0.1f, 0.2f, 0.3f, 0.0f));
+  CHECK(constants.star == glm::vec4(0.0f));
+}
+
+TEST_CASE("the_frame_constants_carry_the_star_and_the_spheres_that_may_shadow_a_draw") {
+  Sun sun;
+  sun.eclipse.star = glm::vec4(1.0f, 2.0f, 3.0f, 4.0f);
+  for (std::size_t i = 0; i < maxOccluders; ++i) {
+    float const k = static_cast<float>(i + 1);
+    sun.eclipse.occluders[i] = glm::vec4(k, -k, 2.0f * k, 5.0f * k);
+  }
+  FrameConstants const constants = makeFrameConstants(Camera{}, 1.0f, sun);
+  CHECK(constants.star == sun.eclipse.star);
+  for (std::size_t i = 0; i < maxOccluders; ++i) {
+    CHECK(constants.occluders[i] == sun.eclipse.occluders[i]);
+  }
 }
 
 TEST_CASE("a_node_of_an_object_in_the_cameras_frame_is_where_the_camera_sees_it") {

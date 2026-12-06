@@ -27,6 +27,7 @@
 #include "PlanetView.hpp"
 #include "SceneBodies.hpp"
 #include "SceneData.hpp"
+#include "SceneEclipses.hpp"
 #include "SceneState.hpp"
 #include "TerrainView.hpp"
 #include "Textures/GpuTextures.hpp"
@@ -166,6 +167,8 @@ private:
   /** The system's bodies as the last frame's camera saw them (ADR 024): the points among them, and the numbers the Scene window shows. */
   std::vector<BodyView> bodies_;
   stars::StarStats pointStats_;
+  /** What the system's bodies covered of the star in the last frame (ADR 028). */
+  SceneShadows shadows_;
   /** The exposure the light of the scene has now (the eye's, after its adaptation), the one it is going to, and the light's ratio to the noon's; `autoExposureKnown_` is false until the first frame. */
   double autoExposure_ = 1.0;
   double exposureTarget_ = 1.0;

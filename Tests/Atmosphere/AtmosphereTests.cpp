@@ -745,6 +745,34 @@ TEST_CASE("atmosphere_multiple_scattering_adds_light_in_every_channel_and_is_on_
   CHECK(atmosphere::skyReference(desc, shell, none).inScattered == glm::dvec3(0.0));
 }
 
+TEST_CASE("atmosphere_what_is_visible_of_the_sun_scales_the_light_scattered_at_each_point_of_the_path_and_nothing_else") {
+  AtmosphereDesc const desc;
+  Shell const shell = earthShell(desc);
+  atmosphere::SkyQuery const open = queryFrom(2.0, glm::normalize(glm::dvec3(0.6, 0.8, 0.0)), {0.0, 0.8, 0.6}, std::nullopt, true);
+  atmosphere::Sky const whole = atmosphere::skyReference(desc, shell, open);
+  atmosphere::SkyQuery half = open;
+  half.visible = [](glm::dvec3 const &) { return 0.25; };
+  atmosphere::Sky const quarter = atmosphere::skyReference(desc, shell, half);
+  for (int i = 0; i < 3; ++i) {
+    CHECK(quarter.inScattered[i] == doctest::Approx(0.25 * whole.inScattered[i]).epsilon(1e-12));
+    CHECK(quarter.transmittance[i] == whole.transmittance[i]);
+  }
+  // It is asked at the points of the path, from the observer: lit only past 20 km, a ray keeps less than all and more than nothing, and every point asked is on the ray.
+  atmosphere::SkyQuery far = open;
+  double nearest = 1.0e30;
+  far.visible = [&](glm::dvec3 const &from) {
+    nearest = std::min(nearest, glm::length(from));
+    CHECK(glm::length(glm::cross(from, open.view)) < 1e-6 * (1.0 + glm::length(from)));
+    CHECK(glm::dot(from, open.view) > 0.0);
+    return glm::length(from) > 20000.0 ? 1.0 : 0.0;
+  };
+  atmosphere::Sky const distant = atmosphere::skyReference(desc, shell, far);
+  CHECK(nearest > 0.0);
+  CHECK(nearest < 500.0);
+  CHECK(distant.inScattered.z > 0.0);
+  CHECK(distant.inScattered.z < 0.5 * whole.inScattered.z);
+}
+
 TEST_CASE("atmosphere_the_numbers_the_shader_shares_with_the_reference_are_these") {
   // The shader cannot include this header, so each number is written in both (`RenderGpuTests` holds the shader's text to these): a change here is a decision with the tables' size,
   // the cost and the accuracy in the record (ADR 020), not an edit.

@@ -421,12 +421,15 @@ void SceneView::draw(frame::FrameInput const &input) {
   // The light the camera stands in (ADR 021): a scene with a `stars` entry has an exposure that follows it, applied as a pre-exposure of the sun, the ambient term and so the air's light
   // (the present pass's exposure stays the player's). It falls fast when the view gets brighter and rises slowly when it gets darker, as the eye's does. With no entry it is 1, as before.
   SkyPlace const place = makeSkyPlace(state_.world().planet, state_.tree(), state_.locals(), state_.camera(), sun.direction);
-  double ambientScale = 1.0;
+  std::optional<atmosphere::AtmosphereDesc> const drawnAir = !airDisabled_ && state_.world().planet ? state_.world().planet->atmosphere : std::nullopt;
+  // What the system's bodies cover of the star (ADR 028): the spheres the shaders test, each draw's own, and how much of the camera's light is left.
+  shadows_ = sceneShadows(state_.world(), state_.tree(), state_.locals(), state_.camera(), bodies_, drawnAir);
+  sun.eclipse = shadows_.spheres;
+  double ambientScale = shadows_.cameraFactor;
   if (starsOn_) {
-    std::optional<atmosphere::AtmosphereDesc> const skyAir = !airDisabled_ && state_.world().planet ? state_.world().planet->atmosphere : std::nullopt;
-    // The light the camera stands in is measured on a job (10 ms), and the latest finished measurement is the ratio: 1 where the planet is out of reach.
-    std::optional<exposure::LightQuery> const query = lightQueryOf(place, skyAir);
-    lightRatio_ = query ? lightMeter_->update(*query) : 1.0;
+    // The light the camera stands in is measured on a job (10 ms), and the latest finished measurement is the ratio: 1 where the planet is out of reach. An eclipse takes its share of it.
+    std::optional<exposure::LightQuery> const query = lightQueryOf(place, drawnAir);
+    lightRatio_ = (query ? lightMeter_->update(*query) : 1.0) * shadows_.cameraFactor;
     double const target = exposure::exposureFor(lightRatio_, state_.world().stars->maxExposure);
     exposureTarget_ = target;
     autoExposure_ = autoExposureKnown_ ? exposure::adaptExposure(autoExposure_, target, std::min(input.deltaSeconds, longestStep), exposureFallSeconds, exposureRiseSeconds) : target;
@@ -443,19 +446,24 @@ void SceneView::draw(frame::FrameInput const &input) {
   glm::vec3 const absoluteSun = preExposedSun / static_cast<float>(cameraSunlight);
 
   list_.clear();
-  for (ResolvedObject const &object : state_.world().objects) {
+  for (std::size_t i = 0; i < state_.world().objects.size(); ++i) {
+    ResolvedObject const &object = state_.world().objects[i];
     if (object.body && drawnAsPoint(bodies_, *object.body)) {
       continue;
     }
     if (std::shared_ptr<models::GpuModel const> const model = gpuModels_->find(object.model)) {
-      // A body's proxy is lit from its own place, by the sun before the camera's air (ADR 025).
-      list_.add(state_.tree(), state_.locals(), state_.camera(), object.placement, *model, object.tint, objectLight(state_.world(), bodies_, object, cameraSunlight, preExposedSun));
+      // A body's proxy is lit from its own place, by the sun before the camera's air (ADR 025), less what other bodies cover of it (ADR 028).
+      scene::DrawLight light = objectLight(state_.world(), bodies_, object, cameraSunlight, preExposedSun);
+      light.occluders = shadows_.maskOf(i);
+      list_.add(state_.tree(), state_.locals(), state_.camera(), object.placement, *model, object.tint, light);
     }
   }
   terrain_->draw(list_, state_.tree(), state_.locals(), state_.camera());
   std::optional<ResolvedPlanet> const &planet = state_.world().planet;
   if (!(planet && planet->body && drawnAsPoint(bodies_, *planet->body))) {
-    planet_->draw(list_, state_.tree(), state_.locals(), state_.camera(), planetLight(state_.world(), bodies_, cameraSunlight));
+    scene::DrawLight ground = planetLight(state_.world(), bodies_, cameraSunlight);
+    ground.occluders = shadows_.ground;
+    planet_->draw(list_, state_.tree(), state_.locals(), state_.camera(), ground);
   }
   // The air (ADR 020): the frame is made in `double` from the camera and the planet, and the light on a surface is the sun's colour through the air above the ground under the camera.
   std::optional<atmosphere::AtmosphereFrame> air;
@@ -464,6 +472,7 @@ void SceneView::draw(frame::FrameInput const &input) {
   }
   airOn_ = air.has_value();
   if (air) {
+    shadowAir(*air, state_.world(), shadows_);
     sun.color = groundSunColor(*air);
     airHeight_ = air->cameraHeight;
     sunElevation_ = std::asin(std::clamp(glm::dot(air->up, glm::dvec3(sun.direction)), -1.0, 1.0)) * (180.0 / std::numbers::pi);
@@ -579,6 +588,9 @@ void SceneView::widgets() {
     } else if (!airDisabled_) {
       ImGui::TextUnformatted("Air: too far from the planet for it");
     }
+  }
+  if (shadows_.atCamera < 0.999) {
+    ImGui::Text("Eclipse: %.1f%% of the Sun's disk to be seen here", 100.0 * shadows_.atCamera);
   }
   if (ringStats_.drawn > 0) {
     ImGui::Text("Rings: %u %s drawn", ringStats_.drawn, ringStats_.drawn == 1 ? "body's" : "bodies'");

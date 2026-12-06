@@ -28,13 +28,15 @@ AtmosphereFrame earthFrame(double height) {
 } // namespace
 
 TEST_CASE("atmosphere_constants_the_structures_have_the_layout_the_shader_reads") {
-  CHECK(sizeof(AtmosphereConstants) == 192);
+  CHECK(sizeof(AtmosphereConstants) == 272);
   CHECK(sizeof(AtmospherePush) == 32);
   CHECK(offsetof(AtmosphereConstants, rayleigh) == 0);
   CHECK(offsetof(AtmosphereConstants, shape) == 64);
   CHECK(offsetof(AtmosphereConstants, sun) == 96);
   CHECK(offsetof(AtmosphereConstants, up) == 128);
   CHECK(offsetof(AtmosphereConstants, rayZ) == 176);
+  CHECK(offsetof(AtmosphereConstants, star) == 192);
+  CHECK(offsetof(AtmosphereConstants, occluders) == 208);
   CHECK(offsetof(AtmospherePush, constants) == 0);
   CHECK(offsetof(AtmospherePush, transmittance) == 8);
   CHECK(offsetof(AtmospherePush, multiScatter) == 12);
@@ -153,4 +155,48 @@ TEST_CASE("atmosphere_constants_the_view_ray_spans_the_field_of_view_with_the_y_
   c = makeAtmosphereConstants(frame);
   CHECK(c.rayX.x == doctest::Approx(static_cast<float>(std::tan(std::numbers::pi / 6.0))));
   CHECK(c.rayY.y == doctest::Approx(-static_cast<float>(std::tan(std::numbers::pi / 6.0))));
+}
+
+TEST_CASE("atmosphere_constants_take_the_named_spheres_in_order_up_to_four_and_the_disk_can_be_left_out") {
+  AtmosphereFrame frame = earthFrame(10.0);
+  frame.eclipse.star = glm::vec4(1.0f, 2.0f, 3.0f, 4.0f);
+  for (std::size_t i = 0; i < scene::maxOccluders; ++i) {
+    float const k = static_cast<float>(i + 1);
+    frame.eclipse.occluders[i] = glm::vec4(k, 10.0f * k, 100.0f * k, 1000.0f * k);
+  }
+  AtmosphereConstants c = makeAtmosphereConstants(frame);
+  CHECK(c.star == glm::vec4(1.0f, 2.0f, 3.0f, 4.0f));
+  for (glm::vec4 const &occluder : c.occluders) {
+    CHECK(occluder == glm::vec4(0.0f));
+  }
+  CHECK(c.sun.w == static_cast<float>(frame.desc.sunAngularRadius));
+
+  // Bits 1, 3, 4, 6 and 7: the first four of them, closed up; the fifth is left out.
+  frame.occluders = 0b11011010;
+  c = makeAtmosphereConstants(frame);
+  CHECK(c.occluders[0] == frame.eclipse.occluders[1]);
+  CHECK(c.occluders[1] == frame.eclipse.occluders[3]);
+  CHECK(c.occluders[2] == frame.eclipse.occluders[4]);
+  CHECK(c.occluders[3] == frame.eclipse.occluders[6]);
+  // The first and the last of the frame's places count too.
+  frame.occluders = 0b10000001;
+  c = makeAtmosphereConstants(frame);
+  CHECK(c.occluders[0] == frame.eclipse.occluders[0]);
+  CHECK(c.occluders[1] == frame.eclipse.occluders[7]);
+  CHECK(c.occluders[2] == glm::vec4(0.0f));
+
+  // A sphere with no radius is not taken, so that the list the shader reads ends where it should.
+  frame.eclipse.occluders[3].w = 0.0f;
+  frame.occluders = 0b00001010;
+  c = makeAtmosphereConstants(frame);
+  CHECK(c.occluders[0] == frame.eclipse.occluders[1]);
+  CHECK(c.occluders[1] == glm::vec4(0.0f));
+  frame.occluders = 0b00001000;
+  c = makeAtmosphereConstants(frame);
+  CHECK(c.occluders[0] == glm::vec4(0.0f));
+
+  frame.sunDisk = false;
+  c = makeAtmosphereConstants(frame);
+  CHECK(c.sun.w == 0.0f);
+  CHECK(glm::vec3(c.sun) == glm::vec3(0.0f, 0.0f, 1.0f));
 }

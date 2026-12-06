@@ -17,6 +17,9 @@ struct FrameConstants {
   float4 sunDirection;
   float4 sunColor;
   float4 ambientColor;
+  // The star and the spheres that may stand in front of it (ADR 028): xyz the middle from the camera, w the radius, metres.
+  float4 star;
+  float4 occluders[8];
 };
 
 struct DrawData {
@@ -52,6 +55,61 @@ struct Push {
 static const uint noTexture = 0xFFFFFFFF;
 // The most radiance the scene pass writes: the HDR image is a half float, whose largest number is 65504, and a star's surface is far over it.
 static const float maxSceneRadiance = 60000.0;
+
+// ---- Eclipses (ADR 028): what a sphere takes of the star's disk; the twin of `stars::visibleFraction`, in single precision ----
+
+static const float pi = 3.14159265358979;
+
+// `a - sin a cos a`: a circle's segment of half angle `a` over the radius squared; below 0.3 from its series, where the two terms nearly cancel.
+float circleSegment(float a) {
+  if (a < 0.3) {
+    float a2 = a * a;
+    return a * a2 * (2.0 / 3.0 - a2 * (2.0 / 15.0 - a2 * (4.0 / 315.0)));
+  }
+  return a - sin(a) * cos(a);
+}
+
+// The fraction of a disk of angular radius `r` that one of angular radius `big` covers when their middles are `d` apart.
+float coveredFraction(float r, float big, float d) {
+  if (d >= r + big) {
+    return 0.0;
+  }
+  if (d <= big - r) {
+    return 1.0;
+  }
+  if (d <= r - big) {
+    return (big / r) * (big / r);
+  }
+  // The lens: the segment of each disk beyond the common chord, `x` from the star's middle toward the other's and `2 y` long.
+  float x = ((d - big) * (d + big) + r * r) / (2.0 * d);
+  float y = sqrt(max((r - x) * (r + x), 0.0));
+  float ratio = big / r;
+  return saturate((circleSegment(atan2(y, x)) + ratio * ratio * circleSegment(atan2(y, d - x))) / pi);
+}
+
+// What is visible of the star from `point` (from the camera) past the occluders of the frame that `mask` names.
+float starVisible(FrameConstants *frame, uint mask, float3 point) {
+  float3 toStar = frame->star.xyz - point;
+  float starDistance = length(toStar);
+  float r = asin(saturate(frame->star.w / starDistance));
+  float visible = 1.0;
+  [loop]
+  for (uint i = 0; i < 8; ++i) {
+    if ((mask & (1u << i)) == 0u) {
+      continue;
+    }
+    float4 occluder = frame->occluders[i];
+    float3 to = occluder.xyz - point;
+    float distance = length(to);
+    if (!(distance < starDistance)) {
+      continue;
+    }
+    // The angle between the two middles from the chord between the unit vectors, which holds small angles that an arccosine of their product would not.
+    float apart = 2.0 * asin(saturate(0.5 * length(toStar / starDistance - to / distance)));
+    visible *= 1.0 - coveredFraction(r, asin(saturate(occluder.w / distance)), apart);
+  }
+  return visible;
+}
 
 // ---- The scene pass ----
 
@@ -124,6 +182,11 @@ float4 sceneFragment(SceneVertexOutput input) : SV_Target {
   float3 normal = normalize(input.normal);
   float3 toStar = any(draw.light.xyz != 0.0) ? draw.light.xyz : frame->sunDirection.xyz;
   float diffuse = max(dot(normal, toStar), 0.0);
+  // The spheres that stand between this point and the star take their share of the sun's light (ADR 028); the mask is the draw's.
+  uint mask = uint(draw.offset.w);
+  if (mask != 0u && diffuse > 0.0) {
+    diffuse *= starVisible(frame, mask, input.fromCamera);
+  }
   float3 sun = draw.ownSun.w > 0.0 ? draw.ownSun.xyz : frame->sunColor.rgb;
   float3 light = (frame->ambientColor.rgb * draw.emission.w + sun * diffuse) * draw.light.w;
   return float4(min(color.rgb * light + draw.emission.rgb, maxSceneRadiance), color.a);
